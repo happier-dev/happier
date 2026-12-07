@@ -47,7 +47,7 @@ describe('resolveScopedMachineTransport', () => {
             },
         }, routing: { mode: 'require', minPayloadBytes: 0 } });
         const keys = [72, 73, 74].map(value => new Uint8Array(32).fill(value));
-        const envelopes = await Promise.all(keys.map(async key => encodeBase64(await encryption.encryptEncryptionKey(key))));
+        const envelopes = await Promise.all(keys.map(async key => encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }))));
         let reads = 0;
         vi.stubGlobal('fetch', vi.fn(async (url: string) => {
             if (!new URL(url).pathname.startsWith('/v1/machines/')) return Response.json({});
@@ -82,7 +82,7 @@ describe('resolveScopedMachineTransport', () => {
             expect(reads).toBe(4);
             expect(opens).toBe(3);
             const rotatedKey = new Uint8Array(32).fill(75);
-            envelopes[0] = encodeBase64(await encryption.encryptEncryptionKey(rotatedKey));
+            envelopes[0] = encodeBase64(await encryption.encryptEncryptionKey(rotatedKey, { suite: 'legacy', purpose: 'machine' }));
             const rotated = await read(0);
             expect(rotated?.mode === 'e2ee' && rotated.dataKey?.every((byte, index) => byte === rotatedKey[index])).toBe(true);
             expect(opens).toBe(4);
@@ -123,7 +123,7 @@ describe('resolveScopedMachineTransport', () => {
         const first = await Encryption.create(new Uint8Array(32).fill(17));
         const second = await Encryption.create(new Uint8Array(32).fill(17));
         const dataKey = new Uint8Array(32).fill(23);
-        const envelope = encodeBase64(await first.encryptEncryptionKey(dataKey), 'base64');
+        const envelope = encodeBase64(await first.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'machine' }), 'base64');
         const opening = createDeferred<void>();
         const release = createDeferred<void>();
         let metadataVersion = 1;
@@ -289,8 +289,8 @@ describe('resolveScopedMachineTransport', () => {
     it('keeps a joined caller newer canonical selection when another owner holds the HTTP read', async () => {
         const first = await Encryption.create(new Uint8Array(32).fill(17));
         const joined = await Encryption.create(new Uint8Array(32).fill(17));
-        const oldEnvelope = encodeBase64(await first.encryptEncryptionKey(new Uint8Array(32).fill(23)), 'base64');
-        const nextEnvelope = encodeBase64(await first.encryptEncryptionKey(new Uint8Array(32).fill(24)), 'base64');
+        const oldEnvelope = encodeBase64(await first.encryptEncryptionKey(new Uint8Array(32).fill(23), { suite: 'legacy', purpose: 'machine' }), 'base64');
+        const nextEnvelope = encodeBase64(await first.encryptEncryptionKey(new Uint8Array(32).fill(24), { suite: 'legacy', purpose: 'machine' }), 'base64');
         const entered = createDeferred<void>();
         const release = createDeferred<void>();
         vi.stubGlobal('fetch', vi.fn(async () => {
@@ -313,8 +313,8 @@ describe('resolveScopedMachineTransport', () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(17));
         const oldKey = new Uint8Array(32).fill(23);
         const nextKey = new Uint8Array(32).fill(24);
-        const oldEnvelope = encodeBase64(await encryption.encryptEncryptionKey(oldKey), 'base64');
-        const nextEnvelope = encodeBase64(await encryption.encryptEncryptionKey(nextKey), 'base64');
+        const oldEnvelope = encodeBase64(await encryption.encryptEncryptionKey(oldKey, { suite: 'legacy', purpose: 'machine' }), 'base64');
+        const nextEnvelope = encodeBase64(await encryption.encryptEncryptionKey(nextKey, { suite: 'legacy', purpose: 'machine' }), 'base64');
         const entered = createDeferred<void>();
         const release = createDeferred<void>();
         vi.stubGlobal('fetch', vi.fn(async () => {
@@ -337,7 +337,7 @@ describe('resolveScopedMachineTransport', () => {
     });
     it('does not publish a pending old open after same-key access facts are withdrawn', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(17));
-        const envelope = encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill(23)), 'base64');
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill(23), { suite: 'legacy', purpose: 'machine' }), 'base64');
         const opened = createDeferred<void>();
         const release = createDeferred<void>();
         let accessState: 'ready' | 'key_pending' = 'ready';
@@ -381,8 +381,8 @@ describe('resolveScopedMachineTransport', () => {
         const nextEncryption = await Encryption.create(new Uint8Array(32).fill(17));
         const oldKey = new Uint8Array(32).fill(23);
         const nextKey = new Uint8Array(32).fill(24);
-        const oldEnvelope = encodeBase64(await firstEncryption.encryptEncryptionKey(oldKey), 'base64');
-        const nextEnvelope = encodeBase64(await firstEncryption.encryptEncryptionKey(nextKey), 'base64');
+        const oldEnvelope = encodeBase64(await firstEncryption.encryptEncryptionKey(oldKey, { suite: 'legacy', purpose: 'machine' }), 'base64');
+        const nextEnvelope = encodeBase64(await firstEncryption.encryptEncryptionKey(nextKey, { suite: 'legacy', purpose: 'machine' }), 'base64');
         let envelope = oldEnvelope;
         vi.stubGlobal('fetch', vi.fn(async () => Response.json({ machine: { id: 'machine-1', dataEncryptionKey: envelope } })));
         const scope = { serverId: 'home-1', serverUrl: 'https://home-1.example.test', token: 'token-1', machineId: 'machine-1' };
@@ -400,8 +400,8 @@ describe('resolveScopedMachineTransport', () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(17));
         const oldKey = new Uint8Array(32).fill(23);
         const newKey = new Uint8Array(32).fill(24);
-        const oldEnvelope = encodeBase64(await encryption.encryptEncryptionKey(oldKey), 'base64');
-        const newEnvelope = encodeBase64(await encryption.encryptEncryptionKey(newKey), 'base64');
+        const oldEnvelope = encodeBase64(await encryption.encryptEncryptionKey(oldKey, { suite: 'legacy', purpose: 'machine' }), 'base64');
+        const newEnvelope = encodeBase64(await encryption.encryptEncryptionKey(newKey, { suite: 'legacy', purpose: 'machine' }), 'base64');
         const opened = createDeferred<void>();
         const release = createDeferred<void>();
         vi.stubGlobal('fetch', vi.fn(async () => Response.json({
@@ -710,7 +710,7 @@ describe('resolveScopedMachineTransport', () => {
     it('refreshes each secondary-Home Machine row while reusing its unchanged opened key', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(17));
         const dataKey = new Uint8Array(32).fill(23);
-        const envelope = encodeBase64(await encryption.encryptEncryptionKey(dataKey), 'base64');
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'machine' }), 'base64');
         const worker = createFakeCryptoWorker();
         const openedEnvelopes: string[] = [];
         encryption.configureNativeCryptoWorker({ worker: { ...worker,

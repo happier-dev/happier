@@ -5252,8 +5252,8 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(4));
         const firstDataKey = new Uint8Array(32).fill(10);
         const secondDataKey = new Uint8Array(32).fill(20);
-        const firstEnvelope = encodeBase64(await encryption.encryptEncryptionKey(firstDataKey), 'base64');
-        const secondEnvelope = encodeBase64(await encryption.encryptEncryptionKey(secondDataKey), 'base64');
+        const firstEnvelope = encodeBase64(await encryption.encryptEncryptionKey(firstDataKey, { suite: 'legacy', purpose: 'session' }), 'base64');
+        const secondEnvelope = encodeBase64(await encryption.encryptEncryptionKey(secondDataKey, { suite: 'legacy', purpose: 'session' }), 'base64');
         const firstDispatch = createDeferred<{
             status: 'ok';
             source: 'native';

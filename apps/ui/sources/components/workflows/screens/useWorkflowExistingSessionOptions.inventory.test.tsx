@@ -43,7 +43,7 @@ async function encryptedSessionFixture(id: string, accountId: string, progressBy
     const [metadata] = await cipher.encrypt([JSON.parse(plain.metadata)]);
     const record = SessionCurrentProjectionRecordV1Schema.parse({ ...plain, encryptionMode: 'e2ee',
         metadata: encodeBase64(metadata!, 'base64'),
-        dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key), 'base64'),
+        dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }), 'base64'),
         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret },
             ownerMetadata: { ...plain.ownerMetadata.v, ...(progressBytes ? { cursors: { externalSessionAttentionV1: {
                 v: 1 as const, observedProgressToken: 'p'.repeat(progressBytes),
@@ -736,7 +736,7 @@ it.skipIf(process.env.HAPPIER_DIAG181_BENCHMARK !== '1')('profiles 1000 encrypte
     const { record, credentials, currentness, encryption, key } = await encryptedSessionFixture('diag181-encrypted', 'diag181-benchmark', 14000);
     const { encodeBase64 } = await import('@/encryption/base64');
     const records = await Promise.all(Array.from({ length: 1000 }, async (_, index) => ({ ...record, id: `diag181-${index}`,
-        dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key), 'base64') })));
+        dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }), 'base64') })));
     let responseAt = 0;
     let responseBytes = 0;
     homes = await serveWorkflowHomes({ homes: [{ key: 'a', serverUrl: 'https://diag181-benchmark.test',

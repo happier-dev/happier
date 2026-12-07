@@ -1825,12 +1825,12 @@ describe('createDefaultActionExecutor approvals', () => {
         const artifactEncryption = new ArtifactEncryption(dataKey);
         if (encryption) {
             machine = { ...machine, access: { ...machine.access!, resourceMode: 'e2ee' },
-                dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey), 'base64'),
+                dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }), 'base64'),
                 metadata: await artifactEncryption.encryptHeader({ host: 'post-machine', platform: 'linux' }) };
             const response = await homes.artifacts(homeId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({
                 id: artifactId, header: await artifactEncryption.encryptHeader(buildApprovalRequestArtifactHeaderV1(request)),
                 body: await artifactEncryption.encryptBody({ body: JSON.stringify(request) }),
-                dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey), 'base64'),
+                dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }), 'base64'),
             }) });
             expect(response?.ok).toBe(true);
         } else await seedApproval(artifactId, request);
@@ -1883,7 +1883,7 @@ describe('createDefaultActionExecutor approvals', () => {
             const artifacts = await Promise.all(Array.from({ length: 500 }, async (_, index) => ({
                 id: `inventory-${index}`, ownerAccountId: 'account-a', access: 'owner' as const,
                 encryptionMode: 'e2ee' as const, header, headerVersion: 1,
-                dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey), 'base64'),
+                dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }), 'base64'),
                 seq: index, createdAt: 0, updatedAt: 0,
             })));
             inventory = decryptArtifactListItems({ artifacts, encryption, artifactDataKeys: new Map(), includeBody: false })
@@ -2612,7 +2612,7 @@ describe('createDefaultActionExecutor approvals', () => {
         const encryption = await Encryption.create(secret);
         const dataKey = ArtifactEncryption.generateDataEncryptionKey();
         const codec = new ArtifactEncryption(dataKey);
-        const encryptedDataKey = uiEncodeBase64(await encryption.encryptEncryptionKey(dataKey), 'base64');
+        const encryptedDataKey = uiEncodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }), 'base64');
 
         const seedE2eeApproval = async (artifactId: string, requestId: string) => {
             const request = ApprovalRequestSchema.parse({

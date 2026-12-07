@@ -299,7 +299,7 @@ describe('Artifact body hydration publications', () => {
             ownerAccountId: 'owner', access: 'owner', encryptionMode: mode, publicAudience: 'none', kind: 'other',
             header: await sealHeader(header), body: mode === 'plain'
                 ? encodePlainArtifactStoredContent({ body: JSON.stringify(approval) }) : await codec.encryptBody({ body: JSON.stringify(approval) }),
-            dataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(dataKey)) : ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            dataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' })) : ARTIFACT_PLAIN_DATA_KEY_MARKER,
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
         };
         const artifactDataKeys: ArtifactDataKeyCache = new Map();

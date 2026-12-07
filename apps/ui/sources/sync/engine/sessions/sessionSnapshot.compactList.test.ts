@@ -86,7 +86,7 @@ it.each([
         encryptionMode: mode,
         metadataLayoutVersion: audience === 'legacy-owner' ? 0 : 1,
         metadata: mode === 'plain' ? JSON.stringify(metadata) : await cipher.encryptRaw(metadata),
-        dataEncryptionKey: mode === 'plain' ? null : encodeBase64(await encryption.encryptEncryptionKey(key)),
+        dataEncryptionKey: mode === 'plain' ? null : encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' })),
         share: audience === 'legacy-owner' ? null : { accessLevel: 'view', canApprovePermissions: false },
         effectiveAccess: { v: 1, level, sources: [], capabilities: createSessionAccessFixture(level).capabilities } });
     const readRow = (sessionId: string) => storage.getState().sessionListRowsByServerId[serverId]?.[sessionId];
@@ -107,7 +107,7 @@ it.each([
     expect(storage.getState().sessionListBotRowsByServerId[serverId]?.[id]?.metadata?.botFace?.seed).toBe('shared-bot-face');
     expect(storage.getState().sessions[id]).toBeUndefined();
     if (keyTransition === 'changed-key') full = { ...full,
-        dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill(83))) };
+        dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill(83), { suite: 'legacy', purpose: 'session' })) };
     const exact = await fetchAndApplySessionById({ serverId, sessionId: id, credentials, encryption,
         fetchAccountCurrentness: async () => accountCurrentness,
         contentDemand: 'list-projection', includeTurnsProjection: false, sessionDataKeys: new Map(),
@@ -192,7 +192,7 @@ it.each(['e2ee', 'plain'] as const)('preserves an opened Agent-state document wh
         metadata: encryptionMode === 'plain' ? JSON.stringify({ path: '/partial-state', host: 'home', name: 'Original metadata' })
             : await reader.encryptRaw({ path: '/partial-state', host: 'home', name: 'Original metadata' }),
         agentState: encryptionMode === 'plain' ? JSON.stringify(oldState) : await reader.encryptRaw(oldState),
-        dataEncryptionKey: encryptionMode === 'plain' ? null : encodeBase64(await encryption.encryptEncryptionKey(key)),
+        dataEncryptionKey: encryptionMode === 'plain' ? null : encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' })),
         share: null, pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0 };
     const getExistingSession = (sessionId: string) => storage.getState().sessions[sessionId];
     const getCurrentSessionListRenderable = (sessionId: string) => storage.getState().sessionListRowsByServerId[serverId]?.[sessionId];
@@ -284,7 +284,7 @@ it('does not publish display documents opened after their encryption generation 
     const [metadata] = await cipher.encrypt([{ path: '/retired-display', host: 'home', name: 'Retired document' }]);
     const full = { id: 'retired-display', seq: 1, createdAt: 1, updatedAt: 1, active: false, activeAt: 1,
         encryptionMode: 'e2ee' as const, metadataLayoutVersion: 0, metadataVersion: 1, agentStateVersion: 0,
-        metadata: encodeBase64(metadata!), agentState: null, dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key)), share: null };
+        metadata: encodeBase64(metadata!), agentState: null, dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' })), share: null };
     let releaseOpen!: () => void;
     let openingStarted!: () => void;
     const openGate = new Promise<void>(resolve => { releaseOpen = resolve; });

@@ -64,7 +64,7 @@ async function fixtures(encryption?: Encryption) {
     if (!packageArchive || !uiArchive) throw new Error('Expected producer-built resource archives');
     const envelope = async (header: ArtifactHeader, body: string) => {
         const stored = await createAccountArtifactStoredEnvelope({ mode: encryption ? 'e2ee' : 'plain', header, body: { body },
-            ...(encryption ? { encryptDataEncryptionKey: (key: Uint8Array) => encryption.encryptEncryptionKey(key) } : {}) });
+            ...(encryption ? { encryptDataEncryptionKey: (key: Uint8Array) => encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }) } : {}) });
         if (!stored) throw new Error('Expected resource envelope');
         return { ...stored, headerVersion: 1, bodyVersion: 1, seq: 0 };
     };

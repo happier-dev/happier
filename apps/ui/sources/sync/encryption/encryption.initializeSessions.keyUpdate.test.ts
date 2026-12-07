@@ -154,7 +154,7 @@ describe('Encryption.initializeSessions (key updates)', () => {
     const openings = 400;
     const sessions = 20;
     const envelopes = await Promise.all(Array.from({ length: openings }, async (_, index) =>
-      encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill((index % 250) + 1)), 'base64')));
+      encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill((index % 250) + 1), { suite: 'legacy', purpose: 'session' }), 'base64')));
     await encryption.initializeSessions(new Map(Array.from({ length: sessions }, (_, index) => [`s-${index}`, null])), scope);
     const generationBefore = encryption.getCurrentGeneration('account-a', 'server-a');
 

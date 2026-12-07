@@ -151,7 +151,7 @@ describe('fetchAndApplySessionById', () => {
     if (encrypted) await encrypted.initializeSessions(new Map([['batch-session', key]]));
     const metadata = encrypted ? await encrypted.getSessionEncryption('batch-session')!.encryptRaw({ name: 'Batch' })
       : JSON.stringify({ name: 'Batch' });
-    const dataEncryptionKey = encrypted ? encodeBase64(await encrypted.encryptEncryptionKey(key), 'base64') : null;
+    const dataEncryptionKey = encrypted ? encodeBase64(await encrypted.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }), 'base64') : null;
     const params = {
       sessionId: 'batch-session', credentials: encrypted ? { token: 't', secret: encodeBase64(secret, 'base64url') } : { token: 't' },
       accountCurrentness: encrypted ? E2EE_ACCOUNT_CURRENTNESS : PLAIN_ACCOUNT_CURRENTNESS,
@@ -178,7 +178,7 @@ describe('fetchAndApplySessionById', () => {
     const secret = new Uint8Array(32).fill(4);
     const encryption = await Encryption.create(secret);
     encryption.configureNativeCryptoWorker({ routing: { mode: 'off' } });
-    const envelope = encodeBase64(await encryption.encryptEncryptionKey(sessionDataKey()), 'base64');
+    const envelope = encodeBase64(await encryption.encryptEncryptionKey(sessionDataKey(), { suite: 'legacy', purpose: 'session' }), 'base64');
     const decryptKey = vi.spyOn(encryption, 'decryptEncryptionKey');
     const initialize = vi.spyOn(encryption, 'initializeSessions');
     const applySessions = vi.fn();
@@ -216,7 +216,7 @@ describe('fetchAndApplySessionById', () => {
       await author.initializeSessions(new Map([['draft-session', key]]));
       const payload = { draft: 'recovered without opening the Session' };
       const ciphertext = await author.getSessionEncryption('draft-session')!.encryptRaw(payload);
-      const envelope = encodeBase64(await author.encryptEncryptionKey(key), 'base64');
+      const envelope = encodeBase64(await author.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }), 'base64');
       const worker = createFakeCryptoWorker();
       const keyOpenings: Array<{ workClass: string; count: number }> = [];
       encryption.configureNativeCryptoWorker({ worker: { ...worker,
@@ -323,7 +323,7 @@ describe('fetchAndApplySessionById', () => {
     it.each(['authority', 'key-rotation'] as const)('keeps an encryption-context read fenced when %s retires during key opening', async retirement => {
       const secret = new Uint8Array(32).fill(4);
       const encryption = await Encryption.create(secret);
-      const envelope = encodeBase64(await encryption.encryptEncryptionKey(sessionDataKey()), 'base64');
+      const envelope = encodeBase64(await encryption.encryptEncryptionKey(sessionDataKey(), { suite: 'legacy', purpose: 'session' }), 'base64');
       const started = createDeferred<void>();
       const release = createDeferred<void>();
       encryption.configureNativeCryptoWorker({
@@ -434,7 +434,9 @@ describe('fetchAndApplySessionById', () => {
   it('uses the embed envelope at the hydration producer and never opens the Account row envelope', async () => {
     const frame = await createEmbedEncryption();
     const otherFrame = await createEmbedEncryption();
-    const seal = (publicKey: string) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'session',
+    const seal = (publicKey: string) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+      purpose: 'session',
+      suite: 'legacy',
       dataKey: sessionDataKey(), recipientPublicKey: decodeBase64(publicKey, 'base64url'),
       randomBytes: (length) => new Uint8Array(length).fill(5),
     }), 'base64');

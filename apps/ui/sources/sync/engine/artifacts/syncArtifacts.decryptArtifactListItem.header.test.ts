@@ -25,9 +25,9 @@ describe('decryptArtifactListItem (artifact headers)', () => {
     const firstBody = await sealBody('Earlier');
     let row: Artifact = { id: artifactId, ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
       header: mode === 'plain' ? encodePlainArtifactStoredContent({ title: 'History' }) : await codec.encryptHeader({ title: 'History' }),
-      body: await sealBody('Current'), dataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(contentKey)) : ARTIFACT_PLAIN_DATA_KEY_MARKER,
+      body: await sealBody('Current'), dataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(contentKey, { suite: 'legacy', purpose: 'artifact' })) : ARTIFACT_PLAIN_DATA_KEY_MARKER,
       provenance: await sealArtifactPrivateRevisionMetadata({ mode, artifactId, bodyVersion: 2, provenance: secondActor, dataKey: privateKey }),
-      provenanceDataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(privateKey)) : null,
+      provenanceDataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(privateKey, { suite: 'legacy', purpose: 'artifact' })) : null,
       headerVersion: 2, bodyVersion: 2, seq: 2, createdAt: 1, updatedAt: 2 };
     const initialRow = row;
     const firstMetadata = await sealArtifactPrivateRevisionMetadata({ mode, artifactId, bodyVersion: 1, provenance: firstActor, dataKey: privateKey });
@@ -126,8 +126,8 @@ describe('decryptArtifactListItem (artifact headers)', () => {
     const row: Artifact = { id: artifactId, ownerAccountId: 'owner', access: 'view', encryptionMode: mode,
       header: mode === 'plain' ? encodePlainArtifactStoredContent({ title: 'Shared' }) : await codec.encryptHeader({ title: 'Shared' }),
       body: mode === 'plain' ? encodePlainArtifactStoredContent({ body: 'Text', unknown: true }) : await codec.encryptHeader({ body: 'Text', unknown: true }),
-      dataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(contentKey)) : ARTIFACT_PLAIN_DATA_KEY_MARKER,
-      provenance: sealed, provenanceDataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(privateKey)) : null,
+      dataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(contentKey, { suite: 'legacy', purpose: 'artifact' })) : ARTIFACT_PLAIN_DATA_KEY_MARKER,
+      provenance: sealed, provenanceDataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(privateKey, { suite: 'legacy', purpose: 'artifact' })) : null,
       headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
     const artifactDataKeys = new Map();
     const full = await decryptArtifactWithBody({ artifact: row, encryption, artifactDataKeys });
@@ -146,7 +146,7 @@ describe('decryptArtifactListItem (artifact headers)', () => {
     const encryption = mode === 'plain' ? null : await Encryption.create(new Uint8Array(32).fill(11));
     const key = new Uint8Array(32).fill(12);
     const codec = new ArtifactEncryption(key);
-    const envelope = encryption ? encodeBase64(await encryption.encryptEncryptionKey(key)) : ARTIFACT_PLAIN_DATA_KEY_MARKER;
+    const envelope = encryption ? encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'artifact' })) : ARTIFACT_PLAIN_DATA_KEY_MARKER;
     const reference = { blobId: 'e791014a-ec77-4a6b-a5d6-e210fe841561', mime: 'image/png', sizeBytes: 0, sha256: '0'.repeat(64) };
     for (const input of [{ kind: 'artifact.legacy', body: { ...reference, sizeBytes: -1 } },
       { kind: 'approval_request.v1', body: reference }]) {
@@ -174,7 +174,7 @@ describe('decryptArtifactListItem (artifact headers)', () => {
     const encryption = await Encryption.create(masterSecret);
 
     const artifactKey = new Uint8Array(32).fill(2);
-    const encryptedKeyEnvelope = await encryption.encryptEncryptionKey(artifactKey);
+    const encryptedKeyEnvelope = await encryption.encryptEncryptionKey(artifactKey, { suite: 'legacy', purpose: 'artifact' });
 
     const artifactEncryption = new ArtifactEncryption(artifactKey);
     const headerPayload = {
@@ -220,7 +220,7 @@ describe('decryptArtifactListItem (artifact headers)', () => {
       revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: '  Workflow  ' } };
     const storedHeader = mode === 'plain' ? encodePlainArtifactStoredContent(metadata) : await codec.encryptHeader(metadata);
     const storedBody = mode === 'plain' ? encodePlainArtifactStoredContent({ body: 'body' }) : await codec.encryptBody({ body: 'body' });
-    const envelope = encryption ? encodeBase64(await encryption.encryptEncryptionKey(key)) : ARTIFACT_PLAIN_DATA_KEY_MARKER;
+    const envelope = encryption ? encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'artifact' })) : ARTIFACT_PLAIN_DATA_KEY_MARKER;
     const artifact: Artifact = { id: 'workflow', ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
       header: storedHeader, body: storedBody, dataEncryptionKey: envelope, headerVersion: 1, bodyVersion: 1,
       seq: 1, createdAt: 1, updatedAt: 1 };

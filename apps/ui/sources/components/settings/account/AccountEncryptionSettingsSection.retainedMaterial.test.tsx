@@ -710,7 +710,7 @@ describe('Account encryption historical material custody', () => {
             publicAudience: 'none', headerVersion: 1, bodyVersion: 1,
             header: await artifactEncryption.encryptHeader({ kind: 'review.v1', title: 'Shared Review' }),
             body: await artifactEncryption.encryptBody({ body: 'Review' }), revisions: [], reviewGraph: encryptedGraph,
-            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey), 'base64') }] });
+            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64') }] });
         const expectDisclosureBeforeMutation = async () => {
             expect(h.screen.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull();
             // The canonical Modal boundary receives the actual mounted review's header.
@@ -753,7 +753,7 @@ describe('Account encryption historical material custody', () => {
         const ordinary = { ownership: { kind: 'ordinary' as const }, publicAudience: 'none' as const, headerVersion: 1, bodyVersion: 2,
             header: await artifactEncryption.encryptHeader({ title: 'Document' }),
             body: await artifactEncryption.encryptBody({ body: 'Content' }),
-            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey), 'base64'), revisions: [] };
+            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64'), revisions: [] };
         const archiveBody = { body: encodePackageAssetArchiveBodyV1(archive.body) };
         const protectedRow = { ...ordinary, id: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
             ownership: { kind: 'packageAsset' as const, pluginId: 'com.acme.archive', descriptor: archive.descriptor },
@@ -966,7 +966,7 @@ describe('Account encryption historical material custody', () => {
             const cipher = await encryption.openEncryption(dataKey);
             const [encryptedHistory] = await cipher.encrypt([{ text: 'Retained session history' }]);
             const history = encodeBase64(encryptedHistory!, 'base64');
-            const envelope = encodeBase64(await encryption.encryptEncryptionKey(dataKey), 'base64');
+            const envelope = encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64');
             holdInventory = true;
             const recovery = h.screen.pressByTestIdAsync('settings-account-encryption-recover-templates');
             await inventory.promise;

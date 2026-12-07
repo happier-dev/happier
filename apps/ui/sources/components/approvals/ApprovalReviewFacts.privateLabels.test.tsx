@@ -41,7 +41,7 @@ it.each(cases)('reads pending $actionId private labels with $access', async ({ a
     const encryption = access === 'plain' ? null : await createEncryptionFromAuthCredentials(credentials);
     const dataKey = new Uint8Array(32).fill(27);
     const envelope = encryption && {
-        encryptedDataKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey), 'base64'),
+        encryptedDataKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'private-label' }), 'base64'),
         recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey),
     };
     function seal(field: 'name' | 'description', value: string) {

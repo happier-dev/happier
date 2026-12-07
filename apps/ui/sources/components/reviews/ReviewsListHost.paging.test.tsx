@@ -62,7 +62,7 @@ describe('mounted encrypted Review candidate paging', () => {
             ciphertexts.set(reviewId, header);
             homes.artifacts(serverId).replaceStoredRow({ id: reviewId, ownerAccountId: 'alice', access: 'owner',
                 publicAudience: 'none', encryptionMode: 'e2ee', headerVersion: 1, bodyVersion: 1, seq: 1,
-                createdAt: 1, updatedAt: 1, dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key)),
+                createdAt: 1, updatedAt: 1, dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'artifact' })),
                 header, body: await codec.encryptBody({ body: JSON.stringify({ v: 1, rounds: [] }) }) });
             rows.push({ reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
                 state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2,

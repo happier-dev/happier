@@ -170,7 +170,7 @@ describe('encryption telemetry', () => {
     it('records account data-key envelope operations', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(4));
 
-        const wrapped = await encryption.encryptEncryptionKey(new Uint8Array(32).fill(5));
+        const wrapped = await encryption.encryptEncryptionKey(new Uint8Array(32).fill(5), { suite: 'legacy', purpose: 'session' });
         const opened = await encryption.decryptEncryptionKey(Buffer.from(wrapped).toString('base64'));
 
         expect(opened).toEqual(new Uint8Array(32).fill(5));
@@ -294,7 +294,7 @@ describe('encryption telemetry', () => {
     it('records data-key bridge serialization when native dispatch falls back', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(4));
         const dataKey = new Uint8Array(32).fill(5);
-        const wrapped = await encryption.encryptEncryptionKey(dataKey);
+        const wrapped = await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' });
         const worker: NativeCryptoWorker = {
             async probe() {
                 return {
@@ -342,7 +342,7 @@ describe('encryption telemetry', () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(4));
         const dataKeys = [new Uint8Array(32).fill(101), new Uint8Array(32).fill(102)];
         const envelopes = await Promise.all(dataKeys.map(async (key) =>
-            encodeBase64(await encryption.encryptEncryptionKey(key), 'base64')));
+            encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }), 'base64')));
         const inputs = [envelopes[0]!, 'not-reference-decodable', envelopes[1]!];
         const referenceWorker = createFakeCryptoWorker();
         let retireScopeDuringDispatch = true;
@@ -381,7 +381,7 @@ describe('encryption telemetry', () => {
     it('falls back when native data-key decrypt returns non-ok status', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(4));
         const dataKey = new Uint8Array(32).fill(103);
-        const envelope = encodeBase64(await encryption.encryptEncryptionKey(dataKey), 'base64');
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64');
         const worker: NativeCryptoWorker = {
             async probe() {
                 return {
@@ -426,7 +426,7 @@ describe('encryption telemetry', () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(4));
         const dataKeys = [new Uint8Array(32).fill(104), new Uint8Array(32).fill(105)];
         const envelopes = await Promise.all(dataKeys.map(async (key) =>
-            encodeBase64(await encryption.encryptEncryptionKey(key), 'base64')));
+            encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }), 'base64')));
         const nativeDataKey = new Uint8Array(32).fill(102);
         const worker: NativeCryptoWorker = {
             async probe() {

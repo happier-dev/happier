@@ -90,8 +90,8 @@ describe('recipient directory through real Home, socket and daemon filesystem ow
         const installationId = crypto.randomUUID();
         const installationPrivateKey = encodeBase64(installationKeys.secretKey, 'base64url');
         const machineKey = new Uint8Array(randomBytes(32));
-        const ownerEnvelope = await ownerEncryption.encryptEncryptionKey(machineKey);
-        const requesterEnvelope = await requesterEncryption.encryptEncryptionKey(machineKey);
+        const ownerEnvelope = await ownerEncryption.encryptEncryptionKey(machineKey, { suite: 'legacy', purpose: 'machine' });
+        const requesterEnvelope = await requesterEncryption.encryptEncryptionKey(machineKey, { suite: 'legacy', purpose: 'machine' });
         const root = join(database.baseDir, 'project');
         await mkdir(join(root, 'src'), { recursive: true });
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, active: true,

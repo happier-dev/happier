@@ -99,7 +99,7 @@ it.each(['secondary', 'focused'] as const)('refreshes a retained %s Home across 
         return { ...row, metadataVersion: version, daemonStateVersion: version,
             metadata: await cipher.encryptMetadata({ ...createMachineFixture().metadata!, displayName: `Encrypted ${version}` }),
             daemonState: await cipher.encryptDaemonState({ status: 'running', pid: version }),
-            dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(key)),
+            dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' })),
             access: { ...row.access!, resourceMode: 'e2ee' as const },
         };
     };

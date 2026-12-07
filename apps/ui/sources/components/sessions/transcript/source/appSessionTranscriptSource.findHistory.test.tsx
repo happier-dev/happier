@@ -31,7 +31,7 @@ describe('source-owned Find history paging', () => {
         const session = SessionCurrentProjectionRecordV1Schema.parse({
             ...facts, encryptionMode: 'e2ee', metadataLayoutVersion: 0,
             metadata: await reader.encryptRaw({ path: '/workspace', host: 'fixture' }),
-            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey)),
+            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' })),
         });
         const request = vi.fn<(url: URL) => Promise<Response>>();
         home = await serveSessionActionHome({

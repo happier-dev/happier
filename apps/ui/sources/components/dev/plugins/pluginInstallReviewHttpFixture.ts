@@ -23,7 +23,7 @@ export async function preparePluginInstallReviewHttpFixture(
                 const key = ArtifactEncryption.generateDataEncryptionKey();
                 const codec = new ArtifactEncryption(key);
                 row.encryptionMode = 'e2ee';
-                row.dataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(key), 'base64');
+                row.dataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'artifact' }), 'base64');
                 row.header = await codec.encryptHeader(artifact.header);
                 row.body = await codec.encryptBody({ body: artifact.body ?? null });
             }

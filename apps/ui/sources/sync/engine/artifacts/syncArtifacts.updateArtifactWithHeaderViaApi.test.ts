@@ -129,8 +129,8 @@ describe('updateArtifactWithHeaderViaApi', () => {
     const encryption = callerId === 'owner' ? ownerEncryption : editorEncryption;
     const dataKey = new Uint8Array(32).fill(17);
     const codec = new ArtifactEncryption(dataKey);
-    const ownerContentEnvelope = encodeBase64(await ownerEncryption.encryptEncryptionKey(dataKey));
-    const editorContentEnvelope = encodeBase64(await editorEncryption.encryptEncryptionKey(dataKey));
+    const ownerContentEnvelope = encodeBase64(await ownerEncryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }));
+    const editorContentEnvelope = encodeBase64(await editorEncryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }));
     const callerContentEnvelope = callerId === 'owner' ? ownerContentEnvelope : editorContentEnvelope;
     const recipients = [ ['owner', ownerSecret], ['editor', editorSecret] ] as const;
     const recipientRows = recipients.map(([recipientAccountId, contentSecret], index) => {
@@ -200,7 +200,7 @@ describe('updateArtifactWithHeaderViaApi', () => {
     });
     const dataKey = new Uint8Array(32).fill(26);
     const codec = new ArtifactEncryption(dataKey);
-    const ownerEnvelope = encodeBase64(await encryption.encryptEncryptionKey(dataKey));
+    const ownerEnvelope = encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }));
     const cache: ArtifactDataKeyCache = new Map([[artifactId, { envelope: ownerEnvelope, dataKey }]]);
     let current: DecryptedArtifact = {
       id: artifactId,
@@ -312,7 +312,7 @@ describe('updateArtifactWithHeaderViaApi', () => {
     const dataKey = mode === 'e2ee' ? ArtifactEncryption.generateDataEncryptionKey() : null;
     const artifactDataKeys: ArtifactDataKeyCache = new Map();
     const artifactId = 'document';
-    if (dataKey && encryption) artifactDataKeys.set(artifactId, { envelope: encodeBase64(await encryption.encryptEncryptionKey(dataKey)), dataKey });
+    if (dataKey && encryption) artifactDataKeys.set(artifactId, { envelope: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' })), dataKey });
     const reference: ArtifactBlobReferenceV1 = { blobId: 'b6a4bb92-8b93-4b18-b8b4-230041388a62',
       mime: 'application/zip', sizeBytes: 3, sha256: hashArtifactBinaryContent(new Uint8Array([1, 2, 3])) };
     const current: DecryptedArtifact = { id: artifactId, header: { title: 'File' }, rawHeader: { title: 'File' },

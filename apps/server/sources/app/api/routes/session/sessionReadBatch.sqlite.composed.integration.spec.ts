@@ -47,7 +47,7 @@ describe('Session batch observation → held UI read → list omission (SQLite)'
         const key = new Uint8Array(32).fill(8);
         await author.initializeSessions(new Map([[authorId, key]]));
         const metadata = await author.getSessionEncryption(authorId)!.encryptRaw({ name: 'New readable Session' });
-        const dataEncryptionKey = encodeBase64(await author.encryptEncryptionKey(key), 'base64');
+        const dataEncryptionKey = encodeBase64(await author.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }), 'base64');
 
         await withAuthenticatedTestApp(app => {
             registerSessionCreateOrLoadRoute(app);

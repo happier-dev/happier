@@ -124,7 +124,7 @@ it('preserves a stalled Machine key opening after caller deadlines and retires i
     vi.stubGlobal('Worker', HeldWorker);
     const secret = new Uint8Array(32).fill(35), key = new Uint8Array(32).fill(36);
     const encryption = await Encryption.create(secret);
-    const envelope = Buffer.from(await encryption.encryptEncryptionKey(key)).toString('base64');
+    const envelope = Buffer.from(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' })).toString('base64');
     await encryption.initializeMachines(new Map([['stalled-key-machine', key]]));
     const cipher = encryption.getMachineEncryption('stalled-key-machine');
     if (!cipher) throw new Error('Expected real Machine cipher');
@@ -205,12 +205,12 @@ it('issues a cold scoped cancel ahead of held bulk openings and never reopens it
     vi.stubGlobal('Worker', OwnedWorker);
     const secret = new Uint8Array(32).fill(56), key = new Uint8Array(32).fill(57);
     const bulkOwner = await Encryption.create(secret);
-    const envelope = Buffer.from(await bulkOwner.encryptEncryptionKey(key)).toString('base64');
+    const envelope = Buffer.from(await bulkOwner.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' })).toString('base64');
     await bulkOwner.initializeMachines(new Map([['cancel-bulk-machine', key]]));
     const cipher = bulkOwner.getMachineEncryption('cancel-bulk-machine');
     if (!cipher) throw new Error('Expected real Machine cipher');
     const bulkEnvelopes = await Promise.all(Array.from({ length: 500 }, async (_, index) =>
-        Buffer.from(await bulkOwner.encryptEncryptionKey(new Uint8Array(32).fill(index % 255))).toString('base64')));
+        Buffer.from(await bulkOwner.encryptEncryptionKey(new Uint8Array(32).fill(index % 255), { suite: 'legacy', purpose: 'machine' })).toString('base64')));
     let received = 0, rows = 0;
     const http = createHomeServer((request, response) => {
         response.setHeader('content-type', 'application/json');
@@ -266,7 +266,7 @@ it.each([false, true])('distinguishes held SCM setup boundaries from elapsed con
     const secret = new Uint8Array(32).fill(29);
     const daemonEncryption = await Encryption.create(secret);
     const dataKey = new Uint8Array(32).fill(31);
-    const envelope = Buffer.from(await daemonEncryption.encryptEncryptionKey(dataKey)).toString('base64');
+    const envelope = Buffer.from(await daemonEncryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'machine' })).toString('base64');
     await daemonEncryption.initializeMachines(new Map([['scm-setup-machine', dataKey]]));
     const cipher = daemonEncryption.getMachineEncryption('scm-setup-machine');
     if (!cipher) throw new Error('Expected real Machine cipher');
@@ -487,7 +487,7 @@ it('detects Agent readiness through real scoped E2EE HTTP, crypto and Socket.IO 
     const secret = new Uint8Array(32).fill(17);
     const crypto = await Encryption.create(secret);
     const dataKey = new Uint8Array(32).fill(23);
-    const envelope = Buffer.from(await crypto.encryptEncryptionKey(dataKey)).toString('base64');
+    const envelope = Buffer.from(await crypto.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'machine' })).toString('base64');
     await crypto.initializeMachines(new Map([['machine-1', dataKey]]));
     const cipher = crypto.getMachineEncryption('machine-1');
     if (!cipher) throw new Error('Expected real Machine cipher');

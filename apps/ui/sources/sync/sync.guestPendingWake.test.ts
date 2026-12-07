@@ -64,7 +64,7 @@ describe('Send now on an inactive shared Session', () => {
         const wireSession = SessionCurrentProjectionRecordV1Schema.parse({
             ...session,
             metadataLayoutVersion: 0, metadata: await cipher.encryptMetadata(session.metadata!),
-            dataEncryptionKey: encodeBase64(await author.encryptEncryptionKey(sessionKey)),
+            dataEncryptionKey: encodeBase64(await author.encryptEncryptionKey(sessionKey, { suite: 'legacy', purpose: 'session' })),
             share: level === 'owner' ? null : { accessLevel: level, canApprovePermissions: false },
             effectiveAccess: { v: 1, level, capabilities: access.capabilities,
                 sources: owner ? [{ kind: 'owner' }] : [{ kind: 'direct', shareId: 'session-share' }] },

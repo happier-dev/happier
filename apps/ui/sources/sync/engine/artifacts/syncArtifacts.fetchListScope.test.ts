@@ -133,7 +133,7 @@ describe('fetchAndApplyArtifactsList', () => {
         const encryption = mode === 'e2ee' ? await Encryption.create(new Uint8Array(32).fill(21)) : null;
         const key = new Uint8Array(32).fill(22);
         const codec = new ArtifactEncryption(key);
-        const envelope = encryption ? encodeBase64(await encryption.encryptEncryptionKey(key)) : ARTIFACT_PLAIN_DATA_KEY_MARKER;
+        const envelope = encryption ? encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'artifact' })) : ARTIFACT_PLAIN_DATA_KEY_MARKER;
         const headers = Array.from({ length: 64 }, (_, index) => ({ kind: 'markdown', title: `Document ${index + 1}`, sessions: ['session'] }));
         const seal = (header: typeof headers[number]) => mode === 'plain'
             ? Promise.resolve(encodePlainArtifactStoredContent(header)) : codec.encryptHeader(header);
@@ -568,9 +568,9 @@ describe('fetchAndApplyArtifactsList', () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(21));
         const key = new Uint8Array(32).fill(22);
         const artifactEncryption = new ArtifactEncryption(key);
-        const dataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(key));
-        const changedDataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill(23)));
-        const provenanceDataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill(26)));
+        const dataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'artifact' }));
+        const changedDataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill(23), { suite: 'legacy', purpose: 'artifact' }));
+        const provenanceDataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill(26), { suite: 'legacy', purpose: 'artifact' }));
         const batches = vi.spyOn(encryption, 'decryptEncryptionKeys');
         const individualUnwraps = vi.spyOn(encryption, 'decryptEncryptionKey');
         const rows: Artifact[] = await Promise.all([1, 2].map(async index => ({ ...plainHead(index),
@@ -748,9 +748,9 @@ describe('fetchAndApplyArtifactsList', () => {
         const row = { id, kind: 'other' as const, kindHint: null, ownerAccountId: 'owner', access: 'owner' as const, encryptionMode: mode,
             header: mode === 'plain' ? encodePlainArtifactStoredContent({ title: 'Published output' }) : await new ArtifactEncryption(contentKey).encryptHeader({ title: 'Published output' }),
             headerVersion: 1, bodyVersion: 2, seq: 2, createdAt: 1, updatedAt: 2,
-            dataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(contentKey)) : ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            dataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(contentKey, { suite: 'legacy', purpose: 'artifact' })) : ARTIFACT_PLAIN_DATA_KEY_MARKER,
             provenance: await sealArtifactPrivateRevisionMetadata({ mode, artifactId: id, bodyVersion: 2, provenance, dataKey: privateKey }),
-            provenanceDataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(privateKey)) : null,
+            provenanceDataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(privateKey, { suite: 'legacy', purpose: 'artifact' })) : null,
         };
         runtimeFetch.mockImplementation(async (url: unknown) => {
             const target = new URL(String(url));
@@ -769,8 +769,8 @@ describe('fetchAndApplyArtifactsList', () => {
         expect(applied[0]?.[0]?.rawHeader).not.toHaveProperty('source');
         if (mode === 'e2ee') {
             const viewerEncryption = await Encryption.create(new Uint8Array(32).fill(12));
-            const viewerContentWrap = encodeBase64(await viewerEncryption.encryptEncryptionKey(contentKey));
-            const viewerPrivateWrap = encodeBase64(await viewerEncryption.encryptEncryptionKey(privateKey));
+            const viewerContentWrap = encodeBase64(await viewerEncryption.encryptEncryptionKey(contentKey, { suite: 'legacy', purpose: 'artifact' }));
+            const viewerPrivateWrap = encodeBase64(await viewerEncryption.encryptEncryptionKey(privateKey, { suite: 'legacy', purpose: 'artifact' }));
             expect(viewerPrivateWrap).not.toBe(row.provenanceDataEncryptionKey);
             // The HTTP boundary projects content-only custody without private metadata.
             const viewerRow = { ...row, access: 'view' as const, dataEncryptionKey: viewerContentWrap,

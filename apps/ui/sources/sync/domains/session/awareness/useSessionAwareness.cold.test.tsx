@@ -58,7 +58,7 @@ it.each(['plain', 'e2ee', 'retired'] as const)('hydrates a never-opened scoped p
             metadata: await codec.encryptRaw(projectSessionSharedMetadataV1({ metadata })), agentState: await codec.encryptRaw(state),
             ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret }, ownerMetadata: owner.ownerMetadata,
                 randomBytes: length => new Uint8Array(length).fill(31) }),
-            dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(dataKey)) });
+            dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' })) });
     }
     const started = createDeferred<void>();
     const release = createDeferred<void>();

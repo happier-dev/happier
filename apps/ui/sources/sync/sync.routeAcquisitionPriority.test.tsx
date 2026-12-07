@@ -65,7 +65,7 @@ describe('Workspace foreground Session acquisition', () => {
             sessionRow = SessionCurrentProjectionRecordV1Schema.parse({ ...legacyRow,
                 encryptionMode: 'e2ee', metadataLayoutVersion: 0,
                 metadata: await writer.getSessionEncryption('opened')!.encryptRaw({ path: '/workspace', host: 'fixture' }),
-                dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(dataKey)),
+                dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' })),
             });
         }
         route.serverId = home.id;

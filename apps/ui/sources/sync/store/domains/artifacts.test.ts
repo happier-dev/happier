@@ -523,7 +523,7 @@ describe('createArtifactsDomain', () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(7));
         const key = new Uint8Array(32).fill(8);
         const codec = new ArtifactEncryption(key);
-        const wrap = () => encryption.encryptEncryptionKey(key).then(value => encodeBase64(value));
+        const wrap = () => encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'artifact' }).then(value => encodeBase64(value));
         const encrypted: Artifact = { id: 'encrypted', ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee',
             header: await codec.encryptHeader({ title: 'Encrypted' }), body: await codec.encryptBody({ body: 'Private' }),
             dataEncryptionKey: await wrap(), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };

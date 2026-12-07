@@ -3909,7 +3909,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
         encryption?.configureNativeCryptoWorker({ routing: { mode: 'off' } });
         const dataKey = new Uint8Array(32).fill(23);
         const dataEncryptionKey = encryption
-            ? encodeBase64(await encryption.encryptEncryptionKey(dataKey), 'base64') : MACHINE_PLAIN_DATA_KEY_MARKER;
+            ? encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64') : MACHINE_PLAIN_DATA_KEY_MARKER;
         if (encryption) await encryption.initializeMachines(new Map([[machineId, dataKey]]));
         persistentStorage.getState().applyMachines([{ ...machine, daemonState, daemonStateVersion: 2,
             storageMode: encryption ? 'e2ee' : 'plain', dataEncryptionKey,

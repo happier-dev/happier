@@ -151,7 +151,7 @@ it.each([
         const [metadata] = await codec.encrypt([createMachineMetadataFixture({ isolationV1: {
             environment: 'managed-guest', provisionerId: 'happier.machine.lima/lima',
         } })]);
-        const dataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(machineKey), 'base64');
+        const dataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(machineKey, { suite: 'legacy', purpose: 'machine' }), 'base64');
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async raw => {
             const response = createMachineReadBatchResponseFixture(raw, id => {
                 const row = createPlainMachineRowFixture({ id, accountId: targetAccount });

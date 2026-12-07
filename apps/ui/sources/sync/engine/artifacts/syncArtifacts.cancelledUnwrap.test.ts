@@ -38,7 +38,7 @@ async function createFixture() {
             headerVersion: 1,
             body: undefined,
             bodyVersion: undefined,
-            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey), 'base64'),
+            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }), 'base64'),
             seq: 1,
             createdAt: 0,
             updatedAt: index,
@@ -116,7 +116,7 @@ describe('fetchAndApplyArtifactsList with a cancelled data-key unwrap', () => {
                 id: `artifact-${index}`, ownerAccountId: 'owner', access: 'owner' as const, encryptionMode: 'e2ee' as const,
                 header: await new ArtifactEncryption(dataKey).encryptHeader({ v: 1, kind: 'artifact.legacy', title: `t-${index}` } as never),
                 headerVersion: 1, body: undefined, bodyVersion: undefined,
-                dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey), 'base64'),
+                dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }), 'base64'),
                 seq: 1, createdAt: 0, updatedAt: index,
             };
         }));

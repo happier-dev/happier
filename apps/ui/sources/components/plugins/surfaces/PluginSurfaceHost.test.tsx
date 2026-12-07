@@ -2395,7 +2395,7 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     const body = input.corruptBytes ? { ...archive.body, files: archive.body.files.map((file, index) => index === 0
         ? { ...file, bytesBase64: encodeBase64(files[0]!.bytes.map((byte, offset) => offset === 0 ? byte ^ 1 : byte), 'base64') } : file) } : archive.body;
     const envelope = await createAccountArtifactStoredEnvelope({ mode: 'e2ee', header: archive.header,
-        body: { body: JSON.stringify(body) }, encryptDataEncryptionKey: key => encryption.encryptEncryptionKey(key) });
+        body: { body: JSON.stringify(body) }, encryptDataEncryptionKey: key => encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }) });
     if (!envelope) throw new Error('Expected encrypted Account Artifact envelope');
     const link = { release: { pluginId, version }, contributionId: 'panel', artifactId: 'panel', tier: 'hostedWeb', platform: 'web',
         accountArtifactId: '00000000-0000-4000-8000-000000000047', artifactDigest: graph.digest, hostUiApiRange: graph.hostUiApiRange };

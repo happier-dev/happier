@@ -72,7 +72,7 @@ describe('buildUpdatedMachineFromSocketUpdate stale guards', () => {
         const cipher = encryption.getMachineEncryption(fixture.id)!;
         let row = { ...createPlainMachineRowFixture({ id: fixture.id, accountId: 'bob', machine: fixture }),
             managedInputRuntime: { nativeReady: true, wakeState: null, newSessionWake: { kind: 'available' } } as Machine['managedInputRuntime'] };
-        if (storageMode === 'e2ee') row = { ...row, dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey), 'base64'),
+        if (storageMode === 'e2ee') row = { ...row, dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'machine' }), 'base64'),
             access: { ...row.access!, resourceMode: 'e2ee' },
             metadata: await cipher.encryptMetadata(fixture.metadata!), daemonState: await cipher.encryptDaemonState(fixture.daemonState) };
         storage.setState({ machines: {}, machineDisplayById: {}, machineListByServerId: {} });

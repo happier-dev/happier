@@ -42,7 +42,7 @@ describe('Artifact HTML private preview', () => {
         const encryption = mode === 'e2ee' ? await Encryption.create(new Uint8Array(32).fill(12)) : null;
         const dataKey = new Uint8Array(32).fill(9);
         const codec = new ArtifactEncryption(dataKey);
-        const envelope = encryption ? encodeBase64(await encryption.encryptEncryptionKey(dataKey)) : ARTIFACT_PLAIN_DATA_KEY_MARKER;
+        const envelope = encryption ? encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' })) : ARTIFACT_PLAIN_DATA_KEY_MARKER;
         const body = JSON.stringify({ executionOriginV1: { externalActionExecutionAuthorization: { v: 1 } } });
         for (const kind of ['approval_request.v1', 'target_action_approval.v1', 'execution_run_host_action_approval.v1']) {
             const header = { kind, title: 'Review request', excerpt: body };
@@ -117,7 +117,7 @@ describe('Artifact HTML private preview', () => {
         const encryption = mode === 'e2ee' ? await Encryption.create(new Uint8Array(32).fill(12)) : null;
         const dataKey = new Uint8Array(32).fill(9);
         const codec = new ArtifactEncryption(dataKey);
-        const envelope = encryption ? encodeBase64(await encryption.encryptEncryptionKey(dataKey)) : ARTIFACT_PLAIN_DATA_KEY_MARKER;
+        const envelope = encryption ? encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' })) : ARTIFACT_PLAIN_DATA_KEY_MARKER;
         const bytes = new TextEncoder().encode(html);
         const reference: ArtifactBlobReferenceV1 = { blobId, mime: 'text/html', sizeBytes: bytes.length,
             sha256: hashArtifactBinaryContent(bytes) };

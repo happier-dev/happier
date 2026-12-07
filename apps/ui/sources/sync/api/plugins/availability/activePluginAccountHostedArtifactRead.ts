@@ -315,7 +315,7 @@ async function resolveCurrentE2eeArtifactEnvelopeKeySealer(input: Readonly<{
             return null;
         }
         const encryption = await createEncryptionFromAuthCredentials(credentials);
-        return async (dataKey) => await encryption.encryptEncryptionKey(dataKey);
+        return async (dataKey) => await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' });
     } catch {
         return null;
     }

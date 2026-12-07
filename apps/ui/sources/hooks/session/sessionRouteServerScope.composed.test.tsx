@@ -141,7 +141,7 @@ describe('Session route full-document readiness', () => {
             const full = { ...legacy, encryptionMode: 'e2ee' as const, metadataLayoutVersion: 0,
                 metadataVersion: 1, agentStateVersion: 1,
                 metadata: await cipher.encryptRaw({ path: '/route-documents', host: 'home', name: 'Original metadata' }),
-                agentState: await cipher.encryptRaw(oldState), dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(key)),
+                agentState: await cipher.encryptRaw(oldState), dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' })),
                 pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0 };
             const getExistingSession = (sessionId: string) => storage.getState().sessions[sessionId];
             const getCurrentSessionListRenderable = (sessionId: string) => storage.getState().sessionListRowsByServerId[serverId]?.[sessionId];
@@ -158,7 +158,7 @@ describe('Session route full-document readiness', () => {
             if (mode === 'changed-key') {
                 const replacementKey = new Uint8Array(32).fill(74);
                 const replacement = await writer.openEncryption(replacementKey);
-                fresh = { ...full, dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(replacementKey)),
+                fresh = { ...full, dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(replacementKey, { suite: 'legacy', purpose: 'session' })),
                     metadata: encodeBase64((await replacement.encrypt([{ path: '/route-documents', host: 'home', name: 'Original metadata' }]))[0]!),
                     agentState: encodeBase64((await replacement.encrypt([oldState]))[0]!) };
             }

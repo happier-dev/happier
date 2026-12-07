@@ -39,7 +39,7 @@ function createWrongSizedResultWorker(replacements: ReadonlyMap<number, Uint8Arr
 async function sealDataKeys(encryption: Encryption, dataKeys: readonly Uint8Array[]): Promise<string[]> {
     const envelopes: string[] = [];
     for (const dataKey of dataKeys) {
-        envelopes.push(encodeBase64(await encryption.encryptEncryptionKey(dataKey), 'base64'));
+        envelopes.push(encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64'));
     }
     return envelopes;
 }
@@ -122,7 +122,7 @@ describe('Encryption fixed data-key envelope contract', () => {
     it('refuses to seal an envelope around a key that is not exactly 32 bytes', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(12));
 
-        await expect(encryption.encryptEncryptionKey(new Uint8Array(31).fill(7))).rejects.toThrow(/data key length/i);
-        await expect(encryption.encryptEncryptionKey(new Uint8Array(33).fill(8))).rejects.toThrow(/data key length/i);
+        await expect(encryption.encryptEncryptionKey(new Uint8Array(31).fill(7), { suite: 'legacy', purpose: 'session' })).rejects.toThrow(/data key length/i);
+        await expect(encryption.encryptEncryptionKey(new Uint8Array(33).fill(8), { suite: 'legacy', purpose: 'session' })).rejects.toThrow(/data key length/i);
     });
 });

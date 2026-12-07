@@ -537,7 +537,7 @@ describe('scoped Account workflow Artifact operations', () => {
                 created = { artifactId: stored.id, revision: { headerVersion: 1, bodyVersion: 1 } };
             }
             const { encryption } = await account.resolveAccountEncryption();
-            const key = await createResourceDataKey({ mode: accountMode, ...(encryption ? { encryptDataEncryptionKey: (value: Uint8Array) => encryption.encryptEncryptionKey(value) } : {}) });
+            const key = await createResourceDataKey({ mode: accountMode, ...(encryption ? { encryptDataEncryptionKey: (value: Uint8Array) => encryption.encryptEncryptionKey(value, { suite: 'legacy', purpose: 'artifact' }) } : {}) });
             if (!key) throw new Error('Expected canonical Discussion key');
             const title = await sealSessionStoredContent(resourceStoredContentContext(key), { v: 1, title: 'Review' });
             const proposalContent = { kind: 'doc_edit_proposal', proposal: {
@@ -560,7 +560,7 @@ describe('scoped Account workflow Artifact operations', () => {
                 capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: true,
                     sendToSession: true, manageAccess: true, leave: false } });
             const secondKey = await createResourceDataKey({ mode: accountMode,
-                ...(encryption ? { encryptDataEncryptionKey: (value: Uint8Array) => encryption.encryptEncryptionKey(value) } : {}) });
+                ...(encryption ? { encryptDataEncryptionKey: (value: Uint8Array) => encryption.encryptEncryptionKey(value, { suite: 'legacy', purpose: 'artifact' }) } : {}) });
             if (!secondKey) throw new Error('Expected independent second Discussion key');
             const secondContent = await sealSessionStoredContent(resourceStoredContentContext(secondKey), proposalContent);
             const secondTitle = await sealSessionStoredContent(resourceStoredContentContext(secondKey), { v: 1, title: 'Another review' });

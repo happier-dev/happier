@@ -758,7 +758,7 @@ describe('Artifact composed view reads', () => {
             const codec = new ArtifactEncryption(key);
             const header = { kind: 'review.v1', title: id, reviewId: id, v: 1 };
             artifacts.set(id, { id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: mode,
-                dataEncryptionKey: mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : encodeBase64(await encryption.encryptEncryptionKey(key)),
+                dataEncryptionKey: mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'artifact' })),
                 header: mode === 'plain' ? encodePlainArtifactStoredContent(header) : await codec.encryptHeader(header),
                 body: mode === 'plain' ? encodePlainArtifactStoredContent({ body: record }) : await codec.encryptBody({ body: record }), headerVersion: 1, bodyVersion: 1,
                 seq: 1, createdAt: 1, updatedAt: 1 });

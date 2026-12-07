@@ -98,7 +98,7 @@ describe('apiSocket transports and roles', () => {
             ...(outcome === 'cached-available' ? { availability: { kind: 'available' } } : {}),
             ...(outcome.startsWith('pending-material') ? { storageMode: undefined,
                 availability: { kind: 'locked', reason: 'encryption_material_unavailable' } } : {}),
-            dataEncryptionKey: encodeBase64(await source.encryptEncryptionKey(dataKey), 'base64') });
+            dataEncryptionKey: encodeBase64(await source.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64') });
         storage.setState({ machines: { [machineId]: cold }, machineListStatusByServerId: { [serverId]: 'loading' } });
         const { apiSocket, trigger } = await boot(undefined, encryption, serverId);
         const startRequest: MachineLiveStreamStartRequestV1 = {
@@ -200,7 +200,7 @@ describe('apiSocket transports and roles', () => {
         await source.initializeMachines(new Map([[machineId, dataKey]]));
         const encryption = await Encryption.create(secret);
         const cold = createMachineFixture({ id: machineId, storageMode: 'e2ee', metadata: null,
-            dataEncryptionKey: encodeBase64(await source.encryptEncryptionKey(dataKey), 'base64') });
+            dataEncryptionKey: encodeBase64(await source.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64') });
         storage.setState({ machines: { [machineId]: cold }, machineListStatusByServerId: { [serverId]: 'loading' } });
         const { apiSocket, socket } = await boot(undefined, encryption, serverId);
         const rpcCalls = () => socket.emitWithAck.mock.calls.filter(([event]) => event === SOCKET_RPC_EVENTS.CALL).length;

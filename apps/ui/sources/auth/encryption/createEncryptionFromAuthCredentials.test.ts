@@ -68,7 +68,7 @@ describe('createEncryptionFromAuthCredentials', () => {
         const encryption = await createEncryptionFromAuthCredentials(credentials);
 
         const dataKey = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
-        const encrypted = await encryption.encryptEncryptionKey(dataKey);
+        const encrypted = await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' });
         const decrypted = await encryption.decryptEncryptionKey(encodeBase64(encrypted, 'base64'));
 
         expect(decrypted).not.toBeNull();
@@ -92,7 +92,7 @@ describe('createEncryptionFromAuthCredentials', () => {
         const encryption = await createEncryptionFromAuthCredentials(credentials);
 
         const dataKey = Uint8Array.from({ length: 32 }, (_, index) => 64 - index);
-        const encrypted = await encryption.encryptEncryptionKey(dataKey);
+        const encrypted = await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' });
         const decrypted = await encryption.decryptEncryptionKey(encodeBase64(encrypted, 'base64'));
 
         expect(decrypted).not.toBeNull();

@@ -545,7 +545,7 @@ describe('socket update handling: update-machine (missing encryption)', () => {
         const encryption = await Encryption.create(secret);
         const machineId = 'paired-owner';
         const key = new Uint8Array(32).fill(23);
-        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key), 'base64');
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }), 'base64');
         const access = { custodian: { accountId: 'account-1', displayName: 'Owner' }, role: 'manage' as const,
             resourceMode: 'e2ee' as const, accessState: 'ready' as const };
         const keyBasis = { dataEncryptionKey: envelope, metadataVersion: 1, daemonStateVersion: 1 };
@@ -625,7 +625,7 @@ describe('socket update handling: update-machine (missing encryption)', () => {
         const secret = new Uint8Array(32).fill(17);
         const encryption = await Encryption.create(secret);
         const key = new Uint8Array(32).fill(23);
-        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key), 'base64');
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }), 'base64');
         const machineId = 'cold-hint';
         await encryption.initializeMachines(new Map([[machineId, key]]));
         const cipher = encryption.getMachineEncryption(machineId)!;
@@ -678,7 +678,7 @@ describe('socket update handling: update-machine (missing encryption)', () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(17));
         const machineId = 'cold-exact-read';
         const key = new Uint8Array(32).fill(23);
-        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key), 'base64');
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }), 'base64');
         const access = { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'use' as const,
             resourceMode: 'e2ee' as const, accessState: 'ready' as const };
         const keyBasis = { dataEncryptionKey: envelope, metadataVersion: 1, daemonStateVersion: 1 };
@@ -717,8 +717,8 @@ describe('socket update handling: update-machine (missing encryption)', () => {
     it('does not let a held old list undo a later current key hint at unchanged content versions', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(17));
         const oldKey = new Uint8Array(32).fill(23);
-        const oldEnvelope = encodeBase64(await encryption.encryptEncryptionKey(oldKey), 'base64');
-        const nextEnvelope = encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill(24)), 'base64');
+        const oldEnvelope = encodeBase64(await encryption.encryptEncryptionKey(oldKey, { suite: 'legacy', purpose: 'machine' }), 'base64');
+        const nextEnvelope = encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill(24), { suite: 'legacy', purpose: 'machine' }), 'base64');
         encryption.captureMachineEncryptionContext('m-held', { dataEncryptionKey: oldEnvelope, expectedDataEncryptionKey: oldEnvelope });
         await encryption.initializeMachines(new Map([['m-held', oldKey]]));
         const machine = createMachineFixture({ id: 'm-held', dataEncryptionKey: oldEnvelope, metadataVersion: 1, daemonStateVersion: 0 });

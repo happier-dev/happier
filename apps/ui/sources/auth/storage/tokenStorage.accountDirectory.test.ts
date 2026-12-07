@@ -260,7 +260,7 @@ describe('TokenStorage Account Directory namespaces', () => {
             token: 'source-account-token', secret: encodeBase64(secret, 'base64url'),
         });
         const dataKey = new Uint8Array(32).fill(61);
-        const encryptedDataKey = encodeBase64(await source.encryptEncryptionKey(dataKey), 'base64');
+        const encryptedDataKey = encodeBase64(await source.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64');
         const retainedContentKey = {
             publicKey: encodeBase64(source.contentDataKey, 'base64'),
             machineKey: encodeBase64(source.getContentPrivateKey(), 'base64'),
@@ -289,7 +289,7 @@ describe('TokenStorage Account Directory namespaces', () => {
         const source = await createEncryptionFromAuthCredentials({
             token: 'source-account-token', secret: encodeBase64(new Uint8Array(32).fill(18), 'base64url'),
         });
-        const encryptedDataKey = encodeBase64(await source.encryptEncryptionKey(new Uint8Array(32).fill(62)), 'base64');
+        const encryptedDataKey = encodeBase64(await source.encryptEncryptionKey(new Uint8Array(32).fill(62), { suite: 'legacy', purpose: 'session' }), 'base64');
 
         await expect(TokenStorage.accountDirectoryAuthCredentials.set(target, { token: 'directory-token' })).resolves.toBe(true);
         const captured = captureAccountDirectoryCredentialCustody(target);
@@ -331,7 +331,7 @@ describe('TokenStorage Account Directory namespaces', () => {
         const first = await createEncryptionFromAuthCredentials({
             token: 'source-account-token', secret: encodeBase64(new Uint8Array(32).fill(19), 'base64url'),
         });
-        const encryptedDataKey = encodeBase64(await first.encryptEncryptionKey(new Uint8Array(32).fill(63)), 'base64');
+        const encryptedDataKey = encodeBase64(await first.encryptEncryptionKey(new Uint8Array(32).fill(63), { suite: 'legacy', purpose: 'session' }), 'base64');
         const firstContentKey = {
             publicKey: encodeBase64(first.contentDataKey, 'base64'),
             machineKey: encodeBase64(first.getContentPrivateKey(), 'base64'),

@@ -460,7 +460,7 @@ it.each(['/', '/settings', '/session/held-session'])(
             metadata: await cipher.encryptRaw(projectSessionSharedMetadataV1({ metadata })),
             ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret }, ownerMetadata: owner.ownerMetadata,
                 randomBytes: length => new Uint8Array(length).fill(31) }),
-            dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(dataKey)),
+            dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' })),
         };
         const accountId = 'held-verification';
         const credentials = {

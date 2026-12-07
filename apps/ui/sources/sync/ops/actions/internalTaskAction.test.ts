@@ -106,7 +106,7 @@ describe('internal Task Action captured Account authority', () => {
         const encryption = sync.encryption;
         if (!encryption) throw new Error('Expected restored E2EE Account');
         const key = nacl.randomBytes(32);
-        const ownerEnvelope = encodeBase64(await encryption.encryptEncryptionKey(key), 'base64');
+        const ownerEnvelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'task' }), 'base64');
         const signing = nacl.sign.keyPair();
         const peerKey = nacl.box.keyPair();
         const fingerprint = computeContentPublicKeyFingerprint(peerKey.publicKey);

@@ -346,7 +346,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                     key = prepared.mode === 'plain' ? { mode: 'plain', dataKey: null, dataEncryptionKey: null }
                         : { mode: 'e2ee', dataKey: prepared.dataKey, dataEncryptionKey: prepared.taskKey.wrappedDiscussionKey };
                 } else key = await createResourceDataKey({ mode: account!.accountMode!,
-                    ...(account?.encryption ? { encryptDataEncryptionKey: value => account.encryption!.encryptEncryptionKey(value) } : {}) });
+                    ...(account?.encryption ? { encryptDataEncryptionKey: value => account.encryption!.encryptEncryptionKey(value, { suite: 'legacy', purpose: 'discussion' }) } : {}) });
                 if (!key || (key.mode === 'e2ee' && !taskKey && !account?.ownerContentPublicKeyFingerprint)) return failure('discussion_encryption_mode_mismatch');
                 mutationKey = key;
                 const title = DiscussionTitleV1Schema.parse({ v: 1, title: args.title });

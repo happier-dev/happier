@@ -119,7 +119,7 @@ async function encryptedRow(encryption: Encryption, id: string): Promise<V2Sessi
     return {
         ...buildSessionRow(id), active: false, encryptionMode: 'e2ee',
         metadata: encodeBase64(metadata!, 'base64'), agentState: null,
-        dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key), 'base64'),
+        dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }), 'base64'),
     };
 }
 

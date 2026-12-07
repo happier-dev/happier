@@ -303,7 +303,7 @@ async function prepareArtifactProvenanceWrite(params: Readonly<{
         throw new Error('Artifact private metadata key is unavailable');
     const initializeKey = !cached.provenanceEnvelope;
     const dataKey = cached.provenanceDataKey ?? ArtifactEncryption.generateDataEncryptionKey();
-    const envelope = cached.provenanceEnvelope ?? encodeBase64(await requireArtifactEncryption(params.encryption).encryptEncryptionKey(dataKey), 'base64');
+    const envelope = cached.provenanceEnvelope ?? encodeBase64(await requireArtifactEncryption(params.encryption).encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact-provenance' }), 'base64');
     let ownerEnvelope = envelope;
     const grantInitialization = initializeKey && params.existingArtifact !== undefined && params.existingArtifact.access !== 'owner';
     if (grantInitialization) {
@@ -1716,7 +1716,7 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
             const dataEncryptionKey = ArtifactEncryption.generateDataEncryptionKey();
 
             // Encrypt the data encryption key with user's key
-            const encryptedKey = await accountEncryption.encryptEncryptionKey(dataEncryptionKey);
+            const encryptedKey = await accountEncryption.encryptEncryptionKey(dataEncryptionKey, { suite: 'legacy', purpose: 'artifact' });
 
             // Remember the key against the envelope the server will report back, so the
             // next list refresh recognises it as unchanged instead of re-opening it.

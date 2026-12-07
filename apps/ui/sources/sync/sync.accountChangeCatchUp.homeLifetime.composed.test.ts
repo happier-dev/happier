@@ -215,7 +215,7 @@ describe('sync AccountChange catch-up projection · Home lifetimes', () => {
         const author = await Encryption.create(secret);
         await author.initializeSessions(new Map([[sessionId, key]]));
         const cipher = author.getSessionEncryption(sessionId)!;
-        const dataEncryptionKey = encodeBase64(await author.encryptEncryptionKey(key));
+        const dataEncryptionKey = encodeBase64(await author.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }));
         const displayCrypto = createSessionDisplayCrypto({ sessionMode: mode, accountMode: mode, credentials, sessionEncryption: cipher });
         const buildRow = async (version: number, title: string) => {
             const plain = createPlainSessionWithDisplayRecordFixture({ id: sessionId, metadataVersion: version,

@@ -63,7 +63,7 @@ export async function buildAccountEncryptionDiscussionsDirective(input: Readonly
         const targetKey = await createResourceDataKey({ mode: input.toMode,
             encryptDataEncryptionKey: async value => taskKeys
                 ? taskKeys.target && new TextEncoder().encode(await sealDiscussionTaskWrappedKeyV1(value, taskKeys.target, taskCrypto.seal))
-                : input.targetEncryption?.encryptEncryptionKey(value) ?? null });
+                : input.targetEncryption?.encryptEncryptionKey(value, { suite: 'legacy', purpose: 'discussion' }) ?? null });
         const source = resourceStoredContentContext(sourceKey);
         const target = resourceStoredContentContext(targetKey);
         if (!source || !target || !targetKey) throw new Error('Discussion migration key unavailable');

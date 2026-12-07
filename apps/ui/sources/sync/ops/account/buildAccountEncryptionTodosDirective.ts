@@ -49,7 +49,7 @@ export async function buildAccountEncryptionTodosDirective(input: Readonly<{
         let targetDataKey: Uint8Array | null = null;
         try {
             const targetKey = await createResourceDataKey({ mode: input.toMode,
-                encryptDataEncryptionKey: dataKey => input.targetEncryption?.encryptEncryptionKey(dataKey) ?? Promise.resolve(null) });
+                encryptDataEncryptionKey: dataKey => input.targetEncryption?.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'task' }) ?? Promise.resolve(null) });
             if (!targetKey) throw new Error('Task migration target key unavailable');
             targetDataKey = targetKey.dataKey;
             const content = await sealTaskResourceContentV1({ resource: { ...resource, encryptionMode: input.toMode,

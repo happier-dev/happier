@@ -1329,20 +1329,24 @@ export class Encryption {
         );
     }
 
-    async encryptEncryptionKey(key: Uint8Array, selfPurpose?: Exclude<EncryptedDataKeyPurpose, 'transfer-key'>): Promise<Uint8Array> {
+    async encryptEncryptionKey(key: Uint8Array, {
+        suite, purpose,
+    }: Readonly<{ suite: 'legacy' | 'self'; purpose: Exclude<EncryptedDataKeyPurpose, 'transfer-key'> }>): Promise<Uint8Array> {
         return syncPerformanceTelemetry.measureAsync(
             'sync.encryption.account.encryptDataKey',
             { items: 1 },
             async () => {
-                if (selfPurpose) {
+                if (suite === 'self') {
                     const rotatedRoot = await this.readRotatedContentRoot();
                     const envelope = this.deriveFromContentRoot(contentRoot => sealEncryptedDataKeyEnvelopeV1({
-                        suite: 'self', purpose: selfPurpose, dataKey: key, contentRoot, randomBytes: getRandomBytes,
+                        suite, purpose, dataKey: key, contentRoot, randomBytes: getRandomBytes,
                     }), rotatedRoot);
                     if (!envelope) throw new PairingContentRelinkRequiredError();
                     return envelope;
                 }
-                return sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy',
+                return sealEncryptedDataKeyEnvelopeV1({
+                    suite,
+                    purpose,
                     dataKey: key,
                     recipientPublicKey: this.contentDataKey,
                     randomBytes: getRandomBytes,

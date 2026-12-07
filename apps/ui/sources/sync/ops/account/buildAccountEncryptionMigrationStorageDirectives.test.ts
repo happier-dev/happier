@@ -328,7 +328,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
     it('opens shared Todo content with its resource key and emits explicit target envelopes during Account conversion', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(7));
         const dataKey = new Uint8Array(32).fill(42);
-        const dataEncryptionKey = Buffer.from(await encryption.encryptEncryptionKey(dataKey)).toString('base64');
+        const dataEncryptionKey = Buffer.from(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' })).toString('base64');
         const task = { id: 'shared', title: 'Resource encrypted task', done: false, createdAt: 1, updatedAt: 1 };
         const cipher = new AES256Encryption(dataKey);
         const content = { t: 'encrypted', k: 'task', c: Buffer.from((await cipher.encrypt([task]))[0]!).toString('base64') };
@@ -446,7 +446,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
     it('identifies the live Machine whose E2EE envelope cannot be opened', async () => {
         const sourceEncryption = await Encryption.create(new Uint8Array(32).fill(7));
         const otherEncryption = await Encryption.create(new Uint8Array(32).fill(8));
-        const dataEncryptionKey = Buffer.from(await otherEncryption.encryptEncryptionKey(new Uint8Array(32).fill(9))).toString('base64');
+        const dataEncryptionKey = Buffer.from(await otherEncryption.encryptEncryptionKey(new Uint8Array(32).fill(9), { suite: 'legacy', purpose: 'session' })).toString('base64');
         await expect(buildAccountEncryptionMigrationStorageDirectives({ ...emptyTransitionInventories,
             fromMode: 'e2ee', toMode: 'plain', sourceEncryption, targetEncryption: null,
             machines: [{ id: 'unreadable-machine', metadata: 'encrypted', metadataVersion: 1, dataEncryptionKey }],
@@ -605,7 +605,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         const contentPublic = x25519.getPublicKey(contentSecret);
         const fingerprint = computeContentPublicKeyFingerprint(contentPublic);
         const signature = signAccountContentKeyBindingV1({ accountSigningSecretKey: new Uint8Array([...signingSecret, ...signingPublic]), contentPublicKey: contentPublic });
-        const oldEnvelope = Buffer.from(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'artifact', dataKey: randomBytes(32), recipientPublicKey: contentPublic, randomBytes })).toString('base64');
+        const oldEnvelope = Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: randomBytes(32), recipientPublicKey: contentPublic, randomBytes })).toString('base64');
         const workflowHeader = { kind: 'workflow-definition.v1', definitionId: artifactId,
             revision: { headerVersion: 1, bodyVersion: 3 }, metadata: { title: '  Shared  ' } };
         const expectedWorkflowHeader = { kind: workflowHeader.kind, definitionId: artifactId, metadata: { title: 'Shared' } };

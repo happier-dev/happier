@@ -45,7 +45,7 @@ it.each([[2, 1], [32, 17], [200, 370]])('publishes a hydrated query page once fo
     await encoder.initializeSessions(new Map([[sessionIds[0]!, dataKey]]), { serverId });
     const sessionEncryption = encoder.getSessionEncryption(sessionIds[0]!)!;
     const crypto = createSessionDisplayCrypto({ sessionMode: 'e2ee', accountMode: 'plain', credentials, sessionEncryption });
-    const dataEncryptionKey = encodeBase64(await encoder.encryptEncryptionKey(dataKey));
+    const dataEncryptionKey = encodeBase64(await encoder.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }));
     const viewer = createSessionOwnerViewerFixture(createSessionFixture({ id: 'viewer-template' }));
     const sessions = await Promise.all(sessionIds.map(async (id, index) => {
         const sharedMetadata = SessionSharedMetadataV1Schema.parse({ v: 1, summary: { text: `Summary ${index}`, updatedAt: 2 } });
@@ -507,7 +507,7 @@ it.each([
         metadata: sessionMode === 'plain' ? JSON.stringify(sharedMetadata) : await cipher.encryptRaw(sharedMetadata),
         ownerMetadata: accountMode === 'plain' ? base.ownerMetadata : sealSessionOwnerMetadataEnvelopeV1({
             material: { type: 'legacy', secret }, ownerMetadata, randomBytes: size => new Uint8Array(size).fill(43) }),
-        dataEncryptionKey: sessionMode === 'plain' ? null : encodeBase64(await encoder.encryptEncryptionKey(key)),
+        dataEncryptionKey: sessionMode === 'plain' ? null : encodeBase64(await encoder.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' })),
     };
     const encryption = sessionMode === 'plain' ? null : await Encryption.create(secret);
     encryption?.configureNativeCryptoWorker({ routing: { mode: 'off' } });
@@ -608,7 +608,7 @@ it.each([
         offeredRecord = { ...record, metadataVersion: 4,
             metadata: await nextCipher.encryptRaw(SessionSharedMetadataV1Schema.parse({ ...sharedMetadata,
                 summary: { text: 'Changed shared display', updatedAt: 4 } })),
-            dataEncryptionKey: encodeBase64(await encoder.encryptEncryptionKey(nextKey)) };
+            dataEncryptionKey: encodeBase64(await encoder.encryptEncryptionKey(nextKey, { suite: 'legacy', purpose: 'session' })) };
         offeredProjection = { ...projection, sourceMetadataVersion: 4,
             shared: await nextCrypto.encodeSharedDisplay({ ...display.shared, summaryText: 'Changed shared display' }) };
         const rotatedKeyOpens = vi.spyOn(encryption!, 'decryptEncryptionKeys');

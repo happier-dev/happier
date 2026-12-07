@@ -433,7 +433,7 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
             throw new RunnerMaterializationPreparationError('runner_account_encryption_mismatch');
         }
         sessionKey = getRandomBytes(32);
-        sessionDataEncryptionKey = encodeBase64(await input.encryption.encryptEncryptionKey(sessionKey), 'base64');
+        sessionDataEncryptionKey = encodeBase64(await input.encryption.encryptEncryptionKey(sessionKey, { suite: 'legacy', purpose: 'session' }), 'base64');
         if (initialAccess) {
             const grants = await Promise.all(initialAccess.grants.map(async (grant) => {
                 const keyFreeGrant = {
@@ -478,7 +478,9 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
                     ...keyFreeGrant,
                     accountEnvelopeInput: {
                         v: 1 as const,
-                        encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'session',
+                        encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                            purpose: 'session',
+                            suite: 'legacy',
                             dataKey: sessionKey!,
                             recipientPublicKey: decodeBase64(recipient.contentPublicKey, 'base64'),
                             randomBytes: getRandomBytes,
@@ -503,7 +505,9 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
         const machineEncryption = input.encryption.getMachineEncryption(binding.machineId);
         if (!machineEncryption) throw new RunnerMaterializationPreparationError('runner_account_encryption_mismatch');
         machineMetadata = await machineEncryption.encryptMetadata(reviewedMetadata.machineMetadata);
-        machineDataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'machine',
+        machineDataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'machine',
+            suite: 'legacy',
             dataKey: input.custody.machineContentKey,
             recipientPublicKey: decodeBase64(binding.endpointFactsRecipient.contentPublicKey, 'base64url'),
             randomBytes: getRandomBytes,

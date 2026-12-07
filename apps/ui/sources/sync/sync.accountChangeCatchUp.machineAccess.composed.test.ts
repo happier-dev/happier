@@ -44,7 +44,7 @@ describe('sync AccountChange catch-up projection · Machine access and pending h
             resourceMode: 'e2ee' as const, accessState: 'ready' as const };
         const rows = await Promise.all(ids.map(async id => {
             const machine = createMachineFixture({ id, access, storageMode: 'e2ee' });
-            const envelope = encodeBase64(await author.encryptEncryptionKey(keys.get(id)!));
+            const envelope = encodeBase64(await author.encryptEncryptionKey(keys.get(id)!, { suite: 'legacy', purpose: 'machine' }));
             return { id: machine.id, seq: machine.seq, createdAt: machine.createdAt, updatedAt: machine.updatedAt,
                 active: machine.active, activeAt: machine.activeAt, metadataVersion: machine.metadataVersion,
                 access, storageMode: 'e2ee' as const, kind: 'persistent' as const, revokedAt: null, replacedByMachineId: null,

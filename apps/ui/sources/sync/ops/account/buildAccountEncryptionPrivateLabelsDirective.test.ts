@@ -27,7 +27,7 @@ describe('buildAccountEncryptionPrivateLabelsDirective', () => {
             recipients: [{
                 accountId,
                 envelope: {
-                    encryptedDataKey: encodeBase64(await sourceEncryption.encryptEncryptionKey(sourceDataKey), 'base64'),
+                    encryptedDataKey: encodeBase64(await sourceEncryption.encryptEncryptionKey(sourceDataKey, { suite: 'legacy', purpose: 'private-label' }), 'base64'),
                     recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(sourceEncryption.contentDataKey),
                 },
             }],

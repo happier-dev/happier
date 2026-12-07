@@ -437,7 +437,7 @@ describe('scoped Machine RPC on the applied active Home consumes Sync’s Machin
     const abort = new AbortController();
     try {
       const cold = createMachineFixture({ id: MACHINE, storageMode: 'e2ee', metadata: null,
-        dataEncryptionKey: Buffer.from(await source.encryptEncryptionKey(dataKey)).toString('base64'),
+        dataEncryptionKey: Buffer.from(await source.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'machine' })).toString('base64'),
         availability: { kind: 'locked', reason: 'encryption_material_unavailable' } });
       await applySync(home, cold, { encryption });
       // Before Sync publishes its first rows, the cold Home has no list status.
@@ -484,10 +484,10 @@ describe('scoped Machine RPC on the applied active Home consumes Sync’s Machin
     const firstKey = new Uint8Array(32).fill(62),
       nextKey = new Uint8Array(32).fill(63);
     const firstEnvelope = Buffer.from(
-      await encryption.encryptEncryptionKey(firstKey),
+      await encryption.encryptEncryptionKey(firstKey, { suite: 'legacy', purpose: 'machine' }),
     ).toString('base64');
     const nextEnvelope = Buffer.from(
-      await encryption.encryptEncryptionKey(nextKey),
+      await encryption.encryptEncryptionKey(nextKey, { suite: 'legacy', purpose: 'machine' }),
     ).toString('base64');
     const published: Array<
       readonly [

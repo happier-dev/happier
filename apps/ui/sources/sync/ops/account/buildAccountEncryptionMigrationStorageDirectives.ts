@@ -306,7 +306,7 @@ async function buildMachineDirective(params: Readonly<{
                 ? null
                 : await machineEncryption.encryptRaw(daemonState),
             dataEncryptionKey: encodeBase64(
-                await targetEncryption.encryptEncryptionKey(dataKey),
+                await targetEncryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'machine' }),
                 'base64',
             ),
             contentPublicKeyFingerprint,
@@ -559,14 +559,14 @@ async function buildArtifactDirective(params: Readonly<{
             provenance: opened.provenance === undefined ? null : await sealArtifactPrivateRevisionMetadata({
                 mode: 'e2ee', artifactId: row.id, bodyVersion: row.bodyVersion + 1, provenance: opened.provenance, dataKey: provenanceDataKey }),
             provenanceDataEncryptionKey: provenanceDataKey === null ? null : encodeBase64(
-                await targetEncryption.encryptEncryptionKey(provenanceDataKey), 'base64'),
+                await targetEncryption.encryptEncryptionKey(provenanceDataKey, { suite: 'legacy', purpose: 'artifact-provenance' }), 'base64'),
             recipientKeyEnvelopes: prepareArtifactRecipientKeyEnvelopesV1({ dataKey, provenanceDataKey: provenanceDataKey ?? undefined,
                 recipients: census ? census.recipients.filter(recipient => recipient.recipientAccountId !== census.ownerAccountId) : [],
                 randomBytes: getRandomBytes, replaceExisting: true }),
             header: await artifactEncryption.encryptHeader(header),
             body: await artifactEncryption.encryptBody(opened.body),
             dataEncryptionKey: encodeBase64(
-                await targetEncryption.encryptEncryptionKey(dataKey),
+                await targetEncryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' }),
                 'base64',
             ),
             revisions: await Promise.all(opened.revisions.map(async revision => ({

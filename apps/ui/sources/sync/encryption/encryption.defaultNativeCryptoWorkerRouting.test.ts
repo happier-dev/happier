@@ -56,7 +56,7 @@ function createRecordingCryptoWorker(): { worker: NativeCryptoWorker; batches: R
 async function sealDataKeys(encryption: Encryption, dataKeys: readonly Uint8Array[]): Promise<string[]> {
     const envelopes: string[] = [];
     for (const dataKey of dataKeys) {
-        envelopes.push(encodeBase64(await encryption.encryptEncryptionKey(dataKey), 'base64'));
+        envelopes.push(encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64'));
     }
     return envelopes;
 }

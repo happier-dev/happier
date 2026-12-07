@@ -413,7 +413,7 @@ describe('fetchAndApplyMachines real selected-envelope hydration', () => {
         const metadata = createMachineFixture().metadata!;
         const codec = await encryption.openEncryption(dataKey);
         const ciphertext = encodeBase64((await codec.encrypt([metadata]))[0]!);
-        const legacy = encodeBase64(await encryption.encryptEncryptionKey(dataKey));
+        const legacy = encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'machine' }));
         // Independent HMAC-SHA-512 and libsodium fixtures for the same DEK under distinct purposes.
         const machineSelf = 'AQABAgMEBQYHCAkKCwwNDg8QERITFBUWF4zUUSEOS/15v6vjCnyxJ4+h2dam0Zdwqr5hYjT7+xATNSoVoX0Ob5S/XpKs8jHJZQ==';
         const sessionSelf = 'AQABAgMEBQYHCAkKCwwNDg8QERITFBUWFxsottnX67maaCGrndBsAmqW0RgZARd42nX/sBJlXBJ6nnmEtf1KukVi+cLWU/Kypg==';
@@ -444,7 +444,7 @@ describe('fetchAndApplyMachines real selected-envelope hydration', () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(17));
         encryption.configureNativeCryptoWorker({ routing: { mode: 'off' } });
         const key = new Uint8Array(32).fill(29);
-        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key), 'base64');
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }), 'base64');
         const metadata = createMachineFixture().metadata!;
         const codec = await encryption.openEncryption(key);
         const ciphertext = encodeBase64((await codec.encrypt([metadata]))[0]!, 'base64');
@@ -489,7 +489,7 @@ describe('fetchAndApplyMachines real selected-envelope hydration', () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(17));
         encryption.configureNativeCryptoWorker({ routing: { mode: 'off' } });
         const key = new Uint8Array(32).fill(29);
-        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key), 'base64');
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }), 'base64');
         const metadata = createMachineFixture().metadata!;
         const codec = await encryption.openEncryption(key);
         const ciphertext = encodeBase64((await codec.encrypt([metadata]))[0]!, 'base64');
@@ -547,8 +547,8 @@ describe('fetchAndApplyMachines real selected-envelope hydration', () => {
     it('does not let an older snapshot retire an already committed current cipher', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(17));
         const currentKey = new Uint8Array(32).fill(30);
-        const currentEnvelope = encodeBase64(await encryption.encryptEncryptionKey(currentKey), 'base64');
-        const oldEnvelope = encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill(29)), 'base64');
+        const currentEnvelope = encodeBase64(await encryption.encryptEncryptionKey(currentKey, { suite: 'legacy', purpose: 'machine' }), 'base64');
+        const oldEnvelope = encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill(29), { suite: 'legacy', purpose: 'machine' }), 'base64');
         encryption.captureMachineEncryptionContext('machine-1', { dataEncryptionKey: currentEnvelope, expectedDataEncryptionKey: currentEnvelope });
         await encryption.initializeMachines(new Map([['machine-1', currentKey]]));
         const currentCipher = encryption.getMachineEncryption('machine-1');
@@ -570,7 +570,7 @@ describe('fetchAndApplyMachines real selected-envelope hydration', () => {
         const rowFor = async (keyByte: number, name: string) => {
             const key = new Uint8Array(32).fill(keyByte);
             const cipher = await encryption.openEncryption(key);
-            const envelope = encodeBase64(await encryption.encryptEncryptionKey(key), 'base64');
+            const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }), 'base64');
             return { ...machineRow('scoped', envelope), metadata: encodeBase64((await cipher.encrypt([{ ...metadata, displayName: name }]))[0]!, 'base64') };
         };
         const oldRow = await rowFor(29, 'Old');
@@ -617,7 +617,7 @@ describe('fetchAndApplyMachines real selected-envelope hydration', () => {
             happyCliVersion: 'test', happyHomeDir: '/tmp/runner/.happier',
         };
         const scopedCipher = await encryption.openEncryption(scopedKey);
-        const envelope = encodeBase64(await encryption.encryptEncryptionKey(scopedKey), 'base64');
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(scopedKey, { suite: 'legacy', purpose: 'machine' }), 'base64');
         const scopedMetadata = encodeBase64((await scopedCipher.encrypt([metadata]))[0]!, 'base64');
         const row = { ...machineRow('scoped', envelope), metadata: scopedMetadata };
         const machineDataKeys = new Map<string, MachineDataKeyCacheEntry>();

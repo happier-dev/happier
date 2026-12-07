@@ -35,7 +35,7 @@ describe('captured Machine recipient preparation transport', () => {
         const id = 'recipient-unknown-fact';
         const key = new Uint8Array(32).fill(11);
         await author.initializeMachines(new Map([[id, key]]));
-        const envelope = encodeBase64(await author.encryptEncryptionKey(key));
+        const envelope = encodeBase64(await author.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }));
         const machine = createMachineFixture({ id, storageMode: 'e2ee',
             access: { custodian: { accountId: 'carol', displayName: 'Carol' }, role: 'manage',
                 resourceMode: 'e2ee', accessState: 'ready' } });
@@ -73,7 +73,7 @@ describe('captured Machine recipient preparation transport', () => {
         let revision = 1;
         let machines = await Promise.all(ids.map(async id => {
             const machine = createMachineFixture({ id, access, storageMode: 'e2ee' });
-            const envelope = encodeBase64(await author.encryptEncryptionKey(keys.get(id)!));
+            const envelope = encodeBase64(await author.encryptEncryptionKey(keys.get(id)!, { suite: 'legacy', purpose: 'machine' }));
             return { ...machine, kind: 'persistent' as const, revokedAt: null, replacedByMachineId: null,
                 metadata: await author.getMachineEncryption(id)!.encryptMetadata(machine.metadata!),
                 metadataVersion: revision, daemonState: null, daemonStateVersion: revision,
@@ -136,7 +136,7 @@ describe('captured Machine recipient preparation transport', () => {
             resourceMode: 'e2ee' as const, accessState: 'ready' as const };
         const authored = await Promise.all(ids.map(async id => {
             const machine = createMachineFixture({ id, activeAt: Date.now(), access });
-            const envelope = encodeBase64(await author.encryptEncryptionKey(keys.get(id)!));
+            const envelope = encodeBase64(await author.encryptEncryptionKey(keys.get(id)!, { suite: 'legacy', purpose: 'machine' }));
             return { ...machine, kind: 'persistent' as const, revokedAt: null, replacedByMachineId: null,
                 metadata: await author.getMachineEncryption(id)!.encryptMetadata(machine.metadata!),
                 daemonState: null, daemonStateVersion: 0,
@@ -300,7 +300,7 @@ describe('captured Machine recipient preparation transport', () => {
         const signing = nacl.sign.keyPair();
         // Observed ../0.2 f2dd8f01185784676b639cec5cf8a5ed79973301 legacy factory:
         // recovery-secret ciphertext, encryptionVariant='legacy', dataEncryptionKey=null.
-        let ownerEnvelope: string | null = usesDataKey ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'saved-secret', dataKey: owner.secretKey, recipientPublicKey: owner.publicKey, randomBytes: nacl.randomBytes }))
+        let ownerEnvelope: string | null = usesDataKey ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: owner.secretKey, recipientPublicKey: owner.publicKey, randomBytes: nacl.randomBytes }))
             : variant === 'malformed-present' ? encodeBase64(new Uint8Array([0, 1, 2])) : null;
         const editedMetadata = { host: 'host', platform: 'linux', happyCliVersion: '0.2', homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier', displayName: 'Edited workstation', username: 'alice' };
         const editedState = { status: 'running', pid: 42, httpPort: 4321 };

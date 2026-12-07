@@ -177,7 +177,7 @@ async function useRealScopedMachineEncryption() {
     const encryption = await resolveScopedAccountEncryption({ serverId,
         serverUrl: `https://${serverId}.example.test`, credentials });
     if (!encryption) throw new Error('Expected encrypted Account fixture credentials');
-    const dataEncryptionKey = Buffer.from(await encryption.encryptEncryptionKey(machineDataKey)).toString('base64');
+    const dataEncryptionKey = Buffer.from(await encryption.encryptEncryptionKey(machineDataKey, { suite: 'legacy', purpose: 'machine' })).toString('base64');
     mockScopedMachineFetch({ id: 'machine-1', dataEncryptionKey });
     return encryption;
 }

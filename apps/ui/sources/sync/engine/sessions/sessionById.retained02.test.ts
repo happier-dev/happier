@@ -39,7 +39,7 @@ describe('retained 0.2 Session full reads', () => {
     }, metadataTupleMutationSnapshot: { mode: 'legacy_owner' } });
     if (vector.variant === 'dataKey') {
       const key = new Uint8Array(Buffer.from(vector.keyHex!, 'hex'));
-      const rewrapped = encodeBase64(await encryption.encryptEncryptionKey(key), 'base64');
+      const rewrapped = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }), 'base64');
       expect(rewrapped).not.toBe(vector.dataEncryptionKey);
       // Rewrapping changes the recipient envelope, not the Session content key or bytes.
       expect(await read(rewrapped)).toMatchObject({ ok: true, session: {

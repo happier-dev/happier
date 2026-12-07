@@ -139,7 +139,7 @@ async function expectRestartedDirectoryCustodyToOpen(
     dataKey: Uint8Array,
 ) {
     const source = await Encryption.create(secret);
-    const encryptedDataKey = encodeBase64(await source.encryptEncryptionKey(dataKey), 'base64');
+    const encryptedDataKey = encodeBase64(await source.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64');
     const beforeRestart = captureAccountDirectoryCredentialCustody(target);
     const capturedCredentials = await beforeRestart.read();
     await expect(beforeRestart.decryptEncryptionKey!(encryptedDataKey)).resolves.toEqual(dataKey);
@@ -668,7 +668,7 @@ describe('accountDirectoryAuthClient', () => {
             endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId,
         })).resolves.toEqual({ token: 'password-directory-token' });
         const source = await Encryption.create(new Uint8Array(32).fill(44));
-        const encryptedDataKey = encodeBase64(await source.encryptEncryptionKey(new Uint8Array(32).fill(72)), 'base64');
+        const encryptedDataKey = encodeBase64(await source.encryptEncryptionKey(new Uint8Array(32).fill(72), { suite: 'legacy', purpose: 'session' }), 'base64');
         const custody = captureAccountDirectoryCredentialCustody({
             endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId,
         });

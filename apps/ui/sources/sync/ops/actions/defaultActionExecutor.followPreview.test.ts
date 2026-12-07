@@ -138,7 +138,7 @@ it.each(['cold', 'newer-row', 'provenance-filter'] as const)('settles Matching f
     const row = { ...base, ownerAccountId: 'alice', origin: { kind: 'none' as const }, encryptionMode: 'e2ee' as const, metadata: encodeBase64(metadata!, 'base64'),
         ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: base.ownerMetadata.v,
             material: material.material, randomBytes: length => new Uint8Array(length).fill(3) }),
-        dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key), 'base64') };
+        dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }), 'base64') };
     homes.answer(serverId, '/v2/account/session-follow-rules', { body: { rules: [] } });
     const foreignBase = queryRow(createSessionFixture({ id: 'other-account', accessLevel: 'view', viewer: createSessionViewerFixture(),
         metadata: { path: '/payments', host: 'test', projectId: 'payments' } }));

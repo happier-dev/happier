@@ -91,7 +91,7 @@ describe('resolveServerAccountRequestContext', () => {
     const encryption = await resolveScopedAccountEncryption(input);
     if (!encryption) throw new Error('Expected genuine E2EE material');
     const key = new Uint8Array(32).fill(87);
-    const envelope = encodeBase64(await encryption.encryptEncryptionKey(key));
+    const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }));
     expect((await encryption.decryptEncryptionKey(envelope))?.every((byte, index) => byte === key[index])).toBe(true);
     setRuntimeFetch(async (url, init) => new URL(String(url)).pathname === '/v1/account/encryption/currentness'
       ? Response.json({ error: 'unavailable' }, { status: 503 }) : homes.fetch(url, init));
@@ -136,7 +136,7 @@ describe('resolveServerAccountRequestContext', () => {
       return worker.decryptDataKeyEnvelopeV1(request);
     } }, routing: { mode: 'require', minPayloadBytes: 0 } });
     const key = new Uint8Array(32).fill(89);
-    const envelope = encodeBase64(await encryption.encryptEncryptionKey(key));
+    const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }));
     const opens = async () => (await encryption.decryptEncryptionKey(envelope))?.every((byte, index) => byte === key[index]) === true;
     const captured = encryption.getCurrentEncryptionGenerationScope();
     expect(await opens()).toBe(true);
@@ -171,7 +171,7 @@ describe('resolveServerAccountRequestContext', () => {
     } };
     original.encryption.configureNativeCryptoWorker({ worker: countedWorker, routing: { mode: 'require', minPayloadBytes: 0 } });
     const key = new Uint8Array(32).fill(86);
-    const envelope = encodeBase64(await original.encryption.encryptEncryptionKey(key));
+    const envelope = encodeBase64(await original.encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }));
     expect((await original.encryption.decryptEncryptionKey(envelope))?.every((byte, index) => byte === key[index])).toBe(true);
     // The same admitted Account feed invalidation Sync uses after a conversion.
     encryptedAccountMode = 'plain';
@@ -212,7 +212,7 @@ describe('resolveServerAccountRequestContext', () => {
     } };
     first.encryption.configureNativeCryptoWorker({ worker: countedWorker, routing: { mode: 'require', minPayloadBytes: 0 } });
     const key = new Uint8Array(32).fill(85);
-    const envelope = encodeBase64(await first.encryption.encryptEncryptionKey(key));
+    const envelope = encodeBase64(await first.encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }));
     expect((await first.encryption.decryptEncryptionKey(envelope))?.every((byte, index) => byte === key[index])).toBe(true);
     await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, { token: encryptedCredentials.token });
     const plain = await resolve({ serverId: home.id, preferScoped: true });
@@ -239,7 +239,7 @@ describe('resolveServerAccountRequestContext', () => {
       },
     }, routing: { mode: 'auto', minPayloadBytes: 0 } });
     const key = new Uint8Array(32).fill(47);
-    const envelope = encodeBase64(await context.encryption.encryptEncryptionKey(key));
+    const envelope = encodeBase64(await context.encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }));
     expect(await context.encryption.decryptEncryptionKey(envelope)).toEqual(key);
     for (let index = 0; index < 8; index += 1) {
       const next = index % 2 === 0
@@ -271,7 +271,7 @@ describe('resolveServerAccountRequestContext', () => {
         throw new Error('Expected exact legacy material');
       }
       const key = new Uint8Array(32).fill(49);
-      const envelope = encodeBase64(await original.encryption.encryptEncryptionKey(key));
+      const envelope = encodeBase64(await original.encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }));
       expect(await original.encryption.decryptEncryptionKey(envelope)).toEqual(key);
       const captured = original.encryption.getCurrentEncryptionGenerationScope();
       if (change === 'replacement') {

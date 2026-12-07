@@ -1894,7 +1894,7 @@ describe('Discussion repository', () => {
 
     it.each(['active', 'archived'] as const)('repairs %s list readability when exact summaries open after key delivery', async state => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(37));
-        const key = await createResourceDataKey({ mode: 'e2ee', encryptDataEncryptionKey: value => encryption.encryptEncryptionKey(value) });
+        const key = await createResourceDataKey({ mode: 'e2ee', encryptDataEncryptionKey: value => encryption.encryptEncryptionKey(value, { suite: 'legacy', purpose: 'discussion' }) });
         if (!key || key.mode !== 'e2ee') throw new Error('Expected resource key fixture');
         const title = await sealSessionStoredContent(resourceStoredContentContext(key), { v: 1, title: 'Release discussion' });
         const body = await sealSessionStoredContent(resourceStoredContentContext(key), { v: 1, parts: [{ t: 'text', text: 'Ready for review' }] });
@@ -1943,7 +1943,7 @@ describe('Discussion repository', () => {
 
     it('searches a later-page title opened by the actual resource cipher, never ciphertext or message bodies', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(37));
-        const key = await createResourceDataKey({ mode: 'e2ee', encryptDataEncryptionKey: value => encryption.encryptEncryptionKey(value) });
+        const key = await createResourceDataKey({ mode: 'e2ee', encryptDataEncryptionKey: value => encryption.encryptEncryptionKey(value, { suite: 'legacy', purpose: 'discussion' }) });
         if (!key || key.mode !== 'e2ee') throw new Error('Expected resource key fixture');
         const title = await sealSessionStoredContent(resourceStoredContentContext(key), { v: 1, title: 'Private payroll review' });
         const body = await sealSessionStoredContent(resourceStoredContentContext(key), { v: 1, parts: [{ t: 'text', text: 'body-only-needle' }] });

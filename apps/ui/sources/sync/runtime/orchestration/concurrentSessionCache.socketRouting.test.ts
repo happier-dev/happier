@@ -463,7 +463,7 @@ describe('concurrent session cache socket routing', () => {
             return { ...row, metadataVersion: 2, daemonStateVersion: 2,
                 metadata: await cipher.encryptMetadata({ ...createMachineFixture().metadata!, displayName: id }),
                 daemonState: await cipher.encryptDaemonState({ status: 'running', pid: index + 1 }),
-                dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(key)),
+                dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' })),
                 access: { ...row.access!, resourceMode: 'e2ee' as const } };
         }));
         h.setMachines(h.homeB, fleet);
@@ -683,7 +683,7 @@ describe('concurrent session cache socket routing', () => {
             metadata: await cipher.encryptRaw(JSON.parse(plain.metadata)),
             ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret },
                 ownerMetadata: plain.ownerMetadata.v, randomBytes: length => new Uint8Array(length).fill(73) }),
-            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key)),
+            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' })),
         };
         const message = async (seq: number) => ({ id: `encrypted-${seq}`, seq, localId: null, createdAt: seq, updatedAt: seq,
             content: { t: 'encrypted' as const, c: await cipher.encryptRaw({ role: 'user', content: { type: 'text', text: `secondary text ${seq}` } }) } });
@@ -980,7 +980,7 @@ describe('concurrent session cache socket routing', () => {
                 metadata: await cipher.encryptRaw(JSON.parse(row.metadata)),
                 ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret },
                     ownerMetadata: row.ownerMetadata.v, randomBytes: length => new Uint8Array(length).fill(index + 3) }),
-                dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key)),
+                dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' })),
             };
         }));
         h.setSessions(h.homeB, encryptedRows);

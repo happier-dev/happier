@@ -164,7 +164,7 @@ describe('Machine-list settlement through sync and the real store', () => {
         const encryption = await Encryption.create(secret);
         encryption.configureNativeCryptoWorker({ routing: { mode: 'off' } });
         const key = new Uint8Array(32).fill(23);
-        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key), 'base64');
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }), 'base64');
         const rows = Array.from({ length: 196 }, (_, index) => createPlainMachineRowFixture({
             id: `hydration-${index}`, accountId: 'account-1',
         }));
@@ -238,7 +238,7 @@ describe('Machine-list settlement through sync and the real store', () => {
             const encryption = await Encryption.create(secret);
             encryption.configureNativeCryptoWorker({ routing: { mode: 'off' } });
             const key = new Uint8Array(32).fill(23);
-            const envelope = encodeBase64(await encryption.encryptEncryptionKey(key), 'base64');
+            const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }), 'base64');
             const rows = Array.from({ length: count }, (_, index) => createPlainMachineRowFixture({ id: `fleet-${index}`, accountId: 'account-1' }));
             await encryption.initializeMachines(new Map(rows.map(row => [row.id, key])));
             const cipher = encryption.getMachineEncryption(rows[0]!.id)!;
@@ -276,7 +276,7 @@ describe('Machine-list settlement through sync and the real store', () => {
         const metadata = createMachineFixture().metadata!;
         if (encryption) {
             const key = new Uint8Array(32).fill(23);
-            const envelope = encodeBase64(await encryption.encryptEncryptionKey(key), 'base64');
+            const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }), 'base64');
             await encryption.initializeMachines(new Map(rows.map(row => [row.id, key])));
             const cipher = encryption.getMachineEncryption(rows[0]!.id)!;
             const ciphertext = await cipher.encryptMetadata(metadata);
@@ -343,7 +343,7 @@ describe('Machine-list settlement through sync and the real store', () => {
         const encryption = await Encryption.create(secret);
         encryption.configureNativeCryptoWorker({ routing: { mode: 'off' } });
         const oldKey = new Uint8Array(32).fill(23);
-        const oldEnvelope = encodeBase64(await encryption.encryptEncryptionKey(oldKey), 'base64');
+        const oldEnvelope = encodeBase64(await encryption.encryptEncryptionKey(oldKey, { suite: 'legacy', purpose: 'machine' }), 'base64');
         const incumbent = createMachineFixture({ id: 'legacy-opened', activeAt: Date.now(), storageMode: 'e2ee',
             metadataVersion: 1, daemonStateVersion: 0, dataEncryptionKey: oldEnvelope });
         await encryption.initializeMachines(new Map([[incumbent.id, oldKey]]));
@@ -355,7 +355,7 @@ describe('Machine-list settlement through sync and the real store', () => {
         const writer = await Encryption.create(secret);
         writer.configureNativeCryptoWorker({ routing: { mode: 'off' } });
         const nextKey = new Uint8Array(32).fill(29);
-        const nextEnvelope = encodeBase64(await writer.encryptEncryptionKey(nextKey), 'base64');
+        const nextEnvelope = encodeBase64(await writer.encryptEncryptionKey(nextKey, { suite: 'legacy', purpose: 'machine' }), 'base64');
         await writer.initializeMachines(new Map([[incumbent.id, nextKey]]));
         const nextMetadata = { ...incumbent.metadata!, host: 'opened-new-content.example.test' };
         const row: FetchedMachineRow = { ...incumbent, seq: incumbent.seq + 1, updatedAt: incumbent.updatedAt + 1,
@@ -425,8 +425,8 @@ describe('Machine-list settlement through sync and the real store', () => {
         const encryption = await Encryption.create(secret);
         encryption.configureNativeCryptoWorker({ routing: { mode: 'off' } });
         const dataKey = new Uint8Array(32).fill(23);
-        const envelope = encodeBase64(await encryption.encryptEncryptionKey(dataKey), 'base64');
-        const otherEnvelope = encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill(29)), 'base64');
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'machine' }), 'base64');
+        const otherEnvelope = encodeBase64(await encryption.encryptEncryptionKey(new Uint8Array(32).fill(29), { suite: 'legacy', purpose: 'machine' }), 'base64');
         await encryption.initializeMachines(new Map([['online', dataKey]]));
         const machine = createMachineFixture({ id: 'online', active: true, activeAt: Date.now(),
             metadataVersion: 2, daemonStateVersion: 0, dataEncryptionKey: envelope });
@@ -477,7 +477,7 @@ describe('Machine-list settlement through sync and the real store', () => {
         const rows: FetchedMachineRow[] = [];
         for (const [index, id] of ['offline-key', 'online-key'].entries()) {
             const key = new Uint8Array(32).fill(23 + index);
-            const envelope = encodeBase64(await encryption.encryptEncryptionKey(key), 'base64');
+            const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }), 'base64');
             await encryption.initializeMachines(new Map([[id, key]]));
             const machine = createMachineFixture({ id, active: id === 'online-key', activeAt: id === 'online-key' ? Date.now() : 1,
                 metadataVersion: 1, daemonStateVersion: 0, dataEncryptionKey: envelope });
@@ -518,7 +518,7 @@ describe('Machine-list settlement through sync and the real store', () => {
         const encryption = await Encryption.create(secret);
         encryption.configureNativeCryptoWorker({ routing: { mode: 'off' } });
         const key = new Uint8Array(32).fill(23);
-        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key), 'base64');
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }), 'base64');
         await encryption.initializeMachines(new Map([['online', key]]));
         const cipher = encryption.getMachineEncryption('online')!;
         const machine = createMachineFixture({ id: 'online', metadataVersion: 2, daemonStateVersion: 1,
@@ -570,7 +570,7 @@ describe('Machine-list settlement through sync and the real store', () => {
         const encryption = await Encryption.create(secret);
         encryption.configureNativeCryptoWorker({ routing: { mode: 'off' } });
         const dataKey = new Uint8Array(32).fill(23);
-        const envelope = encodeBase64(await encryption.encryptEncryptionKey(dataKey), 'base64');
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'machine' }), 'base64');
         const rows: FetchedMachineRow[] = [];
         for (const id of ['offline', 'active']) {
             const machine = createMachineFixture({ id, active: id === 'active', activeAt: id === 'active' ? Date.now() : 1, metadataVersion: 2 });
@@ -638,7 +638,7 @@ describe('Machine-list settlement through sync and the real store', () => {
             const encryption = await Encryption.create(secret);
             encryption.configureNativeCryptoWorker({ routing: { mode: 'off' } });
             const key = new Uint8Array(32).fill(23);
-            const envelope = encodeBase64(await encryption.encryptEncryptionKey(key), 'base64');
+            const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }), 'base64');
             const offline = Array.from({ length: offlineCount }, (_, index) => createPlainMachineRowFixture({ id: `offline-${index}`, accountId: 'account-1' }));
             const online = createPlainMachineRowFixture({ id: 'online', accountId: 'account-1' });
             const rows = [...offline, online];
@@ -708,7 +708,7 @@ describe('Machine-list settlement through sync and the real store', () => {
         encryption.configureNativeCryptoWorker({ routing: { mode: 'off' } });
         const machine = createMachineFixture({ id: 'slow-machine' });
         const dataKey = new Uint8Array(32).fill(23);
-        const envelope = encodeBase64(await encryption.encryptEncryptionKey(dataKey), 'base64');
+        const envelope = encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'machine' }), 'base64');
         await encryption.initializeMachines(new Map([[machine.id, dataKey]]));
         const ciphertext = await encryption.getMachineEncryption(machine.id)!.encryptMetadata(machine.metadata!);
         const rows: FetchedMachineRow[] = [{ ...machine, metadata: ciphertext, daemonState: null,

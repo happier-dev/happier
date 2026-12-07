@@ -28,7 +28,7 @@ import type {
 type HostedSystemSessionEncryption = Readonly<{
     openEncryption(dataEncryptionKey: Uint8Array | null): Promise<Encryptor>;
     borrowAdmittedRotatedContentRoot?(fingerprint: string): Promise<Uint8Array | undefined>;
-    encryptEncryptionKey(key: Uint8Array, selfPurpose?: 'session'): Promise<Uint8Array | null>;
+    encryptEncryptionKey(key: Uint8Array, envelope: Readonly<{ suite: 'self' | 'legacy'; purpose: 'session' }>): Promise<Uint8Array | null>;
 }>;
 
 export type SessionCreateOrLoadInput = Readonly<{
@@ -216,7 +216,7 @@ async function buildCreateBody(
     const resourceKey = await createResourceDataKey({
         mode: 'e2ee',
         encryptDataEncryptionKey: (dataKey) =>
-            input.selfBirthTarget ? encryption.encryptEncryptionKey(dataKey, 'session') : encryption.encryptEncryptionKey(dataKey),
+            encryption.encryptEncryptionKey(dataKey, { suite: input.selfBirthTarget ? 'self' : 'legacy', purpose: 'session' }),
     });
     if (!resourceKey || resourceKey.mode !== 'e2ee') {
         throw new Error('Account encryption material is required to create an E2EE hosted system session');

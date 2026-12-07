@@ -328,7 +328,7 @@ describe('exact-Home pending navigation details', () => {
             metadata: sessionEncryption ? await sessionEncryption.encryptRaw(sharedMetadata) : JSON.stringify(sharedMetadata),
             ownerMetadata: mode === 'plain' ? createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata)
                 : sealSessionOwnerMetadataEnvelopeV1({ material, ownerMetadata, randomBytes: length => new Uint8Array(length).fill(31) }),
-            dataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(dataKey), 'base64') : null,
+            dataEncryptionKey: encryption ? encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64') : null,
             agentState: sessionEncryption ? await sessionEncryption.encryptRaw(agentState) : JSON.stringify(agentState),
             effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
                 capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },

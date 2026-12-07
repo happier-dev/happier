@@ -50,7 +50,7 @@ describe('Machine census membership through public Sync and real stores', () => 
         beforeAll(async () => {
             const publisher = await Encryption.create(secret);
             const key = new Uint8Array(32).fill(74);
-            const envelope = encodeBase64(await publisher.encryptEncryptionKey(key), 'base64');
+            const envelope = encodeBase64(await publisher.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }), 'base64');
             const fixture = createMachineFixture({ id: 'cold-ui-census-machine', active: true, activeAt: Date.now(),
                 daemonState: { status: 'running' } });
             const codec = await publisher.openEncryption(key);
@@ -182,7 +182,9 @@ describe('Machine census membership through public Sync and real stores', () => 
         const encryption = await createEmbedEncryption();
         const sessionDataKey = new Uint8Array(32).fill(61);
         const [{ sealEncryptedDataKeyEnvelopeV1}, { sealSessionOwnerMetadataEnvelopeV1}, { SessionOwnerMetadataV1Schema}] = await Promise.all([import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1'), import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1'), import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1')]);
-        const sessionKey = encryptionMode === 'e2ee' ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'session',
+        const sessionKey = encryptionMode === 'e2ee' ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'session',
+            suite: 'legacy',
             dataKey: sessionDataKey, recipientPublicKey: decodeBase64(encryption.embedPublicKey, 'base64url'),
             randomBytes: length => new Uint8Array(length).fill(62),
         }), 'base64') : undefined;
@@ -579,7 +581,7 @@ describe('Machine census membership through public Sync and real stores', () => 
             secret: encodeBase64(secret, 'base64url') };
         const publisher = await Encryption.create(secret);
         const key = new Uint8Array(32).fill(29);
-        const envelope = encodeBase64(await publisher.encryptEncryptionKey(key), 'base64');
+        const envelope = encodeBase64(await publisher.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }), 'base64');
         const fixture = createMachineFixture({ id: fact.id, seq: 0, active: false, activeAt: Date.now(),
             daemonState: { status: 'running' }, installationId: fact.installationId,
             metadataVersion: fact.metadataVersion, operationProtocolCapabilitiesRevision: fact.revision,

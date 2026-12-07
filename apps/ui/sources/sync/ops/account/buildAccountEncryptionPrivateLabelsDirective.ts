@@ -124,7 +124,7 @@ export async function buildAccountEncryptionPrivateLabelsDirective(
         if (!params.targetEncryption) unavailable();
         const dataKey = getRandomBytes(32);
         try {
-            const encryptedDataKey = await params.targetEncryption.encryptEncryptionKey(dataKey);
+            const encryptedDataKey = await params.targetEncryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'private-label' });
             assertAccountEncryptionMigrationScopeCurrent(params.scope);
             items.push(migrationItem(candidate, sealPrivateLabelV1({
                 mode: 'e2ee', binding, value, dataKey,

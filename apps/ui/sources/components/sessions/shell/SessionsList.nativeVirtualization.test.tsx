@@ -732,7 +732,7 @@ describe('SessionsList (native virtualization)', () => {
             c: encodeBase64((await cipher.encrypt([value], { contentCodec: 'session-message' }))[0]!, 'base64') });
         const content = await seal(raw(text));
         const metadata = encodeBase64((await cipher.encrypt([sessionB.metadata]))[0]!, 'base64');
-        const dataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(key), 'base64');
+        const dataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }), 'base64');
         answerPreviewSessionSnapshot = id => Response.json({ session: {
             id, seq: 2, createdAt: 1, updatedAt: 2, active: false, activeAt: 1,
             encryptionMode: 'e2ee', metadataVersion: 1, metadata, dataEncryptionKey,

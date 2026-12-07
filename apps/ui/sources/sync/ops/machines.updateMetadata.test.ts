@@ -68,7 +68,7 @@ async function fixture(mode: 'plain' | 'e2ee') {
     let dataEncryptionKey = MACHINE_PLAIN_DATA_KEY_MARKER;
     if (mode === 'e2ee') {
         if (!sync.encryption) throw new Error('expected_real_account_encryption');
-        dataEncryptionKey = encodeBase64(await sync.encryption.encryptEncryptionKey(new Uint8Array(32).fill(23)), 'base64');
+        dataEncryptionKey = encodeBase64(await sync.encryption.encryptEncryptionKey(new Uint8Array(32).fill(23), { suite: 'legacy', purpose: 'machine' }), 'base64');
         sync.encryption.captureMachineEncryptionContext('m1', { dataEncryptionKey, expectedDataEncryptionKey: dataEncryptionKey });
         await sync.encryption.initializeMachines(new Map([['m1', new Uint8Array(32).fill(23)]]));
     }

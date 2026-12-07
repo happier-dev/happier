@@ -117,7 +117,7 @@ describe('Home Account encryption material lifetime', () => {
                 await expect(historical.encryptMetadata({ path: '/write', host: 'current-device' }))
                     .rejects.toMatchObject({ code: 'encryption-material-unavailable' });
                 requests.splice(priorRequests);
-                const v0 = encodeBase64(await predecessor.encryptEncryptionKey(dataKey));
+                const v0 = encodeBase64(await predecessor.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }));
                 expect(await encryption.decryptEncryptionKeys([v0, self(oldRoot)], { dataKeyPurpose: 'session' })).toEqual([null, null]);
                 expect(requests).toEqual(['/v1/account/encryption/currentness']);
                 const historicalKey = await encryption.decryptEncryptionKey(v0, demand);
@@ -131,9 +131,9 @@ describe('Home Account encryption material lifetime', () => {
                 expect(await encryption.decryptEncryptionKey(self(oldRoot), demand)).toEqual(dataKey);
                 historyCapsule = encodeBase64(new Uint8Array(capsule.length).fill(1), 'base64url');
                 expect(await encryption.decryptEncryptionKey(self(oldRoot), demand)).toBeNull();
-                await expect(encryption.encryptEncryptionKey(dataKey)).rejects.toMatchObject({ code: 'encryption-material-unavailable' });
+                await expect(encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' })).rejects.toMatchObject({ code: 'encryption-material-unavailable' });
                 const requestsBeforeBirth = requests.length;
-                const newSessionKey = encodeBase64(await encryption.encryptEncryptionKey(dataKey, 'session'));
+                const newSessionKey = encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'self', purpose: 'session' }));
                 await expect(encryption.decryptEncryptionKey(newSessionKey, currentOnly)).resolves.toEqual(dataKey);
                 expect(requests).toHaveLength(requestsBeforeBirth);
 
@@ -253,7 +253,7 @@ describe('Home Account encryption material lifetime', () => {
             if (!encryption) throw new Error('Expected E2EE material');
             const captured = encryption.getCurrentEncryptionGenerationScope();
             const key = new Uint8Array(32).fill(92);
-            const envelope = encodeBase64(await encryption.encryptEncryptionKey(key));
+            const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }));
             // Retired material cancels the opening; it never yields the key.
             const opens = async () => (await encryption.decryptEncryptionKey(envelope).catch((error: unknown) => {
                 if (error instanceof DataKeyOpeningCancelledError) return null;
@@ -301,7 +301,7 @@ describe('Home Account encryption material lifetime', () => {
                 return worker.decryptDataKeyEnvelopeV1(request);
             } }, routing: { mode: 'require', minPayloadBytes: 0 } });
             const key = new Uint8Array(32).fill(91);
-            const envelope = encodeBase64(await encryption.encryptEncryptionKey(key));
+            const envelope = encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }));
             // Retired material cancels the opening; it never yields the key.
             const opens = async () => (await encryption.decryptEncryptionKey(envelope).catch((error: unknown) => {
                 if (error instanceof DataKeyOpeningCancelledError) return null;

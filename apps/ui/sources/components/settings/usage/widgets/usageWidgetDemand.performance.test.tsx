@@ -373,7 +373,7 @@ it('shares opened E2EE pages across mounted Overview and Coach consumers and unc
   const ids = ['legacy-owner', 'standalone-key'];
   const standaloneKey = new Uint8Array(32).fill(7);
   await author.initializeSessions(new Map(ids.map(id => [id, id === 'legacy-owner' ? null : standaloneKey])));
-  const envelope = encodeBase64(await author.encryptEncryptionKey(standaloneKey), 'base64');
+  const envelope = encodeBase64(await author.encryptEncryptionKey(standaloneKey, { suite: 'legacy', purpose: 'session' }), 'base64');
   const rows = new Map(await Promise.all(ids.map(async id => {
     const cipher = author.getSessionEncryption(id)!;
     const base = createPlainSessionCurrentProjectionRecordFixture({ id, seq: 2, createdAt: 1, updatedAt: 900 });

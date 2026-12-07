@@ -88,7 +88,7 @@ async function createResponse(encryption?: Encryption, corruptBytes = false) {
         body: { body: JSON.stringify(corruptBytes ? { ...archive.body, files: archive.body.files.map(file => ({
             ...file, bytesBase64: encodeBase64(new Uint8Array(entryBytes.map((byte, index) => index === 0 ? byte ^ 1 : byte)), 'base64'),
         })) } : archive.body) },
-        ...(encryption ? { encryptDataEncryptionKey: (key: Uint8Array) => encryption.encryptEncryptionKey(key) } : {}),
+        ...(encryption ? { encryptDataEncryptionKey: (key: Uint8Array) => encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'artifact' }) } : {}),
     });
     if (!envelope) throw new Error('Expected test envelope');
     return PluginAvailabilityUiArtifactReadActionOutputV1Schema.parse({

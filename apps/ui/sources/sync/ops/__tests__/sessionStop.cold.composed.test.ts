@@ -68,7 +68,7 @@ describe('cold Workflow Session Stop composition', () => {
                 agentState: await author.getSessionEncryption(sessionId)!.encryptRaw(agentState),
                 ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material,
                     ownerMetadata: owner.ownerMetadata, randomBytes: length => new Uint8Array(length).fill(3) }),
-                dataEncryptionKey: encodeBase64(await author.encryptEncryptionKey(dataKey), 'base64'),
+                dataEncryptionKey: encodeBase64(await author.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64'),
             });
             persistence.replaceSession(sessionId, encrypted);
         } else persistence.replaceSession(sessionId, record);
@@ -79,7 +79,7 @@ describe('cold Workflow Session Stop composition', () => {
         const encryptedMachine = author && machineCipher ? {
             ...machine,
             metadata: await machineCipher.encryptMetadata(createMachineFixture().metadata!),
-            dataEncryptionKey: encodeBase64(await author.encryptEncryptionKey(dataKey), 'base64'),
+            dataEncryptionKey: encodeBase64(await author.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'session' }), 'base64'),
             access: { ...machine.access, resourceMode: 'e2ee' as const },
         } : machine;
         boundary.setHttpResponder(async (input, init) => {

@@ -237,7 +237,7 @@ describe('sync AccountChange catch-up projection · Session metadata upgrades', 
                 active: false, archivedAt: index === 0 ? 7 : null, encryptionMode: 'e2ee', metadataLayoutVersion: 0,
                 metadataVersion: 5, metadata: await cipher.encryptRaw(metadata),
                 agentStateVersion: 3, agentState: await cipher.encryptRaw(agentState),
-                dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(new Uint8Array(32).fill(index + 71))),
+                dataEncryptionKey: encodeBase64(await writer.encryptEncryptionKey(new Uint8Array(32).fill(index + 71), { suite: 'legacy', purpose: 'session' })),
             });
             return { id, record, metadata, agentState };
         }));

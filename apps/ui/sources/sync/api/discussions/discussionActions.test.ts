@@ -158,7 +158,7 @@ describe('Discussion key-opening demand', () => {
         const anchorTask = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('todo-1', scope.accountId) };
         const taskKey = {
             wrappedDiscussionKey: await createUiTaskResourceCrypto(ownerEncryption).seal(encodeBase64(discussionKey!), taskDataKey),
-            encryptedTaskKey: encodeBase64((await recipientEncryption.encryptEncryptionKey(taskDataKey))!),
+            encryptedTaskKey: encodeBase64((await recipientEncryption.encryptEncryptionKey(taskDataKey, { suite: 'legacy', purpose: 'task' }))!),
         };
         const row = { ...current.discussion, anchor: { kind: 'task', entry: anchorTask }, dataEncryptionKey: null, taskKey };
         const recipient = createDiscussionActionAdapter({ scope: { ...scope, accountId: 'account-b' }, encryption: recipientEncryption,
@@ -247,7 +247,7 @@ describe('Discussion attention transport', () => {
         const taskDataKey = new Uint8Array(32).fill(9);
         const taskKey = {
             wrappedDiscussionKey: await createUiTaskResourceCrypto(encryption).seal(encodeBase64(discussionKey!), taskDataKey),
-            encryptedTaskKey: encodeBase64((await encryption.encryptEncryptionKey(taskDataKey))!),
+            encryptedTaskKey: encodeBase64((await encryption.encryptEncryptionKey(taskDataKey, { suite: 'legacy', purpose: 'task' }))!),
         };
         const discussion = { ...stored.discussion, dataEncryptionKey: null, taskKey,
             anchor: { kind: 'task', entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('todo-1', scope.accountId) } } };

@@ -132,7 +132,7 @@ it('hydrates full Sessions only on demand while reusing current display document
             archivedAt: null, encryptionMode: 'e2ee', metadata: encodeBase64(metadata!), metadataVersion: 1,
             agentState: null, agentStateVersion: 0, share: null,
             ...(index === 5 ? { manager: { sessionId: 'demand-2' } } : {}),
-            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key)) };
+            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' })) };
     }));
     const serverId = 'hydration-demand-home';
     const sessionDataKeys = new Map<string, Uint8Array>();
@@ -192,7 +192,7 @@ it('hydrates full Sessions only on demand while reusing current display document
     const [replacementMetadata] = await replacementCipher.encrypt([{ path: '/hydration/4', host: 'home',
         summary: { text: 'Updated Session 4', updatedAt: 2 } }]);
     rows[4] = { ...rows[4]!, metadata: encodeBase64(replacementMetadata!), metadataVersion: 2,
-        dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(replacementKey)) };
+        dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(replacementKey, { suite: 'legacy', purpose: 'session' })) };
     const releaseVisible = retainVisibleSessionListSurfaces([{ serverId, sessionId: 'demand-4' }]);
     try {
         await refresh();
@@ -334,7 +334,7 @@ it('refuses a persisted display proof after an equal-version Session key replace
         const cipher = await encryption.openEncryption(key);
         const [metadata] = await cipher.encrypt([{ v: 1, summary: { text: title, updatedAt: 1 } }]);
         return { ...base, encryptionMode: 'e2ee', metadata: encodeBase64(metadata!),
-            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key)) };
+            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' })) };
     };
     let row = await keyedRow(new Uint8Array(32).fill(31), 'Before key replacement');
     let batches = 0;
@@ -603,7 +603,7 @@ it('classifies cold compact visibility without keys and opens explicitly demande
         const [metadata] = await cipher.encrypt([{ v: 1, summary: { text: `Private title ${index}`, updatedAt: 1 } }]);
         return { ...row, encryptionMode: 'e2ee' as const,
             metadata: encodeBase64(metadata!),
-            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key)),
+            dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' })),
             ownerMetadata: ownerEnvelopes.sealSessionOwnerMetadataEnvelopeV1({
                 material: { type: 'legacy', secret: index === 2 ? new Uint8Array(32).fill(91) : secret },
                 ownerMetadata: { v: 1, workspace: { path: `/private/${index}` },
@@ -842,7 +842,7 @@ it('measures real encrypted hydration and rapid query replacement across three f
                 archivedAt: null, encryptionMode: 'e2ee',
                 metadata: encodeBase64(encrypted[0]!, 'base64'), metadataVersion: 1,
                 agentState: encodeBase64(encrypted[1]!, 'base64'), agentStateVersion: 1,
-                dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key), 'base64'),
+                dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }), 'base64'),
                 share: null,
                 effectiveAccess: {
                     v: 1, level: 'owner', sources: [{ kind: 'owner' }],

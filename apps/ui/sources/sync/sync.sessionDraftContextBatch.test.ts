@@ -64,7 +64,7 @@ describe('Session draft collection context batching', () => {
             [`draft-context-${suffix}`, new Uint8Array(32).fill(index + 3)]));
         await authorEncryption.initializeSessions(keys);
         const envelopes = new Map(await Promise.all([...keys].map(async ([id, key]) =>
-            [id, encodeBase64(await authorEncryption.encryptEncryptionKey(key), 'base64')] as const)));
+            [id, encodeBase64(await authorEncryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' }), 'base64')] as const)));
         const row = (sessionId: string) => ({ ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId }),
             ...(accountMode === 'e2ee' ? { encryptionMode: 'e2ee', dataEncryptionKey: envelopes.get(sessionId),
                 metadataLayoutVersion: 0, ownerMetadata: undefined, metadata: 'metadata-not-demanded', agentState: 'state-not-demanded' } : {}) });
