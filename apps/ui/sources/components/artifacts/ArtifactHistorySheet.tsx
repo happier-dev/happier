@@ -52,9 +52,11 @@ function retainedMemoryFacts(body: ArtifactBodyV1 | null | undefined): ReadonlyM
     return new Map();
 }
 
-function RetainedMemoryChanges({ receipt, revisions }: Readonly<{ receipt: MemoryReceipt; revisions: readonly Revision[] }>) {
-    const after = retainedMemoryFacts(revisions.find(revision => revision.bodyVersion === receipt.bodyVersion)?.body);
-    const before = retainedMemoryFacts(revisions.find(revision => revision.bodyVersion === receipt.previousBodyVersion)?.body);
+const RetainedMemoryChanges = React.memo(function RetainedMemoryChanges({ receipt, revisions }: Readonly<{ receipt: MemoryReceipt; revisions: readonly Revision[] }>) {
+    const afterBody = revisions.find(revision => revision.bodyVersion === receipt.bodyVersion)?.body;
+    const beforeBody = revisions.find(revision => revision.bodyVersion === receipt.previousBodyVersion)?.body;
+    const after = React.useMemo(() => retainedMemoryFacts(afterBody), [afterBody]);
+    const before = React.useMemo(() => retainedMemoryFacts(beforeBody), [beforeBody]);
     return <ScrollView style={stylesheet.memoryChanges} contentContainerStyle={stylesheet.memoryChangesContent}>
         {receipt.changes.map(change => {
             const oldId = change.kind === 'changed' ? change.previousFactId : change.factId;
@@ -68,7 +70,7 @@ function RetainedMemoryChanges({ receipt, revisions }: Readonly<{ receipt: Memor
             </View>;
         })}
     </ScrollView>;
-}
+});
 
 function revisionSubtitle(createdAt: number, provenance: ArtifactRevisionProvenanceV1 | undefined, ownAccountId: string | null,
     acceptedSuggestion: boolean): string {
@@ -198,12 +200,40 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
     const history = state?.client === client && state.artifactId === artifactId ? state : null;
     const historyFailure = history?.failure ?? null;
     const selected = selection?.client === client && selection.artifactId === artifactId ? selection.bodyVersion : null;
-    const revisionCommands = useCurrentUiContextLocalCommands((history?.data?.revisions ?? [])
-        .filter(revision => revision.bodyVersion !== current)
-        .map(revision => ({ key: `version:${revision.bodyVersion}`,
-            title: t('artifacts.browser.history.version', { n: revision.bodyVersion }),
-            invoke: () => setSelection({ client, artifactId, bodyVersion: revision.bodyVersion }),
-        })), { foregroundOverlay: true, contextKey: artifactId, unbound: 'local' });
+    const historyRevisions = history?.data?.revisions;
+    const derivedHistory = React.useMemo(() => {
+        if (!historyRevisions) {
+            return {
+                earlier: [] as Revision[],
+                currentRevision: undefined as Revision | undefined,
+                hasCompareFrom: false,
+            };
+        }
+        const earlier: Revision[] = [];
+        let currentRevision: Revision | undefined;
+        let hasCompareFrom = false;
+        for (const revision of historyRevisions) {
+            if (revision.bodyVersion === compareFrom) hasCompareFrom = true;
+            if (revision.bodyVersion === current) currentRevision = revision;
+            else earlier.push(revision);
+        }
+        return { earlier, currentRevision, hasCompareFrom };
+    }, [compareFrom, current, historyRevisions]);
+    const localCommandEntries = React.useMemo(() => derivedHistory.earlier.map(revision => ({
+        key: `version:${revision.bodyVersion}`,
+        title: t('artifacts.browser.history.version', { n: revision.bodyVersion }),
+        invoke: () => setSelection({ client, artifactId, bodyVersion: revision.bodyVersion }),
+    })), [artifactId, client, derivedHistory.earlier]);
+    const revisionCommands = useCurrentUiContextLocalCommands(localCommandEntries, { foregroundOverlay: true, contextKey: artifactId, unbound: 'local' });
+    const listedRevisions = React.useMemo(() => derivedHistory.earlier.map(revision => ({
+        bodyVersion: revision.bodyVersion,
+        title: t('artifacts.browser.history.version', { n: revision.bodyVersion }),
+        subtitle: revisionSubtitle(revision.createdAt, revision.provenance, scope?.accountId ?? null, props.acceptedVersions?.has(revision.bodyVersion) === true),
+        detail: formatHappierDataBytes(revision.sizeBytes, { kind: 'storage' }),
+    })), [derivedHistory.earlier, props.acceptedVersions, scope?.accountId]);
+    const handleSelectVersion = React.useCallback((bodyVersion: number) => {
+        void revisionCommands.invoke(`version:${bodyVersion}`);
+    }, [revisionCommands]);
 
     React.useEffect(() => {
         let active = true;
@@ -216,7 +246,9 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
                 setState(previous => previous ? { ...previous, loading: false, failure: outcome.failure } : previous);
                 return;
             }
-            const revisions = [...outcome.value.revisions].sort((a, b) => b.bodyVersion - a.bodyVersion);
+            const revisions: Revision[] = outcome.value.revisions
+                .map((row): Revision => ('body' in row ? row : { ...row, body: null }))
+                .sort((a, b) => b.bodyVersion - a.bodyVersion);
             setState({ client, artifactId, data: { revisions, retentionCount: outcome.value.retentionCount }, loading: false, failure: null });
             const earlier = revisions.filter(revision => revision.bodyVersion !== current);
             setSelection(previous => {
@@ -279,14 +311,14 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
         </View>;
     }
 
-    const currentProvenance = history.data.revisions.find(revision => revision.bodyVersion === current)?.provenance ?? artifact?.provenance;
-    const earlier = history.data.revisions.filter((revision) => revision.bodyVersion !== current);
+    const currentProvenance = derivedHistory.currentRevision?.provenance ?? artifact?.provenance;
+    const earlier = derivedHistory.earlier;
     const chosen = earlier.find((revision) => revision.bodyVersion === selected) ?? (sideBySide ? earlier[0] ?? null : null);
     const versionNumber = (revision: Revision) => revision.bodyVersion;
-    const currentBody = history.data.revisions.find(revision => revision.bodyVersion === current)?.body ?? artifact?.body ?? null;
+    const currentBody = derivedHistory.currentRevision?.body ?? artifact?.body ?? null;
     const compareUnavailableReason = compareFrom === undefined ? null
         : currentBody === null ? 'artifacts.browser.history.compareCurrentUnavailable'
-            : !history.data.revisions.some(revision => revision.bodyVersion === compareFrom)
+            : !derivedHistory.hasCompareFrom
                 ? 'artifacts.browser.history.compareReviewedUnavailable' : null;
 
     const list = (
@@ -297,14 +329,9 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
             currentSubtitle={artifact ? revisionSubtitle(artifact.updatedAt, currentProvenance, scope?.accountId ?? null, current !== undefined && props.acceptedVersions?.has(current) === true) : undefined}
             currentLabel={t('artifacts.browser.history.now')}
             retentionLabel={earlier.length === 0 ? t('artifacts.browser.history.empty') : t('artifacts.browser.history.keeps', { count: history.data.retentionCount })}
-            revisions={earlier.map(revision => ({
-                bodyVersion: revision.bodyVersion,
-                title: t('artifacts.browser.history.version', { n: versionNumber(revision) }),
-                subtitle: revisionSubtitle(revision.createdAt, revision.provenance, scope?.accountId ?? null, props.acceptedVersions?.has(revision.bodyVersion) === true),
-                detail: formatHappierDataBytes(revision.sizeBytes, { kind: 'storage' }),
-            }))}
+            revisions={listedRevisions}
             selectedVersion={chosen?.bodyVersion ?? null}
-            onSelectVersion={bodyVersion => { void revisionCommands.invoke(`version:${bodyVersion}`); }}
+            onSelectVersion={handleSelectVersion}
             colors={listColors}
             host={sideBySide ? HISTORY_PANE_HOST : HISTORY_LIST_HOST}
         />

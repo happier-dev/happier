@@ -68,9 +68,11 @@ import { ARTIFACT_KIND_ICONS, artifactKindFact, artifactKindFilterLabel } from '
 import { ArtifactProvenanceLabel, readArtifactProvenanceFallback } from './ArtifactProvenance';
 import { ArtifactQuotaNotice } from './ArtifactQuotaNotice';
 import { ArtifactView } from './ArtifactView';
-import { useArtifactOperations } from './useArtifactOperations';
+import { readArtifactOperationCapabilities, useArtifactOperations } from './useArtifactOperations';
 import { useOpenArtifactStorage } from './useOpenArtifactStorage';
 import { ArtifactBrowserSelection } from './ArtifactBrowserSelection';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import type { ShareSheetAnchor } from '@/components/sharing/presentShareSheet';
 
 const SORTS: readonly ArtifactBrowserSort[] = ['updated_desc', 'created_desc', 'title_asc', 'size_desc'];
 /** The narrowest card that still shows a readable preview beside another on a tablet or desktop. */
@@ -96,6 +98,10 @@ const BROWSER_KIND_CHOICE_KEY = 'kind';
 
 function setBrowserKind(kind: ArtifactBrowserKindFilter): void {
     browserKindChoice.set(BROWSER_KIND_CHOICE_KEY, kind);
+}
+
+function showAllBrowserKinds(): void {
+    setBrowserKind('all');
 }
 
 function sortLabel(sort: ArtifactBrowserSort): string {
@@ -178,16 +184,57 @@ export function ArtifactsBrowser(props: Readonly<{
 
     const besidePage = useDetailsPaneAvailable();
     const [openId, setOpenId] = React.useState<string | null>(props.initialOpenId ?? null);
+    const byIdRef = React.useRef(byId);
+    byIdRef.current = byId;
     const openArtifact = React.useCallback((key: string | null) => {
         if (key === null) { setOpenId(null); return; }
-        const artifact = byId.get(key);
+        const artifact = byIdRef.current.get(key);
         if (!artifact) return;
         if (!opensInArtifactView(artifact)) { router.push(resolveArtifactOpenRoute(artifact) as never); return; }
         if (besidePage) setOpenId(key);
         else router.push(artifactViewRoute(key) as never);
-    }, [byId, besidePage, router]);
+    }, [besidePage, router]);
+    const handleDeleted = React.useCallback((id: string) => {
+        setOpenId(current => current === id ? null : current);
+    }, []);
+    const closeDetails = React.useCallback(() => setOpenId(null), []);
+    const handleNewFolder = React.useCallback(() => folderTree.current?.createFolder(null), []);
     const openRow = openId !== null ? byId.get(openId) ?? null : null;
     const paneOpen = openRow !== null;
+
+    // Hoist the single operations controller above Collection rows so N mounted rows create 0 per-row hook trees.
+    const rowOperations = useArtifactOperations(null, handleDeleted);
+    const rowOperationsRef = React.useRef(rowOperations);
+    rowOperationsRef.current = rowOperations;
+    const deletingIdRef = React.useRef<string | null>(rowOperations.deletingArtifactId);
+    const deletingListenersRef = React.useRef<Map<string, Set<() => void>>>(new Map());
+    React.useEffect(() => {
+        const previous = deletingIdRef.current;
+        const next = rowOperations.deletingArtifactId;
+        if (previous === next) return;
+        deletingIdRef.current = next;
+        const notify = (id: string | null) => {
+            if (id === null) return;
+            const listeners = deletingListenersRef.current.get(id);
+            if (listeners) for (const listener of listeners) listener();
+        };
+        notify(previous);
+        notify(next);
+    }, [rowOperations.deletingArtifactId]);
+    const subscribeRowDeleting = React.useCallback((key: string, listener: () => void) => {
+        const map = deletingListenersRef.current;
+        let bucket = map.get(key);
+        if (!bucket) {
+            bucket = new Set();
+            map.set(key, bucket);
+        }
+        bucket.add(listener);
+        return () => {
+            bucket.delete(listener);
+            if (bucket.size === 0) map.delete(key);
+        };
+    }, []);
+    const isRowDeleting = React.useCallback((key: string) => deletingIdRef.current === key, []);
 
     const model = useHappierCollection<ArtifactBrowserRow>({
         items: rows,
@@ -216,7 +263,10 @@ export function ArtifactsBrowser(props: Readonly<{
         : { value: query, onChangeText: setQuery, placeholder: searchPlaceholder, testID: 'artifacts:search' },
     [firstVisitForSearch, query, searchPlaceholder]);
 
-    const viewSwitch = <CollectionViewSwitch artifactPresentation={presentation} onChange={setPresentation} testIDPrefix="artifacts:view" />;
+    const viewSwitch = React.useMemo(
+        () => <CollectionViewSwitch artifactPresentation={presentation} onChange={setPresentation} testIDPrefix="artifacts:view" />,
+        [presentation, setPresentation],
+    );
     const firstVisit = loaded && total === 0 && !loadFailed;
     // Rows another surface already admitted (Context's Prompt kinds) are a part of the library, not all of it.
     const partial = !loaded && !loadFailed && total > 0;
@@ -247,7 +297,7 @@ export function ArtifactsBrowser(props: Readonly<{
                         onSortChange={setSort}
                         presentation={presentation}
                         viewSwitch={viewSwitch}
-                        onNewFolder={() => folderTree.current?.createFolder(null)}
+                        onNewFolder={handleNewFolder}
                     />
                 )}
             />
@@ -287,7 +337,7 @@ export function ArtifactsBrowser(props: Readonly<{
             testID="artifacts:homeEmpty"
             layout="line"
             title={t('artifacts.browser.homeEmpty')}
-            primaryAction={{ label: t('artifacts.browser.showAllKinds'), onPress: () => setBrowserKind('all'), testID: 'artifacts:homeEmpty:showAll' }}
+            primaryAction={{ label: t('artifacts.browser.showAllKinds'), onPress: showAllBrowserKinds, testID: 'artifacts:homeEmpty:showAll' }}
         />
     ) : partial ? (
         // The unread remainder could still match: not a definitive answer until the full list has been read.
@@ -296,8 +346,18 @@ export function ArtifactsBrowser(props: Readonly<{
         <EmptyState testID="artifacts:noMatch" layout="line" title={t('artifacts.browser.noMatch', { query: query.trim() || artifactKindFilterLabel(kind) })} />
     );
 
-    const rowCommands = React.useMemo(() => ({ open: openArtifact, deleted: (id: string) => setOpenId(current => current === id ? null : current) }), [openArtifact]);
+    const rowCommands = React.useMemo<ArtifactRowCommands>(() => ({
+        open: openArtifact,
+        deleted: handleDeleted,
+        phone: phoneLayout,
+        shareArtifact: (artifact, anchor) => rowOperationsRef.current.shareArtifact(artifact, anchor),
+        openHistory: (artifact) => rowOperationsRef.current.openHistory(artifact),
+        removeArtifact: (artifact) => rowOperationsRef.current.removeArtifact(artifact),
+        subscribeRowDeleting,
+        isRowDeleting,
+    }), [handleDeleted, isRowDeleting, openArtifact, phoneLayout, subscribeRowDeleting]);
     const selection = React.useMemo(() => ({ store: model.selectionStore!, retainedSelectionKeys: eligibleKeys }), [model.selectionStore, eligibleKeys]);
+    const collectionSelection = React.useMemo(() => ({ multiple: selection }), [selection]);
     const selectionClearance = model.selection?.count ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null;
     // An empty or unread library keeps the Collection's own first-visit, failure and loading states.
     const main = presentation === 'folders' && total > 0 ? (
@@ -333,7 +393,7 @@ export function ArtifactsBrowser(props: Readonly<{
                 <Collection<ArtifactBrowserRow>
                     testID="artifacts:collection"
                     model={model}
-                    selection={{ multiple: selection }}
+                    selection={collectionSelection}
                     anatomy={anatomy}
                     useRowActions={useArtifactRowActions}
                     accessibilityLabel={t('artifacts.title')}
@@ -374,7 +434,7 @@ export function ArtifactsBrowser(props: Readonly<{
                 <ArtifactBrowserSelection store={model.selectionStore!} artifacts={eligibleArtifacts} onDeleted={rowCommands.deleted} />
             </View>}
             mainMinWidthPx={PAGE_MIN_WIDTH_PX}
-            onCloseDetails={() => setOpenId(null)}
+            onCloseDetails={closeDetails}
             details={paneOpen && openRow ? {
                 header: {
                     title: openRow.title || t('artifacts.untitled'),
@@ -386,7 +446,7 @@ export function ArtifactsBrowser(props: Readonly<{
                         /></CorePluginUiPresentationScope>
                     ),
                 },
-                content: <ArtifactView key={openRow.id} artifactId={openRow.id} artifact={openRow} presentation="pane" onDeleted={() => setOpenId(null)} />,
+                content: <ArtifactView key={openRow.id} artifactId={openRow.id} artifact={openRow} presentation="pane" onDeleted={closeDetails} />,
             } : null}
         />
         </View>
@@ -394,29 +454,55 @@ export function ArtifactsBrowser(props: Readonly<{
     );
 }
 
-const ArtifactRowCommandsContext = React.createContext<Readonly<{ open: (key: string) => void; deleted: (key: string) => void }> | null>(null);
+type ArtifactRowCommands = Readonly<{
+    open: (key: string) => void;
+    deleted: (key: string) => void;
+    phone: boolean;
+    shareArtifact: (artifact: DecryptedArtifact, anchor?: ShareSheetAnchor) => void;
+    openHistory: (artifact: DecryptedArtifact) => void;
+    removeArtifact: (artifact: DecryptedArtifact) => Promise<unknown>;
+    subscribeRowDeleting: (key: string, listener: () => void) => () => void;
+    isRowDeleting: (key: string) => boolean;
+}>;
+
+const ArtifactRowCommandsContext = React.createContext<ArtifactRowCommands | null>(null);
+const EMPTY_ROW_ACTIONS: CollectionRowActions = Object.freeze({});
+const NOOP_UNSUBSCRIBE = () => {};
 
 function useArtifactRowActions(row: ArtifactBrowserRow): CollectionRowActions {
     const commands = React.useContext(ArtifactRowCommandsContext);
-    const operations = useArtifactOperations(row.artifact, () => commands?.deleted(row.key));
+    const subscribeDeleting = React.useCallback(
+        (listener: () => void) => (commands ? commands.subscribeRowDeleting(row.key, listener) : NOOP_UNSUBSCRIBE),
+        [commands, row.key],
+    );
+    const getDeletingSnapshot = React.useCallback(
+        () => (commands ? commands.isRowDeleting(row.key) : false),
+        [commands, row.key],
+    );
+    const deleting = React.useSyncExternalStore(subscribeDeleting, getDeletingSnapshot);
+    const capabilities = React.useMemo(() => readArtifactOperationCapabilities(row.artifact), [row.artifact]);
+    const onSecondaryAction = useEventCallback((id: string, selection?: { anchorRef?: React.RefObject<unknown> }) => {
+        if (!commands) return;
+        if (id === 'open') commands.open(row.key);
+        else if (id === 'share') commands.shareArtifact(row.artifact, resolvePressTriggerAnchor({ currentTarget: selection?.anchorRef?.current }));
+        else if (id === 'history') commands.openHistory(row.artifact);
+        else if (id === 'delete') return commands.removeArtifact(row.artifact);
+    });
     // A phone's row opens the artifact, whose own page carries Share, History and Delete (lab A1p: no ⋯ on every row).
-    const phone = useDeviceType() === 'phone';
-    if (phone || !operations.canRead) return {};
-    return {
-        busy: operations.deleting,
-        secondaryActions: [
-            { id: 'open', label: t('common.open') },
-            ...(operations.canShare ? [{ id: 'share', label: t('artifacts.browser.actions.share') }] : []),
-            { id: 'history', label: t('artifacts.browser.actions.history') },
-            ...(operations.canManage ? [{ id: 'delete', label: t('artifacts.delete'), destructive: true, disabled: operations.deleting }] : []),
-        ],
-        onSecondaryAction: (id, selection) => {
-            if (id === 'open') commands?.open(row.key);
-            else if (id === 'share') operations.share(resolvePressTriggerAnchor({ currentTarget: selection?.anchorRef?.current }));
-            else if (id === 'history') operations.history();
-            else if (id === 'delete') return operations.remove();
-        },
-    };
+    const phone = commands?.phone ?? false;
+    return React.useMemo<CollectionRowActions>(() => {
+        if (!commands || phone || !capabilities.canRead) return EMPTY_ROW_ACTIONS;
+        return {
+            busy: deleting,
+            secondaryActions: [
+                { id: 'open', label: t('common.open') },
+                ...(capabilities.canShare ? [{ id: 'share', label: t('artifacts.browser.actions.share') }] : []),
+                { id: 'history', label: t('artifacts.browser.actions.history') },
+                ...(capabilities.canManage ? [{ id: 'delete', label: t('artifacts.delete'), destructive: true, disabled: deleting }] : []),
+            ],
+            onSecondaryAction,
+        };
+    }, [capabilities.canManage, capabilities.canRead, capabilities.canShare, commands, deleting, onSecondaryAction, phone]);
 }
 
 function rowKindFact(row: ArtifactBrowserRow) {

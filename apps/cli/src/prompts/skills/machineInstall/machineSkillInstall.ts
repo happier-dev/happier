@@ -77,12 +77,28 @@ function diskDigest(path: string): string {
 
 type ReceiptTarget = Readonly<{ root: MachineSkillInstallRoot; path: string; name: string; contentRoot: string | null; legacy: boolean }>;
 
+type DeclaredRootsIndex = Readonly<{
+  roots: readonly MachineSkillInstallRoot[];
+  byAssetTypeId: ReadonlyMap<string, MachineSkillInstallRoot>;
+}>;
+
+function indexDeclaredRoots(agents: readonly MachineSkillInstallAgent[]): DeclaredRootsIndex {
+  const roots = declaredRoots(agents);
+  const byAssetTypeId = new Map<string, MachineSkillInstallRoot>();
+  for (const root of roots) byAssetTypeId.set(root.assetTypeId, root);
+  return { roots, byAssetTypeId };
+}
+
 /** Receipt paths carry no authority. Only current declared user roots and an exact legacy managed-link proof do. */
-function receiptTarget(context: MachineSkillInstallContext, receipt: PromptExternalLinkEntryV1): ReceiptTarget | null {
+function receiptTarget(
+  context: MachineSkillInstallContext,
+  receipt: PromptExternalLinkEntryV1,
+  rootsIndex?: DeclaredRootsIndex,
+): ReceiptTarget | null {
   const name = receipt.externalRef.skillName;
   if (receipt.scope !== 'user' || typeof name !== 'string' || !SKILL_NAME_PATTERN_V1.test(name)) return null;
-  const roots = declaredRoots(context.agents);
-  const current = roots.find(root => root.assetTypeId === receipt.assetTypeId);
+  const resolvedRoots = rootsIndex ?? indexDeclaredRoots(context.agents);
+  const current = resolvedRoots.byAssetTypeId.get(receipt.assetTypeId);
   if (current) {
     const path = join(context.homeDirectory, ...current.segments, name);
     const stat = statOrMissing(path);
@@ -94,7 +110,7 @@ function receiptTarget(context: MachineSkillInstallContext, receipt: PromptExter
     targetName: name, happierHomeDir: () => context.happierHomeDirectory,
   });
   const candidates: ReceiptTarget[] = [];
-  for (const root of roots) {
+  for (const root of resolvedRoots.roots) {
     const path = join(context.homeDirectory, ...root.segments, name);
     if (!statOrMissing(path)?.isSymbolicLink()) continue;
     const managed = resolveAllowedManagedBundleSymlinkTarget({ linkPath: path, happierHomeDir: () => context.happierHomeDirectory });
@@ -108,11 +124,47 @@ function receiptTarget(context: MachineSkillInstallContext, receipt: PromptExter
 /** Found supplies the observed disk digest; receipt target validation stays with the write owner. */
 export function isMachineSkillReceiptCurrent(context: MachineSkillInstallContext, receipt: PromptExternalLinkEntryV1,
   observed: Readonly<{ path: string; digest: string }>): boolean {
+  if (receipt.lastExternalDigest !== observed.digest) return false;
   try {
     const target = receiptTarget(context, receipt);
-    return Boolean(target?.contentRoot && resolve(target.path) === resolve(observed.path)
-      && receipt.lastExternalDigest === observed.digest);
+    return Boolean(target?.contentRoot && resolve(target.path) === resolve(observed.path));
   } catch { return false; }
+}
+
+/** Pre-indexed receipt matcher for Found lists: resolves declaredRoots once and each matching receipt target at most once. */
+export function createMachineSkillReceiptMatcher(context: MachineSkillInstallContext): (observed: Readonly<{ path: string; digest: string }>) => boolean {
+  if (context.receipts.length === 0) return () => false;
+  const byDigest = new Map<string, PromptExternalLinkEntryV1[]>();
+  for (const receipt of context.receipts) {
+    const digest = receipt.lastExternalDigest;
+    if (typeof digest !== 'string') continue;
+    const bucket = byDigest.get(digest);
+    if (bucket) bucket.push(receipt);
+    else byDigest.set(digest, [receipt]);
+  }
+  if (byDigest.size === 0) return () => false;
+  let rootsIndex: DeclaredRootsIndex | null = null;
+  const resolvedTargetPaths = new Map<PromptExternalLinkEntryV1, string | null>();
+  return observed => {
+    const candidates = byDigest.get(observed.digest);
+    if (!candidates) return false;
+    rootsIndex ??= indexDeclaredRoots(context.agents);
+    const observedPath = resolve(observed.path);
+    for (const receipt of candidates) {
+      let targetPath = resolvedTargetPaths.get(receipt);
+      if (targetPath === undefined) {
+        try {
+          const target = receiptTarget(context, receipt, rootsIndex);
+          targetPath = target?.contentRoot ? resolve(target.path) : null;
+        } catch {
+          targetPath = null;
+        }
+        resolvedTargetPaths.set(receipt, targetPath);
+      }
+      if (targetPath === observedPath) return true;
+    }
+    return false;
+  };
 }
 
 function failure(error: unknown): string {
@@ -166,13 +218,20 @@ function copySkill(context: MachineSkillInstallContext, target: ReceiptTarget, s
 export function installMachineSkill(input: MachineSkillInstallContext & Readonly<{ skill: MachineSkillInstallContent; nowMs: number }>): MachineSkillInstallChanges {
   const results: MachineSkillInstallResult[] = [];
   const upsertReceipts: PromptExternalLinkEntryV1[] = [];
+  const rootsIndex = indexDeclaredRoots(input.agents);
+  const receiptsByAssetType = new Map<string, PromptExternalLinkEntryV1>();
+  for (const link of input.receipts) {
+    if (link.artifactId === input.skill.skillId && link.scope === 'user' && link.externalRef.skillName === input.skill.name
+      && !receiptsByAssetType.has(link.assetTypeId)) {
+      receiptsByAssetType.set(link.assetTypeId, link);
+    }
+  }
   for (const root of selectMachineSkillInstallRoots(input.agents)) {
     const path = join(input.homeDirectory, ...root.segments, input.skill.name);
     const base = { root: join(...root.segments), path, skillId: input.skill.skillId };
     try {
-      const receipt = input.receipts.find(link => link.artifactId === input.skill.skillId && link.scope === 'user'
-        && link.assetTypeId === root.assetTypeId && link.externalRef.skillName === input.skill.name);
-      const target = receipt ? receiptTarget(input, receipt) : { root, path, name: input.skill.name, contentRoot: null, legacy: false };
+      const receipt = receiptsByAssetType.get(root.assetTypeId);
+      const target = receipt ? receiptTarget(input, receipt, rootsIndex) : { root, path, name: input.skill.name, contentRoot: null, legacy: false };
       if (!target) { results.push({ ...base, status: 'invalid_receipt' }); continue; }
       const copied = copySkill(input, target, input.skill, receipt, input.nowMs);
       results.push(copied.result); if (copied.receipt) upsertReceipts.push(copied.receipt);
@@ -184,12 +243,16 @@ export function installMachineSkill(input: MachineSkillInstallContext & Readonly
 export function refreshMachineSkillInstalls(input: MachineSkillInstallContext & Readonly<{ skills: readonly MachineSkillInstallContent[]; nowMs: number }>): MachineSkillInstallChanges {
   const results: MachineSkillInstallResult[] = [];
   const upsertReceipts: PromptExternalLinkEntryV1[] = [];
+  if (input.receipts.length === 0 || input.skills.length === 0) return { results, upsertReceipts };
+  const rootsIndex = indexDeclaredRoots(input.agents);
+  const skillsById = new Map<string, MachineSkillInstallContent>();
+  for (const skill of input.skills) if (!skillsById.has(skill.skillId)) skillsById.set(skill.skillId, skill);
   for (const receipt of input.receipts) {
-    const skill = input.skills.find(skill => skill.skillId === receipt.artifactId);
+    const skill = skillsById.get(receipt.artifactId);
     if (!skill) continue; // An unreadable/absent library item never authorizes deleting a native copy.
     const base = { root: receipt.assetTypeId, path: '', skillId: receipt.artifactId };
     try {
-      const target = receiptTarget(input, receipt);
+      const target = receiptTarget(input, receipt, rootsIndex);
       if (!target) { results.push({ ...base, status: 'invalid_receipt' }); continue; }
       const copied = copySkill(input, target, skill, receipt, input.nowMs);
       results.push(copied.result); if (copied.receipt) upsertReceipts.push(copied.receipt);
@@ -201,10 +264,13 @@ export function refreshMachineSkillInstalls(input: MachineSkillInstallContext & 
 export function uninstallMachineSkill(input: MachineSkillInstallContext & Readonly<{ skillId: string; force?: boolean }>): Readonly<{ results: readonly MachineSkillInstallResult[]; removeReceiptIds: readonly string[] }> {
   const results: MachineSkillInstallResult[] = [];
   const removeReceiptIds: string[] = [];
-  for (const receipt of input.receipts.filter(receipt => receipt.artifactId === input.skillId)) {
+  const matching = input.receipts.filter(receipt => receipt.artifactId === input.skillId);
+  if (matching.length === 0) return { results, removeReceiptIds };
+  const rootsIndex = indexDeclaredRoots(input.agents);
+  for (const receipt of matching) {
     const base = { root: receipt.assetTypeId, path: '', skillId: input.skillId };
     try {
-      const target = receiptTarget(input, receipt);
+      const target = receiptTarget(input, receipt, rootsIndex);
       if (!target) { results.push({ ...base, status: 'invalid_receipt' }); continue; }
       // Force waives the digest check, never the declared-root/managed-link proof above.
       // rm removes descendant symlinks themselves without reading or following their targets.

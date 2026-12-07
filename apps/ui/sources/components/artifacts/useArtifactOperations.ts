@@ -26,16 +26,15 @@ import { showArtifactHistorySheet } from './ArtifactHistorySheet';
 import { presentArtifactActionFailure } from './artifactActionFailure';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 
-/** The same access, sharing, history and confirmed delete operations for a row, pane and page. */
-export function useArtifactOperations(artifact: DecryptedArtifact | null, onDeleted?: (artifactId: string) => void) {
-    const commandBridge = useCurrentUiContextCommandBridge();
-    const router = useRouter();
-    const activeScope = useActiveServerAccountScope();
-    const mounted = useMountedActionExecution(artifact?.sourceServerId ?? activeScope);
-    const scope = mounted.binding?.scope ?? null;
-    const client = React.useMemo(() => scope ? createArtifactActionsClient(scope,
-        createMountedArtifactActionExecute(mounted.execute)) : null, [scope, mounted.execute]);
-    const [deleting, setDeleting] = React.useState(false);
+export type ArtifactOperationCapabilities = Readonly<{
+    canRead: boolean;
+    canEdit: boolean;
+    canManage: boolean;
+    canShare: boolean;
+}>;
+
+/** Pure access & shareability policy shared by row actions, panes, and pages without per-row hooks. */
+export function readArtifactOperationCapabilities(artifact: DecryptedArtifact | null): ArtifactOperationCapabilities {
     const canRead = artifact !== null && artifact.isDecrypted !== false;
     const access = readArtifactAccessCapabilities(artifact?.access);
     const canEdit = canRead && access.canEdit;
@@ -49,13 +48,36 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
             || classifyArtifactViewKind(artifact) === 'dashboard'
             || getArtifactUseTargetV1({ artifactId: artifact.id, header, body: artifact.body ?? null }, 'signed_in').publicLinkAllowed)
         && (sharing.peopleSharingAllowed || sharing.publicLinkAllowed);
-    const name = artifact?.title || t('artifacts.untitled');
+    return { canRead, canEdit, canManage, canShare };
+}
+
+/** The same access, sharing, history and confirmed delete operations for a row, pane and page. */
+export function useArtifactOperations(artifact: DecryptedArtifact | null, onDeleted?: (artifactId: string) => void) {
+    const commandBridge = useCurrentUiContextCommandBridge();
+    const router = useRouter();
+    const activeScope = useActiveServerAccountScope();
+    const mounted = useMountedActionExecution(artifact?.sourceServerId ?? activeScope);
+    const scope = mounted.binding?.scope ?? null;
+    const client = React.useMemo(() => scope ? createArtifactActionsClient(scope,
+        createMountedArtifactActionExecute(mounted.execute)) : null, [scope, mounted.execute]);
+    const [deletingArtifactId, setDeletingArtifactId] = React.useState<string | null>(null);
+    const deletingArtifactIdRef = React.useRef<string | null>(null);
+    const setDeletingTarget = (id: string | null) => {
+        deletingArtifactIdRef.current = id;
+        setDeletingArtifactId(id);
+    };
+    const deleting = deletingArtifactId !== null;
+    const { canRead, canEdit, canManage, canShare } = readArtifactOperationCapabilities(artifact);
     /** `anchor`: the Share control (or ⋯) it came from; the sheet hangs from it on wide layouts. */
+    const shareArtifact = (target: DecryptedArtifact, anchor?: ShareSheetAnchor) => {
+        if (!scope || !readArtifactOperationCapabilities(target).canShare) return;
+        const targetHeader = target.rawHeader ?? target.header ?? {};
+        showDocumentShareSheet({ artifactId: target.id, kind: typeof targetHeader.kind === 'string' ? targetHeader.kind : null,
+            kindLabel: artifactKindLabel(classifyArtifactViewKind(target)), scope,
+            name: target.title || t('artifacts.untitled'), linkPath: artifactViewRoute(target.id), ...(anchor ? { anchor } : {}) });
+    };
     const share = (anchor?: ShareSheetAnchor) => {
-        if (!artifact || !canShare || !scope) return;
-        showDocumentShareSheet({ artifactId: artifact.id, kind: typeof header.kind === 'string' ? header.kind : null,
-            kindLabel: artifactKindLabel(classifyArtifactViewKind(artifact)), scope,
-            name, linkPath: artifactViewRoute(artifact.id), ...(anchor ? { anchor } : {}) });
+        if (artifact) shareArtifact(artifact, anchor);
     };
     const openHistory = (target: DecryptedArtifact, acceptedVersions?: ReadonlySet<number>) => {
         const targetCanRead = target.isDecrypted !== false;
@@ -83,7 +105,7 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
     const prepareRemoval = async (target: DecryptedArtifact): Promise<DecryptedArtifact | null> =>
         target.bodyVersion === undefined ? readRemovalArtifact(target) : target;
     const removeArtifact = async (artifact: DecryptedArtifact, presentFailure = true, notifyDeleted = true): Promise<ActionExecuteResult | null> => {
-        if (artifact.isDecrypted === false || !readArtifactAccessCapabilities(artifact.access).canManage || deleting) return null;
+        if (artifact.isDecrypted === false || !readArtifactAccessCapabilities(artifact.access).canManage || deletingArtifactIdRef.current !== null) return null;
         const header = artifact.rawHeader ?? artifact.header ?? {};
         const name = artifact.title || t('artifacts.untitled');
         const dashboard = header.kind === WIDGET_SURFACE_ARTIFACT_KIND_V1;
@@ -91,7 +113,7 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
         let layout: ReturnType<typeof readWidgetSurfaceArtifactV1> = null;
         if (dashboard) {
             // A dashboard's delete is the layout owner's: ask it before offering a confirmation that it would refuse.
-            setDeleting(true);
+            setDeletingTarget(artifact.id);
             try {
                 // Header-only list rows resolve their body revision through the existing read owner.
                 current = artifact.bodyVersion === undefined || artifact.body === undefined ? await readRemovalArtifact(artifact) : artifact;
@@ -105,7 +127,7 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
                 if (presentFailure && mounted.isCurrent()) Modal.alert(resolveActionExecutionFailureTitle(error, t('common.error')), resolveActionExecutionErrorMessage(error, t('artifacts.deleteError')));
                 return { ok: false, ...normalizeActionExecutorThrownError(error, 'artifact.delete') };
             } finally {
-                if (mounted.isCurrent()) setDeleting(false);
+                if (mounted.isCurrent()) setDeletingTarget(null);
             }
         }
         const confirmed = dashboard ? await confirmDashboardDelete(name)
@@ -113,7 +135,7 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
                 confirmText: t('artifacts.delete'), destructive: true,
             });
         if (!confirmed || !mounted.isCurrent()) return null;
-        setDeleting(true);
+        setDeletingTarget(artifact.id);
         try {
             if (!dashboard) current = await prepareRemoval(artifact);
             if (!client || !current || current.bodyVersion === undefined) throw new Error('artifact_content_unavailable');
@@ -136,9 +158,9 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
             if (presentFailure && mounted.isCurrent()) Modal.alert(resolveActionExecutionFailureTitle(error, t('common.error')), resolveActionExecutionErrorMessage(error, t('artifacts.deleteError')));
             return { ok: false, ...normalizeActionExecutorThrownError(error, 'artifact.delete') };
         } finally {
-            if (mounted.isCurrent()) setDeleting(false);
+            if (mounted.isCurrent()) setDeletingTarget(null);
         }
     };
     const remove = async () => artifact ? removeArtifact(artifact) : null;
-    return { canRead, canEdit, canManage, canShare, deleting, share, history, openHistory, remove, removeArtifact, prepareRemoval, approval: mounted.approval };
+    return { canRead, canEdit, canManage, canShare, deleting, deletingArtifactId, share, shareArtifact, history, openHistory, remove, removeArtifact, prepareRemoval, approval: mounted.approval };
 }

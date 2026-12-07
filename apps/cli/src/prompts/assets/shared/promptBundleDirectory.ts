@@ -1,5 +1,6 @@
 import { computePromptBundleDigestV1 } from '@happier-dev/protocol/prompts/library/promptLibraryDigests';
-import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { isUtf8 } from 'node:buffer';
+import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync, type Stats } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 
 import type {
@@ -19,10 +20,12 @@ const PROMPT_BUNDLE_BODY_OVERHEAD_BYTES = 8 * 1024;
 const PROMPT_BUNDLE_ENTRY_OVERHEAD_BASE_BYTES = 256;
 const PROMPT_BUNDLE_ENTRY_PATH_OVERHEAD_PER_CHAR_BYTES = 6;
 
-function assertNoSymlink(path: string): void {
-  if (lstatSync(path).isSymbolicLink()) {
+function assertNoSymlink(path: string): Stats {
+  const stat = lstatSync(path);
+  if (stat.isSymbolicLink()) {
     throw new Error(`symlinks are not supported: ${path}`);
   }
+  return stat;
 }
 
 function resolvePromptTransferMaxBytes(maxBytes?: number | null): number {
@@ -40,30 +43,28 @@ function estimateBase64LengthBytes(rawBytes: number): number {
 }
 
 function detectPromptBundleContentKind(buffer: Buffer): PromptBundleEntryV1['contentKind'] {
-  const utf8 = buffer.toString('utf8');
-  return Buffer.from(utf8, 'utf8').equals(buffer) ? 'utf8' : 'binary';
+  return isUtf8(buffer) ? 'utf8' : 'binary';
 }
 
 function collectPromptBundleEntryMetadata(rootDirectory: string, maxPayloadBytes: number): CollectedPromptBundleEntry[] {
   const output: CollectedPromptBundleEntry[] = [];
+  assertNoSymlink(rootDirectory);
   const stack = [rootDirectory];
   let remainingBytes = Math.max(0, Math.floor(maxPayloadBytes) - PROMPT_BUNDLE_BODY_OVERHEAD_BYTES);
 
   while (stack.length > 0) {
     const current = stack.pop()!;
-    assertNoSymlink(current);
     const dirents = readdirSync(current, { withFileTypes: true }).sort((left, right) => left.name.localeCompare(right.name));
     for (const dirent of dirents) {
       const absolutePath = join(current, dirent.name);
-      assertNoSymlink(absolutePath);
-      if (dirent.isDirectory()) {
+      const stat = assertNoSymlink(absolutePath);
+      if (stat.isDirectory()) {
         stack.push(absolutePath);
         continue;
       }
-      if (!dirent.isFile()) continue;
+      if (!stat.isFile()) continue;
 
       const relativePath = relative(rootDirectory, absolutePath).split(sep).join('/');
-      const stat = statSync(absolutePath);
       const base64Bytes = estimateBase64LengthBytes(stat.size);
       const pathOverheadBytes = PROMPT_BUNDLE_ENTRY_OVERHEAD_BASE_BYTES
         + (PROMPT_BUNDLE_ENTRY_PATH_OVERHEAD_PER_CHAR_BYTES * relativePath.length);
@@ -115,15 +116,17 @@ export function buildPromptBundleBodyFromDirectory(params: Readonly<{
     params.rootDirectory,
     resolvePromptTransferMaxBytes(params.maxPayloadBytes ?? null),
   );
-  const timestamps = collected.length > 0
-    ? {
-        createdAtMs: Math.min(...collected.map((item) => item.createdAtMs)),
-        updatedAtMs: Math.max(...collected.map((item) => item.updatedAtMs)),
-      }
-    : {
-        createdAtMs: 0,
-        updatedAtMs: 0,
-      };
+  let createdAtMs = 0;
+  let updatedAtMs = 0;
+  if (collected.length > 0) {
+    createdAtMs = collected[0]!.createdAtMs;
+    updatedAtMs = collected[0]!.updatedAtMs;
+    for (let i = 1; i < collected.length; i += 1) {
+      const item = collected[i]!;
+      if (item.createdAtMs < createdAtMs) createdAtMs = item.createdAtMs;
+      if (item.updatedAtMs > updatedAtMs) updatedAtMs = item.updatedAtMs;
+    }
+  }
 
   return {
     v: 1,
@@ -131,8 +134,8 @@ export function buildPromptBundleBodyFromDirectory(params: Readonly<{
       collected.map((item) => item.entry),
       params.preferredFirstPath ?? null,
     ),
-    createdAtMs: timestamps.createdAtMs,
-    updatedAtMs: timestamps.updatedAtMs,
+    createdAtMs,
+    updatedAtMs,
   };
 }
 

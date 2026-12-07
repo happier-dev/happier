@@ -62,6 +62,11 @@ export function requireArtifactKindCoverageV1(coverage: ArtifactKindCoverageV1 |
   return coverage;
 }
 
+const defaultStringCompare: (left: string, right: string) => number =
+  typeof Intl !== 'undefined' && typeof Intl.Collator === 'function'
+    ? new Intl.Collator().compare
+    : (left, right) => left.localeCompare(right);
+
 function artifactHeaderSelection(options: ArtifactListSelectionOptionsV1 = {}) {
   if (options.browserListed && (options.kind !== undefined || options.kinds !== undefined
     || options.indexedKinds !== undefined || options.coarseKind !== undefined)) {
@@ -75,38 +80,42 @@ function artifactHeaderSelection(options: ArtifactListSelectionOptionsV1 = {}) {
   const title = (item: ArtifactListHeader) => typeof item.header.title === 'string' ? item.header.title : '';
   const updatedOrder = options.sort === undefined || options.sort === 'updated_desc';
   const approvalSelection = options.approvalStates !== undefined || options.approvalSessionIds !== undefined;
+  const approvalStateSet = options.approvalStates === undefined ? undefined : new Set(options.approvalStates);
   const sessionIds = options.approvalSessionIds === undefined ? undefined : new Set(options.approvalSessionIds);
   const indexedKinds = approvalSelection && options.indexedKinds !== undefined ? new Set(options.indexedKinds) : undefined;
   const matchesApproval = (header: ArtifactListHeader['header'], includeUnknownState: boolean) => {
     if (!approvalSelection) return true;
     const hints = deriveApprovalArtifactQueryHintsV1(header);
     return (sessionIds === undefined || (hints.approvalSessionId !== null && sessionIds.has(hints.approvalSessionId)))
-      && (options.approvalStates === undefined || !isApprovalArtifactKindV1(header.kind)
-        || (hints.approvalState === null ? includeUnknownState : options.approvalStates.includes(hints.approvalState)));
+      && (approvalStateSet === undefined || !isApprovalArtifactKindV1(header.kind)
+        || (hints.approvalState === null ? includeUnknownState : approvalStateSet.has(hints.approvalState)));
   };
-  const matchesKind = (header: ArtifactListHeader['header']) => {
-    if (!kindSet || typeof header.kind === 'string' && kindSet.has(header.kind)) return true;
-    const hint = deriveArtifactKindV1(header).kindHint;
-    return hint !== null && (kindSet.has(hint) || kinds?.some(kind => doesArtifactIndexedKindMatchV1(kind, hint)) === true);
+  const matchesSelection = (item: ArtifactListHeader, includeUnknownState: boolean) => {
+    const header = item.header;
+    if (options.kind && header.kind !== options.kind) return false;
+    let derivedKindHint: string | null | undefined;
+    const readKindHint = () => derivedKindHint === undefined ? (derivedKindHint = deriveArtifactKindV1(header).kindHint) : derivedKindHint;
+    if (kindSet && !(typeof header.kind === 'string' && kindSet.has(header.kind))) {
+      const hint = readKindHint();
+      if (hint === null || !(kindSet.has(hint) || kinds?.some(kind => doesArtifactIndexedKindMatchV1(kind, hint)) === true)) return false;
+    }
+    if (indexedKinds && !(typeof header.kind === 'string' && indexedKinds.has(header.kind))
+      && !indexedKinds.has(readKindHint() ?? '')) return false;
+    return matchesApproval(header, includeUnknownState)
+      && (!options.browserListed || getArtifactKindPolicyV1(header.kind).browserListed)
+      && (!options.headerFilter || options.headerFilter(header))
+      && (!options.coarseKind || deriveArtifactCoarseKindV1(header) === options.coarseKind)
+      && (!search || title(item).toLocaleLowerCase().includes(search));
   };
-  const matchesSelection = (item: ArtifactListHeader, includeUnknownState: boolean) => (!options.kind || item.header.kind === options.kind)
-    && matchesKind(item.header)
-    && (!indexedKinds || (typeof item.header.kind === 'string' && indexedKinds.has(item.header.kind))
-      || indexedKinds.has(deriveArtifactKindV1(item.header).kindHint ?? ''))
-    && matchesApproval(item.header, includeUnknownState)
-    && (!options.browserListed || getArtifactKindPolicyV1(item.header.kind).browserListed)
-    && (!options.headerFilter || options.headerFilter(item.header))
-    && (!options.coarseKind || deriveArtifactCoarseKindV1(item.header) === options.coarseKind)
-    && (!search || title(item).toLocaleLowerCase().includes(search));
   const matches = (item: ArtifactListHeader) => matchesSelection(item, false);
   const unknownApprovalStateMatches = (item: ArtifactListHeader) => approvalSelection
     && isApprovalArtifactKindV1(item.header.kind) && deriveApprovalArtifactQueryHintsV1(item.header).approvalState === null
     && matchesSelection(item, true);
   const compare = (left: ArtifactListHeader, right: ArtifactListHeader) => {
-    const primary = options.sort === 'title_asc' ? title(left).localeCompare(title(right))
+    const primary = options.sort === 'title_asc' ? defaultStringCompare(title(left), title(right))
       : options.sort === 'size_desc' ? compareArtifactStoredSizeV1(left.storedSizeBytes, right.storedSizeBytes, title(left), title(right))
       : options.sort === 'created_desc' ? right.createdAt - left.createdAt : right.updatedAt - left.updatedAt;
-    return primary || (updatedOrder ? right.artifactId.localeCompare(left.artifactId) : left.artifactId.localeCompare(right.artifactId));
+    return primary || (updatedOrder ? defaultStringCompare(right.artifactId, left.artifactId) : defaultStringCompare(left.artifactId, right.artifactId));
   };
   return { kinds, updatedOrder, matches, compare, approvalSelection, unknownApprovalStateMatches };
 }
@@ -150,6 +159,18 @@ export async function listArtifactHeadersV1<T extends ArtifactListHeader>(params
   const received = options?.audience === 'received';
   const sizeSelection = options?.sort === 'size_desc' ? { includeStoredSize: true as const } : {};
   if (kinds?.length === 0 || options?.approvalSessionIds?.length === 0) return { items: [], coverage: 'complete' };
+  const admittedHeaders = async (items: readonly T[]): Promise<T[]> => {
+    const selected = items.filter(matches);
+    if (!options?.headerAdmission || selected.length === 0) return selected;
+    throwIfAborted(options.signal);
+    const decisions = await Promise.all(selected.map(item => options.headerAdmission!(item.header)));
+    throwIfAborted(options.signal);
+    const admitted: T[] = [];
+    for (let i = 0; i < selected.length; i += 1) {
+      if (decisions[i]) admitted.push(selected[i]!);
+    }
+    return admitted;
+  };
   // The server owns Team bucket membership, including locked and legacy rows.
   // Preserve its structural frontier instead of filling a page from the library.
   if (options?.sharedWithTeamId !== undefined && updatedOrder) {
@@ -165,11 +186,7 @@ export async function listArtifactHeadersV1<T extends ArtifactListHeader>(params
       ...(options.approvalSessionIds === undefined ? {} : { approvalSessionIds: options.approvalSessionIds }),
       ...(options.includeBody ? { includeBody: !params.readBodies } : {}),
       ...(options.signal ? { signal: options.signal } : {}) });
-    const items: T[] = [];
-    for (const item of page.items.filter(matches)) {
-      throwIfAborted(options.signal);
-      if (!options.headerAdmission || await options.headerAdmission(item.header)) items.push(item);
-    }
+    const items = await admittedHeaders(page.items);
     const selected = options.includeBody && params.readBodies ? await params.readBodies(items) : items;
     throwIfAborted(options.signal);
     return { ...page, items: selected, coverage: page.coverage ?? 'complete' };
@@ -189,10 +206,7 @@ export async function listArtifactHeadersV1<T extends ArtifactListHeader>(params
       ...(options.signal ? { signal: options.signal } : {}) });
     throwIfAborted(options.signal);
     const kindCoverage = requireArtifactKindCoverageV1(page.kindCoverage);
-    const items = [];
-    for (const item of page.items.filter(matches)) {
-      if (!options.headerAdmission || await options.headerAdmission(item.header)) items.push(item);
-    }
+    const items = await admittedHeaders(page.items);
     throwIfAborted(options.signal);
     return { items, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}), kindCoverage,
       coverage: page.coverage === 'partial' || kindCoverage.status === 'partial' ? 'partial' : 'complete' };
@@ -208,17 +222,6 @@ export async function listArtifactHeadersV1<T extends ArtifactListHeader>(params
     throwIfAborted(options?.signal);
     return { ...page, coverage: page.coverage ?? 'complete' };
   }
-  const admittedHeaders = async (items: readonly T[]): Promise<T[]> => {
-    const selected = items.filter(matches);
-    if (!options.headerAdmission) return selected;
-    const admitted: T[] = [];
-    for (const item of selected) {
-      throwIfAborted(options.signal);
-      if (await options.headerAdmission(item.header)) admitted.push(item);
-    }
-    throwIfAborted(options.signal);
-    return admitted;
-  };
   const all: T[] = [];
   let coverage: 'complete' | 'partial' = 'complete';
   let kindCoverage: ArtifactKindCoverageV1 | undefined;
@@ -246,7 +249,7 @@ export async function listArtifactHeadersV1<T extends ArtifactListHeader>(params
     if (page.hasUnclassified === true && !options.browserListed && !coarseSelection
       && ((kinds === undefined && !approvalSelection) || !page.kindCoverage)) coverage = 'partial';
     if (page.coverage === 'partial') coverage = 'partial';
-    if (page.items.some(unknownApprovalStateMatches)) coverage = 'partial';
+    if (approvalSelection && coverage !== 'partial' && page.items.some(unknownApprovalStateMatches)) coverage = 'partial';
     if (page.kindCoverage) {
       if (!received || kindCoverage?.status !== 'partial') kindCoverage = page.kindCoverage;
       if (received && kindCoverage.status === 'partial') coverage = 'partial';
@@ -277,7 +280,7 @@ export async function listArtifactHeadersV1<T extends ArtifactListHeader>(params
       // supplies the typed witness before readable headers certify membership.
       if (coarseSelection) kindCoverage = requireArtifactKindCoverageV1(page.kindCoverage);
       if (page.coverage === 'partial') coverage = 'partial';
-      if (page.items.some(unknownApprovalStateMatches)) coverage = 'partial';
+      if (approvalSelection && coverage !== 'partial' && page.items.some(unknownApprovalStateMatches)) coverage = 'partial';
       for (const item of await admittedHeaders(page.items.filter(item => !selectedIds.has(item.artifactId)))) {
         all.push(item);
         selectedIds.add(item.artifactId);
@@ -292,9 +295,15 @@ export async function listArtifactHeadersV1<T extends ArtifactListHeader>(params
   // Only this page needs content. Recheck fresh returned headers rather than
   // attaching a new body to the earlier header/revision or disclosing a kind
   // that changed during the read. Continuation uses the structural frontier.
-  const selected = !received && options.includeBody && params.readBodies && pageItems.length > 0 ? await params.readBodies(pageItems) : pageItems;
+  const shouldReadBodies = !received && options.includeBody === true && params.readBodies !== undefined && pageItems.length > 0;
+  const selected = shouldReadBodies ? await params.readBodies!(pageItems) : pageItems;
   throwIfAborted(options.signal);
-  if (selected.some(unknownApprovalStateMatches)) coverage = 'partial';
-  const items = (await admittedHeaders(selected)).sort(compare);
+  let items: readonly T[];
+  if (shouldReadBodies) {
+    if (approvalSelection && coverage !== 'partial' && selected.some(unknownApprovalStateMatches)) coverage = 'partial';
+    items = (await admittedHeaders(selected)).sort(compare);
+  } else {
+    items = pageItems;
+  }
   return { items, coverage, ...(kindCoverage ? { kindCoverage } : {}), ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
 }

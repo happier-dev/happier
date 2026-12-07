@@ -79,6 +79,9 @@ export function useDocPassageThreads(
     [binding, client],
   );
   const snapshot = useDiscussionDocSnapshot(repository, input.artifactId);
+  const snapshotRef = React.useRef(snapshot);
+  snapshotRef.current = snapshot;
+  const previousThreadsRef = React.useRef<ReadonlyMap<string, DocPassageThreadsRead['threads'][number]>>(new Map());
   React.useEffect(() => {
     if (!repository) return;
     const controller = new AbortController();
@@ -91,6 +94,14 @@ export function useDocPassageThreads(
   const mountThread = React.useCallback((discussionId: string) => {
     if (!repository) return () => {};
     const release = repository.mount({ discussionId });
+    const live = repository.getSnapshot();
+    const thread = live.threads[discussionId];
+    const summary = thread?.summary ?? snapshotRef.current?.query?.items.find(item => item.id === discussionId) ?? null;
+    if (summary && thread?.status !== 'revoked') {
+      // Reuse the admitted summary from refreshDocList so mounting a card skips redundant GET /v1/discussions/:id.
+      void repository.refreshDiscussion(discussionId, undefined, { initialSummary: summary });
+      return release;
+    }
     void repository.refreshDiscussion(discussionId);
     return release;
   }, [repository]);
@@ -102,6 +113,8 @@ export function useDocPassageThreads(
     if (!query || query.status === 'idle' || query.status === 'loading')
       return { status: 'loading', threads: [], membership: null, mountThread };
     if (query.status !== 'ready' || query.incomplete || query.nextCursor !== null) return UNAVAILABLE;
+    const previous = previousThreadsRef.current;
+    const nextById = new Map<string, DocPassageThreadsRead['threads'][number]>();
     const threads: DocPassageThreadsRead['threads'][number][] = [];
     for (const summary of query.items) {
       const discussionId = summary.id;
@@ -109,12 +122,22 @@ export function useDocPassageThreads(
       if (thread?.revoked) return UNAVAILABLE;
       if (summary.firstMessage === null) continue;
       if (!summary.firstMessage?.content) return UNAVAILABLE;
-      const messages = thread?.messages.find(message => message.seq === 1)?.content
-        ? thread.messages : [summary.firstMessage];
+      const hasThreadRoot = Boolean(thread?.messages.find(message => message.seq === 1)?.content);
       const currentSummary = thread?.summary ?? summary;
       if (currentSummary.archivedAt !== null) continue;
-      threads.push({ discussionId, summary: currentSummary, messages });
+      const prior = previous.get(discussionId);
+      const messages = hasThreadRoot
+        ? thread!.messages
+        : (prior && prior.messages.length === 1 && prior.messages[0] === summary.firstMessage
+          ? prior.messages
+          : [summary.firstMessage]);
+      const entry = prior && prior.summary === currentSummary && prior.messages === messages
+        ? prior
+        : { discussionId, summary: currentSummary, messages };
+      nextById.set(discussionId, entry);
+      threads.push(entry);
     }
+    previousThreadsRef.current = nextById;
     return {
       status: 'ready',
       threads,
