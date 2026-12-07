@@ -976,23 +976,24 @@ export async function applySessionCreationPlacementInTx(tx: SessionOrganizationT
         await tx.sessionFolderAssignment.create({
             data: { accountId: params.accountId, sessionId: params.sessionId, folderId: params.folderId },
         });
+        await markSessionFolderAssignmentChanged(tx, {
+            accountId: params.accountId,
+            sessionId: params.sessionId,
+            folderId: params.folderId,
+        });
     }
     if (params.tagIds.length > 0) {
         await tx.sessionTagAssignment.createMany({
             data: params.tagIds.map((tagId) => ({ accountId: params.accountId, sessionId: params.sessionId, tagId })),
         });
+        await markSessionOrganizationChanged(tx, {
+            accountId: params.accountId,
+            scope: "tagAssignments",
+            sessionIds: [params.sessionId],
+            tagIds: [...params.tagIds],
+            skipCheckpointBump: params.folderId !== null,
+        });
     }
-    await markSessionFolderAssignmentChanged(tx, {
-        accountId: params.accountId,
-        sessionId: params.sessionId,
-        folderId: params.folderId,
-    });
-    await markSessionOrganizationChanged(tx, {
-        accountId: params.accountId,
-        scope: "tagAssignments",
-        sessionIds: [params.sessionId],
-        tagIds: [...params.tagIds],
-    });
     return { folderId: params.folderId, tagIds: [...params.tagIds] };
 }
 

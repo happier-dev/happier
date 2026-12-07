@@ -216,13 +216,11 @@ export async function projectReadableMessageGroupsInTx(tx: Tx, input: Reader & R
     const readable = input.groups.flatMap(group => group.rows
         .filter(row => !failures.has(row.id)).map(row => messageAdmissions.get(row.id)!));
     const messageActors = input.messageActors;
-    const [actors, deliveriesByMessageId] = await Promise.all([
-        messageActors
-            ? Promise.resolve(readable.map(row => messageActors.get(row.id)))
-            : projectDiscussionAccountActorsInTx(tx, readable, [], new Map(input.groups.flatMap(group => group.context.audienceAccountIds
-                ? [[group.discussionId, group.context.audienceAccountIds] as const] : []))).then(result => result.messages),
-        readDiscussionMessageDeliveriesByMessageIdInTx(tx, readable),
-    ]);
+    const actors = messageActors
+        ? readable.map(row => messageActors.get(row.id))
+        : (await projectDiscussionAccountActorsInTx(tx, readable, [], new Map(input.groups.flatMap(group => group.context.audienceAccountIds
+            ? [[group.discussionId, group.context.audienceAccountIds] as const] : [])))).messages;
+    const deliveriesByMessageId = await readDiscussionMessageDeliveriesByMessageIdInTx(tx, readable);
     const projected = readable.map((row, index) => {
         const message = projectDiscussionMessageV1(row, input.actorAccountId,
             actors[index]?.accountActor ?? null, actors[index]?.requesterAccountActor ?? null);
@@ -300,7 +298,7 @@ export async function readExactDiscussionMessages(input: Reader & Readonly<Discu
         const refusals = new Map<string, DiscussionFailureCode>();
         const contexts = await resolveDiscussionContextsInTx(tx, {
             discussionIds: [...new Set(input.messages.map(reference => reference.discussionId))],
-            accountId: input.actorAccountId, authentication: input.authentication, includeActorAudience: true, refusals,
+            accountId: input.actorAccountId, authentication: input.authentication, includeActorAudience: true, includeDiscussionRow: true, refusals,
         });
         const readableReferences = new Map<string, ExactMessageReference>();
         for (const reference of input.messages) {
@@ -318,11 +316,10 @@ export async function readExactDiscussionMessages(input: Reader & Readonly<Discu
             if (group) group.push(row);
             else byDiscussion.set(row.discussionId, [row]);
         }
-        const discussions: Array<Pick<DiscussionRow, 'id' | 'titleContent' | 'anchorV1'>> = [];
-        for (const ids of portableQueryChunks({ values: [...byDiscussion.keys()], bindingsPerValue: 1 })) {
-            discussions.push(...await tx.discussion.findMany({
-                where: { id: { in: [...ids] } }, select: { id: true, titleContent: true, anchorV1: true },
-            }));
+        const discussions: DiscussionRow[] = [];
+        for (const discussionId of byDiscussion.keys()) {
+            const discussionRow = contexts.get(discussionId)?.discussionRow;
+            if (discussionRow) discussions.push(discussionRow);
         }
         const projected = await projectReadableMessageGroupsInTx(tx, { ...input, unavailableDocSources: 'omit',
             groups: discussions.map(discussion => ({
@@ -394,23 +391,16 @@ export async function findAdmittedExternalTaskDiscussionIdsInTx(tx: Tx, input: R
         accountId: input.actorAccountId, ref: input.ref, state: input.state,
     });
     if (candidateIds.length === 0) return [];
-    const [rows, contexts] = await Promise.all([
-        (async () => {
-            const found: Array<{ id: string; anchorV1: unknown }> = [];
-            for (const ids of portableQueryChunks({ values: candidateIds, bindingsPerValue: 1 })) {
-                found.push(...await tx.discussion.findMany({
-                    where: { id: { in: [...ids] } },
-                    select: { id: true, anchorV1: true },
-                }));
-            }
-            return found;
-        })(),
-        resolveDiscussionContextsInTx(tx, {
-            discussionIds: candidateIds, accountId: input.actorAccountId, authentication: input.authentication,
-        }),
-    ]);
-    const matchingById = new Set(rows.filter(row => matchesExternalTaskAnchor(row.anchorV1, input.ref)).map(row => row.id));
-    return candidateIds.filter(id => matchingById.has(id) && contexts.has(id));
+    const contexts = await resolveDiscussionContextsInTx(tx, {
+        discussionIds: candidateIds,
+        accountId: input.actorAccountId,
+        authentication: input.authentication,
+        includeDiscussionRow: true,
+    });
+    return candidateIds.filter(id => {
+        const row = contexts.get(id)?.discussionRow;
+        return row !== undefined && matchesExternalTaskAnchor(row.anchorV1, input.ref);
+    });
 }
 
 /** Verify that a requested Discussion id is admitted for the given Task or external anchor ref. */
@@ -440,12 +430,11 @@ async function listExactTaskDiscussionInTx(tx: Tx, input: Reader & Readonly<{ an
         const admitted = await resolveTaskAnchorInTx(tx, { ...input, ref, includeKey: true, includeAudience: true });
         if (!admitted.ok) return admitted.error === 'team_authentication_required' ? discussionFailure(admitted.error) : empty;
         const discussionId = taskDiscussionId(admitted.value.row.id);
-        const discussion = await readDiscussionRowInTx(tx, { discussionId });
-        if (!discussion || (input.state !== undefined && (discussion.archivedAt !== null) !== (input.state === 'archived'))) return empty;
         const taskAdmissions = new Map<string, TaskAnchorAdmission>([[discussionId, admitted]]);
         const context = await resolveDiscussionContextInTx(tx, { discussionId, accountId: input.actorAccountId, authentication: input.authentication,
-            includeActorAudience: true, taskAdmissions });
-        if (!context) return empty;
+            includeActorAudience: true, includeDiscussionRow: true, taskAdmissions });
+        const discussion = context?.discussionRow;
+        if (!context || !discussion || (input.state !== undefined && (discussion.archivedAt !== null) !== (input.state === 'archived'))) return empty;
         const projected = await projectDiscussionForViewerInTx(tx, { context, discussion, viewerAccountId: input.actorAccountId,
             authentication: input.authentication });
         return projected.ok ? discussionSuccess({ discussions: [projected.value], nextCursor: null }) : projected;
@@ -454,28 +443,16 @@ async function listExactTaskDiscussionInTx(tx: Tx, input: Reader & Readonly<{ an
         accountId: input.actorAccountId, ref, state: input.state,
     });
     if (candidateIds.length === 0) return empty;
-    const [rows, contexts] = await Promise.all([
-        (async () => {
-            const found: DiscussionRow[] = [];
-            for (const ids of portableQueryChunks({ values: candidateIds, bindingsPerValue: 1 })) {
-                found.push(...await tx.discussion.findMany({
-                    where: { id: { in: [...ids] } },
-                    select: DISCUSSION_SELECT,
-                }));
-            }
-            return found;
-        })(),
-        resolveDiscussionContextsInTx(tx, {
-            discussionIds: candidateIds,
-            accountId: input.actorAccountId,
-            authentication: input.authentication,
-            includeActorAudience: true,
-        }),
-    ]);
-    const rowsById = new Map(rows.map(row => [row.id, row]));
+    const contexts = await resolveDiscussionContextsInTx(tx, {
+        discussionIds: candidateIds,
+        accountId: input.actorAccountId,
+        authentication: input.authentication,
+        includeActorAudience: true,
+        includeDiscussionRow: true,
+    });
     const admitted = candidateIds.flatMap(id => {
-        const row = rowsById.get(id);
-        return row && matchesExternalTaskAnchor(row.anchorV1, ref) && contexts.has(id) ? [row] : [];
+        const row = contexts.get(id)?.discussionRow;
+        return row && matchesExternalTaskAnchor(row.anchorV1, ref) ? [row] : [];
     });
     if (admitted.length === 0) return empty;
     const projected = await projectDiscussionsForViewerInTx(tx, {
@@ -587,7 +564,7 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
                             archivedAt: state === 'archived' ? { not: null } : null,
                             ...(input.anchorSessionId ? { anchorSessionId: input.anchorSessionId } : {}),
                             ...(input.creationLocalId ? { createdByAccountId: input.actorAccountId, creationLocalId: input.creationLocalId } : {}),
-                        }, select: DISCUSSION_SELECT, orderBy: [{ lastMessageAt: 'desc' }, { id: 'desc' }], take: take + 1,
+                        }, select: { id: true, lastMessageAt: true }, orderBy: [{ lastMessageAt: 'desc' }, { id: 'desc' }], take: take + 1,
                     });
                     let rows: Awaited<ReturnType<typeof readWindow>> = [];
                     if (scope?.ok) {
@@ -602,9 +579,12 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
                     } else rows = await readWindow();
                     if (rows.length === 0) return discussionSuccess({ discussions, nextCursor: null });
                     contexts = await resolveDiscussionContextsInTx(tx, { discussionIds: rows.map(row => row.id), accountId: input.actorAccountId,
-                        authentication: input.authentication, includeActorAudience: true,
+                        authentication: input.authentication, includeActorAudience: true, includeDiscussionRow: true,
                         ...(input.sharedWithTeamId === undefined ? {} : { qualifiedTeamIds: new Set([input.sharedWithTeamId]) }) });
-                    admitted = rows.filter(row => contexts.has(row.id));
+                    admitted = rows.flatMap(entry => {
+                        const row = contexts.get(entry.id)?.discussionRow;
+                        return row ? [row] : [];
+                    });
                     windowLength = rows.length;
                     const lastRow = rows[rows.length - 1]!;
                     windowLast = { id: lastRow.id, at: lastRow.lastMessageAt.getTime() };
@@ -670,13 +650,11 @@ export async function getDiscussion(input: Reader & Readonly<{ discussionId: str
         if (!context) return discussionFailure(refusals.get(input.discussionId) ?? 'discussion_not_found');
         const discussion = context.discussionRow;
         if (!discussion) return discussionFailure('discussion_not_found');
-        const [recipientKeyPreparationRequired, projected] = await Promise.all([
-            context.storageMode === 'e2ee' && context.keyReadiness
-                ? isDiscussionRecipientKeyPreparationRequiredInTx(tx, { discussionId: discussion.id, context })
-                : Promise.resolve(undefined),
-            projectDiscussionForViewerInTx(tx, { context, discussion,
-                viewerAccountId: input.actorAccountId, authentication: input.authentication }),
-        ]);
+        const recipientKeyPreparationRequired = context.storageMode === 'e2ee' && context.keyReadiness
+            ? await isDiscussionRecipientKeyPreparationRequiredInTx(tx, { discussionId: discussion.id, context })
+            : undefined;
+        const projected = await projectDiscussionForViewerInTx(tx, { context, discussion,
+            viewerAccountId: input.actorAccountId, authentication: input.authentication });
         if (!projected.ok) return projected;
         return discussionSuccess({
             discussion: recipientKeyPreparationRequired === undefined

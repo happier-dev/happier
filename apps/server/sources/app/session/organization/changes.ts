@@ -108,9 +108,12 @@ export async function markSessionOrganizationChanged(
         scopeKeys?: readonly string[];
         spaceIds?: readonly string[];
         resourceIds?: readonly string[];
+        skipCheckpointBump?: boolean;
     }>,
 ): Promise<AccountChangePublication> {
-    await bumpSessionOrganizationCheckpoint(tx, params.accountId);
+    if (!params.skipCheckpointBump) {
+        await bumpSessionOrganizationCheckpoint(tx, params.accountId);
+    }
     return await markAccountChanged(tx, {
         accountId: params.accountId,
         kind: "account",

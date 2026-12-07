@@ -53,9 +53,9 @@ describe("session create-or-load placement (SQLite integration)", () => {
     }
 
     it.each([
-        { tagCount: 0, expectedSqlCount: 45 },
-        { tagCount: 1, expectedSqlCount: 47 },
-        { tagCount: 50, expectedSqlCount: 47 },
+        { tagCount: 0, expectedSqlCount: 29 },
+        { tagCount: 1, expectedSqlCount: 33 },
+        { tagCount: 50, expectedSqlCount: 33 },
     ])("creates a layout-v1 session with a folder and $tagCount tags in $expectedSqlCount SQL statements", async ({
         tagCount, expectedSqlCount,
     }) => {
@@ -130,7 +130,7 @@ describe("session create-or-load placement (SQLite integration)", () => {
                 select: { tagId: true },
                 orderBy: { tagId: "asc" },
             })).resolves.toEqual(tagIds.map((tagId) => ({ tagId })));
-            expect(summary.sqlCount).toBe(expectedSqlCount);
+            expect(summary?.sqlCount).toBe(expectedSqlCount);
         });
     });
 

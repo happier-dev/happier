@@ -36,7 +36,14 @@ export async function createLegacyLayout0SessionInTx(
     await acquireAccountSessionOwnerMetadataFenceInTx(tx, params.accountId, "content");
     const account = await tx.account.findUniqueOrThrow({
         where: { id: params.accountId },
-        select: { status: true, encryptionMode: true },
+        select: {
+            id: true,
+            status: true,
+            publicKey: true,
+            encryptionMode: true,
+            contentPublicKey: true,
+            contentPublicKeySig: true,
+        },
     });
     assertAccountActive(account.status);
     const accountMode = resolveEffectiveAccountEncryptionModeFromAccountRow(account);
@@ -73,6 +80,13 @@ export async function createLegacyLayout0SessionInTx(
         if (!owner.ok) throw new SessionOwnerEnvelopeError();
     }
     await initializeSessionOwnerReadStateInTx(tx, { accountId: session.accountId, sessionId: session.id });
-    await publishSessionCreationInTx(tx, { session, ownerAccountMode: accountMode.mode });
+    await publishSessionCreationInTx(tx, {
+        session,
+        ownerAccountMode: accountMode.mode,
+        newborn: {
+            ownerAccount: account,
+            ownerDataEncryptionKeyBytes: params.encryptionMode !== "plain" ? params.dataEncryptionKey : null,
+        },
+    });
     return session;
 }

@@ -105,6 +105,7 @@ export async function createFreshBoundLayout1SessionInTx(
         prepared,
         effectiveEncryptionMode: invariants.effectiveEncryptionMode,
         ownerAccountMode: invariants.accountEncryptionMode,
+        ownerAccount: invariants.ownerAccount,
         authentication: params.authentication,
         sessionId,
         validatedInitialAccessAudience,

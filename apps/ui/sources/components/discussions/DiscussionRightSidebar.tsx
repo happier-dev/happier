@@ -71,13 +71,23 @@ function DiscussionDetailsPane(props: Readonly<{ scopeId: string; serverId?: str
             scope={DISCUSSION_DETAILS_SCOPE} region="details" renderers={renderers} callbacks={callbacks} />} />;
 }
 
+const selectDiscussionRightPaneState = (scope: Readonly<{ right: Readonly<{ isOpen: boolean; activeTabId: string | null; selectedDestination?: unknown }> }> | null) =>
+    scope ? {
+        isOpen: scope.right.isOpen,
+        activeTabId: scope.right.activeTabId,
+        selectedDestination: scope.right.selectedDestination ?? null,
+    } : null;
+
+const selectDiscussionRightOpenAndTab = (scope: Readonly<{ right: Readonly<{ isOpen: boolean; activeTabId: string | null }> }> | null) =>
+    scope ? { isOpen: scope.right.isOpen, activeTabId: scope.right.activeTabId } : null;
+
 function useDiscussionRightSidebarSelection(scopeId: string) {
-    const pane = useAppPaneScope(scopeId);
+    const pane = useAppPaneScope(scopeId, selectDiscussionRightPaneState);
     const navigation = React.useContext(DiscussionNavigationContext)!;
     const tabs = React.useMemo(() => navigation.items.filter(item => item.navigation.kind !== 'page'), [navigation.items]);
     const selection = resolveRightSidebarTabSelection<DiscussionRightSidebarTabId>({
-        activeTabId: pane.scopeState?.right.activeTabId,
-        selectedDestination: pane.scopeState?.right.selectedDestination ?? null,
+        activeTabId: pane.scopeState?.activeTabId,
+        selectedDestination: (pane.scopeState?.selectedDestination ?? null) as Parameters<typeof resolveRightSidebarTabSelection>[0]['selectedDestination'],
         tabs,
         projectionPhase: 'current',
         scope: 'discussion',
@@ -128,10 +138,12 @@ function DiscussionRightSidebarActionRail(props: Readonly<{ scopeId: string }>):
             defaultPlacement: tab.defaultPlacement,
             allowedPlacements: tab.allowedPlacements,
             ...(tab.owner === 'builtin' ? { group: tab.railGroup } : {}),
-            active: pane.scopeState?.right.isOpen === true && !rightPaneHiddenByDetails && activeTabId === tab.id,
+            active: pane.scopeState?.isOpen === true && !rightPaneHiddenByDetails && activeTabId === tab.id,
             disabled: false,
-            onPress: () => toggleRightSidebarTab({ ...pane,
+            onPress: () => toggleRightSidebarTab({
                 closeRight: () => selectDiscussionNavigationItem(execute, navigation, tab.id, false),
+                closeDetails: pane.closeDetails,
+                scopeState: pane.scopeState ? { right: { isOpen: pane.scopeState.isOpen } } : null,
             }, tab.id, activeTabId, id => selectDiscussionNavigationItem(execute, navigation, id), rightPaneHiddenByDetails),
         }))} />;
 }
@@ -154,7 +166,7 @@ export function DiscussionPaneHost(props: Readonly<{
 }>): React.ReactElement {
     const [store] = React.useState(createDiscussionRightSidebarPanelsStore);
     const scopeId = useDestinationPaneScopeId(DISCUSSION_PANE_SCOPE_ID);
-    const pane = useAppPaneScope(scopeId);
+    const pane = useAppPaneScope(scopeId, selectDiscussionRightOpenAndTab);
     const items = useDetailNavigationItems({ scope: 'discussion' });
     const surface = props.phoneSurface ?? 'chat';
     const phone = props.phoneSurface != null;
@@ -166,7 +178,7 @@ export function DiscussionPaneHost(props: Readonly<{
     }, [phone, props.onSurfaceChange, pane.openRight]);
     const navigation = useDiscussionNavigation({ discussionId: props.discussionId ?? '', scope: props.scope ?? null,
         phone, items, surface,
-        sideVisible: pane.scopeState?.right.isOpen === true, activeCompanionId: pane.scopeState?.right.activeTabId ?? undefined,
+        sideVisible: pane.scopeState?.isOpen === true, activeCompanionId: pane.scopeState?.activeTabId ?? undefined,
         onSelect: select, setVisible: (column, visible) => {
             if (phone) { if ((!visible && column === 'side') || (visible && column === 'main')) props.onSurfaceChange?.('chat'); }
             else if (column === 'side') { if (visible) pane.openRight(); else pane.closeRight(); }

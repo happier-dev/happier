@@ -1,0 +1,222 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import tweetnacl from "tweetnacl";
+import {
+    sealEncryptedDataKeyEnvelopeV1,
+    signAccountContentKeyBindingV1,
+    V2SessionByIdResponseSchema,
+} from "@happier-dev/protocol";
+import { SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1 } from "@happier-dev/protocol/sessions/creation/sessionBirthLaunchWitnessV1";
+
+import { db } from "@/storage/db";
+import { inReadSnapshot } from "@/storage/inTx";
+import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
+import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
+import { registerSessionCreateOrLoadRoute } from "./registerSessionCreateOrLoadRoute";
+
+const PLAIN_OWNER_METADATA = { t: "plain", v: { v: 1 } } as const;
+const ENCRYPTED_OWNER_METADATA = {
+    t: "encrypted",
+    c: "oRoBAgMEBQYHCAkKCwwNDg8QERITFBUWFxh8aC0+8+YDECLScN6uQTItPyWVR7XbQA==",
+} as const;
+
+function createSessionDataKeyEnvelope(recipientPublicKey?: Uint8Array): string {
+    return Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+        dataKey: tweetnacl.randomBytes(32),
+        recipientPublicKey: recipientPublicKey ?? tweetnacl.box.keyPair().publicKey,
+        randomBytes: (length) => tweetnacl.randomBytes(length),
+    })).toString("base64");
+}
+
+function countTableVerb(
+    fingerprints: readonly Readonly<{ verb: string; table: string | null; count: number; callSite: string | null }>[] | undefined,
+    verb: string,
+    table: string,
+): number {
+    return (fingerprints ?? [])
+        .filter((entry) => entry.verb === verb && entry.table === table)
+        .reduce((sum, entry) => sum + entry.count, 0);
+}
+
+describe("POST /v1/sessions birth SQL cost breakdown & optimization contracts (SQLite)", () => {
+    let harness: LightSqliteHarness;
+
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: "happier-session-create-sqlcost-",
+            initAuth: false,
+            env: {
+                HAPPIER_SQL_TELEMETRY: "1",
+                HAPPIER_SQL_TELEMETRY_FINGERPRINTS: "1",
+            },
+        });
+    }, 120_000);
+
+    afterAll(async () => {
+        if (harness) await harness.close();
+    });
+
+    beforeEach(() => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_SQL_TELEMETRY: "1",
+            HAPPIER_SQL_TELEMETRY_FINGERPRINTS: "1",
+        });
+    });
+
+    afterEach(async () => {
+        vi.restoreAllMocks();
+        harness.resetEnv();
+        await harness.resetDbTables([
+            () => db.sessionTagAssignment.deleteMany(),
+            () => db.sessionFolderAssignment.deleteMany(),
+            () => db.sessionOrganizationTag.deleteMany(),
+            () => db.sessionOrganizationFolder.deleteMany(),
+            () => db.sessionDataKeyEnvelope.deleteMany(),
+            () => db.sessionGrant.deleteMany({ where: { principalKind: "account" } }),
+            () => db.accountChange.deleteMany(),
+            () => db.session.deleteMany(),
+            () => db.account.deleteMany(),
+        ]);
+    });
+
+    async function createE2eeAccount() {
+        const signing = tweetnacl.sign.keyPair();
+        const content = tweetnacl.box.keyPair();
+        const contentPublicKeySig = signAccountContentKeyBindingV1({
+            accountSigningSecretKey: signing.secretKey,
+            contentPublicKey: content.publicKey,
+        });
+        const row = await db.account.create({
+            data: {
+                publicKey: Buffer.from(signing.publicKey).toString("hex"),
+                encryptionMode: "e2ee",
+                contentPublicKey: Buffer.from(content.publicKey),
+                contentPublicKeySig: Buffer.from(contentPublicKeySig),
+            },
+            select: { id: true },
+        });
+        return { id: row.id, contentPublicKey: content.publicKey };
+    }
+
+    async function createPlainAccount() {
+        return db.account.create({
+            data: {
+                publicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString("hex"),
+                encryptionMode: "plain",
+            },
+            select: { id: true },
+        });
+    }
+
+    it("keeps fresh private plain & E2EE POST /v1/sessions free of post-insert Session re-reads and redundant audience scans", async () => {
+        const plainAccount = await createPlainAccount();
+        const e2eeAccount = await createE2eeAccount();
+        const folder = await db.sessionOrganizationFolder.create({
+            data: {
+                accountId: plainAccount.id,
+                folderKey: "folder-cost",
+                folderHash: "folder-cost-hash",
+            },
+            select: { id: true },
+        });
+        // Warm reader pool so connection setup pragmas are excluded.
+        await inReadSnapshot((tx) => tx.account.findUniqueOrThrow({ where: { id: plainAccount.id }, select: { id: true } }));
+
+        await withAuthenticatedTestApp(registerSessionCreateOrLoadRoute, async (app) => {
+            const plainBirth = await captureSqlTelemetry(() => app.inject({
+                method: "POST",
+                url: "/v1/sessions",
+                headers: {
+                    "content-type": "application/json",
+                    "x-test-user-id": plainAccount.id,
+                    "x-happier-account-stored-content-protocol": "4",
+                },
+                payload: {
+                    tag: "sqlcost-plain-bare",
+                    metadataLayoutVersion: 1,
+                    sharedMetadata: { ciphertext: JSON.stringify({ v: 1 }) },
+                    ownerMetadata: PLAIN_OWNER_METADATA,
+                    agentState: null,
+                    dataEncryptionKey: null,
+                    encryptionMode: "plain",
+                },
+            }));
+            expect(plainBirth.result.statusCode, plainBirth.result.body).toBe(200);
+            console.info("SESSION_CREATE_PLAIN_BARE_SQL", JSON.stringify(plainBirth.summary));
+
+            const plainPlacement = await captureSqlTelemetry(() => app.inject({
+                method: "POST",
+                url: "/v1/sessions",
+                headers: {
+                    "content-type": "application/json",
+                    "x-test-user-id": plainAccount.id,
+                    "x-happier-account-stored-content-protocol": "4",
+                },
+                payload: {
+                    tag: "sqlcost-plain-placement",
+                    metadataLayoutVersion: 1,
+                    sharedMetadata: { ciphertext: JSON.stringify({ v: 1 }) },
+                    ownerMetadata: PLAIN_OWNER_METADATA,
+                    agentState: JSON.stringify({}),
+                    dataEncryptionKey: null,
+                    encryptionMode: "plain",
+                    organizationPlacement: { folderId: folder.id, tagIds: [] },
+                },
+            }));
+            expect(plainPlacement.result.statusCode, plainPlacement.result.body).toBe(200);
+            console.info("SESSION_CREATE_PLAIN_PLACEMENT_SQL", JSON.stringify(plainPlacement.summary));
+
+            const ownerEnvelope = createSessionDataKeyEnvelope(e2eeAccount.contentPublicKey);
+            const e2eeBirth = await captureSqlTelemetry(() => app.inject({
+                method: "POST",
+                url: "/v1/sessions",
+                headers: {
+                    "content-type": "application/json",
+                    "x-test-user-id": e2eeAccount.id,
+                    "x-happier-account-stored-content-protocol": "4",
+                    [SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1]: "1",
+                },
+                payload: {
+                    tag: "sqlcost-e2ee-bare",
+                    metadataLayoutVersion: 1,
+                    sharedMetadata: { ciphertext: "encrypted-shared-meta" },
+                    ownerMetadata: ENCRYPTED_OWNER_METADATA,
+                    agentState: null,
+                    dataEncryptionKey: ownerEnvelope,
+                    encryptionMode: "e2ee",
+                },
+            }));
+            expect(e2eeBirth.result.statusCode, e2eeBirth.result.body).toBe(200);
+            const parsedE2ee = V2SessionByIdResponseSchema.parse(e2eeBirth.result.json());
+            expect(parsedE2ee.created).toBe(true);
+            expect(parsedE2ee.session.dataEncryptionKey).toBe(ownerEnvelope);
+            console.info("SESSION_CREATE_E2EE_BARE_SQL", JSON.stringify(e2eeBirth.summary));
+
+            // Cost contracts (RED before optimization -> GREEN after):
+            // 1. Fresh private birth must not re-select Session for personal projection, initial access, or lifecycle audience
+            //    (only 1 tag lookup SELECT + 1 markAccountChanged lookup SELECT = <= 2, down from 5).
+            expect(countTableVerb(plainBirth.summary?.sqlFingerprints, "SELECT", "Session")).toBeLessThanOrEqual(2);
+            expect(countTableVerb(e2eeBirth.summary?.sqlFingerprints, "SELECT", "Session")).toBeLessThanOrEqual(2);
+            // 2. Fresh private birth must not query empty newborn relations (SessionMessage, AccountSessionFollow,
+            //    SessionPin, SessionAttentionStanding, SessionShare, SessionGrant, SessionDataKeyEnvelope).
+            for (const table of [
+                "SessionMessage",
+                "AccountSessionFollow",
+                "SessionPin",
+                "SessionAttentionStanding",
+                "SessionShare",
+                "SessionGrant",
+                "SessionDataKeyEnvelope",
+            ]) {
+                expect(countTableVerb(plainBirth.summary?.sqlFingerprints, "SELECT", table), `plain SELECT ${table}`).toBe(0);
+                expect(countTableVerb(e2eeBirth.summary?.sqlFingerprints, "SELECT", table), `e2ee SELECT ${table}`).toBe(0);
+            }
+            // 3. Total physical SQL count for folder placement birth drops from 45 -> <= 29 (zero N+1 flags).
+            expect(plainPlacement.summary?.sqlCount).toBeLessThanOrEqual(29);
+            expect(plainPlacement.summary?.n1).toEqual([]);
+            expect(plainBirth.summary?.sqlCount).toBeLessThanOrEqual(22);
+            expect(e2eeBirth.summary?.sqlCount).toBeLessThanOrEqual(23);
+        });
+    });
+});

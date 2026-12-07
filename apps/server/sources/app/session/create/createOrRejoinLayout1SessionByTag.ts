@@ -209,6 +209,7 @@ async function insertAdmittedLayout1SessionInTx(
         ...(prepared.preparedFinalSessionId ? { sessionId: prepared.preparedFinalSessionId } : {}),
         effectiveEncryptionMode: invariants.effectiveEncryptionMode,
         ownerAccountMode: invariants.accountEncryptionMode,
+        ownerAccount: invariants.ownerAccount,
         authentication,
         sessionCreationAuthorization,
         validatedInitialAccessAudience,

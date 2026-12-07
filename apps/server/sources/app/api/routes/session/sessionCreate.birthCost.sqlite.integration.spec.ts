@@ -173,8 +173,8 @@ describe("POST /v1/sessions fresh birth query cost contract (SQLite)", () => {
                     pendingExecutionRunIds: [],
                 });
                 expect(counts).toEqual({
-                    // 1 in-tx read inside publishSessionCreationInTx; 0 post-insert re-reads.
-                    sessionFindUniqueOrThrow: 1,
+                    // 0 in-tx reads inside publishSessionCreationInTx (newborn projection built in-memory); 0 post-insert re-reads.
+                    sessionFindUniqueOrThrow: 0,
                     sessionFollowEdgeFindMany: 0,
                     sessionPendingMessageFindMany: 0,
                     sessionTeamCredentialBindingFindMany: 0,
@@ -259,8 +259,8 @@ describe("POST /v1/sessions fresh birth query cost contract (SQLite)", () => {
                 expect(body.created).toBe(true);
                 expect(body.session.dataEncryptionKey).toBeNull();
                 expect(counts).toEqual({
-                    // 1 in-tx read inside publishSessionCreationInTx; 0 post-insert re-reads.
-                    sessionFindUniqueOrThrow: 1,
+                    // 0 in-tx reads inside publishSessionCreationInTx (newborn projection built in-memory); 0 post-insert re-reads.
+                    sessionFindUniqueOrThrow: 0,
                     sessionFollowEdgeFindMany: 0,
                 });
             } finally {

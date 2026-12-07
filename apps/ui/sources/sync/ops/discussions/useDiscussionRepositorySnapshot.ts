@@ -128,11 +128,35 @@ export function useDiscussionRepositorySnapshot(
 const subscribeWithoutRepository = () => () => {};
 const readWithoutRepository = () => null;
 
+const discussionListTitleIndex = new WeakMap<
+    DiscussionRepositoryListSnapshot['items'],
+    ReadonlyMap<string, string | null>
+>();
+
+function readTitleFromIndexedList(
+    items: DiscussionRepositoryListSnapshot['items'] | undefined,
+    discussionId: string,
+): string | null | undefined {
+    if (!items || items.length === 0) return undefined;
+    let index = discussionListTitleIndex.get(items);
+    if (!index) {
+        const built = new Map<string, string | null>();
+        for (const row of items) {
+            if (!built.has(row.id)) built.set(row.id, row.title ?? null);
+        }
+        discussionListTitleIndex.set(items, built);
+        index = built;
+    }
+    return index.get(discussionId);
+}
+
 function readDiscussionSnapshotTitle(snapshot: DiscussionRepositorySnapshot | undefined, discussionId: string): string | null {
-    const summary = snapshot?.lists.active.items.find(row => row.id === discussionId)
-        ?? snapshot?.lists.archived.items.find(row => row.id === discussionId)
-        ?? snapshot?.threads[discussionId]?.summary;
-    return summary?.title ?? null;
+    if (!snapshot) return null;
+    const activeTitle = readTitleFromIndexedList(snapshot.lists.active.items, discussionId);
+    if (activeTitle !== undefined) return activeTitle;
+    const archivedTitle = readTitleFromIndexedList(snapshot.lists.archived.items, discussionId);
+    if (archivedTitle !== undefined) return archivedTitle;
+    return snapshot.threads[discussionId]?.summary?.title ?? null;
 }
 
 /** A non-fetching snapshot only for the proven active Home/Account; other Homes need a live binding. */

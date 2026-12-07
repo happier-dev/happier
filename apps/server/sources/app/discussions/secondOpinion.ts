@@ -6,10 +6,10 @@ import { DiscussionAnchorV1Schema } from '@happier-dev/protocol/discussions/repl
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { resolveEffectiveSessionAccess, resolveStructuralSessionAccessForAccountsInTx } from '@/app/session/access/sessionAccess';
+import { resolveEffectiveSessionAccess, resolveEffectiveSessionAccessForSessionsInTx, resolveStructuralSessionAccessForAccountsInTx } from '@/app/session/access/sessionAccess';
 import { resolveShareAccountSubjectsInTx } from '@/app/teams/shareEligibility';
 import { resolveCurrentSessionRecipientAccountIdsBySessionInTx } from '@/app/session/access/sessionRecipients';
-import { mayInjectResourceContextInTx, type ContextDisclosureResource, type ResourceContextInjectionDecision } from '@/app/session/access/sessionContextInjection';
+import { mayInjectResourceContextInTx, mayInjectSessionContextForDestinationsInTx, type ContextDisclosureResource, type ResourceContextInjectionDecision } from '@/app/session/access/sessionContextInjection';
 import { createSessionDataKeyEnvelopeViewerSelect, resolveViewerSessionContentReadAvailability } from '@/app/session/encryption/sessionDataKeyEnvelopePersistence';
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { artifactContextStorageAdapter } from '@/app/artifacts/artifactContextInjection';
@@ -54,14 +54,14 @@ async function sessionSourceFactsInTx(tx: Tx, input: Actor & Readonly<{ sessionI
     const sessionId = input.sessionId;
     const access = await resolveEffectiveSessionAccess(tx, { accountId: input.actorAccountId, sessionId, authentication: input.authentication });
     if (!access?.capabilities.readTranscript) return null;
-    const [session, message, audience] = await Promise.all([
-        tx.session.findUnique({ where: { id: sessionId }, select: withSessionContentSelect({
-            ...createSessionDataKeyEnvelopeViewerSelect({ viewerAccountId: input.actorAccountId }),
-            accountId: true, account: { select: RECIPIENT_READINESS_SELECT },
-        }) }).then(decodeSessionStoredContent),
-        tx.sessionMessage.findFirst({ where: { sessionId, id: input.messageId }, select: { contentBytes: true, content: true } }).then(row => decodeStoredSessionMessage(row)),
-        access.capabilities.manageAccess ? resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, { sessionIds: [sessionId] }) : new Map<string, readonly string[]>(),
-    ]);
+    const session = await tx.session.findUnique({ where: { id: sessionId }, select: withSessionContentSelect({
+        ...createSessionDataKeyEnvelopeViewerSelect({ viewerAccountId: input.actorAccountId }),
+        accountId: true, account: { select: RECIPIENT_READINESS_SELECT },
+    }) }).then(decodeSessionStoredContent);
+    const message = await tx.sessionMessage.findFirst({ where: { sessionId, id: input.messageId }, select: { contentBytes: true, content: true } }).then(row => decodeStoredSessionMessage(row));
+    const audience = access.capabilities.manageAccess
+        ? await resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, { sessionIds: [sessionId] })
+        : new Map<string, readonly string[]>();
     if (!session || !message) return null;
     const envelope = SessionStoredMessageContentSchema.safeParse(message.content);
     const modeMatches = envelope.success && envelope.data.t === (session.encryptionMode === 'plain' ? 'plain' : 'encrypted');
@@ -80,16 +80,32 @@ async function sessionSourceFactsInTx(tx: Tx, input: Actor & Readonly<{ sessionI
         } };
 }
 
-/** Preview shares invitation's real target-control and current Session audience owners. */
-async function previewSessionAudienceInTx(tx: Tx, input: Actor & Readonly<{ sessionId: string }>) {
-    const access = await resolveEffectiveSessionAccess(tx, { accountId: input.actorAccountId,
-        sessionId: input.sessionId, authentication: input.authentication });
-    if (!access?.capabilities.submitAgentInput) return null;
-    const session = await tx.session.findUnique({ where: { id: input.sessionId }, select: { accountId: true, archivedAt: true } });
-    if (!session || session.archivedAt) return null;
-    const recipients = await resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, { sessionIds: [input.sessionId] });
-    return { runtimeAccountId: session.accountId,
-        audienceAccountIds: [...new Set([session.accountId, ...recipients.get(input.sessionId) ?? []])].sort() };
+/** Preview shares invitation's real target-control and current Session audience owners (set-oriented). */
+async function previewSessionAudiencesBatchInTx(tx: Tx, input: Actor & Readonly<{ sessionIds: readonly string[] }>):
+    Promise<ReadonlyMap<string, Readonly<{ runtimeAccountId: string; audienceAccountIds: string[] }>>> {
+    const uniqueIds = [...new Set(input.sessionIds)];
+    const result = new Map<string, Readonly<{ runtimeAccountId: string; audienceAccountIds: string[] }>>();
+    if (uniqueIds.length === 0) return result;
+    const accessBySession = await resolveEffectiveSessionAccessForSessionsInTx(tx, {
+        accountId: input.actorAccountId, sessionIds: uniqueIds, authentication: input.authentication,
+    });
+    const allowedIds = uniqueIds.filter(id => accessBySession.get(id)?.capabilities.submitAgentInput === true);
+    if (allowedIds.length === 0) return result;
+    const sessions = await tx.session.findMany({
+        where: { id: { in: allowedIds }, archivedAt: null },
+        select: { id: true, accountId: true },
+    });
+    if (sessions.length === 0) return result;
+    const recipients = await resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, {
+        sessionIds: sessions.map(session => session.id),
+    });
+    for (const session of sessions) {
+        result.set(session.id, {
+            runtimeAccountId: session.accountId,
+            audienceAccountIds: [...new Set([session.accountId, ...(recipients.get(session.id) ?? [])])].sort(),
+        });
+    }
+    return result;
 }
 
 /** Content-free preview is read-only and uses G's complete current audience/custody policy for every selection. */
@@ -102,11 +118,19 @@ export async function previewDiscussionSecondOpinionInTx(tx: Tx, input: Actor & 
         return discussionFailure('discussion_access_forbidden');
     }
     const request = parsed.data;
-    for (const participant of request.participants ?? []) {
-        if (participant.accountId === input.actorAccountId) continue;
-        const error = await validateResourceGrantPrincipalInTx(tx, { actorAccountId: input.actorAccountId,
-            ownerAccountId: input.actorAccountId, principal: participant, hasExistingGrant: false });
-        if (error) return discussionFailure(`discussion_${error}`);
+    const externalParticipantIds = (request.participants ?? [])
+        .map(participant => participant.accountId)
+        .filter(accountId => accountId !== input.actorAccountId);
+    if (externalParticipantIds.length > 0) {
+        const participantValidation = await validateResourceGrantAccountPrincipalsInTx(tx, {
+            actorAccountId: input.actorAccountId,
+            ownerAccountId: input.actorAccountId,
+            accountIds: externalParticipantIds,
+        });
+        for (const accountId of externalParticipantIds) {
+            const error = participantValidation.get(accountId);
+            if (error) return discussionFailure(`discussion_${error}`);
+        }
     }
     const facts = await sourceFactsInTx(tx, { ...input, source: request.source });
     if (!facts) return discussionFailure('discussion_content_unavailable');
@@ -118,41 +142,100 @@ export async function previewDiscussionSecondOpinionInTx(tx: Tx, input: Actor & 
             encryptionMode: account.encryptionMode, participantAccountIds: discussionAudience }) };
     const discussionDisclosure = await mayInjectResourceContextInTx(tx, { configuringAccountId: input.actorAccountId,
         authentication: input.authentication, source: sourceResource(request.source), destination });
+
+    const targetSessionIds = [...new Set([
+        ...(request.publisherSessionId !== undefined ? [request.publisherSessionId] : []),
+        ...request.reviewers.flatMap(reviewer => reviewer.selection.kind === 'session' ? [reviewer.selection.session.sessionId] : []),
+    ])];
+    const sessionAudiences = await previewSessionAudiencesBatchInTx(tx, { ...input, sessionIds: targetSessionIds });
+    if (request.publisherSessionId !== undefined && !sessionAudiences.has(request.publisherSessionId)) {
+        return discussionFailure('discussion_subject_ineligible');
+    }
+    for (const reviewer of request.reviewers) {
+        if (reviewer.selection.kind === 'session' && !sessionAudiences.has(reviewer.selection.session.sessionId)) {
+            return discussionFailure('discussion_subject_ineligible');
+        }
+    }
+
+    const sessionDisclosures = new Map<string, ResourceContextInjectionDecision>();
+    if (targetSessionIds.length > 0) {
+        const source = sourceResource(request.source);
+        if (source.kind === 'session') {
+            const distinctTargets = targetSessionIds.filter(id => id !== source.sessionId);
+            if (distinctTargets.length > 0) {
+                const batched = await mayInjectSessionContextForDestinationsInTx(tx, {
+                    configuringAccountId: input.actorAccountId,
+                    sourceSessionId: source.sessionId,
+                    destinationSessionIds: distinctTargets,
+                    authentication: input.authentication,
+                });
+                for (const [id, decision] of batched) {
+                    sessionDisclosures.set(id, decision.ok ? { ok: true } : decision);
+                }
+            }
+            if (targetSessionIds.includes(source.sessionId)) {
+                sessionDisclosures.set(source.sessionId, await mayInjectResourceContextInTx(tx, {
+                    configuringAccountId: input.actorAccountId,
+                    authentication: input.authentication,
+                    source,
+                    destination: { kind: 'session', sessionId: source.sessionId },
+                }));
+            }
+        } else {
+            for (const sessionId of targetSessionIds) {
+                sessionDisclosures.set(sessionId, await mayInjectResourceContextInTx(tx, {
+                    configuringAccountId: input.actorAccountId,
+                    authentication: input.authentication,
+                    source,
+                    destination: { kind: 'session', sessionId },
+                }));
+            }
+        }
+    }
+
     let publisher: DiscussionSecondOpinionPreviewV1['publisher'];
     if (request.publisherSessionId !== undefined) {
-        const audience = await previewSessionAudienceInTx(tx, { ...input, sessionId: request.publisherSessionId });
-        if (!audience) return discussionFailure('discussion_subject_ineligible');
+        const audience = sessionAudiences.get(request.publisherSessionId)!;
         publisher = { sessionId: request.publisherSessionId, answerPolicy: 'when_addressed',
             audienceAccountIds: audience.audienceAccountIds,
-            disclosure: await mayInjectResourceContextInTx(tx, { configuringAccountId: input.actorAccountId,
-                authentication: input.authentication, source: sourceResource(request.source),
-                destination: { kind: 'session', sessionId: request.publisherSessionId } }) };
+            disclosure: sessionDisclosures.get(request.publisherSessionId)! };
     }
-    const reviewers: DiscussionSecondOpinionPreviewV1['reviewers'] = [];
-    for (const reviewer of request.reviewers) {
+
+    const preparedReviewers = request.reviewers.map(reviewer => {
         let runtimeAccountId: string | null = null;
         let audience = discussionAudience;
         let disclosure: ResourceContextInjectionDecision = discussionDisclosure;
         if (reviewer.selection.kind === 'session') {
             const sessionId = reviewer.selection.session.sessionId;
-            const session = await previewSessionAudienceInTx(tx, { ...input, sessionId });
-            if (!session) return discussionFailure('discussion_subject_ineligible');
+            const session = sessionAudiences.get(sessionId)!;
             runtimeAccountId = session.runtimeAccountId;
             audience = [...new Set([...discussionAudience, ...session.audienceAccountIds])].sort();
-            const pair = await mayInjectResourceContextInTx(tx, { configuringAccountId: input.actorAccountId,
-                authentication: input.authentication, source: sourceResource(request.source), destination: { kind: 'session', sessionId } });
+            const pair = sessionDisclosures.get(sessionId)!;
             // A repairable Discussion audience gap must not hide a reviewer refusal that grants cannot repair.
             if (disclosure.ok || (!pair.ok && pair.reason !== 'destination_audience_broader')) disclosure = pair;
         }
-        const readable = await facts.readable(audience);
-        reviewers.push({ selection: reviewer.selection,
-            ...(reviewer.participantSlotId === undefined ? {} : { participantSlotId: reviewer.participantSlotId }),
-            sourceAccess: reviewer.sourceAccess ?? (runtimeAccountId === null || runtimeAccountId === input.actorAccountId ? 'read' : 'quote_only'),
-            runtimeAccountId, audienceAccountIds: audience, missingSourceAccountIds: audience.filter(accountId => !readable.has(accountId)),
-            canGrantSource: facts.canGrant, disclosure });
-    }
-    const discussionReaders = await facts.readable(discussionAudience);
-    const missingDiscussionSourceAccountIds = discussionAudience.filter(accountId => !discussionReaders.has(accountId));
+        return { reviewer, runtimeAccountId, audience, disclosure };
+    });
+
+    const allCheckedAccountIds = [...new Set([
+        ...discussionAudience,
+        ...preparedReviewers.flatMap(entry => entry.audience),
+    ])];
+    const readableAccountIds = allCheckedAccountIds.length > 0
+        ? await facts.readable(allCheckedAccountIds)
+        : new Set<string>();
+
+    const reviewers: DiscussionSecondOpinionPreviewV1['reviewers'] = preparedReviewers.map(({ reviewer, runtimeAccountId, audience, disclosure }) => ({
+        selection: reviewer.selection,
+        ...(reviewer.participantSlotId === undefined ? {} : { participantSlotId: reviewer.participantSlotId }),
+        sourceAccess: reviewer.sourceAccess ?? (runtimeAccountId === null || runtimeAccountId === input.actorAccountId ? 'read' : 'quote_only'),
+        runtimeAccountId,
+        audienceAccountIds: audience,
+        missingSourceAccountIds: audience.filter(accountId => !readableAccountIds.has(accountId)),
+        canGrantSource: facts.canGrant,
+        disclosure,
+    }));
+    const missingDiscussionSourceAccountIds = discussionAudience.filter(accountId => !readableAccountIds.has(accountId));
     // Existing readers need no new grant. Resolve all new subjects together through
     // the grant writer's owner; actor authority alone cannot promise these grants.
     const missingAccountIds = [...new Set([...missingDiscussionSourceAccountIds, ...reviewers.flatMap(reviewer => reviewer.missingSourceAccountIds)])];

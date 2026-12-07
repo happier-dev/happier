@@ -284,7 +284,10 @@ type InitialSessionAccessInput = Readonly<{
     initialAccess: SessionInitialAccessMaterializedV1;
     authentication: SessionAccessAuthentication;
     /** Supplied by the Layout-1 constructor for a row it just inserted. */
-    newborn?: Readonly<{ validatedAudience?: readonly string[] }>;
+    newborn?: Readonly<{
+        validatedAudience?: readonly string[];
+        session?: Readonly<{ accountId: string; primaryTeamId: string | null; encryptionMode: string }>;
+    }>;
 }>;
 
 /** A failed initial admission must unwind the newborn Session and all publications. */
@@ -309,7 +312,7 @@ type InitialSessionAccessAdmission = Readonly<{
 
 /** Final creation admission. Materialization consumes these facts without a later permission read. */
 async function admitInitialSessionAccessInTx(tx: Tx, params: InitialSessionAccessInput): Promise<InitialSessionAccessAdmission> {
-    const session = await tx.session.findUnique({
+    const session = params.newborn?.session ?? await tx.session.findUnique({
         where: { id: params.sessionId },
         select: { accountId: true, primaryTeamId: true, encryptionMode: true },
     });

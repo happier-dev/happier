@@ -49,6 +49,7 @@ import {
     type SessionTeamCredentialBindingRejection,
 } from "@/app/teams/credentials/sessionBinding";
 
+import type { SessionCreatorOwnerAccountRow } from "./layout1SessionCreateInvariants";
 import type {
     Layout1SessionCreateRejection,
     PreparedLayout1SessionCreate,
@@ -183,6 +184,7 @@ export async function insertLayout1SessionRowInTx(
         prepared: PreparedLayout1SessionCreate;
         effectiveEncryptionMode: "e2ee" | "plain";
         ownerAccountMode: "e2ee" | "plain";
+        ownerAccount?: SessionCreatorOwnerAccountRow;
         authentication: SessionAccessAuthentication;
         sessionId?: string;
         validatedInitialAccessAudience?: readonly string[];
@@ -335,7 +337,14 @@ export async function insertLayout1SessionRowInTx(
         sessionId: session.id,
         initialAccess,
         authentication: params.authentication,
-        newborn: { validatedAudience: params.validatedInitialAccessAudience },
+        newborn: {
+            validatedAudience: params.validatedInitialAccessAudience,
+            session: {
+                accountId: session.accountId,
+                primaryTeamId: session.primaryTeamId,
+                encryptionMode: session.encryptionMode,
+            },
+        },
     });
     if (!accessResult.ok) throw new SessionInitialAccessError(accessResult.error);
     if (prepared.discussionParticipant && prepared.discussionParticipantLaunch) {
@@ -429,10 +438,11 @@ export async function insertLayout1SessionRowInTx(
             throw error;
         }
     }
+    const birthRecipientAccountIds = [prepared.accountId, ...accessResult.effects.accountCursors.keys()];
     const lifecycleAdmissions = await admitSessionLifecycleAutomationRunsTx({
         tx, accountId: prepared.accountId,
-        sourceSession: { ...session, birthMachineId },
-        recipientAccountIds: [prepared.accountId, ...accessResult.effects.accountCursors.keys()],
+        sourceSession: { ...session, birthMachineId, birthRecipientAccountIds },
+        recipientAccountIds: birthRecipientAccountIds,
         occurrence: { v: 1, kind: "sessionLifecycle", event: "sessionStarted",
             sourceSessionId: session.id, occurredAt: session.createdAt.getTime() },
     });
@@ -443,7 +453,16 @@ export async function insertLayout1SessionRowInTx(
             );
         }
     }
-    const ownerDataEncryptionKey = await publishSessionCreationInTx(tx, { session, ownerAccountMode: params.ownerAccountMode });
+    const ownerDataEncryptionKey = await publishSessionCreationInTx(tx, {
+        session,
+        ownerAccountMode: params.ownerAccountMode,
+        ...(params.ownerAccount ? {
+            newborn: {
+                ownerAccount: params.ownerAccount,
+                ownerDataEncryptionKeyBytes: effectiveEncryptionMode !== "plain" ? prepared.dataEncryptionKey : null,
+            },
+        } : {}),
+    });
     return { session, ownerDataEncryptionKey, ...(machineAccessBindingCommittedFor ? { machineAccessBindingCommittedFor } : {}) };
 }
 

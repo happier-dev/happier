@@ -24,6 +24,8 @@ export type AutomationSessionLifecycleSourceFacts = Readonly<{
     runtimeMachineTarget: unknown;
     /** Available only to the atomic birth producer, on the current Home. */
     birthMachineId?: string;
+    /** Exact newborn audience already admitted in the birth transaction; avoids re-querying Session/Account/SessionShare. */
+    birthRecipientAccountIds?: readonly string[];
     launchProfileDigest?: string | null;
 }>;
 
@@ -68,7 +70,9 @@ export function buildAutomationSessionLifecycleCandidateWheres(
     // Kind and Prisma's portable offset are the statement's fixed bindings.
     return portableQueryChunks({ values: scopes, bindingsPerValue: 2, fixedBindings: 2 }).map(chunk => {
         const accounts = chunk.flatMap(scope => 'accountId' in scope ? [scope.accountId] : []);
-        const subjects = chunk.filter(scope => !('accountId' in scope));
+        const subjects = chunk.filter(
+            (scope): scope is Readonly<{ subjectKind: string | null; subjectKey: string | null }> => !('accountId' in scope),
+        );
         return { kind: 'sessionLifecycle', deletedAt: null,
             // Legacy exact-source rows also have null subject columns. Their
             // explicit one-time migration must precede current matching.
@@ -124,11 +128,25 @@ export async function readAutomationSessionLifecycleCandidatesInTx(
     if (missing.length > 0) {
         const serverId = await readCurrentServerIdentityId(process.env, tx);
         const sources = missing.map(session => projectAutomationSessionLifecycleSourceSubjects(serverId, session));
-        const recipients = await resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, {
-            sessionIds: sources.map(source => source.sessionId),
-        });
+        const knownRecipientsBySession = new Map<string, readonly string[]>();
+        const sessionsNeedingRecipientLookup: string[] = [];
+        for (const session of missing) {
+            if (session.birthRecipientAccountIds !== undefined) {
+                knownRecipientsBySession.set(session.id, session.birthRecipientAccountIds);
+            } else {
+                sessionsNeedingRecipientLookup.push(session.id);
+            }
+        }
+        const recipients = sessionsNeedingRecipientLookup.length > 0
+            ? await resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, {
+                sessionIds: sessionsNeedingRecipientLookup,
+            })
+            : new Map<string, readonly string[]>();
         const audienceBySession = new Map(sources.map(source => [source.sessionId,
-            new Set([source.ownerAccountId, ...(recipients.get(source.sessionId) ?? [])])]));
+            new Set([
+                source.ownerAccountId,
+                ...(knownRecipientsBySession.get(source.sessionId) ?? recipients.get(source.sessionId) ?? []),
+            ])]));
         const audienceAccountIds = [...new Set([...audienceBySession.values()].flatMap(ids => [...ids]))];
         const rows = (await Promise.all(buildAutomationSessionLifecycleCandidateWheres(sources, audienceAccountIds)
             .map(where => timeWebLatencyPhase('automation.sessionLifecycle.candidates', () => tx.automationTrigger.findMany({

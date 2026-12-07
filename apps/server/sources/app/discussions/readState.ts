@@ -5,7 +5,6 @@ import { inTx, type Tx } from '@/storage/inTx';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { acquireDiscussionMutationAccountsInTx, resolveDiscussionContextInTx } from './access';
 import { markDiscussionPrivateReaderChangedInTx, scheduleDiscussionReaderBadgeRefreshInTx } from './changes';
-import { readDiscussionRowInTx } from './queries';
 import { discussionFailure, discussionSuccess, type DiscussionResult } from './serviceTypes';
 
 /** The sole insert-only baseline writer serves first posts and later grant entry. */
@@ -35,11 +34,16 @@ export async function setDiscussionReadCursor(input: Readonly<{
 }>): Promise<DiscussionResult<DiscussionReadCursorV1>> {
     return inTx(async tx => {
         await acquireDiscussionMutationAccountsInTx(tx, { ...input, includeDiscussionPublication: false });
-        const context = await resolveDiscussionContextInTx(tx, { discussionId: input.discussionId, accountId: input.actorAccountId, authentication: input.authentication });
+        const context = await resolveDiscussionContextInTx(tx, {
+            discussionId: input.discussionId,
+            accountId: input.actorAccountId,
+            authentication: input.authentication,
+            includeDiscussionRow: true,
+        });
         if (!context) return discussionFailure('discussion_not_found');
         // Tools may read but cannot silently acknowledge for a person.
         if (input.authentication.authority !== 'present_user' || input.authentication.sessionRuntimePrincipal) return discussionFailure('discussion_read_denied');
-        const discussion = await readDiscussionRowInTx(tx, input);
+        const discussion = context.discussionRow;
         if (!discussion) return discussionFailure('discussion_not_found');
         if (!Number.isSafeInteger(input.lastReadSeq) || input.lastReadSeq < 0 || input.lastReadSeq > discussion.messageSeq) return discussionFailure('discussion_read_cursor_invalid');
         const where = { discussionId_accountId: { discussionId: discussion.id, accountId: input.actorAccountId } };
