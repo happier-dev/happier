@@ -6,7 +6,7 @@ enum ActivityNotificationEnricher {
     let title: String?
     let body: String?
   }
-  typealias OpenSessionDataKey = (_ envelopeBase64: String, _ recipientSecretKeyOrSeedBase64: String?) -> String?
+  typealias OpenSessionDataKey = (_ envelopeBase64: String, _ recipientSecretKeyOrSeedBase64: String?, _ selfWrappingKey: String?) -> String?
   typealias DecryptSessionPayload = (_ ciphertextBase64: String, _ sessionDataKeyBase64: String) -> String?
 
   static func fetchEnrichment(alert: MachineRemoteAlert, prepared: ActivityPreparedHomeContext,
@@ -30,7 +30,7 @@ enum ActivityNotificationEnricher {
   }
 
   static func openMachineName(machine: [String: Any], alert: MachineRemoteAlert, prepared: ActivityPreparedHomeContext,
-                              openDataKey: OpenSessionDataKey, decryptPayload: DecryptSessionPayload) -> String? {
+                              openDataKey: (String, String?) -> String?, decryptPayload: DecryptSessionPayload) -> String? {
     guard prepared.serverId == alert.serverId, prepared.accountId == alert.accountId,
           machine["id"] as? String == alert.machineId,
           let kind = machine["kind"] as? String, ["persistent", "ephemeral_session_runner"].contains(kind),
@@ -89,15 +89,16 @@ enum ActivityNotificationEnricher {
 
   static func fetchEnrichment(alert: ActivityRemoteAlert, prepared: ActivityPreparedHomeContext,
                               completion: @escaping (Enrichment?) -> Void) {
-    fetchEnrichment(alert: alert, prepared: prepared, openSessionDataKey: { envelope, machineKey in
-      productionOpenSessionDataKey(envelope, machineKey, selfWrappingKey: prepared.sessionSelfWrappingKey)
-    },
+    fetchEnrichment(alert: alert, prepared: prepared, openSessionDataKey: productionOpenSessionDataKey,
                  decryptSessionPayload: productionDecryptSessionPayload, completion: completion)
   }
 
   static func fetchEnrichment(alert: ActivityRemoteAlert, prepared: ActivityPreparedHomeContext,
                               openSessionDataKey: @escaping OpenSessionDataKey,
                               decryptSessionPayload: @escaping DecryptSessionPayload,
+                              request: @escaping (URL, String, @escaping ([String: Any]?) -> Void) -> Void = { url, token, done in
+                                requestJSON(url: url, token: token, completion: done)
+                              },
                               completion: @escaping (Enrichment?) -> Void) {
     guard effectivePreviewBehavior(alert.previewBehavior, prepared.previewCeiling) != "status_only" else {
       completion(nil)
@@ -107,7 +108,7 @@ enum ActivityNotificationEnricher {
     let currentnessURL = prepared.apiEndpoint.appendingPathComponent("v1")
       .appendingPathComponent("account").appendingPathComponent("encryption")
       .appendingPathComponent("currentness")
-    requestJSON(url: currentnessURL, token: prepared.token) { currentness in
+    request(currentnessURL, prepared.token) { currentness in
       guard let currentness,
             isAccountEncryptionCurrent(currentness, prepared: prepared) else {
         completion(nil)
@@ -117,16 +118,16 @@ enum ActivityNotificationEnricher {
       .appendingPathComponent("sessions").appendingPathComponent(alert.sessionId), resolvingAgainstBaseURL: false)
     detail?.queryItems = [URLQueryItem(name: "accessProjectionVersion", value: "1")]
     guard let detailURL = detail?.url else { completion(nil); return }
-    requestJSON(url: detailURL, token: prepared.token) { root in
+    request(detailURL, prepared.token) { root in
       guard let session = root?["session"] as? [String: Any],
             session["id"] as? String == alert.sessionId,
             let access = session["effectiveAccess"] as? [String: Any], exactInteger(access["v"]) == 1,
-            access["level"] as? String == "owner",
             let capabilities = access["capabilities"] as? [String: Any],
             exactBoolean(capabilities["readTranscript"]) == true,
             isCurrentAssignment(session: session, alert: alert),
             let sessionMode = session["encryptionMode"] as? String,
             let contentKey = resolveContentKey(session: session, sessionMode: sessionMode, prepared: prepared,
+                                               isOwner: access["level"] as? String == "owner",
                                                openSessionDataKey: openSessionDataKey) else {
         completion(nil)
         return
@@ -182,15 +183,18 @@ enum ActivityNotificationEnricher {
   // Empty string is the plain-mode marker; nil always fails closed.
   static func resolveContentKey(session: [String: Any], sessionMode: String,
                                 prepared: ActivityPreparedHomeContext,
-                                openSessionDataKey: OpenSessionDataKey) -> String? {
+                                isOwner: Bool, openSessionDataKey: OpenSessionDataKey) -> String? {
     if prepared.encryptionMode == "plain" {
       guard sessionMode == "plain", session["dataEncryptionKey"] is NSNull else { return nil }
       return ""
     }
+    // The extension can open predecessor member keys and the owner's SELF key.
+    // Shared OTHER envelopes have no opener in the extension.
+    let selfWrappingKey = isOwner ? prepared.sessionSelfWrappingKey : nil
     guard (prepared.encryptionMode == "e2ee" || prepared.encryptionMode == "legacy_e2ee"),
           sessionMode == "e2ee", let envelope = requiredString(session["dataEncryptionKey"]),
-          prepared.machineKey != nil || prepared.sessionSelfWrappingKey != nil else { return nil }
-    return openSessionDataKey(envelope, prepared.machineKey)
+          prepared.machineKey != nil || selfWrappingKey != nil else { return nil }
+    return openSessionDataKey(envelope, prepared.machineKey, selfWrappingKey)
   }
 
   private static func fetchMessage(alert: ActivityRemoteAlert, prepared: ActivityPreparedHomeContext,

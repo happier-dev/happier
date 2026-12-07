@@ -149,10 +149,10 @@ private func serializedBody(_ payload: [AnyHashable: Any]) -> String {
       previewCeiling: "include_preview", sessionSelfWrappingKey: nil)
     precondition(ActivityNotificationEnricher.resolveContentKey(
       session: ["dataEncryptionKey": NSNull()], sessionMode: "plain", prepared: plainPrepared,
-      openSessionDataKey: { _, _ in preconditionFailure("plain mode opened an E2EE envelope") }) == "")
+      isOwner: false, openSessionDataKey: { _, _, _ in preconditionFailure("plain mode opened an E2EE envelope") }) == "")
     precondition(ActivityNotificationEnricher.resolveContentKey(
       session: ["dataEncryptionKey": "unexpected"], sessionMode: "plain", prepared: plainPrepared,
-      openSessionDataKey: { _, _ in nil }) == nil)
+      isOwner: false, openSessionDataKey: { _, _, _ in nil }) == nil)
     let encryptedPrepared = ActivityPreparedHomeContext(
       serverId: "home-1", apiEndpoint: URL(string: "https://home.example")!, accountId: "account-1",
       token: "token", encryptionMode: "e2ee", machineKey: "machine-key", settingsVersion: 1,
@@ -172,10 +172,67 @@ private func serializedBody(_ payload: [AnyHashable: Any]) -> String {
     precondition(rotatedPrepared.machineKey == nil && rotatedPrepared.sessionSelfWrappingKey == preparedSelfKey)
     precondition(ActivityNotificationEnricher.resolveContentKey(
       session: ["dataEncryptionKey": "rotated-self-envelope"], sessionMode: "e2ee", prepared: rotatedPrepared,
-      openSessionDataKey: { envelope, recipient in
-        precondition(envelope == "rotated-self-envelope" && recipient == nil)
+      isOwner: true, openSessionDataKey: { envelope, recipient, selfKey in
+        precondition(envelope == "rotated-self-envelope" && recipient == nil && selfKey == preparedSelfKey)
         return "session-key"
       }) == "session-key")
+
+    var previewPayload = readyAlert
+    previewPayload["previewBehavior"] = "title_only"
+    let previewAlert = ActivityRemoteAlert(remoteUserInfo: ["body": previewPayload])!
+    let metadata = #"{"v":1,"summary":{"text":"Session title"}}"#
+    struct PreviewCase {
+      let label: String
+      let level: String
+      let prepared: ActivityPreparedHomeContext
+      let envelope: Any
+      let expected: String?
+    }
+    let cases = [
+      PreviewCase(label: "plain collaborator", level: "view", prepared: plainPrepared, envelope: NSNull(), expected: "Session title"),
+      PreviewCase(label: "predecessor collaborator", level: "view", prepared: encryptedPrepared, envelope: "legacy", expected: "Session title"),
+      PreviewCase(label: "OTHER collaborator", level: "view", prepared: rotatedPrepared, envelope: "other", expected: nil),
+      PreviewCase(label: "SELF under shared access", level: "view", prepared: rotatedPrepared, envelope: "self", expected: nil),
+      PreviewCase(label: "predecessor owner", level: "owner", prepared: encryptedPrepared, envelope: "legacy", expected: "Session title"),
+      PreviewCase(label: "rotated SELF owner", level: "owner", prepared: rotatedPrepared, envelope: "self", expected: "Session title"),
+    ]
+    var observed: [String?] = []
+    for item in cases {
+      let plain = item.prepared.encryptionMode == "plain"
+      ActivityNotificationEnricher.fetchEnrichment(alert: previewAlert, prepared: item.prepared,
+        openSessionDataKey: { envelope, recipient, selfKey in
+          if envelope == "legacy" && recipient == encryptedPrepared.machineKey { return "session-key" }
+          if envelope == "self" && recipient == nil && selfKey == preparedSelfKey {
+            return "session-key"
+          }
+          return nil
+        },
+        decryptSessionPayload: { ciphertext, key in
+          ciphertext == "stored-metadata" && key == "session-key" ? metadata : nil
+        },
+        request: { url, token, reply in
+          precondition(token == item.prepared.token)
+          if url.path.hasSuffix("/currentness") {
+            let readiness: [String: String] = plain
+              ? ["status": "unavailable", "reason": "plain_account"] : ["status": "available"]
+            reply(["mode": item.prepared.encryptionMode, "version": item.prepared.accountEncryptionVersion,
+                   "settingsVersion": item.prepared.settingsVersion, "updatedAt": 1,
+                   "signingKeyFingerprint": NSNull(), "contentKeyFingerprint": NSNull(),
+                   "recipientEnvelopeReadiness": readiness])
+          } else {
+            reply(["session": ["id": previewAlert.sessionId,
+              "effectiveAccess": ["v": 1, "level": item.level, "capabilities": ["readTranscript": true]],
+              "encryptionMode": item.prepared.encryptionMode, "dataEncryptionKey": item.envelope,
+              "metadataLayoutVersion": 1, "metadata": plain ? metadata : "stored-metadata"]])
+          }
+        },
+        completion: { observed.append($0?.title) })
+    }
+    let mismatches = zip(cases, observed).compactMap { item, title in
+      title == item.expected ? nil : item.label
+    }
+    precondition(observed.count == cases.count && mismatches.isEmpty,
+                 "Session preview mismatches: \(mismatches)")
 
     let machinePayload: [AnyHashable: Any] = [
       "type": "machine_alert", "v": 1, "serverId": "home-1", "accountId": "account-1",
@@ -314,7 +371,7 @@ private func serializedBody(_ payload: [AnyHashable: Any]) -> String {
       prepared: encryptedPrepared), "unready recipient material retained native preview authority")
     precondition(ActivityNotificationEnricher.resolveContentKey(
       session: ["dataEncryptionKey": "member-envelope"], sessionMode: "e2ee", prepared: encryptedPrepared,
-      openSessionDataKey: { envelope, machineKey in
+      isOwner: false, openSessionDataKey: { envelope, machineKey, _ in
         precondition(envelope == "member-envelope" && machineKey == "machine-key")
         return "session-key"
       }) == "session-key")

@@ -435,7 +435,7 @@ private fun sortedWakeScenarioKeys(input: JSONObject): List<String> =
   }.sorted()
 `;
 
-test('Android Machine entrypoint preserves foreground presentation, closed-app fallback and quiet recovery', (t) => {
+test('Android native alert previews preserve Session access and Machine presentation', (t) => {
   const toolchain = discoverKotlinToolchain();
   if (!toolchain) { t.skip('Kotlin toolchain unavailable; Machine enrichment requires the JVM gate'); return; }
   const work = mkdtempSync(join(tmpdir(), 'happier-machine-enrichment-'));
@@ -445,6 +445,9 @@ test('Android Machine entrypoint preserves foreground presentation, closed-app f
   const nonce = Buffer.alloc(12, 3);
   const cipher = createCipheriv('aes-256-gcm', key, nonce);
   const encrypted = Buffer.concat([Buffer.from([0]), nonce, cipher.update(JSON.stringify({ displayName: 'edge-1', host: 'host-1' })), cipher.final(), cipher.getAuthTag()]).toString('base64');
+  const sessionTitle = JSON.stringify({ v: 1, summary: { text: 'Session title' } });
+  const titleCipher = createCipheriv('aes-256-gcm', key, Buffer.alloc(12, 4));
+  const encryptedTitle = Buffer.concat([Buffer.from([0]), Buffer.alloc(12, 4), titleCipher.update(sessionTitle), titleCipher.final(), titleCipher.getAuthTag()]).toString('base64');
   const probe = `
 package dev.happier.activitynotifications
 import android.content.Context
@@ -466,11 +469,21 @@ fun main(args: Array<String>) {
     check(exchange.requestHeaders.getFirst("Authorization") == "Bearer test-token")
     requests += 1
     val currentness = exchange.requestURI.path.endsWith("currentness")
-    if (!currentness) check(exchange.requestHeaders.getFirst("x-happier-account-stored-content-protocol") == "2")
+    val sessionPreview = exchange.requestURI.path.startsWith("/v2/sessions/")
+    if (!currentness && !sessionPreview) check(exchange.requestHeaders.getFirst("x-happier-account-stored-content-protocol") == "2")
     val response = if (currentness) {
       val version = if (scenario == "stale_account") 2 else 1
       val readiness = if (mode == "plain") """{"status":"unavailable","reason":"plain_account"}""" else """{"status":"available"}"""
       """{"mode":"$mode","version":$version,"settingsVersion":1,"signingKeyFingerprint":null,"contentKeyFingerprint":null,"updatedAt":1,"recipientEnvelopeReadiness":$readiness}"""
+    } else if (sessionPreview) {
+      val metadata = if (mode == "plain") input.getString("plainTitle") else input.getString("encryptedTitle")
+      val envelope = when (scenario) {
+        "plain_collaborator" -> "null"
+        "other_collaborator" -> input.getString("otherEnvelope")
+        else -> input.getString("decryptableEnvelope")
+      }
+      val level = if (scenario.endsWith("_owner")) "owner" else "view"
+      """{"session":{"id":"sess-1","encryptionMode":"$mode","dataEncryptionKey":$envelope,"metadata":$metadata,"metadataLayoutVersion":1,"effectiveAccess":{"v":1,"level":"$level","capabilities":{"readTranscript":true}}}}"""
     } else {
       val metadata = if (mode == "plain") input.getString("plainMetadata") else input.getString("encryptedMetadata")
       val envelope = if (mode == "plain") input.getString("plainMarker") else if (scenario == "bad_key") "Ag==" else "AQ=="
@@ -515,6 +528,24 @@ fun main(args: Array<String>) {
         check(ExpoPresentationDelegate.notifications.isEmpty())
       }
     }
+    for (case in listOf("plain_collaborator", "legacy_collaborator", "other_collaborator", "self_collaborator", "legacy_owner", "rotated_owner")) {
+      scenario = case
+      mode = if (case == "plain_collaborator") "plain" else "e2ee"
+      requests = 0
+      val selfKey = input.getString("selfKey")
+      val keyMaterial = when (case) {
+        "plain_collaborator" -> ""
+        "rotated_owner", "other_collaborator", "self_collaborator" -> """, "sessionSelfWrappingKey":"$selfKey""""
+        else -> """, "machineKey":"CQ==""""
+      }
+      preparedFile.writeText("""{"v":1,"homes":[{"v":1,"serverId":"srv-1","apiEndpoint":"http://127.0.0.1:\${server.address.port}","accountId":"acc-1","credential":{"token":"test-token","encryptionMode":"$mode"$keyMaterial},"settingsVersion":1,"accountEncryptionVersion":1,"registrationId":"registration","pushToken":"push","previewCeiling":"include_preview"}]}""")
+      val body = """{"type":"activity_alert","v":2,"serverId":"srv-1","sessionId":"sess-1","accountId":"acc-1","event":{"type":"ready","sequenceDomain":"session_transcript","messageSeq":42},"previewBehavior":"title_only"}"""
+      val message = RemoteMessage(mapOf("body" to body, "title" to "Happier", "message" to "Generic Session status"))
+      val alert = ActivityRemoteAlert.parse(message) ?: error("Session alert rejected")
+      val enriched = ActivityNotificationPresenter.enrichedMessage(context, message, alert)
+      println("$case|\${enriched.data["title"]}|\${enriched.data["message"]}|$requests")
+    }
+    scenario = "recovered"
     // Exercise the real Firebase entrypoint, ordered handoff and presenter.
     // Expo is the external SDK boundary: its loaded handler supplies Off or
     // Silent; the isolated presenter has no foreground behavior to supply.
@@ -608,7 +639,7 @@ class ComponentName(context: Context, type: Class<*>)
       ['Base64.kt', 'package android.util\nobject Base64 { const val DEFAULT = 0; const val NO_WRAP = 2; fun decode(value: String, flags: Int) = java.util.Base64.getDecoder().decode(value); fun encodeToString(value: ByteArray, flags: Int) = java.util.Base64.getEncoder().encodeToString(value) }'],
       // The JNI envelope-opening boundary is unavailable on a host JVM. Keep
       // the canonical envelope adapter and real AES-GCM worker beneath it.
-      ['NativeCrypto.kt', 'package dev.happier.cryptoworker\nobject HappierCryptoWorkerNative { fun openDataKeyEnvelopeV1Batch(envelopes: Array<ByteArray?>, recipient: ByteArray?, self: ByteArray?): Array<ByteArray?> = envelopes.map { if (it?.contentEquals(byteArrayOf(1)) == true && recipient?.contentEquals(byteArrayOf(9)) == true) ByteArray(32) { 7 } else null }.toTypedArray(); fun openOtherDataKeyEnvelopeV1Batch(bodies: Array<ByteArray?>, seed: ByteArray, label: ByteArray): Array<ByteArray?> = arrayOfNulls(bodies.size); fun openSecretboxJson(ciphertext: ByteArray, key: ByteArray): ByteArray? = null }'],
+      ['NativeCrypto.kt', 'package dev.happier.cryptoworker\nobject HappierCryptoWorkerNative { fun openDataKeyEnvelopeV1Batch(envelopes: Array<ByteArray?>, recipient: ByteArray?, self: ByteArray?): Array<ByteArray?> = envelopes.map { if ((it?.contentEquals(byteArrayOf(1)) == true && recipient?.contentEquals(byteArrayOf(9)) == true) || (it?.contentEquals(byteArrayOf(1)) == true && self?.contentEquals(ByteArray(32) { 8 }) == true)) ByteArray(32) { 7 } else null }.toTypedArray(); fun openOtherDataKeyEnvelopeV1Batch(bodies: Array<ByteArray?>, seed: ByteArray, label: ByteArray): Array<ByteArray?> = arrayOfNulls(bodies.size); fun openSecretboxJson(ciphertext: ByteArray, key: ByteArray): ByteArray? = null }'],
       ['Firebase.kt', `package com.google.firebase.messaging
 class RemoteMessage(val data: Map<String, String>) {
   constructor(extras: android.os.Bundle): this(extras.values.filterKeys { !it.startsWith("gcm.n.") }.mapValues { it.value as String }) { if (extras.values["gcm.n.e"] == "1") notification = Notification(extras) }
@@ -642,7 +673,7 @@ class FirebaseMessagingDelegate(val context: android.content.Context) {
     } catch (error) { throw new Error(error.stderr?.toString() ?? error.message); }
     const plainEnvelope = (v) => Buffer.from(JSON.stringify({ t: 'plain', v })).toString('base64');
     const output = execFileSync('java', ['-cp', [classes, ...toolchain.runtimeJars].join(delimiter), 'dev.happier.activitynotifications.ProbeKt', work], {
-      encoding: 'utf8', input: JSON.stringify({ plainMarker: plainEnvelope(null), plainMetadata: plainEnvelope({ displayName: 'edge-1', host: 'host-1' }), encryptedMetadata: encrypted }),
+      encoding: 'utf8', input: JSON.stringify({ plainMarker: plainEnvelope(null), plainMetadata: plainEnvelope({ displayName: 'edge-1', host: 'host-1' }), encryptedMetadata: encrypted, plainTitle: JSON.stringify(sessionTitle), encryptedTitle: JSON.stringify(encryptedTitle), otherEnvelope: JSON.stringify("Ag=="), decryptableEnvelope: JSON.stringify("AQ=="), selfKey: Buffer.alloc(32, 8).toString('base64') }),
     });
     assert.deepEqual(output.trim().split('\n'), [
       'plain|edge-1|Generic machine status|2', 'e2ee|edge-1|Generic machine status|2',
@@ -651,6 +682,12 @@ class FirebaseMessagingDelegate(val context: android.content.Context) {
       'bad_key|Happier|Generic machine status|2', 'network_failure|Happier|Generic machine status|1',
       'revoked_preparation|Happier|Generic machine status|2', 'status_only|Happier|Generic machine status|0',
       'recovered|Happier|Generic machine status|0',
+      'plain_collaborator|Session title|Generic Session status|2',
+      'legacy_collaborator|Session title|Generic Session status|2',
+      'other_collaborator|Happier|Generic Session status|2',
+      'self_collaborator|Happier|Generic Session status|2',
+      'legacy_owner|Session title|Generic Session status|2',
+      'rotated_owner|Session title|Generic Session status|2',
     ]);
   } finally { rmSync(work, { recursive: true, force: true }); }
 });
