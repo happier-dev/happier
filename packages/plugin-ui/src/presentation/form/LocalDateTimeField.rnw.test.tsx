@@ -120,4 +120,21 @@ describe('local date-time field', () => {
       '18:40',
     );
   });
+
+  it('asks for the day alone when the caller holds the time', () => {
+    const view = mountThroughReactNativeWeb(
+      <HappierLocalDateTimeField
+        parts="date"
+        value={{ date: '2026-09-10', time: '00:00' }}
+        onChange={() => {}}
+        labels={LABELS}
+        testIDPrefix="start"
+        theme={createSurfaceContext().theme}
+      />,
+    );
+    expect((query(view, 'start-date-input') as HTMLInputElement).value).toBe(
+      '2026-09-10',
+    );
+    expect(query(view, 'start-time-input')).toBeNull();
+  });
 });

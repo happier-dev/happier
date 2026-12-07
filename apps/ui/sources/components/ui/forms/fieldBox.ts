@@ -78,4 +78,16 @@ export function resolveFieldBoxHoverColors<Colors extends Readonly<{ backgroundC
     return { ...colors, backgroundColor: compositeRaisedEdgeColor(colors.backgroundColor, theme.colors.surface.hover) };
 }
 
+/**
+ * A field box holding an unsaved edit the page has staged (a grid of limits, reviewed and applied together): the
+ * theme's selection ink laid inside the box over its own fill, so the edit reads apart from the values in force. Border
+ * and edge unchanged; an invalid box keeps its own colours.
+ */
+export function resolveFieldBoxStagedColors<Colors extends Readonly<{ backgroundColor: string }>>(
+    theme: Readonly<{ colors: Readonly<{ surface: Readonly<{ selected: string }> }> }>,
+    colors: Colors,
+): Colors {
+    return { ...colors, backgroundColor: compositeRaisedEdgeColor(colors.backgroundColor, theme.colors.surface.selected) };
+}
+
 export const fieldBoxShapeStyle: typeof HAPPIER_FIELD_BOX_SHAPE = HAPPIER_FIELD_BOX_SHAPE;

@@ -93,6 +93,11 @@ export function homeAdministrationBillingPath(serverId: string): `/settings/home
     return `${homeAdministrationOverviewPath(serverId)}/billing`;
 }
 
+/** The limits each plan of a Home that sells plans includes, and the one place its owner changes them (owners only). */
+export function homeAdministrationPlansPath(serverId: string): `/settings/home/${string}/plans` {
+    return `${homeAdministrationOverviewPath(serverId)}/plans`;
+}
+
 /** What a Happier Cloud Home earned, what it cost to run and what is left, one month at a time (owners only). */
 export function homeAdministrationEconomicsPath(serverId: string): `/settings/home/${string}/economics` {
     return `${homeAdministrationOverviewPath(serverId)}/economics`;

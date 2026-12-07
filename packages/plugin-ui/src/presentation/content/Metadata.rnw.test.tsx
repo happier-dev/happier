@@ -92,6 +92,36 @@ describe('metadata presentations', () => {
     );
   });
 
+  it('names what a compare is about on its heads line, and tints a leader value that needs the reader', () => {
+    const view = mountThroughReactNativeWeb(
+      <>
+        <HappierMetadata
+          presentation="compare"
+          theme={theme}
+          testID="pro"
+          heading="Pro"
+          columns={['Now', 'After']}
+          entries={[{ label: 'uptime checks', value: '25', nextValue: '20', testID: 'checks' }]}
+        />
+        <HappierMetadata
+          presentation="leaders"
+          theme={theme}
+          entries={[
+            { label: 'servers', value: '512 enrolled', testID: 'servers' },
+            { label: 'uptime checks', value: '96 over', tone: 'warning', testID: 'over' },
+          ]}
+        />
+      </>,
+    );
+    onTestFinished(() => view.unmount());
+    // The heading leads the heads; the rows are unchanged by it.
+    expect(rowOf(view.container, 'pro').textContent).toBe('ProNowAfteruptime checks2520');
+    expect(rowOf(view.container, 'checks').textContent).toBe('uptime checks2520');
+    const valueInk = (testID: string) =>
+      getComputedStyle(rowOf(view.container, testID).lastElementChild as HTMLElement).color;
+    expect(valueInk('over')).not.toBe(valueInk('servers'));
+  });
+
   it('states prices as plain lines with a quiet sub-line and a hairline only above the total', () => {
     const view = mountThroughReactNativeWeb(
       <HappierMetadata

@@ -1748,6 +1748,16 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             sessionHistory: '工作階段記錄',
             sessionHistorySub: '自最後一次活動起',
         },
+        lowering: {
+            lowers: ({ to, date }: { to: string; date: string }) => `${date} 起降至 ${to}`,
+            limited: ({ to, date }: { to: string; date: string }) => `${date} 起限制為 ${to}`,
+            note: ({ date, changes }: { date: string; changes: string }) => `${date} 起：${changes}。`,
+            noteSeparator: '；',
+            downFrom: ({ change, from }: { change: string; from: string }) => `${change}（現為 ${from}）`,
+            subagentsKept: ({ period }: { period: string }) => `子代理紀錄保留 ${period}`,
+            toolOutputsKept: ({ period }: { period: string }) => `工具輸出保留 ${period}`,
+            graceKept: ({ period }: { period: string }) => `方案結束後歷史保留 ${period}`,
+        },
         quotaLive: {
             storageAddOnsTitle: '儲存空間和附加項目',
             machines: '已連線的裝置',

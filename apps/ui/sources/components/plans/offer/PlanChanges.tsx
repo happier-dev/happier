@@ -20,7 +20,8 @@ import {
 } from '../planSurfaceCopy';
 
 /** Each plan fact's glyph in a "What changes" comparison; every plan sheet draws the same marks. */
-const PLAN_FACT_GLYPHS: Readonly<Record<PlanFactId, IconName>> = {
+/** Each plan fact's glyph, wherever its leader is drawn ("What changes", a Home's review of its own limits). */
+export const PLAN_FACT_GLYPHS: Readonly<Record<PlanFactId, IconName>> = {
   history: 'clock-counter-clockwise',
   subagents: 'robot',
   toolOutputs: 'wrench',
@@ -35,6 +36,9 @@ const PLAN_FACT_GLYPHS: Readonly<Record<PlanFactId, IconName>> = {
   automationRuns: 'lightning',
   alwaysOnEvents: 'plug',
   analytics: 'chart-line',
+  crawl: 'globe',
+  searchConsole: 'magnifying-glass',
+  social: 'share-network',
 };
 
 /**

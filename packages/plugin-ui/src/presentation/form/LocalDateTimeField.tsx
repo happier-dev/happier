@@ -56,6 +56,11 @@ export type HappierLocalDateTimeFieldProps = Readonly<{
   value: HappierLocalDateTimeDraft;
   onChange: (value: HappierLocalDateTimeDraft) => void;
   labels: Readonly<{ date: string; time: string; pastInstant: string }>;
+  /**
+   * `date`: only the day is asked (something that starts with a day, at an hour the caller states in words); the
+   * draft's time stays the caller's. Default: the day and the time.
+   */
+  parts?: 'date';
   /** Distinguishes this field's controls from any other on the same screen. */
   testIDPrefix: string;
   picker?: HappierLocalDateTimePickerHost;
@@ -158,7 +163,7 @@ export function HappierLocalDateTimeField(
       {/* A column too narrow for both fields puts the time under the date instead of clipping the date. */}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.spacing.medium }}>
         {part('date')}
-        {part('time')}
+        {props.parts === 'date' ? null : part('time')}
       </View>
       {picker && pickerMode
         ? picker.renderPicker({

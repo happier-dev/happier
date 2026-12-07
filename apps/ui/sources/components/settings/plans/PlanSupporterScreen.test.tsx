@@ -132,6 +132,46 @@ describe('PlanSupporterScreen', () => {
         expect(new Set(secondCtas.map((node) => node.props.testID))).toEqual(new Set(['plan-ladder-cta-plus']));
     });
 
+    it('says a scheduled lower limit from the plan read itself, with no request of its own', async () => {
+        const pro = { id: 'pro', name: 'Pro', limits: { ...limits(365, 90, null), includedServerMonitors: 25 }, prices: [price(1900)] };
+        const onPro: AccountPlanResponseV1 = {
+            ...freeOnCloud([pro]),
+            plan: { id: 'pro', name: 'Pro', via: 'account', source: 'polar', endsAt: null, renews: true, graceEndsAt: null, overdue: false },
+            limits: { ...pro.limits, serverMonitors: 25 },
+            usage: { pinnedSessions: 31, artifactStorageBytes: null, serverMonitors: 11 },
+        };
+        const requestsFor = async (body: AccountPlanResponseV1) => {
+            resetAccountPlanResourceForTests();
+            const requests: string[] = [];
+            setRuntimeFetch(async (input) => {
+                const url = String(input);
+                requests.push(url.replace(/^https?:\/\/[^/]+/, ''));
+                if (url.replace(/\?.*$/, '').endsWith('/v1/account/plan')) return Response.json(body);
+                if (url.includes('/v2/sessions/')) return new Response('{}', { status: 404 });
+                return new Response('{}', { status: 200 });
+            });
+            const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
+            await flush();
+            await flush();
+            return { screen, requests };
+        };
+
+        const plain = await requestsFor(onPro);
+        expect(plain.requests.filter((url) => url.startsWith('/v1/account/plan')).length).toBeGreaterThan(0);
+        expect(plain.screen.findHostByTestId('plan-quota-row-serverMonitors')).toBeTruthy();
+        expect(plain.screen.findHostByTestId('plan-quota-note')).toBeNull();
+        expect(plain.screen.findHostByTestId('plan-quota-row-serverMonitors:bar:marker')).toBeNull();
+        await plain.screen.unmount();
+
+        const lowering = await requestsFor({ ...onPro, upcomingChange: { effectiveAt: '2027-02-01T12:00:00.000Z', changes: [
+            { path: 'plans.pro.limits.includedServerMonitors', from: 25, to: 20 },
+            { path: 'plans.pro.limits.subagentRetentionDays', from: 90, to: 60 },
+        ] } });
+        expect(lowering.screen.findHostByTestId('plan-quota-row-serverMonitors:bar:marker')).toBeTruthy();
+        expect(lowering.screen.findAllHostsByTestId('plan-quota-note')).toHaveLength(1);
+        expect(lowering.requests).toEqual(plain.requests);
+    });
+
     it('shows an error and no plan at all when the first read fails', async () => {
         respond = () => new Response('down', { status: 503 });
         const screen = await renderScreen(<PlanSupporterScreen plans supporter />);

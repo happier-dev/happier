@@ -52,3 +52,28 @@ it('draws a limit cell: the count over its plan limit, the sub line with its tin
     expect(rows[1]!.children).toHaveLength(3);
   } finally { mount.unmount(); }
 });
+
+it('draws a dated change to a limit: its glyph before the line, and the tick where the new limit falls', async () => {
+  const { UsageMeterRow } = await import('./UsageMeterRow.js');
+  const theme = createSurfaceContextFixture().theme;
+  const cell = (testID: string, extra: object) => <UsageMeterRow theme={theme} layout="stacked" label="Inbound events" testID={testID}
+    remainingPct={56} value="14,200" valueTail=" of 25,000" valueKnown accessibilityLabel="Inbound events, 14,200 of 25,000"
+    sub="Webhooks, channels and email" {...extra} />;
+  const mount = mountThroughReactNativeWeb(<>
+    {cell('lowered', { sub: { glyph: <span data-testid="clock" />, text: 'Lowers to 20,000 on Feb 1' }, marker: 0.8, note: 'At the limit' })}
+    {cell('plain', {})}
+  </>);
+  const q = (id: string) => mount.container.querySelector(`[data-testid="${id}"]`);
+  try {
+    expect(q('lowered:sub')!.textContent).toBe('Lowers to 20,000 on Feb 1');
+    // The glyph stands on the sub line, before its words, and nowhere on a plain row.
+    const glyph = q('clock')!;
+    expect(q('lowered')!.contains(glyph)).toBe(true);
+    expect(glyph.compareDocumentPosition(q('lowered:sub')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(q('lowered:mark')).toBeNull();
+    expect((q('lowered:bar:marker') as HTMLElement).style.left).toBe('80%');
+    // The row's own state note keeps its place beside the change.
+    expect(q('lowered')!.textContent).toContain('At the limit');
+    expect(q('plain:sub')!.textContent).toBe('Webhooks, channels and email');
+  } finally { mount.unmount(); }
+});

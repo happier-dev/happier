@@ -12,6 +12,7 @@ import {
     homeAdministrationFeaturesPath,
     homeAdministrationOverviewPath,
     homeAdministrationPeoplePath,
+    homeAdministrationPlansPath,
     homeAdministrationPoliciesPath,
     homeAdministrationReachPath,
     homeAdministrationRuntimePath,
@@ -28,6 +29,7 @@ export type HomeConsoleDestinationId =
     | 'policies'
     | 'sign-in-providers'
     | 'billing'
+    | 'plans'
     | 'economics'
     | 'reach'
     | 'email'
@@ -80,6 +82,8 @@ export const HOME_CONSOLE_DESTINATION_GROUPS: readonly (readonly HomeConsoleDest
     [
         // A Home's money: only a Home that sells a plan or Team seats has any, and only its owners read it (the route's own check).
         { id: 'billing', titleKey: 'homeGovernance.billing.title', icon: 'credit-card', path: homeAdministrationBillingPath, available: (p, features) => features.paidPlans && p.capabilities.manageHomeSettings },
+        // What each plan includes: the limits behind the money, changed by the same owners (the route's own check).
+        { id: 'plans', titleKey: 'homeGovernance.plansEditor.title', icon: 'stack', path: homeAdministrationPlansPath, available: (p, features) => features.paidPlans && p.capabilities.manageHomeSettings },
         { id: 'economics', titleKey: 'homeGovernance.economics.title', icon: 'chart-line', path: homeAdministrationEconomicsPath, available: (p, features) => features.paidPlans && p.capabilities.manageHomeSettings },
     ],
     [

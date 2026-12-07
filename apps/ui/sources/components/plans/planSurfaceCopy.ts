@@ -73,11 +73,18 @@ export type PlanFactId =
     | 'voiceSessions'
     | 'automationRuns'
     | 'alwaysOnEvents'
-    | 'analytics';
+    | 'analytics'
+    | 'crawl'
+    | 'searchConsole'
+    | 'social';
 
-/** One plan fact, read from a column's limits: `key` is the leader's short key, `title` the comparison row's name. */
+/**
+ * One plan fact, read from a column's limits: `key` is the leader's short key, `title` the comparison row's name and
+ * `limit` the one limit it reads, so a surface that edits limits (the Home's Plans page) finds the fact's field.
+ */
 export type PlanFact = Readonly<{
     id: PlanFactId;
+    limit: keyof AccountLimitsV1;
     key: string;
     title: string;
     value: (limits: AccountLimitsV1) => string;
@@ -104,22 +111,23 @@ function formatCapacity(value: number | null | undefined, locale?: string): stri
     return typeof value === 'number' ? new Intl.NumberFormat(locale).format(value) : t('planSurface.noLimit');
 }
 
-/** Built per call, so a language change reaches the keys and titles. */
-function planFacts(): Readonly<Record<PlanFactId, PlanFact>> {
+/** Built per call, so a language change reaches the keys and titles. One list for the ladder, "What changes" and the Home's Plans page. */
+export function planFacts(): Readonly<Record<PlanFactId, PlanFact>> {
     return {
-    history: { id: 'history', key: t('planSurface.factHistory'), title: t('planSurface.ladderSessions'), value: (limits) => formatRetentionPeriod(limits.sessionRetentionDays) },
-    subagents: { id: 'subagents', key: t('planSurface.factSubagents'), title: t('planSurface.ladderSubagents'), value: (limits) => formatRetentionPeriod(limits.subagentRetentionDays) },
-    toolOutputs: { id: 'toolOutputs', key: t('planSurface.factToolOutputs'), title: t('planSurface.ladderToolOutputs'), value: (limits) => formatRetentionPeriod(limits.toolOutputRetentionDays) },
-    pins: { id: 'pins', key: t('planSurface.factPins'), title: t('planSurface.ladderPins'), value: (limits) => formatPinLimit(limits.pinnedSessions) },
-    files: { id: 'files', key: t('planSurface.factFiles'), title: t('planSurface.ladderFiles'), value: (limits) => formatStorageLimit(limits.artifactStorageBytes) },
-    machines: { id: 'machines', key: t('planSurface.factMachines'), title: t('planSurface.ladderMachines'), value: (limits) => formatCapacity(limits.registeredPersistentMachinesMax) },
-    agents: { id: 'agents', key: t('planSurface.factAgents'), title: t('planSurface.ladderAgentsAtOnce'), value: (limits) => formatCapacity(limits.concurrentInteractiveRuns) },
-    alwaysOnEvents: { id: 'alwaysOnEvents', key: t('planSurface.factAlwaysOnEvents'), title: t('planSurface.ladderAlwaysOnEvents'), value: (limits) => formatMonthlyAllowance(limits.hostedIngressEventsPerMonth) },
-    analytics: { id: 'analytics', key: t('planSurface.factAnalytics'), title: t('planSurface.ladderAnalytics'), value: (limits) => formatMonthlyAllowance(limits.hostedAnalyticsEventsPerMonth) },
-    servers: { id: 'servers', key: t('planSurface.factServers'), title: t('planSurface.ladderServers'), value: (limits) => formatAllowance(limits.includedManagedServers) },
-    monitors: { id: 'monitors', key: t('planSurface.factMonitors'), title: t('planSurface.ladderMonitors'), value: (limits) => formatAllowance(limits.includedServerMonitors) },
+    history: { id: 'history', limit: 'sessionRetentionDays', key: t('planSurface.factHistory'), title: t('planSurface.ladderSessions'), value: (limits) => formatRetentionPeriod(limits.sessionRetentionDays) },
+    subagents: { id: 'subagents', limit: 'subagentRetentionDays', key: t('planSurface.factSubagents'), title: t('planSurface.ladderSubagents'), value: (limits) => formatRetentionPeriod(limits.subagentRetentionDays) },
+    toolOutputs: { id: 'toolOutputs', limit: 'toolOutputRetentionDays', key: t('planSurface.factToolOutputs'), title: t('planSurface.ladderToolOutputs'), value: (limits) => formatRetentionPeriod(limits.toolOutputRetentionDays) },
+    pins: { id: 'pins', limit: 'pinnedSessions', key: t('planSurface.factPins'), title: t('planSurface.ladderPins'), value: (limits) => formatPinLimit(limits.pinnedSessions) },
+    files: { id: 'files', limit: 'artifactStorageBytes', key: t('planSurface.factFiles'), title: t('planSurface.ladderFiles'), value: (limits) => formatStorageLimit(limits.artifactStorageBytes) },
+    machines: { id: 'machines', limit: 'registeredPersistentMachinesMax', key: t('planSurface.factMachines'), title: t('planSurface.ladderMachines'), value: (limits) => formatCapacity(limits.registeredPersistentMachinesMax) },
+    agents: { id: 'agents', limit: 'concurrentInteractiveRuns', key: t('planSurface.factAgents'), title: t('planSurface.ladderAgentsAtOnce'), value: (limits) => formatCapacity(limits.concurrentInteractiveRuns) },
+    alwaysOnEvents: { id: 'alwaysOnEvents', limit: 'hostedIngressEventsPerMonth', key: t('planSurface.factAlwaysOnEvents'), title: t('planSurface.ladderAlwaysOnEvents'), value: (limits) => formatMonthlyAllowance(limits.hostedIngressEventsPerMonth) },
+    analytics: { id: 'analytics', limit: 'hostedAnalyticsEventsPerMonth', key: t('planSurface.factAnalytics'), title: t('planSurface.ladderAnalytics'), value: (limits) => formatMonthlyAllowance(limits.hostedAnalyticsEventsPerMonth) },
+    servers: { id: 'servers', limit: 'includedManagedServers', key: t('planSurface.factServers'), title: t('planSurface.ladderServers'), value: (limits) => formatAllowance(limits.includedManagedServers) },
+    monitors: { id: 'monitors', limit: 'includedServerMonitors', key: t('planSurface.factMonitors'), title: t('planSurface.ladderMonitors'), value: (limits) => formatAllowance(limits.includedServerMonitors) },
     voice: {
         id: 'voice',
+        limit: 'voiceMinutesPerMonth',
         key: t('planSurface.factVoice'),
         title: t('planSurface.ladderVoice'),
         value: (limits) => {
@@ -127,8 +135,12 @@ function planFacts(): Readonly<Record<PlanFactId, PlanFact>> {
             return minutes > 0 ? t('planSurface.voiceMinutesPerMonth', { count: minutes }) : t('planSurface.voiceOwnKey');
         },
     },
-    voiceSessions: { id: 'voiceSessions', key: t('planSurface.factVoiceSessions'), title: t('planSurface.ladderVoiceSessions'), value: (limits) => formatAllowance(limits.voiceConcurrentSessions) },
-    automationRuns: { id: 'automationRuns', key: t('planSurface.factAutomationRuns'), title: t('planSurface.ladderAutomationRuns'), value: (limits) => formatAllowance(limits.automationConcurrentRuns) },
+    voiceSessions: { id: 'voiceSessions', limit: 'voiceConcurrentSessions', key: t('planSurface.factVoiceSessions'), title: t('planSurface.ladderVoiceSessions'), value: (limits) => formatAllowance(limits.voiceConcurrentSessions) },
+    automationRuns: { id: 'automationRuns', limit: 'automationConcurrentRuns', key: t('planSurface.factAutomationRuns'), title: t('planSurface.ladderAutomationRuns'), value: (limits) => formatAllowance(limits.automationConcurrentRuns) },
+    // Growth's monthly allowances, named as the quota rows name them.
+    crawl: { id: 'crawl', limit: 'growthCrawlPagesPerMonth', key: t('planSurface.factCrawl'), title: t('planSurface.quota.crawl'), value: (limits) => formatMonthlyAllowance(limits.growthCrawlPagesPerMonth) },
+    searchConsole: { id: 'searchConsole', limit: 'growthGscSyncsPerMonth', key: t('planSurface.factSearchConsole'), title: t('planSurface.quota.searchConsole'), value: (limits) => formatMonthlyAllowance(limits.growthGscSyncsPerMonth) },
+    social: { id: 'social', limit: 'growthSocialJobsPerMonth', key: t('planSurface.factSocial'), title: t('planSurface.quota.social'), value: (limits) => formatMonthlyAllowance(limits.growthSocialJobsPerMonth) },
     };
 }
 
@@ -171,6 +183,9 @@ export function planCompareRows(columns: readonly PlanLadderColumn[]): PlanFact[
         ['voiceSessions', (limits) => limits.voiceConcurrentSessions],
         ['automationRuns', (limits) => limits.automationConcurrentRuns],
         ['analytics', (limits) => limits.hostedAnalyticsEventsPerMonth],
+        ['crawl', (limits) => limits.growthCrawlPagesPerMonth],
+        ['searchConsole', (limits) => limits.growthGscSyncsPerMonth],
+        ['social', (limits) => limits.growthSocialJobsPerMonth],
     ];
     for (const [id, read] of hosted) {
         if (anyColumn(columns, (limits) => allowance(read(limits)) > 0)) rows.push(PLAN_FACTS[id]);
@@ -241,6 +256,17 @@ export function formatRetentionPeriod(days: number | null): string {
     if (days === null) return t('planSurface.noLimit');
     if (days % 365 === 0) return t('planSurface.years', { count: days / 365 });
     return t('planSurface.days', { count: days });
+}
+
+/**
+ * A period beside the longer one it replaces: "60 days" down from "90" where both read in one unit, and from
+ * "1 year" where they do not. No limit before has no figure to come down from.
+ */
+export function formatRetentionChange(from: number | null, to: number, locale?: string): Readonly<{ to: string; from: string | null }> {
+    const inYears = (days: number) => days % 365 === 0;
+    if (from === null) return { to: formatRetentionPeriod(to), from: null };
+    if (inYears(from) !== inYears(to)) return { to: formatRetentionPeriod(to), from: formatRetentionPeriod(from) };
+    return { to: formatRetentionPeriod(to), from: new Intl.NumberFormat(locale).format(inYears(from) ? from / 365 : from) };
 }
 
 export function formatPinLimit(pins: number | null, locale?: string): string {

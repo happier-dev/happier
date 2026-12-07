@@ -74,12 +74,15 @@ export type UsageMeterRowProps = Readonly<{
     /**
      * Stacked limit cell: one line under the name saying what the limit covers. It never wraps and always holds its
      * height, so cells of one grid line up. A `mark` reads tinted inside it ("Reset applied: +25,000 until 31 Dec").
-     * With a `sub`, the name leads in the label role and the bar follows the sub line.
+     * With a `sub`, the name leads in the label role and the bar follows the sub line. A dated change to the limit
+     * itself ("Lowers to 20,000 on Feb 1") is a `glyph` and its `text`: it reads one step stronger than a plain sub,
+     * behind the glyph (the caller's icon at its beside-meta-text size), and takes the `marker` where the new limit
+     * falls.
      */
-    sub?: string | Readonly<{ before: string; mark: string; after: string }>;
+    sub?: string | Readonly<{ before: string; mark: string; after: string }> | Readonly<{ glyph: React.ReactNode; text: string }>;
     /** A short word closing the sub line ("All in use", "At the limit"), in the value's tone. */
     note?: string;
-    /** A fixed tick on the bar, 0–1 of its scale: where a plan's own limit sits once a reset raised the scale. */
+    /** A fixed tick on the bar, 0–1 of its scale: where a plan's own limit sits once a reset raised the scale, or where a lower limit will fall. */
     marker?: number;
     neutralFillColor?: string;
     trackColor?: string;
@@ -154,14 +157,21 @@ export const UsageMeterRow = React.memo(function UsageMeterRow(props: UsageMeter
                         ) : null}
                 </View>
                 <View style={styles.stackedLine}>
-                    <Text numberOfLines={1} testID={props.testID ? `${props.testID}:sub` : undefined} style={[styles.sub, styles.stackedLabel]}>
-                        {typeof sub === 'string' ? sub : <>
-                            {sub.before}
-                            <Text testID={props.testID ? `${props.testID}:mark` : undefined}
-                                style={[styles.mark, { backgroundColor: palette.segmentTrack }]}>{sub.mark}</Text>
-                            {sub.after}
-                        </>}
-                    </Text>
+                    {typeof sub !== 'string' && 'glyph' in sub ? (
+                        <View style={styles.subChange}>
+                            {sub.glyph}
+                            <Text numberOfLines={1} testID={props.testID ? `${props.testID}:sub` : undefined} style={[styles.sub, styles.subChangeText]}>{sub.text}</Text>
+                        </View>
+                    ) : (
+                        <Text numberOfLines={1} testID={props.testID ? `${props.testID}:sub` : undefined} style={[styles.sub, styles.stackedLabel]}>
+                            {typeof sub === 'string' ? sub : <>
+                                {sub.before}
+                                <Text testID={props.testID ? `${props.testID}:mark` : undefined}
+                                    style={[styles.mark, { backgroundColor: palette.segmentTrack }]}>{sub.mark}</Text>
+                                {sub.after}
+                            </>}
+                        </Text>
+                    )}
                     {props.note && !props.loading ? (
                         <Text numberOfLines={1} style={[styles.note,
                             props.tone === 'warning' ? styles.valueWarning : props.tone === 'danger' ? styles.valueDanger : null]}>{props.note}</Text>
@@ -327,6 +337,19 @@ function createStyles(theme: HappierUiTheme, typography: ReturnType<typeof useOp
             ...resolveHappierTypeRoleStyle('meta', theme, typography),
             color: theme.colors.mutedText,
             minWidth: 0,
+        },
+        /** A dated change holds the sub line's own height: the glyph centres on the words, which never wrap. */
+        subChange: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            alignSelf: 'center',
+            gap: theme.spacing.xsmall,
+            flexShrink: 1,
+            minWidth: 0,
+        },
+        subChangeText: {
+            color: theme.colors.secondaryText,
+            flexShrink: 1,
         },
         mark: {
             ...resolveHappierTypeRoleStyle('meta', theme, typography, 'medium'),

@@ -72,7 +72,7 @@ const MID_PANE_PX = 764;
 
 // Every page an owner reaches on a Home that sells nothing (this fixture's Home).
 const OWNER_RAIL = HOME_CONSOLE_DESTINATION_GROUPS.flatMap((group) => group.map((destination) => destination.id))
-    .filter((id) => id !== 'billing' && id !== 'economics');
+    .filter((id) => id !== 'billing' && id !== 'plans' && id !== 'economics');
 
 async function addHome(
     projection: HomeGovernanceProjectionV1 = homeGovernanceProjectionFixture(),
@@ -164,7 +164,7 @@ describe('Home console shell', () => {
         expect(ofType(ItemGroup)).toHaveLength(0);
     });
 
-    it('offers Billing and Economics to an owner only where the Home sells a plan or Team seats', async () => {
+    it('offers Billing, Plans and Economics to an owner only where the Home sells a plan or Team seats', async () => {
         // Self-Hosted with a base limit: there are plan limits to show (`plans`), and nothing is sold.
         const selfHosted = await addHome(undefined, { plansEnabled: true, paidPlansEnabled: false });
         const selfHostedColumn = await renderColumn(`/settings/home/${selfHosted}`, selfHosted);
@@ -175,7 +175,7 @@ describe('Home console shell', () => {
         resetServerFeaturesClientForTests();
         const selling = await addHome(undefined, { plansEnabled: true, paidPlansEnabled: true });
         const sellingColumn = await renderColumn(`/settings/home/${selling}`, selling);
-        await waitForHomeGovernance(() => expect(railRows(sellingColumn)).toEqual(expect.arrayContaining(['billing', 'economics'])));
+        await waitForHomeGovernance(() => expect(railRows(sellingColumn)).toEqual(expect.arrayContaining(['billing', 'plans', 'economics'])));
     });
 
     it('offers admin-readable Sign-in providers, and only Overview on a Home without an owner', async () => {

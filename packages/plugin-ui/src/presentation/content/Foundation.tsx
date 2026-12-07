@@ -272,13 +272,23 @@ export function HappierMetadata(
     total?: HappierMetadataTotal;
     /** `compare`: the two value columns' headings. */
     columns?: readonly [string, string];
+    /** `compare`: what the columns compare (a plan's name), at the start of the heads' own line. */
+    heading?: string;
   }>,
 ) {
   if (props.presentation === 'leaders') {
     return <HappierMetadataLeaders entries={props.entries} theme={props.theme} {...optionalMetadataProps(props)} />;
   }
   if (props.presentation === 'compare' && props.columns) {
-    return <HappierMetadataCompare entries={props.entries} columns={props.columns} theme={props.theme} {...optionalMetadataProps(props)} />;
+    return (
+      <HappierMetadataCompare
+        entries={props.entries}
+        columns={props.columns}
+        {...(props.heading === undefined ? {} : { heading: props.heading })}
+        theme={props.theme}
+        {...optionalMetadataProps(props)}
+      />
+    );
   }
   if (props.presentation === 'prices') {
     return <HappierMetadataPrices entries={props.entries} theme={props.theme} {...optionalMetadataProps(props)} />;

@@ -13,7 +13,7 @@ import {
 import { Platform, View, type StyleProp, type TextInputProps as RNTextInputProps, type TextStyle, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { FIELD_BOX_METRICS, resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
+import { FIELD_BOX_METRICS, resolveFieldBoxColors, resolveFieldBoxStagedColors } from '@/components/ui/forms/fieldBox';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { extractWebAttachmentFilesFromDataTransfer } from '@/utils/files/webAttachmentDataTransfer';
@@ -58,6 +58,11 @@ export type FieldTextInputProps = Readonly<{
     growWithText?: boolean;
     /** `false` shows a value that can be read, selected and copied but not changed (an export). */
     editable?: boolean;
+    /**
+     * The value is an unsaved edit the page has staged for one review (a grid of limits): the box stands on the
+     * selection ink until the edit is saved or discarded.
+     */
+    staged?: boolean;
     /** Commands, identifiers and paths read better in the monospace face. */
     monospace?: boolean;
     /**
@@ -84,6 +89,8 @@ export type FieldTextInputProps = Readonly<{
     onKeyPress?: RNTextInputProps['onKeyPress'];
     /** Fires when focus leaves the field: fields that commit a draft (numbers, prompts) save here. */
     onBlur?: () => void;
+    /** Fires when the field takes focus: a grid of fields learns which cell the person is in. */
+    onFocus?: () => void;
     maxLength?: number;
     /** Test id of the input; its error is `<testID>.error`. */
     testID?: string;
@@ -180,7 +187,8 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
             ...(scopeHeightPx === null ? {} : { heightPx: scopeHeightPx }),
         });
         const hitArea = useHappierHitArea({ restingStyle: () => inputMetrics });
-        const colors = resolveFieldBoxColors(theme, invalid ? 'invalid' : 'idle', presentation);
+        const restingColors = resolveFieldBoxColors(theme, invalid ? 'invalid' : 'idle', presentation);
+        const colors = props.staged && !invalid ? resolveFieldBoxStagedColors(theme, restingColors) : restingColors;
         // A document grows with its text instead of scrolling inside a fixed box.
         const grows = (presentation === 'document' || props.growWithText === true) && multiline === true;
         // The web reports the taller of the text and the box, so a height is only true under the minimum it was measured
@@ -251,6 +259,7 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
                     onSubmitEditing={props.onSubmitEditing}
                     onKeyPress={props.onKeyPress}
                     onBlur={props.onBlur}
+                    onFocus={props.onFocus}
                     maxLength={props.maxLength}
                     // A multiline field keeps the platform default: Return inserts a newline and
                     // keeps focus. Only a single-line field leaves on Return unless it submits.

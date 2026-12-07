@@ -9,15 +9,17 @@ import { showPlanUpgradeSheet } from '@/components/plans/offer/PlanUpgradeSheet'
 import { PlanLimitCell } from '@/components/plans/PlanLimitCell';
 import {
   buildPlanQuotaGroups,
+  buildPlanQuotaNote,
   type PlanLimitRowModel,
 } from '@/components/plans/planQuotaRows';
 import { PlanResetsRow, type PlanReset } from '@/components/plans/PlanResetsRow';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
 import { refreshAccountPlan } from '@/sync/domains/plans/accountPlanResource';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { redeemPlanReset, type PlanResetRedeemOutcome } from '@/sync/ops/plans/planResetRedeem';
@@ -38,6 +40,7 @@ async function useReset(grantId: string): Promise<PlanResetRedeemOutcome> {
  * Plans › "Your plan this month": every limit beside what was used, in the shared limit grid. Cloud only;
  * the month's quota is read on demand by the page's plan read. A month row at or near its cap opens the upgrade
  * sheet in its reset mode while the person holds a reset for that meter; the resets held close the page's balances.
+ * A lower limit the Home scheduled is said by the row it concerns; one that has no row here is the sheet's foot note.
  */
 export function PlanQuotaSection(
   props: Readonly<{
@@ -47,6 +50,11 @@ export function PlanQuotaSection(
   const router = useRouter();
   const { data } = props;
   const groups = React.useMemo(() => buildPlanQuotaGroups(data), [data]);
+  const upcomingChange = data.upcomingChange;
+  const note = React.useMemo(
+    () => buildPlanQuotaNote(upcomingChange),
+    [upcomingChange],
+  );
   const quota = data.quota ?? null;
   const resets = quota?.resets ?? NO_RESETS;
   const planName = data.plan?.name ?? null;
@@ -92,6 +100,7 @@ export function PlanQuotaSection(
             onReset={openReset}
           />
         ))}
+        {note ? <PlanQuotaNote icon="clock" text={note} /> : null}
       </ItemGroup>
       {resets.length > 0 ? <PlanResetsBalance resets={resets} /> : null}
     </>
@@ -159,6 +168,24 @@ function PlanQuotaGroup(
   );
 }
 
+/**
+ * The limits sheet's foot note: one quiet sentence about the limits above that no row can say, behind its glyph.
+ * The glyph stands on the first line when the sentence wraps.
+ */
+function PlanQuotaNote(props: Readonly<{ icon: IconName; text: string }>) {
+  const { theme } = useUnistyles();
+  return (
+    <View testID="plan-quota-note" style={styles.note}>
+      <View style={styles.noteGlyph}>
+        <Icon name={props.icon} size={ICON_SIZE.xxs} color={theme.colors.text.tertiary} />
+      </View>
+      <Text variant="body" style={styles.noteText}>
+        {props.text}
+      </Text>
+    </View>
+  );
+}
+
 /** Prepaid balances › Resets: the resets held, in the one row a Home owner also reads for this person. */
 function PlanResetsBalance(props: Readonly<{ resets: readonly PlanReset[] }>) {
   const { theme } = useUnistyles();
@@ -199,5 +226,22 @@ const styles = StyleSheet.create((theme) => ({
   gridRule: {
     borderTopWidth: 1,
     borderTopColor: theme.colors.border.divider,
+  },
+  note: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: theme.space.s8,
+    paddingVertical: theme.space.s12,
+    paddingHorizontal: theme.space.s16,
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.border.divider,
+  },
+  noteGlyph: {
+    height: Typography.variant('body').lineHeight,
+    justifyContent: 'center',
+  },
+  noteText: {
+    flex: 1,
+    color: theme.colors.text.secondary,
   },
 }));

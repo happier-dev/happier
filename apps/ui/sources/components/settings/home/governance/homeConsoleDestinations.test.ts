@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { NO_HOME_CAPABILITIES_V1 } from '@happier-dev/protocol/home/governance';
 
-import { isHomeConsoleDestinationAvailable, resolveHomeConsoleViewer } from './homeConsoleDestinations';
+import { isHomeConsoleDestinationAvailable, resolveActiveHomeConsoleDestination, resolveHomeConsoleViewer } from './homeConsoleDestinations';
 
 const owner = {
   viewer: {
@@ -95,5 +95,13 @@ describe('the Home console viewer', () => {
     expect(ids(resolveHomeConsoleViewer({ ...answered, access: admin, features: selling }))).not.toContain(page);
     expect(isHomeConsoleDestinationAvailable(page, homeOwner, selling)).toBe(true);
     expect(isHomeConsoleDestinationAvailable(page, homeOwner, { ...selling, paidPlans: false })).toBe(false);
+  });
+
+  it('places Plans between Billing and Economics, where the Home’s money is read', () => {
+    const homeOwner = { ...owner, capabilities: { ...owner.capabilities, manageHomeSettings: true } };
+    const selling = { paidPlans: true };
+    const rail = ids(resolveHomeConsoleViewer({ answered: true, setupRequired: false, access: homeOwner, features: selling }));
+    expect(rail.slice(rail.indexOf('billing'), rail.indexOf('economics') + 1)).toEqual(['billing', 'plans', 'economics']);
+    expect(resolveActiveHomeConsoleDestination('/settings/home/home-a/plans', 'home-a')).toBe('plans');
   });
 });

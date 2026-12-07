@@ -5,7 +5,7 @@ import { useActionApprovalContinuation } from '@/components/approvals/useActionA
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { View } from 'react-native';
 
-import { PageHeader, renderPageHeaderText, type PageHeaderProps } from '@/components/ui/layout/PageHeader';
+import { PageHeader, renderPageHeaderText, type PageHeaderMetaFact, type PageHeaderProps } from '@/components/ui/layout/PageHeader';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -82,6 +82,17 @@ export const HomeAdministrationSection = React.memo(function HomeAdministrationS
     presentation?: 'item-list' | 'virtualized-list';
     /** The page's own actions in its header once the Home has answered (Invite people on People and Teams). */
     pageActions?: (context: HomeAdministrationContext) => Pick<PageHeaderProps, 'actions' | 'primaryAction' | 'actionsPlacement'>;
+    /**
+     * The page's own facts on the header's facts line, in every state: a fact still being read is `pending`, so the
+     * line holds its place before the Home answers and nothing moves when it does (Plans: how many limits differ
+     * from their defaults). They follow the Home's name where the header names it.
+     */
+    meta?: readonly PageHeaderMetaFact[];
+    /**
+     * The page's staged-edit bar (`PagePinnedBar`), a sibling under the page's scroll so it stays reachable on a page
+     * taller than its window. Rendered once the Home has answered; null while nothing is staged.
+     */
+    pinnedBar?: (context: HomeAdministrationContext) => React.ReactNode;
     children: (context: HomeAdministrationContext, header?: React.ReactNode) => React.ReactNode;
 }>) {
     const navigation = useNavigation();
@@ -152,19 +163,28 @@ export const HomeAdministrationSection = React.memo(function HomeAdministrationS
             meta={namesHome ? [
                 // An empty line keeps its place until the Home's name is known.
                 ...('homeName' in binding ? [{ key: 'home', icon: 'house' as const, text: binding.homeName }] : []),
+                ...(props.meta ?? []),
                 ...(updating ? [{ key: 'updating', text: t('homeGovernance.updating'), testID: 'home-admin-updating' }] : []),
-            ] : undefined}
+            ] : props.meta}
         />
     );
     const plainHeader = renderPlainHeader();
     // Where the console rail is not beside the page, its pages are a menu above the header.
     const consoleMenu = <HomeConsoleMenu serverId={props.serverId} />;
-    const conditionPage = (condition: React.ReactNode) => (
+    // A page with a staged-edit bar keeps one tree in every state: the bar is a sibling below the scroll, never
+    // scrolled off, and the page's list is not remounted when the Home answers or the bar comes and goes.
+    const withPinnedBar = (page: React.ReactElement, bar: React.ReactNode = null) => (props.pinnedBar ? (
+        <View style={PAGE_WITH_PINNED_BAR_STYLE}>
+            {page}
+            {bar}
+        </View>
+    ) : page);
+    const conditionPage = (condition: React.ReactNode) => withPinnedBar(
         <ItemList>
             {consoleMenu}
             {plainHeader}
             {condition}
-        </ItemList>
+        </ItemList>,
     );
 
     if (binding.kind === 'resolving') {
@@ -323,7 +343,7 @@ export const HomeAdministrationSection = React.memo(function HomeAdministrationS
         );
     }
 
-    return (
+    const page = (
         <ItemList>
             {consoleMenu}
             {props.childRendersHeader ? null : header}
@@ -333,4 +353,7 @@ export const HomeAdministrationSection = React.memo(function HomeAdministrationS
             </React.Fragment>
         </ItemList>
     );
+    return withPinnedBar(page, props.pinnedBar?.(context));
 });
+
+const PAGE_WITH_PINNED_BAR_STYLE = { flex: 1 } as const;

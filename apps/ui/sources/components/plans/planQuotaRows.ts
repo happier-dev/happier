@@ -1,5 +1,6 @@
 import {
   SANDBOX_MILLICREDITS_PER_STANDARD_HOUR,
+  type AccountLimitsV1,
   type AccountPlanQuotaV1,
   type AccountPlanResponseV1,
 } from '@happier-dev/protocol/plans/accountPlanV1';
@@ -8,7 +9,7 @@ import { QUOTA_REMAINING_WARNING_THRESHOLD_PCT } from '@happier-dev/protocol/con
 import { getPreferredLanguage, t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
-import { formatRetentionPeriod, formatStorageBytes } from './planSurfaceCopy';
+import { formatRetentionChange, formatRetentionPeriod, formatStorageBytes } from './planSurfaceCopy';
 
 /**
  * "Your plan this month": the plan's limits beside what the person used, grouped by when a number
@@ -23,14 +24,18 @@ export type PlanQuotaMetric = AccountPlanQuotaV1['meters'][number]['metric'];
 export type PlanLimitRowModel = Readonly<{
   id: string;
   label: string;
-  sub: string | Readonly<{ before: string; mark: string; after: string }>;
+  /**
+   * What the limit covers; with a `mark`, the reset applied to it. `scheduled` is a lower limit on its way
+   * ("Lowers to 20,000 on Feb 1"), which replaces the line until its day.
+   */
+  sub: string | Readonly<{ before: string; mark: string; after: string }> | Readonly<{ scheduled: string }>;
   /** The count ("27,900"), or null while the month's quota is read. */
   value: string | null;
   /** The quiet tail after it: " of 25,000", " · no limit", " kept". */
   tail: string;
   /** The bar's used share, 0–100. */
   fillPct: number;
-  /** Where the plan's own limit sits once a reset raised the scale, 0–1. */
+  /** Where the plan's own limit sits once a reset raised the scale, or where a scheduled lower limit falls, 0–1. */
   marker?: number;
   state: PlanLimitState;
   note?: string;
@@ -93,6 +98,21 @@ export function metricCopy(
         sub: t('planSurface.quota.socialSub'),
       };
   }
+}
+
+/** The plan limit each month meter is counted against, as a scheduled plan change names it. */
+const MONTH_METRIC_LIMIT_KEY: Readonly<Record<PlanQuotaMetric, keyof AccountLimitsV1>> = {
+  hosted_ingress_events: 'hostedIngressEventsPerMonth',
+  analytics_events: 'hostedAnalyticsEventsPerMonth',
+  voice_seconds: 'voiceMinutesPerMonth',
+  growth_crawl_pages: 'growthCrawlPagesPerMonth',
+  growth_gsc_syncs: 'growthGscSyncsPerMonth',
+  growth_social_jobs: 'growthSocialJobsPerMonth',
+};
+
+/** The unit a month meter's limit reads in, after its figure: " min" for voice, nothing for a count. */
+function metricUnit(metric: PlanQuotaMetric): string {
+  return metric === 'voice_seconds' ? ` ${t('planSurface.quota.minutesUnit')}` : '';
 }
 
 /** The plan's limit as the person reads it: voice in whole minutes, everything else a count. */
@@ -181,10 +201,7 @@ export function buildMonthRow(
   const copy = metricCopy(meter.metric);
   const units = (value: number) =>
     number.format(toDisplayUnits(meter.metric, value));
-  const unit =
-    meter.metric === 'voice_seconds'
-      ? ` ${t('planSurface.quota.minutesUnit')}`
-      : '';
+  const unit = metricUnit(meter.metric);
   const raised =
     meter.granted > 0 &&
     meter.baseLimit !== null &&
@@ -322,12 +339,119 @@ export function buildQuotaBalanceRows(
   return rows;
 }
 
+type PlanLimitChange = NonNullable<AccountPlanResponseV1['upcomingChange']>['changes'][number];
+type PlanLowering = Readonly<{
+  /** The day it takes effect, where the reader is: "Feb 1". */
+  day: string;
+  /** Each reduction by the limit it lowers: a plan limit's key, or `graceDays`. */
+  byLimit: ReadonlyMap<string, PlanLimitChange & { to: number }>;
+}>;
+
+/**
+ * The reductions the Home scheduled for this person's plan, as the plan read sends them. The server alone decides
+ * what is a reduction and until when it is upcoming; a path this client has no place for is never asked for.
+ */
+function readPlanLowering(
+  upcoming: AccountPlanResponseV1['upcomingChange'],
+  locale: string,
+): PlanLowering | null {
+  if (!upcoming) return null;
+  const byLimit = new Map<string, PlanLimitChange & { to: number }>();
+  for (const change of upcoming.changes) {
+    const limit =
+      change.path === 'graceDays'
+        ? change.path
+        : /^plans\..+\.limits\.([^.]+)$/.exec(change.path)?.[1];
+    if (limit && change.to !== null) byLimit.set(limit, { ...change, to: change.to });
+  }
+  return {
+    day: formatWithCachedDateTimeFormatter(Date.parse(upcoming.effectiveAt), locale, {
+      day: 'numeric',
+      month: 'short',
+    }),
+    byLimit,
+  };
+}
+
+/** Where a new limit falls on a bar scaled to today's; a limit that is none today has no bar to tick. */
+function loweredShare(next: number, limit: number | null | undefined): Readonly<{ share?: number }> {
+  return typeof limit === 'number' && limit > 0 ? { share: next / limit } : {};
+}
+
+/**
+ * A row whose limit is lowered: its sub line says the new limit and the day in the row's own unit, and its bar takes
+ * the tick where the new limit falls. Today's limit stays the row's value, because it is the one in force.
+ */
+function lowered(
+  row: PlanLimitRowModel,
+  lowering: PlanLowering | null,
+  limit: keyof AccountLimitsV1,
+  read: (to: number) => Readonly<{ to: string; share?: number }>,
+): PlanLimitRowModel {
+  const change = lowering?.byLimit.get(limit);
+  if (!lowering || !change) return row;
+  const { to, share } = read(change.to);
+  const copy = { to, date: lowering.day };
+  return {
+    ...row,
+    sub: {
+      scheduled:
+        change.from === null
+          ? t('planSurface.lowering.limited', copy)
+          : t('planSurface.lowering.lowers', copy),
+    },
+    ...(share === undefined ? {} : { marker: share }),
+  };
+}
+
+/**
+ * The scheduled reductions to limits that have no row on the page (subagent transcripts, tool outputs, the days
+ * history is kept after a plan ends), in one sentence for the foot of the limits sheet. Null when there is none.
+ */
+export function buildPlanQuotaNote(
+  upcoming: AccountPlanResponseV1['upcomingChange'],
+  locale = getPreferredLanguage(),
+): string | null {
+  const lowering = readPlanLowering(upcoming, locale);
+  if (!lowering) return null;
+  const kept = (limit: string, say: (period: string) => string): string[] => {
+    const change = lowering.byLimit.get(limit);
+    if (!change) return [];
+    const period = formatRetentionChange(change.from, change.to, locale);
+    const clause = say(period.to);
+    return [period.from === null ? clause : t('planSurface.lowering.downFrom', { change: clause, from: period.from })];
+  };
+  const changes = [
+    ...kept('subagentRetentionDays', (period) => t('planSurface.lowering.subagentsKept', { period })),
+    ...kept('toolOutputRetentionDays', (period) => t('planSurface.lowering.toolOutputsKept', { period })),
+    ...kept('graceDays', (period) => t('planSurface.lowering.graceKept', { period })),
+  ];
+  return changes.length
+    ? t('planSurface.lowering.note', {
+        date: lowering.day,
+        changes: changes.join(t('planSurface.lowering.noteSeparator')),
+      })
+    : null;
+}
+
 export function buildPlanQuotaGroups(
   data: AccountPlanResponseV1,
   locale = getPreferredLanguage(),
 ): PlanQuotaGroupModel[] {
   const { limits, usage, quota } = data;
   const live = quota?.live;
+  const number = new Intl.NumberFormat(locale);
+  const lowering = readPlanLowering(data.upcomingChange, locale);
+  /** A count lowered to `to`. */
+  const count = (limit: number | null | undefined) => (to: number) => ({
+    to: number.format(to),
+    ...loweredShare(to, limit),
+  });
+  /** A limit made of what the plan includes plus what was bought: the plan's part drops, the bought part stays. */
+  const included = (limit: number, planPart: number | null | undefined) => (to: number) => {
+    const next = to + (typeof planPart === 'number' ? Math.max(0, limit - planPart) : 0);
+    return { to: number.format(next), ...loweredShare(next, limit) };
+  };
   const running: PlanLimitRowModel[] = [];
   // What runs right now, counted by the server for this read; it keeps its places while the quota arrives.
   const liveRow = (
@@ -342,108 +466,169 @@ export function buildPlanQuotaGroups(
       : countRow(id, label, sub, used, limit, locale);
   if (live || !quota) {
     running.push(
-      liveRow(
-        'connectedMachines',
-        t('planSurface.quotaLive.machines'),
-        t('planSurface.quotaLive.machinesSub'),
-        live?.connectedMachines,
-        limits.registeredPersistentMachinesMax,
+      lowered(
+        liveRow(
+          'connectedMachines',
+          t('planSurface.quotaLive.machines'),
+          t('planSurface.quotaLive.machinesSub'),
+          live?.connectedMachines,
+          limits.registeredPersistentMachinesMax,
+        ),
+        lowering,
+        'registeredPersistentMachinesMax',
+        count(limits.registeredPersistentMachinesMax),
       ),
-      liveRow(
-        'concurrentAgents',
-        t('planSurface.quotaLive.agents'),
-        t('planSurface.quotaLive.agentsSub'),
-        live?.concurrentAgents,
-        limits.concurrentInteractiveRuns,
+      lowered(
+        liveRow(
+          'concurrentAgents',
+          t('planSurface.quotaLive.agents'),
+          t('planSurface.quotaLive.agentsSub'),
+          live?.concurrentAgents,
+          limits.concurrentInteractiveRuns,
+        ),
+        lowering,
+        'concurrentInteractiveRuns',
+        count(limits.concurrentInteractiveRuns),
       ),
-      liveRow(
-        'workflowRuns',
-        t('planSurface.quotaLive.workflows'),
-        t('planSurface.quotaLive.workflowsSub'),
-        live?.workflowRuns,
-        limits.automationConcurrentRuns,
+      lowered(
+        liveRow(
+          'workflowRuns',
+          t('planSurface.quotaLive.workflows'),
+          t('planSurface.quotaLive.workflowsSub'),
+          live?.workflowRuns,
+          limits.automationConcurrentRuns,
+        ),
+        lowering,
+        'automationConcurrentRuns',
+        count(limits.automationConcurrentRuns),
       ),
     );
   }
   if (usage.managedServers !== undefined && limits.managedServers) {
     running.push(
-      countRow(
-        'managedServers',
-        t('planSurface.quota.managedServers'),
-        t('planSurface.quota.managedServersSub'),
-        usage.managedServers,
-        limits.managedServers,
-        locale,
+      lowered(
+        countRow(
+          'managedServers',
+          t('planSurface.quota.managedServers'),
+          t('planSurface.quota.managedServersSub'),
+          usage.managedServers,
+          limits.managedServers,
+          locale,
+        ),
+        lowering,
+        'includedManagedServers',
+        included(limits.managedServers, limits.includedManagedServers),
       ),
     );
   }
   if (usage.serverMonitors !== undefined && limits.serverMonitors) {
     running.push(
-      countRow(
-        'serverMonitors',
-        t('planSurface.quota.uptimeChecks'),
-        t('planSurface.quota.uptimeChecksSub'),
-        usage.serverMonitors,
-        limits.serverMonitors,
-        locale,
+      lowered(
+        countRow(
+          'serverMonitors',
+          t('planSurface.quota.uptimeChecks'),
+          t('planSurface.quota.uptimeChecksSub'),
+          usage.serverMonitors,
+          limits.serverMonitors,
+          locale,
+        ),
+        lowering,
+        'includedServerMonitors',
+        included(limits.serverMonitors, limits.includedServerMonitors),
       ),
     );
   }
   // Hosted voice runs one conversation at a time where the plan includes it; a plan without it shows nothing.
   if (live && (limits.voiceConcurrentSessions || live.activeVoiceSessions > 0)) {
     running.push(
-      countRow(
-        'voiceAtOnce',
-        t('planSurface.quotaLive.voiceAtOnce'),
-        t('planSurface.quotaLive.voiceAtOnceSub'),
-        live.activeVoiceSessions,
-        limits.voiceConcurrentSessions,
-        locale,
+      lowered(
+        countRow(
+          'voiceAtOnce',
+          t('planSurface.quotaLive.voiceAtOnce'),
+          t('planSurface.quotaLive.voiceAtOnceSub'),
+          live.activeVoiceSessions,
+          limits.voiceConcurrentSessions,
+          locale,
+        ),
+        lowering,
+        'voiceConcurrentSessions',
+        count(limits.voiceConcurrentSessions),
       ),
     );
   }
-  // Read on demand: the rows keep their places while it arrives.
-  const month = buildQuotaMonthRows(quota ?? null, locale);
+  // Read on demand: the rows keep their places while it arrives. The plan names a month limit in the unit the
+  // person reads (voice in minutes); the meter counts in its own (seconds), and the bar is scaled to the meter.
+  const month = buildQuotaMonthRows(quota ?? null, locale).map((row) => {
+    const metric = row.metric;
+    if (!metric) return row;
+    return lowered(row, lowering, MONTH_METRIC_LIMIT_KEY[metric], (to) => ({
+      to: `${number.format(to)}${metricUnit(metric)}`,
+      ...loweredShare(
+        fromDisplayUnits(metric, to),
+        quota?.meters.find((entry) => entry.metric === metric)?.limit,
+      ),
+    }));
+  });
   const storage: PlanLimitRowModel[] = [];
   if (usage.artifactStorageBytes !== null) {
     const used = usage.artifactStorageBytes;
     const limit = limits.artifactStorageBytes;
     const state = resolvePlanLimitState(used, limit, 'full');
-    storage.push({
-      id: 'cloudFiles',
-      label: t('planSurface.quota.cloudFiles'),
-      sub: t('planSurface.quota.cloudFilesSub'),
-      value: formatStorageBytes(used, locale),
-      tail:
-        limit === null
-          ? ` · ${t('planSurface.quota.noLimit')}`
-          : ` ${t('planSurface.quota.of', { limit: formatStorageBytes(limit, locale) })}`,
-      fillPct: share(used, limit),
-      state,
-    });
+    storage.push(
+      lowered(
+        {
+          id: 'cloudFiles',
+          label: t('planSurface.quota.cloudFiles'),
+          sub: t('planSurface.quota.cloudFilesSub'),
+          value: formatStorageBytes(used, locale),
+          tail:
+            limit === null
+              ? ` · ${t('planSurface.quota.noLimit')}`
+              : ` ${t('planSurface.quota.of', { limit: formatStorageBytes(limit, locale) })}`,
+          fillPct: share(used, limit),
+          state,
+        },
+        lowering,
+        'artifactStorageBytes',
+        (to) => ({ to: formatStorageBytes(to, locale), ...loweredShare(to, limit) }),
+      ),
+    );
   }
   storage.push(
-    countRow(
+    lowered(
+      countRow(
+        'pinnedSessions',
+        t('planSurface.quota.pinnedSessions'),
+        t('planSurface.quota.pinnedSessionsSub'),
+        usage.pinnedSessions,
+        limits.pinnedSessions,
+        locale,
+      ),
+      lowering,
       'pinnedSessions',
-      t('planSurface.quota.pinnedSessions'),
-      t('planSurface.quota.pinnedSessionsSub'),
-      usage.pinnedSessions,
-      limits.pinnedSessions,
-      locale,
+      count(limits.pinnedSessions),
     ),
   );
-  storage.push({
-    id: 'sessionHistory',
-    label: t('planSurface.quota.sessionHistory'),
-    sub: t('planSurface.quota.sessionHistorySub'),
-    value: formatRetentionPeriod(limits.sessionRetentionDays),
-    tail:
-      limits.sessionRetentionDays === null
-        ? ''
-        : ` ${t('planSurface.quota.kept')}`,
-    fillPct: 0,
-    state: 'ok',
-  });
+  // A period has no bar to tick: the line alone says the shorter one.
+  storage.push(
+    lowered(
+      {
+        id: 'sessionHistory',
+        label: t('planSurface.quota.sessionHistory'),
+        sub: t('planSurface.quota.sessionHistorySub'),
+        value: formatRetentionPeriod(limits.sessionRetentionDays),
+        tail:
+          limits.sessionRetentionDays === null
+            ? ''
+            : ` ${t('planSurface.quota.kept')}`,
+        fillPct: 0,
+        state: 'ok',
+      },
+      lowering,
+      'sessionRetentionDays',
+      (to) => ({ to: formatRetentionPeriod(to) }),
+    ),
+  );
   // Rows after these are add-ons the person bought or was credited, which the group's title then names.
   const includedStorageRows = storage.length;
   if (live?.extraAlwaysOnServers) {

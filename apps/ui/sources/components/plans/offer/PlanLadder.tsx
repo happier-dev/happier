@@ -21,6 +21,11 @@ import {
   planPrintFacts,
   type PlanLadderColumn,
 } from '../planSurfaceCopy';
+import {
+  PlanLimitMatrixHead,
+  PlanLimitMatrixRow,
+  PlanLimitMatrixValue,
+} from '../PlanLimitMatrix';
 
 /** The Team offer as the server sends it: Team Free covers up to `freeSeats` members; a paid Team bills every member at the seat price. */
 export type PlanLadderTeam = Readonly<{
@@ -281,40 +286,31 @@ function Price(props: Readonly<{ price: PlanPriceV1 | null; unit: string }>) {
   );
 }
 
-/** Every limit the server sends, as plain text: a row name, then each plan's value. */
+/** Every limit the server sends, as plain text: a row name, then each plan's value, in the one plan-limit matrix. */
 function CompareTable(
   props: Readonly<{ columns: readonly PlanLadderColumn[] }>,
 ) {
   const rows = planCompareRows(props.columns);
+  const columns = props.columns.map((column) => ({
+    id: column.id,
+    name: planShortName(column.name),
+  }));
+  const limits = new Map(props.columns.map((column) => [column.id, column.limits]));
   return (
     <View style={styles.table} testID="plan-ladder-compare">
-      <View style={[styles.tableRow, styles.tableHead]}>
-        <View style={styles.tableLabel} />
-        {props.columns.map((column) => (
-          <Text
-            key={column.id}
-            style={[styles.tableCell, styles.tableHeadText]}
-            numberOfLines={1}
-          >
-            {planShortName(column.name)}
-          </Text>
-        ))}
-      </View>
+      <PlanLimitMatrixHead columns={columns} />
       {rows.map((row) => (
-        <View
+        <PlanLimitMatrixRow
           key={row.id}
-          style={styles.tableRow}
           testID={`plan-ladder-compare-${row.id}`}
-        >
-          <Text style={[styles.tableLabel, styles.tableLabelText]}>
-            {row.title}
-          </Text>
-          {props.columns.map((column) => (
-            <Text key={column.id} style={[styles.tableCell, styles.tableValue]}>
-              {row.value(column.limits)}
-            </Text>
-          ))}
-        </View>
+          title={row.title}
+          columns={columns}
+          renderCell={(column) => (
+            <PlanLimitMatrixValue>
+              {row.value(limits.get(column.id)!)}
+            </PlanLimitMatrixValue>
+          )}
+        />
       ))}
     </View>
   );
@@ -416,37 +412,5 @@ const styles = StyleSheet.create((theme) => ({
   table: {
     marginHorizontal: theme.space.s16,
     marginBottom: theme.space.s8,
-  },
-  tableRow: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    gap: theme.space.s12,
-    paddingVertical: theme.space.s8,
-    borderBottomWidth: 1,
-    borderBottomColor: theme.colors.border.default,
-  },
-  tableHead: {
-    paddingTop: theme.space.s4,
-  },
-  tableLabel: {
-    flex: 1.4,
-    minWidth: 0,
-  },
-  tableLabelText: {
-    ...Typography.variant('body'),
-    color: theme.colors.text.secondary,
-  },
-  tableCell: {
-    flex: 1,
-    minWidth: 0,
-  },
-  tableHeadText: {
-    ...Typography.variant('body', 'medium'),
-    color: theme.colors.text.primary,
-  },
-  tableValue: {
-    ...Typography.variant('body'),
-    color: theme.colors.text.primary,
-    fontVariant: ['tabular-nums'],
   },
 }));

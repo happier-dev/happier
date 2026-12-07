@@ -16,6 +16,7 @@ import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import type { HappierUiTheme } from '../../environment/types.js';
 import { resolveHappierPageTextStyle } from '../layout/pageText.js';
 import { resolveHappierViewportClass } from '../layout/viewportClass.js';
+import { resolveHappierToneTextColor, type HappierTone } from '../semantics.js';
 import { HappierText } from '../text/Text.js';
 import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
 
@@ -31,6 +32,8 @@ export type HappierMetadataFact = Readonly<{
   unit?: string;
   /** Prices: one quiet line under the label ("Replaces Plus from today."). */
   description?: string;
+  /** Leaders: the value's tone when the fact reports a state that needs the reader (a count over its limit). */
+  tone?: HappierTone;
   testID?: string;
 }>;
 
@@ -169,7 +172,7 @@ export function HappierMetadataLeaders(
           <HappierText
             selectable
             tabularNumbers
-            style={{ ...text, color: colors.text, textAlign: 'right', flexShrink: 1, minWidth: 0 }}
+            style={{ ...text, color: entry.tone ? resolveHappierToneTextColor(props.theme, entry.tone) : colors.text, textAlign: 'right', flexShrink: 1, minWidth: 0 }}
           >
             {entry.value}
           </HappierText>
@@ -212,6 +215,8 @@ export function HappierMetadataCompare(
   props: Readonly<{
     entries: readonly HappierMetadataFact[];
     columns: readonly [string, string];
+    /** What the two columns compare (a plan's name), at the start of the heads' own line. */
+    heading?: string;
     theme: HappierUiTheme;
     title?: string;
     testID?: string;
@@ -220,6 +225,7 @@ export function HappierMetadataCompare(
   const text = useFactText(props.theme);
   const typography = useOptionalHappierUiTypography();
   const headerText = resolveHappierPageTextStyle('meta', typography);
+  const headingText = resolveHappierPageTextStyle('rowTitle', typography);
   const palette =
     useOptionalHappierUiPalette(props.theme) ??
     resolveHappierUiPalette(props.theme);
@@ -239,8 +245,13 @@ export function HappierMetadataCompare(
         aria-hidden
         importantForAccessibility="no-hide-descendants"
       >
-        {/* Nothing stands before the first head, so it takes that room: a head longer than its column reads whole,
-            its right edge still on the column's. */}
+        {props.heading ? (
+          <HappierText numberOfLines={1} style={{ ...headingText, color: colors.text, flexShrink: 1 }}>
+            {props.heading}
+          </HappierText>
+        ) : null}
+        {/* Only a heading stands before the first head, so it takes the rest of that room: a head longer than its
+            column reads whole, its right edge still on the column's. */}
         <HappierText
           numberOfLines={1}
           style={{

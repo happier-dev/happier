@@ -126,6 +126,25 @@ describe('plan facts', () => {
         expect(planCompareRows(bare).some((row) => ['machines', 'agents', 'alwaysOnEvents', 'analytics'].includes(row.id))).toBe(false);
     });
 
+    it('compares the Growth allowances where a plan includes them, each fact naming the one limit it reads', async () => {
+        const { HAPPIER_CLOUD_PLANS_CATALOG_V1: catalog } = await import('@happier-dev/protocol');
+        const { planCompareRows, planFacts } = await import('./planSurfaceCopy');
+        const ladder = buildPlanLadder({ baseLimits: catalog.free.limits, plans: catalog.config.plans, currentPlanId: null });
+        const pro = ladder.find((entry) => entry.id === 'pro')!.limits;
+        const growth = planCompareRows(ladder).filter((row) => ['crawl', 'searchConsole', 'social'].includes(row.id));
+        expect(growth.map((row) => [row.id, row.limit, row.value(pro)])).toEqual([
+            ['crawl', 'growthCrawlPagesPerMonth', `${pro.growthCrawlPagesPerMonth!.toLocaleString('en-US')}/mo`],
+            ['searchConsole', 'growthGscSyncsPerMonth', `${pro.growthGscSyncsPerMonth!.toLocaleString('en-US')}/mo`],
+            ['social', 'growthSocialJobsPerMonth', `${pro.growthSocialJobsPerMonth!.toLocaleString('en-US')}/mo`],
+        ]);
+        // No two facts read the same limit: an editor's row is found by its limit.
+        const read = Object.values(planFacts()).map((fact) => fact.limit);
+        expect(new Set(read).size).toBe(read.length);
+
+        const bare = buildPlanLadder({ baseLimits: limits({ sessionRetentionDays: 60, pinnedSessions: 50 }), plans: [plan('plus', 699, 500)], currentPlanId: null });
+        expect(planCompareRows(bare).some((row) => ['crawl', 'searchConsole', 'social'].includes(row.id))).toBe(false);
+    });
+
     it('says what changes between two plans: only limits that differ, the printed facts first and the rest behind the disclosure', async () => {
         const { HAPPIER_CLOUD_PLANS_CATALOG_V1: catalog } = await import('@happier-dev/protocol');
         const { planChangeRows } = await import('./planSurfaceCopy');
@@ -136,7 +155,7 @@ describe('plan facts', () => {
         // Pro and Plus both keep a year of history and 5 GB of files: neither is a change.
         const toPlus = planChangeRows(column('pro'), column('plus'));
         expect(ids(toPlus.atRest)).toEqual(['pins', 'servers', 'voice']);
-        expect(ids(toPlus.more)).toEqual(['subagents', 'toolOutputs', 'machines', 'agents', 'monitors', 'alwaysOnEvents', 'voiceSessions', 'automationRuns', 'analytics']);
+        expect(ids(toPlus.more)).toEqual(['subagents', 'toolOutputs', 'machines', 'agents', 'monitors', 'alwaysOnEvents', 'voiceSessions', 'automationRuns', 'analytics', 'crawl', 'searchConsole', 'social']);
 
         const toFree = planChangeRows(column('pro'), column('free'));
         expect(ids(toFree.atRest)).toEqual(['history', 'files', 'pins', 'servers', 'voice']);

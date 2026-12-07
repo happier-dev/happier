@@ -349,6 +349,17 @@ function homeGovernanceFailureBody(
             return t('homeGovernance.billing.sheets.refused.operationUnsupported');
         case 'home_billing_batch_conflict':
             return t('homeGovernance.billing.sheets.refused.batchConflict');
+        // A Home's plan limits (Home → Plans). No refusal names the limit it is about, so each says what to do next.
+        case 'invalid_plan_change':
+        case 'invalid_plan_field':
+        case 'invalid_plan_limit':
+            return t('homeGovernance.plansEditor.refused.invalidValues');
+        case 'invalid_effective_at':
+            return t('homeGovernance.plansEditor.refused.invalidDate');
+        case 'plans_overrides_deployment_locked':
+            return t('homeGovernance.plansEditor.locked.body');
+        case 'plans_config_invalid':
+            return t('homeGovernance.plansEditor.configInvalid.title');
         default:
             break;
     }

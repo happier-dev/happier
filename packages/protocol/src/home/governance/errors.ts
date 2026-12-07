@@ -58,6 +58,16 @@ export const HomeGovernanceErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'home_billing_quota_unavailable',
   'home_billing_provider_unavailable',
   'home_billing_credit_conflict',
+  /** The Home's plan limits cannot be read as configured, so the Plans editor has nothing sound to edit. */
+  'plans_config_invalid',
+  /** The deployment sets the plan limit overrides itself, so the Home cannot change them. */
+  'plans_overrides_deployment_locked',
+  /** A Plans editor change the Home could not prepare; the three codes below name the cause when it knows it. */
+  'invalid_plan_change',
+  'invalid_plan_field',
+  'invalid_plan_limit',
+  /** A scheduled Plans change must start in the future. */
+  'invalid_effective_at',
   /** The target Account is not active and cannot receive this authority. */
   'home_account_inactive',
   /** Replacement would collide with an existing membership of the same Team. */
@@ -147,6 +157,10 @@ export function homeGovernanceErrorHttpStatusV1(
     case 'invalid_home_cursor':
     case 'home_billing_invalid_plan':
     case 'home_billing_invalid_meter':
+    case 'invalid_plan_change':
+    case 'invalid_plan_field':
+    case 'invalid_plan_limit':
+    case 'invalid_effective_at':
       return 400;
     case 'home_governance_forbidden':
     case 'home_claim_refused':
@@ -162,6 +176,8 @@ export function homeGovernanceErrorHttpStatusV1(
     case 'home_billing_batch_conflict':
     case 'home_billing_credit_conflict':
     case 'home_billing_quota_unavailable':
+    case 'plans_config_invalid':
+    case 'plans_overrides_deployment_locked':
     case 'home_governance_setup_required':
     case 'home_owner_transfer_required':
     case 'team_owner_transfer_required':
