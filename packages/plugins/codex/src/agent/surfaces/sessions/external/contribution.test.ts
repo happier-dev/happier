@@ -591,7 +591,7 @@ describe('Codex public Agent External Sessions contribution', () => {
       }) }), logger: { debug }, source: { kind: 'codexHome', home: 'user' }, remoteSessionId: 'native-thread', direction: 'older', maxItems: 2 });
       expect(result).toMatchObject({ ok: false, code: 'agent_error', message: 'external_sessions_transcript_read_failed' });
       expect(debug).toHaveBeenCalledWith('[codex] Native transcript read failed', {
-        exceptionClass: 'Error', code, phase: 'pageTranscript', sourceItemId: 'native-thread', byteOffset: null,
+        exceptionClass: 'Error', code, phase: 'pageTranscript', sourceItemId: 'native-thread',
       });
       expect(JSON.stringify(debug.mock.calls)).not.toContain('private native error');
     } finally { await rm(home, { recursive: true, force: true }); }
@@ -1425,30 +1425,41 @@ describe('Codex public Agent External Sessions contribution', () => {
     }
   });
 
-  it('reports an unreadable rollout as an Agent fault rather than an unavailable Agent', async () => {
+  it('preserves readable rollout messages and identifies the skipped invalid UTF-8 record', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-codex-public-unreadable-rollout-'));
     try {
       const codexHome = join(root, 'codex-home');
       const sessionsDir = join(codexHome, 'sessions', '2026', '07', '23');
       const remoteSessionId = '11111111-1111-1111-1111-111111111111';
       await mkdir(sessionsDir, { recursive: true });
+      const sessionHeader = jsonl({ type: 'session_meta', payload: { id: remoteSessionId, cwd: '/repo' } });
+      const malformedRecordPrefix = '{"type":"response_item","payload":{"type":"message","role":"user","content":"';
       await writeFile(join(sessionsDir, `rollout-2026-07-23T08-00-00-${remoteSessionId}.jsonl`), Buffer.concat([
-        Buffer.from(jsonl({ type: 'session_meta', payload: { id: remoteSessionId, cwd: '/repo' } })),
-        Buffer.from('{"type":"response_item","payload":{"type":"message","role":"user","content":"'),
+        Buffer.from(sessionHeader),
+        Buffer.from(malformedRecordPrefix),
         Buffer.from([0xff, 0xfe]),
         Buffer.from('"}}\n'),
+        Buffer.from(jsonl({ type: 'response_item', payload: {
+          type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Readable message after the gap' }],
+        } })),
       ]));
       const contribution = createCodexExternalSessionsContribution({
         env: { CODEX_HOME: codexHome } as NodeJS.ProcessEnv,
       });
 
-      await expect(contribution.pageTranscript({
+      const page = await contribution.pageTranscript({
         source: { kind: 'codexHome', home: 'user', homePath: codexHome },
         remoteSessionId,
         direction: 'older',
         maxItems: 20,
         ...invocation(),
-      })).resolves.toMatchObject({ ok: false, code: 'agent_error' });
+      });
+      expect(page).toMatchObject({ ok: true, value: { diagnostics: [
+        { code: 'malformed_source_utf8', severity: 'required', count: 1,
+          positions: [Buffer.byteLength(sessionHeader + malformedRecordPrefix)] },
+      ] } });
+      if (!page.ok) throw new Error(page.message);
+      expect(JSON.stringify(page.value.items)).toContain('Readable message after the gap');
     } finally {
       await rm(root, { recursive: true, force: true });
     }
