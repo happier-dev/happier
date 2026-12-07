@@ -41,10 +41,25 @@ test('the Usage export budget rejects a new route, excess requests and excess by
     assert.equal(saved.code, metrics.length ? 1 : 0, name + ': ' + saved.stderr);
   }
 });
-const ready = (steps, elements) => runInNewContext(steps.at(-1).args[2], {
+const ready = (steps, elements, layout = 'plans') => runInNewContext(steps.at(-1).args[2], {
   document: { querySelectorAll: selector => elements.filter(node => selector === `[data-testid="${node.testId}"]`), querySelector: () => null },
-  location: new URL('http://127.0.0.1/settings/usage?layoutId=plans'),
+  location: new URL('http://127.0.0.1/settings/usage?layoutId=' + layout),
   URLSearchParams,
+});
+
+test('Work waits for an exact amount in the collapsed project collection', () => {
+  const projectAmount = witness('usage-area.widget.fixture.body.projects', '$13.72');
+  const { steps } = buildUsageJourney('usageWork', { work: projectAmount });
+  const projects = (amount, visible = true) => ({
+    ...element({ ...projectAmount, text: `Fixture project${amount}All projects` }),
+    querySelectorAll: () => [{ ...element({ text: amount }), getClientRects: () => visible ? [{}] : [] }],
+  });
+  assert.equal(ready(steps, [projects('$13.71')], 'work'), false);
+  assert.equal(ready(steps, [projects('$13.72', false)], 'work'), false);
+  assert.equal(ready(steps, [projects('$13.72')], 'work'), true);
+  assert.throws(() => buildUsageJourney('usageWork', {
+    work: witness('usage-area.widget.fixture.body.project.alpha.toggle', 'Fixture project · Machine'),
+  }), /project collection/);
 });
 const element = ({ testId, text }) => ({
   testId,

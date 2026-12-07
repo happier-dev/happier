@@ -69,7 +69,13 @@ const definitions = {
   usageCosts: ['open Costs', 'observe the seeded cost', view('costs')],
   usageAgents: ['open Agents', 'observe the seeded agent total', view('agents')],
   usageCoach: ['open Coach', 'observe the seeded finding', view('coach')],
-  usageWork: ['open Work', 'observe the seeded project evidence', view('work')],
+  usageWork: ['open Work', 'observe the seeded amount in the collapsed project collection', fixture => {
+    const projectAmount = populated(fixture.work, 'usage-area.widget.');
+    if (!projectAmount.testId.endsWith('.body.projects')) {
+      throw new Error('Work fixture requires an exact amount in the collapsed project collection');
+    }
+    return { steps: [open(usagePath('work')), valuesVisible([{ ...projectAmount, within: true }], 'work')] };
+  }],
   usageRecap: ['open Recap', 'observe the seeded Recap value', view('recap')],
   usageRhythm: ['open Overview and scroll Rhythm into view', 'observe the seeded Rhythm value', fixture => {
     const rhythm = populated(fixture.rhythm, 'usage-area.widget.');
