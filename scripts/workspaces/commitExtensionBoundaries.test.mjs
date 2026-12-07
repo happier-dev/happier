@@ -45,3 +45,29 @@ test('a packet adding a packages/tests program import of apps/ui source is refus
     'packages/tests program imports apps/ui source (use a .d.mts facade or the tsconfig exclude): packages/tests/suites/new.test.ts -> ../../../apps/ui/sources/store/sessions.ts',
   ]);
 });
+
+test('a packet adding relative CLI source imports to server code and composed specs is refused', async t => {
+  const repo = await mkdtemp(join(tmpdir(), 'happier-boundaries-server-cli-'));
+  t.after(() => rm(repo, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
+  const write = async (path, content) => { await mkdir(dirname(join(repo, path)), { recursive: true }); await writeFile(join(repo, path), content); };
+  git('init', '--quiet');
+  git('config', 'user.name', 'Boundary Test');
+  git('config', 'user.email', 'boundary@example.invalid');
+  await write('apps/server/sources/existing.ts', "import '../../cli/src/existing';\n");
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'base');
+  const base = git('rev-parse', 'HEAD').trim();
+  await write('apps/server/sources/existing.ts', "import '../../cli/src/existing';\nexport const existing = 1;\n");
+  await write('apps/server/sources/host.ts', "export { storage } from '../../cli/src/storage.js';\n");
+  await write('apps/server/sources/storage.composed.integration.spec.ts', "export const host = () => import('../../cli/src/storage');\n");
+  await write('apps/server/sources/local.ts', "import './cli/src/local';\n");
+  git('add', '-A');
+  git('commit', '--quiet', '-m', 'packet');
+  const tree = git('rev-parse', 'HEAD').trim();
+  const { findings } = commitExtensionBoundaries({ repo, base, tree });
+  assert.deepEqual(findings.sort(), [
+    'server imports apps/cli source by relative path: apps/server/sources/host.ts -> ../../cli/src/storage.js',
+    'server imports apps/cli source by relative path: apps/server/sources/storage.composed.integration.spec.ts -> ../../cli/src/storage',
+  ]);
+});

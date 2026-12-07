@@ -5,7 +5,7 @@
 // packet tree) is materialized from Git objects into a private temp root: other lanes' uncommitted
 // worktree bytes never decide this packet's verdict. Changed files only; only violations the packet adds
 // relative to its base refuse (one already at the base is reported by the validator's own CI lane).
-// It also keeps apps/ui source out of the packages/tests TypeScript program (testsProgramUiImports below).
+// It also protects app compiler boundaries from relative cross-app imports.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -114,17 +114,41 @@ function parseJsonc(text) {
 
 const matchesPattern = (path, pattern) => path === pattern || path.startsWith(`${pattern}/`) || posix.matchesGlob(path, pattern);
 
-function uiImports(path, source, exists) {
-  const found = new Set();
+function relativeImportsInto(path, source, root) {
+  const found = new Map();
   for (const [, , spec] of source.matchAll(SPECIFIER)) {
     if (!spec.startsWith('.')) continue;
     const target = posix.normalize(posix.join(posix.dirname(path), spec));
-    if (!target.startsWith('apps/ui/sources/')) continue;
+    if (target.startsWith(root)) found.set(spec, target);
+  }
+  return found;
+}
+
+function uiImports(path, source, exists) {
+  const found = new Set();
+  for (const [spec, target] of relativeImportsInto(path, source, 'apps/ui/sources/')) {
     const stem = target.replace(/\.(?:[cm]?[jt]sx?|d\.[cm]?ts)$/u, '');
     if (target.endsWith('.d.mts') || exists(`${stem}.d.mts`)) continue;
     found.add(spec);
   }
   return found;
+}
+
+function showSource(git, rev, path) {
+  try { return git(['show', `${rev}:${path}`]); } catch { return ''; }
+}
+
+function serverCliImports(git, base, tree, changed) {
+  const findings = [];
+  for (const path of changed) {
+    if (!path.startsWith('apps/server/') || !SOURCE.test(path)) continue;
+    const before = relativeImportsInto(path, showSource(git, base, path), 'apps/cli/src/');
+    const after = relativeImportsInto(path, showSource(git, tree, path), 'apps/cli/src/');
+    for (const spec of after.keys()) {
+      if (!before.has(spec)) findings.push(`server imports apps/cli source by relative path: ${path} -> ${spec}`);
+    }
+  }
+  return findings;
 }
 
 function testsProgramUiImports(git, base, tree, changed) {
@@ -135,12 +159,11 @@ function testsProgramUiImports(git, base, tree, changed) {
   const local = path => path.slice('packages/tests/'.length);
   const inProgram = path => (config.include ?? []).some(pattern => matchesPattern(local(path), pattern))
     && !(config.exclude ?? []).some(pattern => matchesPattern(local(path), pattern));
-  const show = (rev, path) => { try { return git(['show', `${rev}:${path}`]); } catch { return ''; } };
   const exists = path => { try { git(['cat-file', '-e', `${tree}:${path}`]); return true; } catch { return false; } };
   const findings = [];
   for (const path of candidates.filter(inProgram)) {
-    const before = uiImports(path, show(base, path), exists);
-    for (const spec of uiImports(path, show(tree, path), exists)) if (!before.has(spec)) findings.push(`${TESTS_UI_FINDING}: ${path} -> ${spec}`);
+    const before = uiImports(path, showSource(git, base, path), exists);
+    for (const spec of uiImports(path, showSource(git, tree, path), exists)) if (!before.has(spec)) findings.push(`${TESTS_UI_FINDING}: ${path} -> ${spec}`);
   }
   return findings;
 }
@@ -148,7 +171,10 @@ function testsProgramUiImports(git, base, tree, changed) {
 export function commitExtensionBoundaries({ repo, base, tree }) {
   const git = gitIn(repo);
   const all = nul(git(['diff-tree', '-r', '-z', '--name-only', '--no-renames', '--diff-filter=ACMRT', base, tree]));
-  const findings = testsProgramUiImports(git, base, tree, all);
+  const findings = [
+    ...testsProgramUiImports(git, base, tree, all),
+    ...serverCliImports(git, base, tree, all),
+  ];
   const changed = nul(git(['diff-tree', '-r', '-z', '--name-only', '--no-renames', base, tree]))
     .filter(path => PLUGIN_ROOT.test(path));
   if (!changed.length) return { findings };
