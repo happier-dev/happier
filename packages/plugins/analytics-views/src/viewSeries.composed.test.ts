@@ -1,0 +1,127 @@
+import { describe, expect, it } from 'vitest';
+import { SAVED_DATABASE_QUERY_READ_ACTION_V1 } from '@happier-dev/database-protocol/v1';
+import type { JsonValue, PluginContributionRef } from '@happier-dev/plugin-sdk';
+import { databaseActionLocalIdV1, type ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, type DatabaseStatementResultV1 } from '@happier-dev/plugin-sdk/database';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { ANALYTICS_VIEW_ACTION_IDS } from './actionIds.js';
+import { plugin } from './manifest.js';
+import { encodeAnalyticsViewArtifact } from './viewArtifact.js';
+
+const requesterAccount = { accountId: 'admitted-account' };
+const sessionId = 'admitted-session';
+const viewRef = { artifactId: 'orders-view', revision: { headerVersion: 4, bodyVersion: 3 } };
+const queryRef = { ownerAccountId: 'query-owner', rowId: 'orders-revision-3', revision: 3 };
+const week = 7 * 86_400_000;
+const from = Date.UTC(2026, 9, 5);
+const range = { from, to: from + 7 * week };
+const parameters = [
+    { name: 'to', defaultValue: { type: 'integer', value: '0' } },
+    { name: 'account', defaultValue: { type: 'text', value: 'all' } },
+    { name: 'from', defaultValue: { type: 'temporal', nativeType: 'timestamptz', value: '2026-01-01T00:00:00.000Z' } },
+];
+
+async function seriesFixture({
+    mode = 'complete',
+    selectedParameters = parameters,
+}: {
+    mode?: 'complete' | 'truncated' | 'refused';
+    selectedParameters?: readonly unknown[];
+} = {}) {
+    const calls: { action: string | PluginContributionRef; input: JsonValue }[] = [];
+    const artifact = encodeAnalyticsViewArtifact({
+        title: 'Weekly orders',
+        source: { kind: 'database-query', savedQuery: queryRef },
+        presentation: { kind: 'table', series: { periodColumn: 'week_start', measureColumn: 'orders', granularity: 'week' } },
+    });
+    const statement = {
+        pluginId: DATABASE_PLUGIN_ID_V1,
+        localId: databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1),
+    };
+    const source: DatabaseStatementResultV1 = {
+        columns: [
+            { name: 'week_start', nativeType: 'date', semanticType: 'temporal' },
+            { name: 'orders', nativeType: 'bigint', semanticType: 'integer' },
+        ],
+        rows: Array.from({ length: mode === 'truncated' ? 3 : 7 }, (_, index) => ({ cells: [
+            { type: 'temporal', nativeType: 'date', value: new Date(range.from + index * week).toISOString().slice(0, 10) },
+            { type: 'integer', value: String(index) },
+        ] })),
+        completeness: mode === 'truncated' ? { complete: false, reason: 'response_envelope' } : { complete: true },
+    };
+    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
+    const unused = (): never => { throw new Error('Unexercised Action service boundary'); };
+    const execute = async (action: string | PluginContributionRef, input: JsonValue): Promise<unknown> => {
+        if (typeof action === 'string') {
+            if (action !== 'artifact.get') throw new Error('Unexpected artifact command');
+            return { artifact: { ...artifact, ...viewRef, ownerAccountId: 'view-owner', access: 'view',
+                publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1 } };
+        }
+        calls.push({ action, input });
+        if (action.pluginId === SAVED_DATABASE_QUERY_READ_ACTION_V1.pluginId &&
+            action.localId === SAVED_DATABASE_QUERY_READ_ACTION_V1.localId) {
+            expect(input).toEqual(queryRef);
+            return {
+                ...queryRef, queryId: 'orders', label: 'Weekly orders', connectionRef: { ownerAccountId: queryRef.ownerAccountId, connectionId: 'orders' },
+                status: 'verified', visibility: 'shared', parameters: selectedParameters, contentDigest: 'a'.repeat(64),
+            };
+        }
+        expect(action).toEqual(statement);
+        if (mode === 'refused') throw new PluginError({ code: 'collection_unavailable' });
+        return { ok: true, operation: 'statement.run', results: [source] };
+    };
+    return {
+        kit,
+        read: () => kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.readSeries, { viewRef, range }, {
+            requesterAccount, sessionId, agentCaller: true, surface: 'agent',
+            services: { actions: {
+                execute: execute as ActionsService['execute'],
+                observe: unused, executeAdmittedTargetedOperation: unused, observeAdmittedTargetedOperation: unused,
+                executeWithExecutionOrigin: unused, executeAdmittedTargetedOperationWithExecutionOrigin: unused,
+            } satisfies ActionsService },
+        }),
+        statements: () => calls.filter(({ action }) => typeof action === 'object' && action.localId === statement.localId),
+    };
+}
+
+describe('declared analytics view series Action', () => {
+    it.each(['complete', 'truncated'] as const)('uses one real DBW Action ref with ordered parameters for a %s response', async (mode) => {
+        const fixture = await seriesFixture({ mode });
+        try {
+            expect(fixture.statements()).toHaveLength(0);
+            const output = await fixture.read();
+            expect(output).toMatchObject({
+                periods: Array.from({ length: mode === 'truncated' ? 3 : 7 }, (_, index) => ({
+                    period: { from: range.from + index * week, to: range.from + (index + 1) * week }, value: index,
+                })),
+                provenance: { queryRef, completeness: mode === 'truncated' ? { complete: false, reason: 'response_envelope' } : { complete: true } },
+                ...(mode === 'truncated' ? { truncatedTail: { from: range.from + 3 * week, to: range.to } } : {}),
+            });
+            expect(fixture.statements().map(({ input }) => input)).toEqual([{
+                savedQuery: queryRef, operation: 'statement.run', mode: 'read',
+                parameters: [
+                    { type: 'integer', value: String(range.to) },
+                    { type: 'text', value: 'all' },
+                    { type: 'temporal', nativeType: 'timestamptz', value: new Date(range.from).toISOString() },
+                ],
+            }]);
+        } finally { await fixture.kit.dispose(); }
+    });
+
+    it('refuses range declarations without a typed default before statement execution', async () => {
+        const fixture = await seriesFixture({ selectedParameters: [{ name: 'to' }, parameters[2]] });
+        try {
+            await expect(fixture.read()).resolves.toEqual({ unavailable: 'range_parameters_not_declared', provenance: { queryRef } });
+            expect(fixture.statements()).toHaveLength(0);
+        } finally { await fixture.kit.dispose(); }
+    });
+
+    it('carries the connection owner refusal to the invoking Session', async () => {
+        const fixture = await seriesFixture({ mode: 'refused' });
+        try {
+            await expect(fixture.read()).rejects.toMatchObject({ code: 'collection_unavailable' });
+            expect(fixture.statements()).toHaveLength(1);
+        } finally { await fixture.kit.dispose(); }
+    });
+});

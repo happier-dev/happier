@@ -19,8 +19,18 @@ export const DataViewRefV1Schema = defineProtocolObject({
 }, closed);
 export type DataViewRefV1 = ProtocolSchemaOutput<typeof DataViewRefV1Schema>;
 
+export const AnalyticsViewSeriesMappingV1Schema = defineProtocolObject({
+    periodColumn: id,
+    measureColumn: id,
+    granularity: defineProtocolUnion([
+        defineProtocolLiteral('hour'), defineProtocolLiteral('day'), defineProtocolLiteral('week'),
+    ]),
+}, closed);
+export type AnalyticsViewSeriesMappingV1 = ProtocolSchemaOutput<typeof AnalyticsViewSeriesMappingV1Schema>;
+
 export const AnalyticsViewPresentationV1Schema = defineProtocolObject({
     kind: defineProtocolLiteral('table'),
+    series: AnalyticsViewSeriesMappingV1Schema.optional(),
 }, closed);
 export const AnalyticsViewParametersV1Schema = defineProtocolArray(DatabaseValueV1Schema);
 export const AnalyticsViewTitleV1Schema = defineProtocolString({ minLength: 1 });
@@ -58,6 +68,13 @@ export const AnalyticsViewUpdateResultV1Schema = defineProtocolObject({
 export type AnalyticsViewUpdateResultV1 = ProtocolSchemaOutput<typeof AnalyticsViewUpdateResultV1Schema>;
 
 const viewRef = defineProtocolObject({ artifactId: id, revision: artifactRevision }, closed);
+
+const rangeInstant = defineProtocolNumber({ integer: true, minimum: 0 });
+export const AnalyticsViewSeriesInputV1Schema = defineProtocolObject({
+    viewRef,
+    range: defineProtocolObject({ from: rangeInstant, to: rangeInstant }, closed),
+}, closed);
+export type AnalyticsViewSeriesInputV1 = ProtocolSchemaOutput<typeof AnalyticsViewSeriesInputV1Schema>;
 
 /** Content-owner assertion supplied under explicit hosted opt-in or renewed consent. */
 export const AnalyticsViewHostedConsentInputV1Schema = defineProtocolObject({

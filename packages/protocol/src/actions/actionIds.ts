@@ -37,6 +37,7 @@ export const SESSION_TOOLS_ACTION_IDS_V1 = [
   SESSION_TOOLS_SEARCH_ACTION_ID_V1, SESSION_TOOLS_DESCRIBE_ACTION_ID_V1, SESSION_TOOLS_CALL_ACTION_ID_V1,
 ] as const;
 export const ACTION_INVOKE_ACTION_ID_V1 = 'action.invoke' as const;
+export const WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 = { pluginId: 'happier.analytics-views', localId: 'read-series' } as const;
 /** Both public invocation spellings retain the contributed Action's signed root. */
 export function isContributedActionRoot(actionId: string): boolean {
   return actionId === ACTION_INVOKE_ACTION_ID_V1 || parseQualifiedPluginActionId(actionId) !== null;

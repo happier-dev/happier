@@ -3,6 +3,8 @@ export {
     AnalyticsViewHostedConsentInputV1Schema,
     type AnalyticsViewHostedTrustRefusalV1,
     type AnalyticsViewHostedConsentInputV1,
+    AnalyticsViewSeriesInputV1Schema, AnalyticsViewSeriesMappingV1Schema,
+    type AnalyticsViewSeriesInputV1, type AnalyticsViewSeriesMappingV1,
     AnalyticsViewUpdateInputV1Schema,
     AnalyticsViewUpdateResultV1Schema,
     DataViewRefV1Schema,

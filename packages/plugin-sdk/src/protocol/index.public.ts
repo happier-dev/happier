@@ -288,3 +288,5 @@ export {
 
 /** Deployment target choice readers embed the same preparation custody schema. */
 export { DeploymentTargetPreparationBaseV1ProtocolSchema } from '../deploymentTargets.js';
+
+export { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1, WorkflowMetricSeriesResultV1ProtocolSchema } from './workflowMetricSeries.js';

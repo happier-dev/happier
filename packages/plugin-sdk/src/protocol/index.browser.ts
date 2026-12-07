@@ -265,3 +265,5 @@ export { resolveLaunchProfilePlacementDirectoryIntentV1 } from './launchProfileP
 export { selectCurrentPreviewEnvironmentsV1 } from './deployment.js';
 export { selectPublicTelemetryCollectorDomainV1 } from './deployment.js';
 export { tryReadGitHubChannelRepositoryCredentialSelectionV1 } from './githubChannels.js';
+
+export { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1, WorkflowMetricSeriesResultV1ProtocolSchema } from './workflowMetricSeries.js';
