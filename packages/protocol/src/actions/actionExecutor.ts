@@ -260,7 +260,7 @@ import { PROJECT_SETUP_ARTIFACT_KIND_V1, ProjectSharedSetupV1Schema } from '../p
 import { PROJECT_SETUP_SET_ACTION_ID_V1, PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1 } from './projectActionIdsV1.js';
 import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from './specs/projectStartersActionIdsV1.js';
 import { isProjectSetupSetChildInputV1 } from '../projects/projectSetupSetV1.js';
-import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
+import { ANALYTICS_VIEWS_PLUGIN_ID, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../json/strictJsonValue.js';
 import { resolveActionOriginationPreferenceFailureV1 } from './executor/actionOriginationPreferences.js';
@@ -5938,12 +5938,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const viewCaller = ctx.actionCaller;
         const isViewDefinitionWrite = 'header' in artifactInput
           && artifactInput.header.kind === ANALYTICS_VIEW_ARTIFACT_KIND_V1 && 'body' in artifactInput
-          && viewCaller?.kind === 'plugin' && viewCaller.pluginId === ANALYTICS_VIEWS_PLUGIN_ID
-          && viewCaller.sourceCustody?.kind === 'bundled_first_party'
-          && ((artifactActionId === ARTIFACT_CREATE_ACTION_ID_V1 && viewCaller.contributionLocalId === ANALYTICS_VIEW_ACTION_IDS.create)
-            || (artifactActionId === ARTIFACT_UPDATE_ACTION_ID_V1
-              && (viewCaller.contributionLocalId === ANALYTICS_VIEW_ACTION_IDS.update
-                || viewCaller.contributionLocalId === ANALYTICS_VIEW_ACTION_IDS.hostedConsent)));
+          && viewCaller?.kind === 'plugin' && viewCaller.pluginId === ANALYTICS_VIEWS_PLUGIN_ID;
         // Other hidden documents keep their specialized write policy. A shared setup
         // publication must match its closed body schema; retagging alone cannot admit it.
         if ('header' in artifactInput && !getArtifactKindPolicyV1(artifactInput.header.kind).browserListed

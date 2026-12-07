@@ -197,7 +197,7 @@ describe('ordinary Artifact Actions', () => {
     const pluginContext = { ...context, surface: 'plugin', authority: 'account_automation', actionCaller: caller,
       actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'artifact.update': ['plugin'] } }) } as const;
     await expect(executor.execute('artifact.update', { ...write, header: view.header }, {
-      ...pluginContext, actionCaller: { ...caller, contributionLocalId: ANALYTICS_VIEW_ACTION_IDS.read },
+      ...pluginContext, actionCaller: { ...caller, pluginId: 'acme.other-plugin' },
     })).resolves.toMatchObject({ ok: false, errorCode: 'artifact_kind_internal' });
     const approvalsCreate = vi.fn(async () => ({ artifactId: 'pending-update' }));
     const approvalExecutor = createActionExecutor({ artifactAction: boundary.action, approvalsCreate });
