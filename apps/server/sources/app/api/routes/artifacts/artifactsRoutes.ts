@@ -441,6 +441,7 @@ export function artifactsRoutes(app: Fastify) {
             200: ArtifactKindWriteBatchResponseV1Schema,
             400: z.object({ error: z.literal('duplicate_artifact_id') }),
             404: z.object({ error: z.literal('not_found') }),
+            500: z.object({ error: z.literal('Failed to update artifact') }),
             503: artifactMutationUnavailableResponse,
         } },
     }, async (request, reply) => {
