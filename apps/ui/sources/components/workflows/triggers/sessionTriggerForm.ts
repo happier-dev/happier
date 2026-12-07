@@ -2,7 +2,14 @@ import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contribut
 import { normalizeWorkflowIngress } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1, workflowSelectionChoosesEngineV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { SessionInitialTriggerDefinitionV1Schema, type WorkflowTriggerSetV1, type SessionInitialTriggerDefinitionV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
-import { AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1, type AutomationSessionLifecycleEvent, type AutomationSessionLifecyclePolicy, type AutomationSessionLifecycleSubjectV1 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
+import {
+    AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1,
+    AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1,
+    type AutomationSessionLifecycleAttentionKind,
+    type AutomationSessionLifecycleEvent,
+    type AutomationSessionLifecyclePolicy,
+    type AutomationSessionLifecycleSubjectV1,
+} from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { projectFollowEventConditionPickerV1, type AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { TriggerTargetV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
@@ -67,6 +74,55 @@ export type TriggerWhenValue =
 
 export function isSessionLifecycleWhen(when: TriggerWhenValue): when is SessionLifecycleWhen {
     return Object.hasOwn(AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1, when.kind);
+}
+
+export type SessionAttentionFilterOption = 'any' | AutomationSessionLifecycleAttentionKind;
+
+const ATTENTION_KIND_FILTER_POINTER = '/attentionKind';
+
+function isAttentionKindValue(value: unknown): value is AutomationSessionLifecycleAttentionKind {
+    const properties = (AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1 as Readonly<{
+        properties?: Readonly<Record<string, Readonly<{ enum?: readonly string[] }>>>;
+    }>).properties;
+    const enumValues = properties?.attentionKind?.enum ?? [];
+    return typeof value === 'string' && enumValues.includes(value);
+}
+
+/** Projects the 4-way attention filter options directly from the protocol payload schema. */
+export function readSessionAttentionFilterOptions(): readonly SessionAttentionFilterOption[] {
+    const properties = (AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1 as Readonly<{
+        properties?: Readonly<Record<string, Readonly<{ enum?: readonly string[] }>>>;
+    }>).properties;
+    const enumValues = (properties?.attentionKind?.enum ?? []).filter(isAttentionKindValue);
+    return ['any', ...enumValues];
+}
+
+export function readSessionAttentionKindFilter(
+    filter: AutomationEventFilterV1 | undefined,
+): SessionAttentionFilterOption {
+    const clause = filter?.all.find(
+        (candidate) => candidate.field === ATTENTION_KIND_FILTER_POINTER && candidate.op === 'eq',
+    );
+    if (clause && clause.op === 'eq' && isAttentionKindValue(clause.value)) {
+        return clause.value;
+    }
+    return 'any';
+}
+
+export function setSessionAttentionKindFilter(
+    filter: AutomationEventFilterV1 | undefined,
+    option: SessionAttentionFilterOption,
+): AutomationEventFilterV1 | undefined {
+    const remaining = (filter?.all ?? []).filter(
+        (candidate) => candidate.field !== ATTENTION_KIND_FILTER_POINTER,
+    );
+    if (option === 'any') {
+        return remaining.length === 0 ? undefined : { v: 1, all: remaining };
+    }
+    return {
+        v: 1,
+        all: [{ field: ATTENTION_KIND_FILTER_POINTER, op: 'eq', value: option }, ...remaining],
+    };
 }
 
 export const TRIGGER_THEN_KINDS = ['sendPrompt', 'doAction', 'notifyMe', 'runWorkflow'] as const;

@@ -11,11 +11,38 @@ import type { DatabaseAgentLevelV1 } from '../deployments/deploymentEnvironmentD
 import type { ArtifactCallerAccessV1 } from '../artifacts/artifactAccessV1.js';
 import { isDiscussionInviteActionIdV1 } from '../discussions/actionIds.js';
 import { applySessionApprovalConsentsV1 } from './sessionApprovalConsentsV1.js';
+import { FollowNeedsYouTypeV1Schema } from '../sessions/follow/sessionFollowPolicyV1.js';
 
 import { ApprovalProfileIdV1Schema } from './approvalProfileIdV1.js';
 export { ApprovalProfileIdV1Schema } from './approvalProfileIdV1.js';
 const ApprovalProfileSurfaceListV1Schema = lazyZodSchema(() => z.array(z.keyof(ActionSurfaceSchema)));
 export type ApprovalProfileMergeModeV1 = 'full' | 'tighten-only';
+
+/**
+ * Narrow, closed auto-decision bounds for session attention actions
+ * (`session.permission.respond` / `session.user_action.answer`) inside an
+ * ApprovalProfileV1 row. `allowDanger` defaults to `false` so waiving safe
+ * question answers never waives `danger`-class permission approvals without an
+ * explicit person-authored rule.
+ */
+export const ApprovalProfileSessionAttentionBoundsV1Schema = lazyZodSchema(() => z.strictObject({
+  allowedAttentionKinds: z.optional(z.array(FollowNeedsYouTypeV1Schema)),
+  allowDanger: z.optional(z.boolean()),
+}));
+export type ApprovalProfileSessionAttentionBoundsV1 = z.infer<
+  typeof ApprovalProfileSessionAttentionBoundsV1Schema
+>;
+
+export type ApprovalProfileSessionAttentionDecisionV1 =
+  | Readonly<{ allowed: true }>
+  | Readonly<{
+    allowed: false;
+    reason:
+      | 'no_profile_rule'
+      | 'action_disabled'
+      | 'danger_requires_explicit_rule'
+      | 'attention_kind_not_allowed';
+  }>;
 
 /**
  * The Account Approval-settings policy fields of one Action. Placements and tool exposure
@@ -25,6 +52,7 @@ export const ApprovalProfileActionRowV1Schema = lazyZodSchema(() => z.strictObje
   enabled: z.optional(z.boolean()),
   disabledSurfaces: z.optional(ApprovalProfileSurfaceListV1Schema),
   approvalRequiredSurfaces: z.optional(ApprovalProfileSurfaceListV1Schema),
+  sessionAttention: z.optional(ApprovalProfileSessionAttentionBoundsV1Schema),
 }));
 /**
  * A named per-Action overlay opened from an approval-profile Artifact,
@@ -203,4 +231,29 @@ export function resolveProfiledActionsSettingsV1(settings: ActionsSettingsV1, ap
     ? context.actionsSettings : undefined;
   return { settings: retainedInvitationPolicy ? tightenActionsSettingsV1(retainedInvitationPolicy, effective) : effective,
     ...(selected ? { profile: selected.resolution } : {}) };
+}
+
+/**
+ * Canonical evaluator for scoped `ApprovalProfileV1` session-attention auto-decision bounds.
+ * Fails closed when the profile, action row, or `sessionAttention` bounds are absent, when the
+ * action is disabled, when `safety === 'danger'` without an explicit `allowDanger: true`, or
+ * when `attentionKind` is outside `allowedAttentionKinds`.
+ */
+export function evaluateApprovalProfileSessionAttentionAutoDecisionV1(params: Readonly<{
+  profile: ApprovalProfileV1 | null | undefined;
+  actionId: 'session.permission.respond' | 'session.user_action.answer';
+  attentionKind: z.infer<typeof FollowNeedsYouTypeV1Schema>;
+  safety: 'safe' | 'danger';
+}>): ApprovalProfileSessionAttentionDecisionV1 {
+  const row = params.profile?.actions?.[params.actionId];
+  const bounds = row?.sessionAttention;
+  if (!row || !bounds) return { allowed: false, reason: 'no_profile_rule' };
+  if (row.enabled === false) return { allowed: false, reason: 'action_disabled' };
+  if (params.safety === 'danger' && bounds.allowDanger !== true) {
+    return { allowed: false, reason: 'danger_requires_explicit_rule' };
+  }
+  if (bounds.allowedAttentionKinds !== undefined && !bounds.allowedAttentionKinds.includes(params.attentionKind)) {
+    return { allowed: false, reason: 'attention_kind_not_allowed' };
+  }
+  return { allowed: true };
 }

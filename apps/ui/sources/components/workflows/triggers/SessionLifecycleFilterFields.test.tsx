@@ -29,3 +29,32 @@ it('restores an empty Sentence snapshot after an invalid operand without leaving
     expect(current).not.toHaveProperty('filterInvalid');
     expect(screen.findByTestId('automation-event-filter-clause-draft-0-value')).toBeNull();
 });
+
+it('renders the 4-way attentionKind selector for needsYou triggers and updates /attentionKind filter clauses', async () => {
+    let current: SessionLifecycleWhen = { kind: 'needsYou' };
+    function Habit() {
+        const [when, setWhen] = React.useState<SessionLifecycleWhen>(current);
+        current = when;
+        return <SessionLifecycleFilterFields when={when} onChange={setWhen} />;
+    }
+    const screen = await renderScreen(<Habit />);
+    expect(screen.findByTestId('session-lifecycle-attention-kind-any')).not.toBeNull();
+    expect(screen.findByTestId('session-lifecycle-attention-kind-decision')).not.toBeNull();
+    expect(screen.findByTestId('session-lifecycle-attention-kind-approval')).not.toBeNull();
+    expect(screen.findByTestId('session-lifecycle-attention-kind-blocked')).not.toBeNull();
+
+    await screen.pressByTestIdAsync('session-lifecycle-attention-kind-blocked');
+    expect(current.filter).toEqual({
+        v: 1,
+        all: [{ field: '/attentionKind', op: 'eq', value: 'blocked' }],
+    });
+
+    await screen.pressByTestIdAsync('session-lifecycle-attention-kind-decision');
+    expect(current.filter).toEqual({
+        v: 1,
+        all: [{ field: '/attentionKind', op: 'eq', value: 'decision' }],
+    });
+
+    await screen.pressByTestIdAsync('session-lifecycle-attention-kind-any');
+    expect(current.filter).toBeUndefined();
+});

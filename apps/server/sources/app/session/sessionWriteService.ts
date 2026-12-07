@@ -42,6 +42,7 @@ import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { admitConcurrentInteractiveRunInTx } from "@/app/plans/accountPlanEntitlement";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { scheduleSessionPersonalEvent } from "@/app/session/personal/publishPersonalEvent";
+import { resolveRequestFollowEventV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { readSessionFinishedTurnInTx, SESSION_FINISHED_TURN_SELECT } from './awareness/sessionManagerProjection';
 import { readSessionManagerInTx } from './follow/sessionManagerService';
 import { acceptSessionPersonalEventOnceInTx, canSessionFollowEventSelectAnyCandidate } from '@/app/session/personal/eventEligibility';
@@ -2577,6 +2578,9 @@ async function publishCommittedSessionRequestOccurrencesInTx(tx: Tx, input: Read
     runtimeComposition?: SubmitSessionActivityRemoteAlertsParams['runtimeComposition'];
 }>): Promise<void> {
     for (const occurrence of input.occurrences) {
+        const attentionKind = occurrence.followEvent?.kind === 'needs_you'
+            ? occurrence.followEvent.type
+            : resolveRequestFollowEventV1({ requestKind: occurrence.requestKind }).type;
         const lifecycleAdmissions = await admitSessionLifecycleAutomationRunsTx({
             tx, accountId: input.ownerAccountId,
             presetPoolSelections: input.presetPoolSelections,
@@ -2585,6 +2589,7 @@ async function publishCommittedSessionRequestOccurrencesInTx(tx: Tx, input: Read
                 v: 1, kind: 'sessionLifecycle', event: 'userActionRequired', sourceSessionId: input.sessionId,
                 sourceTurnId: occurrence.sourceTurnId, requestId: occurrence.requestId,
                 requestKind: occurrence.requestKind, occurredAt: occurrence.occurredAt,
+                facts: { attentionKind },
             },
         });
         scheduleSessionLifecycleAdmissionDiagnostics({

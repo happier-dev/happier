@@ -21165,6 +21165,13 @@ export type ActionDtoShape_6adc743b0420e6f3 = [
 export type ActionDtoShape_6ade01a5392bf464 = [
     (ActionDtoShape_91575ef96ee5a92b)[] | undefined
 ][0];
+export type ActionDtoShape_6ae0e6f86ea84894 = [
+    {
+        name: string;
+        actions?: ActionDtoShape_6fba26076b27e082;
+        approvalWaivedSurfaces?: Record<string, ('agent' | 'api' | 'cli' | 'mcp' | 'plugin' | 'rpc' | 'ui' | 'voice')[]> | undefined;
+    }
+][0];
 export type ActionDtoShape_6af7e4ad15232077 = [
     {
         period: ActionDtoShape_02f435f375cd5c3d;
@@ -22030,6 +22037,9 @@ export type ActionDtoShape_6fad1b30e25de912 = [
 ][0];
 export type ActionDtoShape_6fb8258345c67fb3 = [
     undefined | ActionDtoShape_f47ab1a9ce872a25
+][0];
+export type ActionDtoShape_6fba26076b27e082 = [
+    Record<string, ActionDtoShape_dbf036e9a34bc747> | undefined
 ][0];
 export type ActionDtoShape_6fc09113bbc5b29f = [
     {
@@ -27793,9 +27803,6 @@ export type ActionDtoShape_8caf70b103596358 = [
 export type ActionDtoShape_8cbaba2e979fec8b = [
     undefined | ActionDtoShape_5082e2bdcd770341
 ][0];
-export type ActionDtoShape_8cbd98038a249511 = [
-    Record<string, ActionDtoShape_b927a8b5d560c1e5> | undefined
-][0];
 export type ActionDtoShape_8cc3a13d84048095 = [
     {
         [x: string]: unknown;
@@ -33058,6 +33065,12 @@ export type ActionDtoShape_a838d371ce04da12 = [
         endpointHealth: 'available' | 'invalid_response' | 'not_checked' | 'rate_limited' | 'temporarily_unavailable' | 'unauthorized' | 'unreachable';
     }
 ][0];
+export type ActionDtoShape_a8434aab70ffe36a = [
+    {
+        allowedAttentionKinds?: ('approval' | 'blocked' | 'decision')[] | undefined;
+        allowDanger?: boolean | undefined;
+    }
+][0];
 export type ActionDtoShape_a850a86205eda17a = [
     {
         kind: 'recurring_automation';
@@ -36441,13 +36454,6 @@ export type ActionDtoShape_b91b5731fbf9bf83 = [
         committedAtMs?: number | undefined;
         checkpointCommittedAtMs?: number | undefined;
         retainedChange?: ActionDtoShape_8b1fe35714adaec7;
-    }
-][0];
-export type ActionDtoShape_b927a8b5d560c1e5 = [
-    {
-        enabled?: boolean | undefined;
-        disabledSurfaces?: ('agent' | 'api' | 'cli' | 'mcp' | 'plugin' | 'rpc' | 'ui' | 'voice')[] | undefined;
-        approvalRequiredSurfaces?: ('agent' | 'api' | 'cli' | 'mcp' | 'plugin' | 'rpc' | 'ui' | 'voice')[] | undefined;
     }
 ][0];
 export type ActionDtoShape_b92b97f4dbac4d7a = [
@@ -43374,6 +43380,14 @@ export type ActionDtoShape_dbef2ec4b0b157ba = [
         repoId: string;
     }
 ][0];
+export type ActionDtoShape_dbf036e9a34bc747 = [
+    {
+        enabled?: boolean | undefined;
+        disabledSurfaces?: ('agent' | 'api' | 'cli' | 'mcp' | 'plugin' | 'rpc' | 'ui' | 'voice')[] | undefined;
+        approvalRequiredSurfaces?: ('agent' | 'api' | 'cli' | 'mcp' | 'plugin' | 'rpc' | 'ui' | 'voice')[] | undefined;
+        sessionAttention?: ActionDtoShape_f6eb204bb0ae3d18;
+    }
+][0];
 export type ActionDtoShape_dbf286d325fec1cc = [
     {
         kind: 'target_unavailable';
@@ -44923,13 +44937,6 @@ export type ActionDtoShape_e4c57028159a1706 = [
         kind: 'commit';
         commit: string;
         parent?: string;
-    }
-][0];
-export type ActionDtoShape_e4d56a8ca1756262 = [
-    {
-        name: string;
-        actions?: ActionDtoShape_8cbd98038a249511;
-        approvalWaivedSurfaces?: Record<string, ('agent' | 'api' | 'cli' | 'mcp' | 'plugin' | 'rpc' | 'ui' | 'voice')[]> | undefined;
     }
 ][0];
 export type ActionDtoShape_e4db2e7e2fbc72a1 = [
@@ -48290,6 +48297,9 @@ export type ActionDtoShape_f6dfc34a16cdd565 = [
         kind: 'builtIn';
         petId: string;
     }
+][0];
+export type ActionDtoShape_f6eb204bb0ae3d18 = [
+    undefined | ActionDtoShape_a8434aab70ffe36a
 ][0];
 export type ActionDtoShape_f6f3428f40d5a82d = [
     {

@@ -328,9 +328,15 @@ async function admitSessionLifecycleCandidatesTx(params: Readonly<{
         : params.resolvedOriginRunId !== undefined
             ? params.resolvedOriginRunId
             : await readAutomationLifecycleOriginRunIdTx(params.tx, occurrence);
-    const originTriggerIds = originRunId !== null
-        ? (await readAutomationRunCauseChainTx(params.tx, originRunId)).triggerIds
-        : new Set<string>();
+    const causeChain = originRunId !== null
+        ? await readAutomationRunCauseChainTx(params.tx, originRunId)
+        : null;
+    // OD-D3-1: Block all transitive userActionRequired -> userActionRequired causal cascades
+    // across triggers (A -> B as well as cycles A -> A) without consuming trigger budget.
+    if (occurrence.event === "userActionRequired" && causeChain?.sessionLifecycleEvents.has("userActionRequired")) {
+        return [];
+    }
+    const originTriggerIds = causeChain?.triggerIds ?? new Set<string>();
     const lockedScopedById = await lockScopedAutomationTriggersBatchInTx(
         params.tx,
         params.accountId,

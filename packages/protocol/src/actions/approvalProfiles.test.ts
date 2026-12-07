@@ -3,6 +3,7 @@ import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import {
   applyApprovalProfileOverlayV1,
   ApprovalProfileV1Schema,
+  evaluateApprovalProfileSessionAttentionAutoDecisionV1,
   resolveProfiledActionsSettingsV1,
   resolveSessionApprovalProfileReferenceV1,
 } from './approvalProfiles.js';
@@ -120,5 +121,122 @@ describe('approval profile overlay', () => {
       normalizeActionsSettingsV1({ v: 1, machineApprovalProfiles: { m: 4 } })
         .machineApprovalProfiles,
     ).toBeUndefined();
+  });
+
+  it('enforces scoped sessionAttention auto-decision bounds with allowDanger defaulting to false', () => {
+    const safeQuestionsOnly = ApprovalProfileV1Schema.parse({
+      id: 'safe-questions',
+      name: 'Auto-answer safe questions',
+      actions: {
+        'session.user_action.answer': {
+          sessionAttention: {
+            allowedAttentionKinds: ['decision'],
+          },
+        },
+        'session.permission.respond': {
+          sessionAttention: {
+            allowedAttentionKinds: ['approval'],
+          },
+        },
+      },
+    });
+
+    // Safe question answer is allowed under the profile.
+    expect(evaluateApprovalProfileSessionAttentionAutoDecisionV1({
+      profile: safeQuestionsOnly,
+      actionId: 'session.user_action.answer',
+      attentionKind: 'decision',
+      safety: 'safe',
+    })).toEqual({ allowed: true });
+
+    // Non-matching attention kind is refused.
+    expect(evaluateApprovalProfileSessionAttentionAutoDecisionV1({
+      profile: safeQuestionsOnly,
+      actionId: 'session.user_action.answer',
+      attentionKind: 'blocked',
+      safety: 'safe',
+    })).toEqual({ allowed: false, reason: 'attention_kind_not_allowed' });
+
+    // Danger-class approvals are refused when allowDanger is omitted (defaults to false).
+    expect(evaluateApprovalProfileSessionAttentionAutoDecisionV1({
+      profile: safeQuestionsOnly,
+      actionId: 'session.permission.respond',
+      attentionKind: 'approval',
+      safety: 'danger',
+    })).toEqual({ allowed: false, reason: 'danger_requires_explicit_rule' });
+
+    // Safe deny/abort on permission.respond is allowed when attentionKind matches.
+    expect(evaluateApprovalProfileSessionAttentionAutoDecisionV1({
+      profile: safeQuestionsOnly,
+      actionId: 'session.permission.respond',
+      attentionKind: 'approval',
+      safety: 'safe',
+    })).toEqual({ allowed: true });
+
+    // Explicit allowDanger: true permits danger approval for the matching kind.
+    const explicitDanger = ApprovalProfileV1Schema.parse({
+      id: 'explicit-danger',
+      name: 'Explicit danger approval',
+      actions: {
+        'session.permission.respond': {
+          sessionAttention: {
+            allowedAttentionKinds: ['approval'],
+            allowDanger: true,
+          },
+        },
+      },
+    });
+    expect(evaluateApprovalProfileSessionAttentionAutoDecisionV1({
+      profile: explicitDanger,
+      actionId: 'session.permission.respond',
+      attentionKind: 'approval',
+      safety: 'danger',
+    })).toEqual({ allowed: true });
+
+    // Disabled action row is refused even with sessionAttention bounds.
+    const disabledAction = ApprovalProfileV1Schema.parse({
+      id: 'disabled-attention',
+      name: 'Disabled',
+      actions: {
+        'session.user_action.answer': {
+          enabled: false,
+          sessionAttention: { allowedAttentionKinds: ['decision'] },
+        },
+      },
+    });
+    expect(evaluateApprovalProfileSessionAttentionAutoDecisionV1({
+      profile: disabledAction,
+      actionId: 'session.user_action.answer',
+      attentionKind: 'decision',
+      safety: 'safe',
+    })).toEqual({ allowed: false, reason: 'action_disabled' });
+
+    // Missing profile or missing sessionAttention rule fails closed.
+    expect(evaluateApprovalProfileSessionAttentionAutoDecisionV1({
+      profile: null,
+      actionId: 'session.user_action.answer',
+      attentionKind: 'decision',
+      safety: 'safe',
+    })).toEqual({ allowed: false, reason: 'no_profile_rule' });
+
+    // Strict schema rejects unknown attention kinds and unknown fields.
+    expect(ApprovalProfileV1Schema.safeParse({
+      id: 'bad-kind',
+      name: 'Bad',
+      actions: {
+        'session.user_action.answer': {
+          sessionAttention: { allowedAttentionKinds: ['unknown'] },
+        },
+      },
+    }).success).toBe(false);
+    expect(ApprovalProfileV1Schema.safeParse({
+      id: 'bad-key',
+      name: 'Bad',
+      actions: {
+        'session.user_action.answer': {
+          sessionAttention: { allowDanger: false, extraField: true },
+        },
+      },
+    }).success).toBe(false);
   });
 });

@@ -23,6 +23,7 @@ import {
   SessionUserActionRequiredRequestKindV1Schema,
   type SessionUserActionRequiredRequestKindV1,
 } from '../sessions/userActionRequiredOccurrenceV1.js';
+import { FollowNeedsYouTypeV1Schema } from '../sessions/follow/sessionFollowPolicyV1.js';
 
 export const AutomationSessionLifecycleEventSchema = lazyZodSchema(() => z.enum([
   'parentTurnStarted',
@@ -50,6 +51,14 @@ export const AutomationSessionLifecycleRequestKindSchema =
   lazyZodSchema(() => SessionUserActionRequiredRequestKindV1Schema);
 export type AutomationSessionLifecycleRequestKind =
   SessionUserActionRequiredRequestKindV1;
+
+export const AutomationSessionLifecycleAttentionKindSchema =
+  lazyZodSchema(() => FollowNeedsYouTypeV1Schema);
+export type AutomationSessionLifecycleAttentionKind = z.infer<
+  typeof AutomationSessionLifecycleAttentionKindSchema
+>;
+export const AUTOMATION_SESSION_LIFECYCLE_ATTENTION_KINDS_V1 = lazyDefinition(() =>
+  Object.freeze([...FollowNeedsYouTypeV1Schema.options] as readonly AutomationSessionLifecycleAttentionKind[]));
 
 export const AUTOMATION_SESSION_LIFECYCLE_MAX_MATCH_COUNT = 2_147_483_647;
 
@@ -124,6 +133,8 @@ export const AutomationSessionLifecycleFactsSchema = lazyZodSchema(() => z.stric
   launchProfileId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
   /** Null or omission means unavailable evidence, rather than a clean worktree. */
   changedFiles: z.optional(z.nullable(z.boolean())),
+  /** Content-free attention kind projected from the request owner for userActionRequired filtering. */
+  attentionKind: z.optional(AutomationSessionLifecycleAttentionKindSchema),
 }));
 export type AutomationSessionLifecycleFacts = z.infer<typeof AutomationSessionLifecycleFactsSchema>;
 

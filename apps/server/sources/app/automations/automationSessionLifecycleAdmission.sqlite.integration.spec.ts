@@ -423,6 +423,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         scoped?: boolean;
         workflow?: boolean;
         events?: AutomationSessionLifecycleEvent[];
+        filter?: AutomationSessionLifecycleTrigger["filter"];
         policy?:
             | { kind: "currentTurn"; sourceTurnId: string }
             | { kind: "firstMatch" }
@@ -480,6 +481,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
             subject: { kind: "session", serverId, sessionId: params.sessionId },
             events: params.events ?? ["parentTurnCompleted"],
             policy: params.policy ?? { kind: "currentTurn", sourceTurnId: params.turnId },
+            ...(params.filter === undefined ? {} : { filter: params.filter }),
         };
         const lifecycle = encodeAutomationSessionLifecycleConfiguration(projectAutomationSessionLifecycleStructuralTrigger(definition));
         const triggerId = randomUUID();
@@ -1885,5 +1887,169 @@ describe("Session lifecycle Automation admission on SQLite", () => {
             mutation: { v: 1, sessionId: current.sessionId, mutationId: `replay-${current.suffix}`, action: "complete", turnId: current.turnId, observedAt: observedAt + 1 },
         });
         await expect(db.automationRun.count({ where: { triggerId: created.id } })).resolves.toBe(0);
+    });
+
+    it("filters userActionRequired occurrences by projected attentionKind without consuming budget on non-matches", async () => {
+        const current = await source();
+        const blockedTrigger = await trigger({
+            ...current,
+            events: ["userActionRequired"],
+            policy: { kind: "nextMatches", count: 1 },
+            filter: { v: 1, all: [{ field: "/attentionKind", op: "eq", value: "blocked" }] },
+        });
+        const decisionTrigger = await trigger({
+            ...current,
+            events: ["userActionRequired"],
+            policy: { kind: "everyMatch" },
+            filter: { v: 1, all: [{ field: "/attentionKind", op: "eq", value: "decision" }] },
+        });
+        const anyTrigger = await trigger({
+            ...current,
+            events: ["userActionRequired"],
+            policy: { kind: "everyMatch" },
+        });
+        const sessionBefore = await db.session.findUniqueOrThrow({
+            where: { id: current.sessionId },
+            select: { agentStateVersion: true },
+        });
+
+        const permissionWrite = await updateSessionAgentState({
+            actorUserId: current.accountId,
+            sessionId: current.sessionId,
+            expectedVersion: sessionBefore.agentStateVersion,
+            agentStateCiphertext: "{}",
+            userActionRequiredOccurrences: [{
+                requestId: "req-approval-1",
+                sourceTurnId: current.turnId,
+                requestKind: "permission",
+                occurredAt: Date.now(),
+                followEvent: { kind: "needs_you", type: "approval" },
+            }],
+        });
+        expect(permissionWrite).toMatchObject({ ok: true });
+        if (!permissionWrite.ok) throw new Error("Expected permission agentState write to succeed");
+
+        await expect(db.automationRun.count({ where: { triggerId: blockedTrigger.id } })).resolves.toBe(0);
+        await expect(db.automationTrigger.findUniqueOrThrow({
+            where: { id: blockedTrigger.id },
+            select: { remainingOccurrences: true },
+        })).resolves.toEqual({ remainingOccurrences: 1 });
+        await expect(db.automationRun.count({ where: { triggerId: decisionTrigger.id } })).resolves.toBe(0);
+        await expect(db.automationRun.count({ where: { triggerId: anyTrigger.id } })).resolves.toBe(1);
+
+        const blockedWrite = await updateSessionAgentState({
+            actorUserId: current.accountId,
+            sessionId: current.sessionId,
+            expectedVersion: permissionWrite.version,
+            agentStateCiphertext: '{"blocked":true}',
+            userActionRequiredOccurrences: [{
+                requestId: "req-blocked-1",
+                sourceTurnId: current.turnId,
+                requestKind: "user_action",
+                occurredAt: Date.now() + 1,
+                followEvent: { kind: "needs_you", type: "blocked" },
+            }],
+        });
+        expect(blockedWrite).toMatchObject({ ok: true });
+
+        await expect(db.automationRun.count({ where: { triggerId: blockedTrigger.id } })).resolves.toBe(1);
+        await expect(db.automationTrigger.findUniqueOrThrow({
+            where: { id: blockedTrigger.id },
+            select: { remainingOccurrences: true },
+        })).resolves.toEqual({ remainingOccurrences: 0 });
+        await expect(db.automationRun.count({ where: { triggerId: decisionTrigger.id } })).resolves.toBe(0);
+        await expect(db.automationRun.count({ where: { triggerId: anyTrigger.id } })).resolves.toBe(2);
+    });
+
+    it("suppresses transitive userActionRequired cascades across different triggers (OD-D3-1)", async () => {
+        const current = await source();
+        const triggerA = await trigger({
+            ...current,
+            events: ["userActionRequired"],
+            policy: { kind: "everyMatch" },
+        });
+        const triggerB = await trigger({
+            ...current,
+            events: ["userActionRequired"],
+            policy: { kind: "nextMatches", count: 1 },
+        });
+
+        // First userActionRequired occurrence on a user-initiated turn admits Run A and Run B.
+        const initialSession = await db.session.findUniqueOrThrow({
+            where: { id: current.sessionId },
+            select: { agentStateVersion: true },
+        });
+        const firstWrite = await updateSessionAgentState({
+            actorUserId: current.accountId,
+            sessionId: current.sessionId,
+            expectedVersion: initialSession.agentStateVersion,
+            agentStateCiphertext: "{}",
+            userActionRequiredOccurrences: [{
+                requestId: "req-root-1",
+                sourceTurnId: current.turnId,
+                requestKind: "user_action",
+                occurredAt: Date.now(),
+                followEvent: { kind: "needs_you", type: "decision" },
+            }],
+        });
+        expect(firstWrite).toMatchObject({ ok: true });
+        if (!firstWrite.ok) throw new Error("Expected initial agentState write to succeed");
+
+        const runA = await db.automationRun.findFirstOrThrow({
+            where: { triggerId: triggerA.id },
+            select: { id: true },
+        });
+        // Add a fresh third userActionRequired trigger C that was NOT in Run A's triggerIds.
+        const triggerC = await trigger({
+            ...current,
+            events: ["userActionRequired"],
+            policy: { kind: "nextMatches", count: 1 },
+        });
+
+        // Now Run A initiates a child workflow turn in the same session, and that turn raises a new userActionRequired.
+        const childTurnId = `turn-child-${current.suffix}`;
+        const childTurnStart = await applySessionTurnMutation({
+            actorUserId: current.accountId,
+            mutation: {
+                v: 1,
+                sessionId: current.sessionId,
+                mutationId: `start-child-${current.suffix}`,
+                action: "begin",
+                turnId: childTurnId,
+                observedAt: Date.now() + 10,
+                initiator: "workflow",
+                workDepth: 2,
+                workflowInvocation: {
+                    runId: runA.id,
+                    invocationRecordId: `invocation-${current.suffix}`,
+                },
+            },
+        });
+        expect(childTurnStart).toMatchObject({ ok: true, didApply: true });
+
+        const cascadeWrite = await updateSessionAgentState({
+            actorUserId: current.accountId,
+            sessionId: current.sessionId,
+            expectedVersion: firstWrite.version,
+            agentStateCiphertext: "{}",
+            userActionRequiredOccurrences: [{
+                requestId: "req-cascade-2",
+                sourceTurnId: childTurnId,
+                requestKind: "permission",
+                occurredAt: Date.now() + 20,
+                followEvent: { kind: "needs_you", type: "approval" },
+            }],
+        });
+        expect(cascadeWrite).toMatchObject({ ok: true });
+
+        // Trigger A (cycle A -> A) AND Trigger C (cross-trigger A -> C) must both be suppressed with 0 budget consumed.
+        await expect(db.automationRun.count({ where: { triggerId: triggerA.id } })).resolves.toBe(1);
+        await expect(db.automationRun.count({ where: { triggerId: triggerC.id } })).resolves.toBe(0);
+        await expect(db.automationTrigger.findUniqueOrThrow({
+            where: { id: triggerC.id },
+            select: { remainingOccurrences: true },
+        })).resolves.toEqual({ remainingOccurrences: 1 });
+        // Trigger B also remains at its single initial run.
+        await expect(db.automationRun.count({ where: { triggerId: triggerB.id } })).resolves.toBe(1);
     });
 });

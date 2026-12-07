@@ -16,9 +16,12 @@ import {
     projectSessionTriggerWorkflowInputFields,
     buildSessionTriggerWorkflowInputs,
     createDefaultWhen,
+    readSessionAttentionFilterOptions,
+    readSessionAttentionKindFilter,
     readTriggerThen,
     readTriggerWhen,
     readWorkflowTriggerSetForm,
+    setSessionAttentionKindFilter,
 } from './sessionTriggerForm';
 
 const selection = { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } };
@@ -519,5 +522,54 @@ describe('session trigger form', () => {
         expect(bound).toMatchObject({ kind: 'sessionLifecycle', policy: { kind: 'currentTurn', sourceTurnId: 'turn-7' } });
         const saved = { kind: 'sessionLifecycle', subject, events: ['parentTurnCompleted'], policy: { kind: 'currentTurn', sourceTurnId: 'turn-7' } } as unknown as Parameters<typeof readTriggerWhen>[0];
         expect(readTriggerWhen(saved)).toEqual({ kind: 'turnEnds', subject, events: ['parentTurnCompleted'], sourceTurnId: 'turn-7' });
+    });
+
+    it('projects attentionKind filter options from the protocol schema and compiles/clears /attentionKind clauses', () => {
+        expect(readSessionAttentionFilterOptions()).toEqual(['any', 'decision', 'approval', 'blocked']);
+        expect(readSessionAttentionKindFilter(undefined)).toBe('any');
+
+        const blocked = setSessionAttentionKindFilter(undefined, 'blocked');
+        expect(blocked).toEqual({
+            v: 1,
+            all: [{ field: '/attentionKind', op: 'eq', value: 'blocked' }],
+        });
+        expect(readSessionAttentionKindFilter(blocked)).toBe('blocked');
+
+        // Selecting a different kind replaces the /attentionKind clause while keeping unrelated clauses.
+        const withOther = {
+            v: 1 as const,
+            all: [
+                { field: '/attentionKind', op: 'eq' as const, value: 'blocked' },
+                { field: '/changedFiles', op: 'eq' as const, value: true },
+            ],
+        };
+        expect(setSessionAttentionKindFilter(withOther, 'decision')).toEqual({
+            v: 1,
+            all: [
+                { field: '/attentionKind', op: 'eq', value: 'decision' },
+                { field: '/changedFiles', op: 'eq', value: true },
+            ],
+        });
+
+        // Selecting 'any' clears /attentionKind and omits empty filters for 100% compatibility.
+        expect(setSessionAttentionKindFilter(blocked, 'any')).toBeUndefined();
+        expect(setSessionAttentionKindFilter(withOther, 'any')).toEqual({
+            v: 1,
+            all: [{ field: '/changedFiles', op: 'eq', value: true }],
+        });
+
+        // Round-trips through buildTriggerDefinition / readTriggerWhen.
+        const built = buildTriggerDefinition({
+            when: { kind: 'needsYou', filter: blocked },
+            enabled: true,
+            sessionId: null,
+        });
+        expect(built).toEqual({
+            kind: 'sessionLifecycle',
+            enabled: true,
+            events: ['userActionRequired'],
+            policy: { kind: 'everyMatch' },
+            filter: blocked,
+        });
     });
 });

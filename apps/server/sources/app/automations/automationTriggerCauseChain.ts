@@ -1,4 +1,5 @@
 import type { AutomationRunLifecycleOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationRunLifecycle';
+import type { AutomationSessionLifecycleEvent } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import type { AutomationSessionLifecycleOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
@@ -91,6 +92,7 @@ type CauseGraph = Readonly<{
     visitedRunIds: ReadonlySet<string>;
     triggerIdByRunId: ReadonlyMap<string, string>;
     parentByRunId: ReadonlyMap<string, string | null>;
+    sessionLifecycleEvents: ReadonlySet<AutomationSessionLifecycleEvent>;
 }>;
 
 export type PreloadedAutomationRunCauseRow = Readonly<{ id: string }>
@@ -109,6 +111,7 @@ async function readAutomationRunCauseGraphTx(
     const visitedRunIds = new Set<string>();
     const triggerIdByRunId = new Map<string, string>();
     const parentByRunId = new Map<string, string | null>();
+    const sessionLifecycleEvents = new Set<AutomationSessionLifecycleEvent>();
     const preloadedById = new Map(preloadedRuns.map(run => [run.id, run] as const));
     let frontier = [...new Set(initialRunIds)];
 
@@ -150,6 +153,7 @@ async function readAutomationRunCauseGraphTx(
             }
             if (cause?.kind === "trigger" && cause.triggerKind === "sessionLifecycle") {
                 const evidence = cause.evidence;
+                sessionLifecycleEvents.add(evidence.event);
                 if (evidence.event === "sessionArchived") {
                     const nextId = evidence.originRunId ?? null;
                     parentByRunId.set(run.id, nextId);
@@ -227,7 +231,7 @@ async function readAutomationRunCauseGraphTx(
         frontier = [...nextFrontier];
     }
 
-    return { visitedRunIds, triggerIdByRunId, parentByRunId };
+    return { visitedRunIds, triggerIdByRunId, parentByRunId, sessionLifecycleEvents };
 }
 
 /**
@@ -241,15 +245,20 @@ export async function readAutomationRunCauseChainTx(
 ): Promise<Readonly<{
     triggerIds: ReadonlySet<string>;
     runIds: ReadonlySet<string>;
+    sessionLifecycleEvents: ReadonlySet<AutomationSessionLifecycleEvent>;
 }>> {
     const roots = originRunIds === null
         ? []
         : typeof originRunIds === "string"
             ? [originRunIds]
             : originRunIds;
-    if (roots.length === 0) return { triggerIds: new Set(), runIds: new Set() };
+    if (roots.length === 0) return { triggerIds: new Set(), runIds: new Set(), sessionLifecycleEvents: new Set() };
     const graph = await readAutomationRunCauseGraphTx(tx, roots);
-    return { triggerIds: new Set(graph.triggerIdByRunId.values()), runIds: graph.visitedRunIds };
+    return {
+        triggerIds: new Set(graph.triggerIdByRunId.values()),
+        runIds: graph.visitedRunIds,
+        sessionLifecycleEvents: graph.sessionLifecycleEvents,
+    };
 }
 
 /**
