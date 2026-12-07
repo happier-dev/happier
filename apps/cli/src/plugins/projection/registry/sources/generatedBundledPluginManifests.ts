@@ -1486,7 +1486,7 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS: readonly BundledFirstPartyPlug
     pluginId: "happier.provider.lmstudio",
     manifestRelativePath: "assets/bundled-plugin-manifests/lmstudio.json",
     manifestPath: "bundled:happier.provider.lmstudio",
-    daemonEntryPath: null,
+    daemonEntryPath: "@happier-dev/plugins-lmstudio",
     sourceSpec: Object.freeze({
       kind: 'bundled',
       locator: "@happier-dev/plugins-lmstudio",

@@ -682,6 +682,21 @@ describe('executable targeted contribution admission', () => {
         }
     });
 
+    it('serves the bundled LM Studio parser on its first saved-catalogue demand', async () => {
+        const pluginId = 'happier.provider.lmstudio';
+        const fixture = await createAdmittedPluginRuntimeFixture({
+            runtimeOptions: { pluginIds: [pluginId], generationAuthority: fixtureGenerationAuthority([]) },
+        });
+        try {
+            const parsers = await fixture.registry.acquireProviderCatalogParsers?.({ pluginId, localId: 'lmstudio' });
+            expect(parsers?.parsersByFormat['lmstudio-native-models']?.({
+                models: [{ key: 'local-model', type: 'llm', loaded_instances: [] }],
+            })).toMatchObject({ models: [{ id: 'local-model' }] });
+        } finally {
+            await fixture.dispose();
+        }
+    });
+
     it.each([
         { pluginId: 'happier.voice.elevenlabs', localId: 'realtime-elevenlabs' },
         { pluginId: 'happier.voice.xai', localId: 'realtime-grok' },
