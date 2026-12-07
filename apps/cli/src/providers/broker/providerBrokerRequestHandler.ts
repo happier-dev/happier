@@ -35,6 +35,12 @@ import type { TeamCredentialBrokerApplicationFailureCodeV1 } from '@happier-dev/
 import type { TeamCredentialBrokerSourceOpenFailureReason } from './teamCredentialBrokerSourceOwner';
 import { ProviderBrokerApplicationFailureError } from './providerBrokerApplicationFailure';
 
+function teamPrivateEndpointUnavailable(errorCode: 'provider_catalog_unavailable' | 'provider_endpoint_unavailable') {
+    return { ok: false as const, reasonCode: 'resource_unavailable' as const, failureCause: {
+        phase: 'providers.team_credential.broker_endpoint', errorClass: 'Error', errorCode, httpStatus: null,
+    } satisfies ActionFailureCauseV1 };
+}
+
 async function requestProviderAccess(
     access: ManagedProviderEndpointHttpAccess,
     request: ManagedServiceRequest,
@@ -599,7 +605,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
         const admittedPolicy = input.readAdmittedRequestPolicy?.(authority.payload);
         const resolvingEndpoint = request.method === 'GET' && request.pathAndQuery === PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH;
         if (resolvingEndpoint && (!authorizeModelCatalog || !streamLifetime)) {
-            return { ok: false, reasonCode: 'resource_unavailable' };
+            return teamPrivateEndpointUnavailable('provider_endpoint_unavailable');
         }
         let authorizedResource: ProviderBrokerRequestPolicyProjectionV1 | undefined;
         if (resolvingEndpoint && authorizeModelCatalog) {
@@ -610,7 +616,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
                 }), phaseDiagnostic);
             if (!authorized.ok) return authorized;
             authorizedResource = authorized.requestPolicySnapshot;
-            if (!admittedPolicy && !authorizedResource) return { ok: false, reasonCode: 'resource_unavailable' };
+            if (!admittedPolicy && !authorizedResource) return teamPrivateEndpointUnavailable('provider_catalog_unavailable');
             request.signal?.throwIfAborted();
         }
         const freshPolicy = admittedPolicy ? null : await runProviderBrokerApplicationPhase('request_policy', requestId, async () => {
@@ -624,7 +630,8 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
             return { snapshot, sourceCatalog };
         }, phaseDiagnostic);
         const policySnapshot = admittedPolicy ?? freshPolicy?.snapshot;
-        if (!policySnapshot) return { ok: false, reasonCode: 'resource_unavailable' };
+        if (!policySnapshot) return resolvingEndpoint ? teamPrivateEndpointUnavailable('provider_catalog_unavailable')
+            : { ok: false, reasonCode: 'resource_unavailable' };
         // The admitted policy is retained across streams of the same signed
         // job. Home alone decides its activity against the resource revision;
         // a later catalog publication cannot replace this source snapshot.
@@ -664,7 +671,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
             input.retainAdmittedRequestPolicy?.(authority.payload, policySnapshot);
             if (authority.payload.connectedPool && policySnapshot.borrowedEndpointUrl) {
                 const response = projectProviderBrokerEndpointMetadata(policySnapshot.borrowedEndpointUrl);
-                return response ? { ok: true, response } : { ok: false, reasonCode: 'resource_unavailable' };
+                return response ? { ok: true, response } : teamPrivateEndpointUnavailable('provider_endpoint_unavailable');
             }
             // The exact runtime must be materialized to read its declaration.
             // Home authorizes this private metadata demand first; no inference,
@@ -679,12 +686,12 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
                     modelId, sourceRevision: policySnapshot.sourceRevision,
                     ...(freshPolicy?.sourceCatalog ? { sourceCatalog: freshPolicy.sourceCatalog } : {}),
                 }), phaseDiagnostic);
-            if (!selected) return { ok: false, reasonCode: 'resource_unavailable' };
+            if (!selected) return teamPrivateEndpointUnavailable('provider_endpoint_unavailable');
             if ('reasonCode' in selected) return selected;
             request.signal?.throwIfAborted();
             const response = projectProviderBrokerEndpointMetadata(selected.access.endpointUrl(
                 authority.payload.application.endpointTemplateId));
-            return response ? { ok: true, response } : { ok: false, reasonCode: 'resource_unavailable' };
+            return response ? { ok: true, response } : teamPrivateEndpointUnavailable('provider_endpoint_unavailable');
         }
         if (request.method === 'GET' && request.pathAndQuery === '/v1/models') {
             if (!authorizeModelCatalog) return { ok: false, reasonCode: 'resource_unavailable' };

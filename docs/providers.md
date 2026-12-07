@@ -2399,7 +2399,12 @@ A refused Home grant refresh, including the first refresh before dial, is retain
 `broker_refresh_refused` before older native transport can turn it into a closed
 socket or an HTTP refusal without a broker-code header. Team launch refusals
 keep Home's typed admission code across both forms; only untyped transport
-failures become `provider_endpoint_unavailable`. Account failures also retain these closed cause/status facts in the
+failures become `provider_endpoint_unavailable`. In 0.3 development source, the
+private endpoint lookup can refuse a Team launch before native inference. The
+launch retains `resource_unavailable` with a nested `provider_catalog_unavailable`
+when the broker cannot obtain the selected catalog, or `provider_endpoint_unavailable`
+when the broker cannot acquire the source runtime or read its endpoint.
+Account failures also retain these closed cause/status facts in the
 existing `[ProviderBroker] Account connection open refused` and runner dispatch
 refusal records. The hub's `[ProviderBroker] Machine stream admission refused`
 record distinguishes transport identity, binding, signature, unavailable

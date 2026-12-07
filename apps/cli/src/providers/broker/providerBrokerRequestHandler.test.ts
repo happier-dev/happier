@@ -288,6 +288,58 @@ describe('createProviderBrokerRequestHandler', () => {
         }
     });
 
+    it.each([
+        { unavailable: 'authorized policy', cause: 'provider_catalog_unavailable' },
+        { unavailable: 'custodian catalog', cause: 'provider_catalog_unavailable' },
+        { unavailable: 'source runtime', cause: 'provider_endpoint_unavailable' },
+        { unavailable: 'declared endpoint', cause: 'provider_endpoint_unavailable' },
+    ])('carries a missing $unavailable from private endpoint discovery to Session launch', async ({ unavailable, cause }) => {
+        const requestPolicySnapshot = { resourceRevision: 7, source: providerSource, policy: null };
+        const admit = vi.fn();
+        const requestProvider = vi.fn();
+        const acquireSource = async () => unavailable === 'source runtime' ? null : {
+            access: { endpointUrl: () => null, request: requestProvider }, sourceMemberKey: 'member',
+        };
+        const handle = createProviderBrokerRequestHandler({
+            ...handlerSecurity,
+            admit,
+            authorizeModelCatalog: async () => unavailable === 'authorized policy'
+                ? { ok: true } : { ok: true, requestPolicySnapshot },
+            resolveRequestPolicy: async () => unavailable === 'custodian catalog'
+                ? null : await handlerSecurity.resolveRequestPolicy(),
+        });
+        const result = await handle({
+            context: { ...context, streamLifetime: { acquireSource, retire: async () => {}, close: async () => {} } },
+            request: { method: 'GET', pathAndQuery: '/v1/_happier/provider-broker/endpoint', headers: {
+                'x-happier-provider-model-id': 'gpt-5',
+            } },
+        });
+        if (result.ok) throw new Error('expected broker refusal');
+        const responseHeaders = new Headers();
+        let response: Response | undefined;
+        writeProviderBrokerApplicationFailure({
+            header: (name, value) => responseHeaders.set(name, value),
+            code: status => ({ send: body => { response = new Response(JSON.stringify(body), { status, headers: responseHeaders }); } }),
+        }, result);
+        const error = await readProviderBrokerEndpointUrl({
+            localOrigin: 'http://127.0.0.1:1', headers: {}, signal: new AbortController().signal,
+            fetchImpl: async () => { if (!response) throw new Error('expected HTTP refusal'); return response; },
+        }).catch(error => error);
+        if (!(error instanceof SessionTeamCredentialLaunchUnavailableError)) throw error;
+        const launch = projectSessionSpawnFailure({
+            errorCode: 'CHILD_EXITED_BEFORE_WEBHOOK', errorMessage: 'runner exited', agentId: 'claude',
+            errorDetail: { kind: 'launch_error', code: 'CHILD_EXITED_BEFORE_WEBHOOK',
+                message: 'runner exited', failureCause: error.failureCause },
+        });
+        expect(launch).toMatchObject({ type: 'error', code: 'spawn_failed', launchError: {
+            code: 'resource_unavailable', failureCause: { actionCause: {
+                phase: 'providers.team_credential.broker_endpoint', errorCode: cause,
+            } },
+        } });
+        expect(admit).not.toHaveBeenCalled();
+        expect(requestProvider).not.toHaveBeenCalled();
+    });
+
     it('fails closed when current Home facts no longer authorize model-list metadata', async () => {
         const handle = createProviderBrokerRequestHandler({
             ...handlerSecurity,
