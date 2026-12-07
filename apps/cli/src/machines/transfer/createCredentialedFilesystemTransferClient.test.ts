@@ -1,6 +1,7 @@
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { connect, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -158,17 +159,72 @@ describe('credentialed deployment archive byte transport', () => {
             return { status: 200, data: { ok: true, grant: { payload, signature: { alg: 'Ed25519', keyId: trustRoot.keyId,
                 valueBase64Url: Buffer.from(nacl.sign.detached(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), issuer.secretKey)).toString('base64url') } } } };
         });
+        const openTunnels = new Map<string, () => Promise<void>>();
+        let tunnelSequence = 0;
         const dialArchiveTunnel = async (request: { handshakeJson: string }) => {
-            expect(IrohMachineHandshakeV1Schema.parse(JSON.parse(request.handshakeJson)).accountId).toBe('ann');
-            return { machineTunnelId: 'archive-tunnel', endpointHandle: 'archive-endpoint', localPort: await lifecycle.ensureListening(),
+            const handshake = IrohMachineHandshakeV1Schema.parse(JSON.parse(request.handshakeJson));
+            expect(handshake.accountId).toBe('ann');
+            const tunnelAbort = new AbortController();
+            const sockets = new Set<Socket>();
+            const server = createServer({ allowHalfOpen: true }, clientSocket => {
+                sockets.add(clientSocket);
+                clientSocket.once('close', () => sockets.delete(clientSocket));
+                clientSocket.pause();
+                void (async () => {
+                    try {
+                        const target = await lifecycle.resolveFiniteTransferApplicationTarget(
+                            handshake.grant.payload.grantId, tunnelAbort.signal,
+                            { homeId: fixture.homeIdentityId, accountId: handshake.accountId });
+                        if (clientSocket.destroyed || tunnelAbort.signal.aborted) { clientSocket.destroy(); return; }
+                        const upstream = connect({ host: '127.0.0.1', port: target.port, allowHalfOpen: true });
+                        sockets.add(upstream);
+                        upstream.once('close', () => sockets.delete(upstream));
+                        upstream.setNoDelay(true);
+                        upstream.once('connect', () => {
+                            if (target.localCapability) upstream.write(target.localCapability, 'ascii');
+                            clientSocket.setNoDelay(true);
+                            clientSocket.pipe(upstream);
+                            upstream.pipe(clientSocket);
+                            clientSocket.resume();
+                        });
+                        clientSocket.once('error', () => upstream.destroy());
+                        clientSocket.once('close', () => upstream.destroy());
+                        upstream.once('error', () => clientSocket.destroy());
+                        upstream.once('close', () => clientSocket.destroy());
+                    } catch { clientSocket.destroy(); }
+                })();
+            });
+            await new Promise<void>((resolve, reject) => {
+                server.once('error', reject);
+                server.listen({ host: '127.0.0.1', port: 0, exclusive: true }, () => { server.off('error', reject); resolve(); });
+            });
+            const address = server.address();
+            if (!address || typeof address === 'string') { server.close(); throw new Error('Archive tunnel bridge did not bind'); }
+            const machineTunnelId = `archive-tunnel-${++tunnelSequence}`;
+            openTunnels.set(machineTunnelId, async () => {
+                tunnelAbort.abort();
+                for (const socket of sockets) socket.destroy();
+                sockets.clear();
+                await new Promise<void>(resolve => server.close(() => resolve()));
+            });
+            return { machineTunnelId, endpointHandle: 'archive-endpoint', localPort: address.port,
                 connectionActive: true, remoteEndpointId: 'b'.repeat(64), observedPath: 'direct', startedAtMs: 1, lastErrorCode: null };
+        };
+        const closeArchiveTunnel = async (request?: { machineTunnelId?: string }) => {
+            const close = request?.machineTunnelId ? openTunnels.get(request.machineTunnelId) : undefined;
+            if (close && request?.machineTunnelId) { openTunnels.delete(request.machineTunnelId); await close(); }
+        };
+        const closeAllArchiveTunnels = async () => {
+            const closers = [...openTunnels.values()];
+            openTunnels.clear();
+            await Promise.all(closers.map(close => close()));
         };
         nativeBoundary.dial.mockImplementation(dialArchiveTunnel);
         const startEndpoint = vi.fn(async () => ({ endpointHandle: 'archive-endpoint', endpointId: 'a'.repeat(64) }));
         nativeBoundary.load.mockReturnValue({ available: true, native: {
             createEndpoint: startEndpoint,
             getEndpointStatus: async () => ({ active: true, endpointId: 'a'.repeat(64), relayUrls: [], directAddresses: [] }),
-            startMachineTunnel: nativeBoundary.dial, stopMachineTunnel: async () => {}, shutdownEndpoint: async () => {},
+            startMachineTunnel: nativeBoundary.dial, stopMachineTunnel: closeArchiveTunnel, shutdownEndpoint: closeAllArchiveTunnels,
         } });
         let prepared: Awaited<ReturnType<typeof fixture.prepare>> | undefined;
         let client: Awaited<ReturnType<typeof createCredentialedFilesystemTransferClient>> | undefined;
@@ -385,7 +441,7 @@ describe('credentialed deployment archive byte transport', () => {
                 .rejects.toMatchObject({ name: 'AbortError' });
             expect(machineReads).toHaveLength(readsBeforeCancellation);
             expect(grantActors).toHaveLength(grantsBeforeWithdrawal);
-        } finally { await client?.close(); await lifecycle.stop(); await prepared?.dispose(); await channel.close();
+        } finally { await client?.close(); await closeAllArchiveTunnels(); await lifecycle.stop(); await prepared?.dispose(); await channel.close();
             await rm(directory, { recursive: true, force: true }); }
     });
 });
