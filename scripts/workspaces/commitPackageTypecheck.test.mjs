@@ -2628,8 +2628,16 @@ test('remote worker rows give an active turn time and close only the stalled tur
   });
   await started;
   try {
+    child.stderr.write('HAPPIER_WORKER_ROWS_PROGRESS\twaiting for the rolling worktree\n');
+    t.mock.timers.tick(idleWindow + 1);
+    assert.equal(child.stdin.writableEnded, false, 'waiting for a worktree is not a compiler stall');
+    child.stderr.write('HAPPIER_WORKER_ROWS_PROGRESS\trequesting compilation-ui-tsrs admission\n');
+    t.mock.timers.tick(idleWindow + 1);
+    assert.equal(child.stdin.writableEnded, false, 'waiting for compiler admission is not a compiler stall');
+    assert.match(logs.join('\n'), /waiting for the rolling worktree/u);
+    child.stderr.write('HAPPIER_WORKER_ROWS_PROGRESS\tcompiling head apps/ui\n');
     t.mock.timers.tick(idleWindow / 2);
-    child.stderr.write('HAPPIER_WORKER_ROWS_PROGRESS\tcompiling head: worker CPU +55.36s\n');
+    child.stderr.write('HAPPIER_WORKER_ROWS_PROGRESS\tworker CPU +55.36s\n');
     t.mock.timers.tick(idleWindow / 2);
     assert.equal(child.stdin.writableEnded, false, 'a progressing package can run longer than the idle window');
     t.mock.timers.tick(idleWindow / 2);
@@ -2657,6 +2665,61 @@ test('worker progress reads only the turn descendants in macOS and Linux process
   assert.deepEqual(workerRowsCpuTimes(table, 9502), new Map([
     [14614, 510_000], [71387, 28_020_000], [63887, 30_000], [63888, 304_850_000], [63889, 63_000_000],
   ]));
+});
+
+test('a pinned app round cancels the older ordinary turn on its worker', { timeout: 10_000 }, async t => {
+  const { repo, commit } = await workspace(t);
+  const state = join(repo, '.git/typecheck-state');
+  await mkdir(state);
+  const treeOf = sha => execFileSync('git', ['rev-parse', sha + '^{tree}'], { cwd: repo, encoding: 'utf8' }).trim();
+  const older = treeOf(await commit('apps/cli/src/index.ts', 'export const value = 1;'));
+  const pinned = treeOf(await commit('apps/cli/src/index.ts', 'export const value = 2;'));
+  const predecessorStarted = Promise.withResolvers();
+  const predecessorStopped = Promise.withResolvers();
+  const run = (scope, worker, options = {}) => workerTreeRows({
+    repo, state, scope, workers: [worker], log: () => {}, ...options,
+  });
+  const result = (tree, scope) => ({
+    status: 0, stdout: 'HAPPIER_ROLLING_ROWS ' + JSON.stringify({ [tree]: { [scope]: [] } }),
+  });
+  const transport = {
+    ssh: worker => ({ alias: worker, config: '/dev/null' }),
+    listRefs: () => '',
+    push: () => ({ status: 0 }),
+    async dispatch(worker, args, _ssh, _toolingTree, signal) {
+      const tree = args.find(arg => arg.startsWith('--tree=')).slice('--tree='.length);
+      const scope = args.find(arg => arg.startsWith('--scope=')).slice('--scope='.length);
+      if (worker === 'nl1' && scope === 'apps/ui') {
+        if (tree === older) {
+          predecessorStarted.resolve();
+          const cancel = () => predecessorStopped.resolve();
+          if (signal?.aborted) cancel();
+          else signal?.addEventListener('abort', cancel, { once: true });
+          await predecessorStopped.promise;
+          return { status: 1, stdout: '' };
+        }
+        // Model the worker process boundary: the pinned compile can report only
+        // after the ordinary request releases the same worktree.
+        const released = await Promise.race([
+          predecessorStopped.promise.then(() => true),
+          new Promise(resolve => setTimeout(() => resolve(false), 1_000).unref()),
+        ]);
+        if (!released) return { status: 2, stdout: '' };
+      }
+      return result(tree, scope);
+    },
+  };
+  const predecessor = run('apps/ui', 'nl1', { transport })(older, ['apps/ui'], 'head');
+  try {
+    await predecessorStarted.promise;
+    const rows = await run('apps/ui', 'nl1', { transport, pinned: true })(pinned, ['apps/ui'], 'head');
+    assert.deepEqual(rows.get('apps/ui'), [], 'the pinned check completes when the older check releases its worktree');
+    const oldRows = await predecessor;
+    assert.equal(oldRows.failures.get('apps/ui'), 'worker-round-superseded');
+  } finally {
+    predecessorStopped.resolve();
+    await predecessor;
+  }
 });
 
 test('an excluded fallback worker is never contacted for Git preparation', { skip: process.platform === 'win32' }, async t => {

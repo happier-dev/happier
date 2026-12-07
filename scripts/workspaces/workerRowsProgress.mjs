@@ -65,6 +65,7 @@ export function watchWorkerRowsTransport(child, { label, log }) {
   const { intervalSeconds, countMax } = LONG_LIVED_SSH_SERVER_ALIVE;
   let deadline, disconnect, failure;
   let lastProgress = 'SSH dispatch';
+  let compiling = false;
   const arm = () => {
     clearTimeout(deadline);
     deadline = setTimeout(() => {
@@ -89,9 +90,14 @@ export function watchWorkerRowsTransport(child, { label, log }) {
     if (failure) return;
     lastProgress = line.slice(PROGRESS.length);
     log(`[rolling-head-typecheck] ${label}: ${lastProgress}`);
-    arm();
+    if (/^(?:waiting for the .* worktree|preparing dependencies for |requesting .* admission)/u.test(lastProgress)) {
+      compiling = false;
+      clearTimeout(deadline);
+    } else if (lastProgress.startsWith('compiling ')) {
+      compiling = true;
+    }
+    if (compiling) arm();
   });
-  arm();
   return () => {
     clearTimeout(deadline);
     clearTimeout(disconnect);

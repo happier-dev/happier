@@ -68,6 +68,7 @@ const ROLLING_WORKERS = Object.freeze({
 const ROLLING_INFO_AGE_MS = 30 * 60 * 1000;
 const ROLLING_STALE_MS = 2 * 60 * 60 * 1000;
 const rollingHeadSuperseded = Symbol('rolling HEAD superseded');
+const WORKER_ROUND_SUPERSEDED = 'worker-round-superseded';
 const attributionDeferred = Symbol('rolling attribution needs another compiler turn');
 const BROAD_REPLAY_PATH = /^(?:(?:apps|packages|scripts)\/.*\.(?:[cm]?[jt]sx?|json)$|pnpm-(?:lock|workspace)\.yaml$|[^/]+\.(?:json|d\.[cm]?ts)$|\.npmrc$|\.github\/feature-policy\/|patches\/)/u;
 const COMPILER_INPUT = /\.(?:[cm]?[jt]sx?|json)$/u;
@@ -1590,7 +1591,7 @@ function isUnjudgedAppCheckpoint(state, scope, commit) {
  */
 export async function rollingHeadTypecheckPass({ repo, env = process.env, log = message => process.stderr.write(`${message}\n`),
   compile, bootstrap, remote, post = entry => postBoardEntry(repo, entry), scope = 'packages',
-  attribute = true, pending = null, oneProbe = false, revision, signal, assertCurrent = () => {}, exactApp = false }) {
+  attribute = true, pending = null, oneProbe = false, revision, signal, assertCurrent = () => {}, exactApp = false, pinned = false }) {
   const started = Date.now();
   const git = gitAt(repo);
   const state = commitPackageTypecheckStateDir(repo, env);
@@ -1643,7 +1644,7 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
   // Rows come from a worker (P03-INFRA-SWEEP 2026-11-17: ~16 GiB rolling compiles on the agent host); `remote: null`
   // compiles in this process.
   const { rowsAt, rowsAtMany } = treeTypechecker({ repo, state, env, log, compile, bootstrap,
-    remote: remote === undefined ? workerTreeRows({ repo, state, env, log, scope, signal, lane: pending ? ATTRIBUTION_LANE : '' }) : remote });
+    remote: remote === undefined ? workerTreeRows({ repo, state, env, log, scope, signal, pinned, lane: pending ? ATTRIBUTION_LANE : '' }) : remote });
   let usedProbe = false;
   const rowsForAttribution = async (tree, dirs, side) => {
     if (oneProbe) {
@@ -1985,7 +1986,38 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
 }
 
 /** Ship exact trees through the executor's Git-object transport to the worker's warm worktree. */
-function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, transport, resourceClass, workerOffset = 0, publicationScope = '', rollingWorker, toolPaths }) {
+async function dispatchAppWorker({ state, worker, app, pinned, signal, log, dispatch }) {
+  const lockPath = join(state, `pinned-${encodeURIComponent(worker)}-${app}.lock`);
+  if (pinned) {
+    return await withWorkspaceBundleLock(() => dispatch(signal), { lockPath, signal, timeoutMs: null });
+  }
+  const controller = new AbortController();
+  const turn = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+  const checkPinned = () => {
+    if (isWorkspaceBundleLockActive(lockPath)) controller.abort(WORKER_ROUND_SUPERSEDED);
+  };
+  const observer = createFileChangeObserver([state], {
+    isRelevant: (_directory, filename) => filename == null || String(filename) === basename(lockPath),
+    onError: error => controller.abort(error),
+  });
+  try {
+    observer.subscribe(checkPinned);
+    checkPinned();
+    turn.throwIfAborted();
+    const result = await dispatch(turn);
+    turn.throwIfAborted();
+    return result;
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error !== WORKER_ROUND_SUPERSEDED) throw error;
+    log(`[rolling-head-typecheck] worker ${worker} apps/${app}: yielded to a pinned round`);
+    return { failure: { code: WORKER_ROUND_SUPERSEDED } };
+  } finally {
+    observer.close();
+  }
+}
+
+function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, transport, resourceClass, workerOffset = 0, publicationScope = '', rollingWorker, toolPaths, pinned = false }) {
   const slug = basename(state);
   const remoteRepo = `${WORKER_STATE}/${slug}/repo.git`;
   if (!/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..') throw new Error('Invalid commit typecheck state name');
@@ -2059,8 +2091,11 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       }
       writeFileSync(`${tipPath}.${process.pid}`, commit);
       renameSync(`${tipPath}.${process.pid}`, tipPath);
-      const result = await io.dispatch(worker, [...args, `--slug=${slug}`, `--ref=${ref}`,
-        ...(controllerTree ? [`--tooling-tree=${controllerTree}`] : [])], ssh, controllerTree, signal);
+      const dispatchTurn = turn => io.dispatch(worker, [...args, `--slug=${slug}`, `--ref=${ref}`,
+        ...(controllerTree ? [`--tooling-tree=${controllerTree}`] : [])], ssh, controllerTree, turn);
+      const result = !lane && publicationScope
+        ? await dispatchAppWorker({ state, worker, app: publicationScope, pinned, signal, log, dispatch: dispatchTurn })
+        : await dispatchTurn(signal);
       signal?.throwIfAborted();
       lastFailure = { ...result, worker };
       if (!retry?.(lastFailure)) return lastFailure;
@@ -2120,8 +2155,8 @@ export function workerCommitTypeCoherence({ repo, state, env = process.env,
  * Unreachable or failed: every package is null (INCOMPLETE in verdicts.log); never a controller compile.
  */
 export function workerTreeRows({ repo, state, env = process.env, log = message => process.stderr.write(`${message}\n`), scope = 'packages',
-  workers, lane = '', entry = 'scripts/workspaces/commitPackageTypecheck.mjs', transport, signal }) {
-  const dispatch = gitTreeWorker({ repo, state, env, log, workers, lane, entry, transport,
+  workers, lane = '', entry = 'scripts/workspaces/commitPackageTypecheck.mjs', transport, signal, pinned = false }) {
+  const dispatch = gitTreeWorker({ repo, state, env, log, workers, lane, entry, transport, pinned,
     resourceClass: lane === GATE_LANE ? GATE_PACKAGE_CHECK_CLASS : 'compilation',
     workerOffset: lane || workers ? 0 : Math.max(0, ROLLING_VERDICT_SCOPES.indexOf(scope)),
     rollingWorker: lane ? undefined : ROLLING_WORKERS[scope],
@@ -2142,6 +2177,7 @@ export function workerTreeRows({ repo, state, env = process.env, log = message =
     };
     const rowLine = run => run.status === 0 && run.stdout?.split('\n').find(entry => entry.startsWith(WORKER_ROWS));
     const retry = run => {
+      if (run.failure?.code === WORKER_ROUND_SUPERSEDED) return false;
       if (!run.failure && rowLine(run)) return false;
       log(`[rolling-head-typecheck] worker ${run.worker} returned no rows for ${label} (${run.failure?.code ?? run.status ?? run.signal}); trying another worker`);
       return true;
@@ -2151,6 +2187,7 @@ export function workerTreeRows({ repo, state, env = process.env, log = message =
       args: ['--worker-rows', ...(lane ? [`--lane=${lane}`] : []), `--scope=${scope}`,
         `--tree=${treeIds.join(',')}`, `--packages=${dirs.join(',')}`, `--side=${sides.join(',')}`] });
     if (typeof run === 'string') return unavailable(run);
+    if (run.failure?.code === WORKER_ROUND_SUPERSEDED) return unavailable(WORKER_ROUND_SUPERSEDED);
     if (run.failure?.code === WORKER_ROWS_STALLED) return unavailable(WORKER_ROWS_STALLED, run.failure.message);
     const line = rowLine(run);
     if (!line) {
@@ -3301,15 +3338,15 @@ async function rollingScope(repo, scope, state, onTurn) {
 }
 
 export async function rollingAppTypecheckRound({ repo, env = process.env, revision,
-  post = entry => postBoardEntry(repo, entry), log = console.error, remoteForScope }) {
+  post = entry => postBoardEntry(repo, entry), log = console.error, remoteForScope, pinned: prioritizeCut = false }) {
   const started = Date.now();
   const git = gitAt(repo);
   const state = commitPackageTypecheckStateDir(repo, env);
   log(`[rolling-head-typecheck] apps round starting at ${revision}`);
   const outcomes = await Promise.all(ROLLING_APP_SCOPES.map(async scope => {
     const started = Date.now();
-    const result = await rollingHeadTypecheckPass({ repo, env, scope, revision, exactApp: true, attribute: false,
-      remote: remoteForScope?.(scope), post: null, log });
+    const result = await rollingHeadTypecheckPass({ repo, env, scope, revision, exactApp: true, attribute: false, pinned: prioritizeCut,
+      remote: remoteForScope?.(scope, { pinned: prioritizeCut }), post: null, log });
     const status = !result.headTree || result.failures.length ? 'INCOMPLETE' : result.diagnostics ? 'RED' : 'CLEAN';
     return { ...result, status, ms: Date.now() - started };
   }));
