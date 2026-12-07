@@ -347,12 +347,12 @@ async function resolveCliPassiveRealtimeSetupProbeSupport(
     return Boolean(adapter?.probePassiveRealtimeSetupRaw);
 }
 
-async function createGenericCliCapability(
+function createGenericCliCapability(
     agentId: AgentCatalogEntry['id'],
     dependencies: CliProbeDependencies,
-): Promise<Capability> {
+): Capability {
     const publicAgentId = resolvePublicCliCapabilityAgentId(agentId);
-    const supportsPassiveRealtimeSetup = await resolveCliPassiveRealtimeSetupProbeSupport(agentId);
+    let passiveSetupSupport: Promise<boolean> | undefined;
     return {
         descriptor: {
             id: buildCapabilityId('cli', publicAgentId),
@@ -364,9 +364,12 @@ async function createGenericCliCapability(
                 probeModes: { title: 'Probe modes' },
                 probeConfigOptions: { title: 'Probe config options' },
                 probeCatalogs: { title: 'Probe commands and skills' },
-                ...(supportsPassiveRealtimeSetup
-                    ? { probePassiveRealtimeSetup: { title: 'Probe passive realtime setup' } }
-                    : {}),
+            },
+        },
+        optionalMethods: {
+            probePassiveRealtimeSetup: {
+                descriptor: { title: 'Probe passive realtime setup' },
+                isAvailable: () => passiveSetupSupport ??= resolveCliPassiveRealtimeSetupProbeSupport(agentId),
             },
         },
         effects: {
@@ -375,7 +378,7 @@ async function createGenericCliCapability(
                 install: ['private_read', 'file_write', 'process'],
                 probeModels: ['private_read', 'process'], probeModes: ['private_read', 'process'],
                 probeConfigOptions: ['private_read', 'process'], probeCatalogs: ['private_read', 'process'],
-                ...(supportsPassiveRealtimeSetup ? { probePassiveRealtimeSetup: ['private_read', 'process'] as const } : {}),
+                probePassiveRealtimeSetup: ['private_read', 'process'],
             },
         },
         detect: async ({ request, context }) => {
@@ -484,16 +487,14 @@ export async function createCliCapabilitiesService(dependencies: Readonly<{
 
     // Every `cli.<agentId>` capability carries K6 update facts, not a software mutation;
     // the variation lives in each agent's manifest `cli.install` facts.
-    const cliCapabilities = await Promise.all(
-        resolvedContributionRegistry.agents.map(async (entry) =>
-            withAgentCliUpdateFacts(await createGenericCliCapability(entry.id, cliProbeDependencies), entry.id, {
-                env: environment,
-                resolveRuntimeSpec: () => {
-                    if (!entry.runtimeSpec) throw new Error('Agent CLI runtime is unavailable.');
-                    return entry.runtimeSpec;
-                },
-            })),
-    );
+    const cliCapabilities = resolvedContributionRegistry.agents.map(entry =>
+        withAgentCliUpdateFacts(createGenericCliCapability(entry.id, cliProbeDependencies), entry.id, {
+            env: environment,
+            resolveRuntimeSpec: () => {
+                if (!entry.runtimeSpec) throw new Error('Agent CLI runtime is unavailable.');
+                return entry.runtimeSpec;
+            },
+        }));
 
     const hasSessionAgentTransition = dependencies.hasSessionAgentTransition;
     const daemonCapabilities: Capability[] = hasSessionAgentTransition ? [{
@@ -542,17 +543,6 @@ export async function createCliCapabilitiesService(dependencies: Readonly<{
         installablesRegistry,
         existingCapabilityIds,
         managedDependencyContributions: resolvedContributionRegistry.managedDependencies,
-        readManagedDependencyStatus: async dependency => {
-            if (standaloneDependencies) return await standaloneDependencies.bind(dependency.pluginId).status(dependency.localId);
-            const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
-            try {
-                const service = lease.registry.managedDependencies?.bind(dependency.pluginId)
-                    ?? createUnavailableManagedServices().dependencies;
-                return await service.status(dependency.localId);
-            } finally {
-                await lease.release();
-            }
-        },
     });
 
     const service = createCapabilitiesService({
@@ -576,8 +566,20 @@ export async function createCliCapabilitiesService(dependencies: Readonly<{
                     snapshot: context.cliSnapshot, observedAgentIds, checkedAt: Date.now(),
                 }).catch(error => logger.warn('[CAPABILITIES] Failed to publish Machine Agent install facts', error));
             }
+            let lease: ReturnType<typeof acquireAuthoritativePluginRuntimeRegistryLease> | undefined;
             return { ...context, ...(dependencies.agentInstallExecutionScope
-                ? { agentInstallExecutionScope: dependencies.agentInstallExecutionScope } : {}) };
+                ? { agentInstallExecutionScope: dependencies.agentInstallExecutionScope } : {}),
+                async readManagedDependencyStatus(dependency) {
+                    const host = standaloneDependencies ?? (await (lease ??= acquireAuthoritativePluginRuntimeRegistryLease())).registry.managedDependencies;
+                    const service = host?.bind(dependency.pluginId) ?? createUnavailableManagedServices().dependencies;
+                    return await service.status(dependency.localId);
+                },
+                async dispose() {
+                    // Each requested status has already surfaced a failed acquisition.
+                    const acquired = await lease?.catch(() => undefined);
+                    await acquired?.release();
+                },
+            };
         },
     });
     return { ...service, detect: bindToHostedSessionScope(service.detect), invoke: bindToHostedSessionScope(service.invoke) };

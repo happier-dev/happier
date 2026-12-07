@@ -39,7 +39,7 @@ export async function handleCapabilitiesCliCommand(context: CommandContext): Pro
 
     const { createCliCapabilitiesService } = await import('@/rpc/handlers/capabilities');
     const service = await createCliCapabilitiesService();
-    const data = service.describe();
+    const data = await service.describe();
 
     if (json) {
       await printJsonEnvelope({ ok: true, kind: 'capabilities_describe', data });

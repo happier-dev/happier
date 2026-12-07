@@ -18,7 +18,7 @@ afterAll(async () => {
 
 test('agent capability install retains read-only preview, never a second software mutation path', async () => {
     const service = await createCliCapabilitiesService();
-    const cli = service.describe().capabilities.find((entry) => entry.id === 'cli.claude');
+    const cli = (await service.describe()).capabilities.find((entry) => entry.id === 'cli.claude');
     expect(cli).toBeDefined();
     // The still-live installability reader uses this method only for a dry-run preview.
     expect(cli?.methods?.install).toBeDefined();

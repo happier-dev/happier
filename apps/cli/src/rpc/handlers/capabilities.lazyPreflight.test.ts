@@ -148,7 +148,7 @@ describe('capability preflight with a cold Agent plugin', () => {
       definitionId: 'remote-only' } as const;
     const nativeTarget = resolveSessionCreationAgentTarget(agentTarget);
     if (!nativeTarget) throw new Error('Configured Agent is not installed');
-    expect((await createCliCapabilitiesService()).describe().capabilities)
+    expect((await (await createCliCapabilitiesService()).describe()).capabilities)
       .toContainEqual(expect.objectContaining({ id: `cli.${nativeTarget.agentId}` }));
     const nativeObservation = AgentModelsProbeObservationSchema.parse(await inventoryProbes.probeAgentModelsBestEffort({
       agentId: nativeTarget.agentId, cwd: home, accountSettings: settings,

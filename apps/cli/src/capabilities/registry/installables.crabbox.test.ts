@@ -58,7 +58,7 @@ describe('Crabbox prerequisite capabilities', () => {
     const capabilities = await createInstallableCapabilitiesFromContributions({ installables: contributions,
       readManagedDependencyStatus: dependency => host.bind(dependency.pluginId).status(dependency.localId) });
     const service = createCapabilitiesService({ capabilities, checklists: { [CHECKLIST_IDS.MACHINE_DETAILS]: [], [CHECKLIST_IDS.NEW_SESSION]: [] }, buildContext: async () => ({ cliSnapshot: null }) });
-    expect(service.describe().capabilities).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'dep.crabbox' })]));
+    expect((await service.describe()).capabilities).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'dep.crabbox' })]));
     const read = async () => (await service.detect({ requests: [{ id: 'dep.crabbox' }] })).results['dep.crabbox'];
     expect(await read()).toMatchObject({ ok: true, data: { state: 'missing', executablePresent: false, installed: false } });
     await writeSystemExecutable(root);
@@ -76,7 +76,7 @@ describe('Crabbox prerequisite capabilities', () => {
     reloadConfiguration();
     const { createCliCapabilitiesService } = await import('@/rpc/handlers/capabilities');
     const service = await createCliCapabilitiesService();
-    const census = service.describe().capabilities;
+    const census = (await service.describe()).capabilities;
     expect(census).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'dep.crabbox' })]));
     expect(await readFile(join(root, 'version-probes.log'), 'utf8')).toBe('');
     expect(await service.detect({ requests: [{ id: 'dep.crabbox' }] })).toMatchObject({

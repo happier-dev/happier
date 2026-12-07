@@ -933,6 +933,10 @@ recorded duration. Keep the fixture's controlled exact-row changes in a
 separate replay with joined change evidence and measured endpoint ceilings.
 A live shared Account receiving unrelated changes cannot calibrate idle budgets.
 
+For Machine capabilities, the registration fixture expects zero passive Agent
+preflight adapter resolutions for unrelated detects. Detecting two managed
+dependencies in one admitted group expects one daemon runtime lease.
+
 ### Bytes on the wire (P03-NET-BYTES)
 
 Every flow also records what crossed the network, without keeping any body:

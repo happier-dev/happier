@@ -16,6 +16,8 @@ import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/session
 import { SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks';
 import type { DetectCliSnapshot } from './snapshots/cliSnapshot';
 import type { AgentSessionFactorySource } from '@/agent/catalog/runtimeEntry';
+import type { ManagedDependencyStatus } from '@happier-dev/plugin-sdk/managed-services';
+import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { ManagedInstallationServerOriginV1 } from '@happier-dev/protocol/machines/managed/managedInstallationV1';
 /** Host-private current Machine ingress, never a capability/Action operand. */
 export type MachineSystemTaskResponseContext = Readonly<{
@@ -58,6 +60,8 @@ export type CapabilitiesDetectContext = {
     memberNotPrepared?: true;
     accountId?: string;
     cliSnapshot: DetectCliSnapshot | null;
+    readManagedDependencyStatus?: (dependency: PluginContributionIdentityV1) => Promise<ManagedDependencyStatus>;
+    dispose?: () => Promise<void>;
     /** Host-selected requester scope, never a request operand. Cold inventory
      * declares member scope without claiming a prepared native binding. */
     agentInstallExecutionScope?: 'member';
@@ -67,6 +71,10 @@ export type CapabilitiesDetectContextBuilder = (requests: CapabilityDetectReques
 
 export type Capability = {
     descriptor: CapabilityDescriptor;
+    optionalMethods?: Readonly<Record<string, Readonly<{
+        descriptor: { title?: string };
+        isAvailable(): Promise<boolean>;
+    }>>>;
     /** Empty means public data only. Unclassified definitions fail closed. */
     effects?: Readonly<{
         detect: CapabilityEffects | ((request: CapabilityDetectRequest) => CapabilityEffects);
@@ -83,7 +91,7 @@ export type Capability = {
 };
 
 export type CapabilitiesService = {
-    describe: () => CapabilitiesDescribeResponse;
+    describe: () => Promise<CapabilitiesDescribeResponse>;
     detect: (data: CapabilitiesDetectRequest, custody?: Readonly<{ accountId?: string; executeEffects?: CapabilityEffectExecution }>) => Promise<CapabilitiesDetectResponse>;
     invoke: (
         data: CapabilitiesInvokeRequest,
@@ -136,9 +144,14 @@ export function createCapabilitiesService(opts: {
         capabilityMap.set(cap.descriptor.id, cap);
     }
 
-    const describe = (): CapabilitiesDescribeResponse => ({
+    const describe = async (): Promise<CapabilitiesDescribeResponse> => ({
         protocolVersion: 1,
-        capabilities: opts.capabilities.map((c) => c.descriptor),
+        capabilities: await Promise.all(opts.capabilities.map(async ({ descriptor, optionalMethods }) => {
+            if (!optionalMethods) return descriptor;
+            const available = await Promise.all(Object.entries(optionalMethods).map(async ([name, method]) =>
+                await method.isAvailable() ? [[name, method.descriptor] as const] : []));
+            return { ...descriptor, methods: { ...descriptor.methods, ...Object.fromEntries(available.flat()) } };
+        })),
         checklists: opts.checklists,
     });
 
@@ -171,24 +184,28 @@ export function createCapabilitiesService(opts: {
             const checkedAt = Date.now();
             const context = { ...await opts.buildContext(selectedRequests.filter(request => capabilityMap.has(request.id)), source), accountId: custody?.accountId };
 
-            const results: Partial<Record<CapabilityId, CapabilityDetectResult>> = {};
-            for (const req of selectedRequests) {
-                const cap = capabilityMap.get(req.id);
-                if (!cap) {
-                    results[req.id] = { ok: false, checkedAt, error: { message: `Unknown capability: ${req.id}`, code: 'unknown-capability' } };
-                    continue;
-                }
+            try {
+                const results: Partial<Record<CapabilityId, CapabilityDetectResult>> = {};
+                for (const req of selectedRequests) {
+                    const cap = capabilityMap.get(req.id);
+                    if (!cap) {
+                        results[req.id] = { ok: false, checkedAt, error: { message: `Unknown capability: ${req.id}`, code: 'unknown-capability' } };
+                        continue;
+                    }
 
-                try {
-                    const dataOut = await cap.detect({ request: req, context });
-                    results[req.id] = { ok: true, checkedAt, data: dataOut };
-                } catch (e) {
-                    const message = e instanceof Error ? e.message : 'Detect failed';
-                    const code = e instanceof CapabilityError ? e.code : 'detect-failed';
-                    results[req.id] = { ok: false, checkedAt, error: { message, code } };
+                    try {
+                        const dataOut = await cap.detect({ request: req, context });
+                        results[req.id] = { ok: true, checkedAt, data: dataOut };
+                    } catch (e) {
+                        const message = e instanceof Error ? e.message : 'Detect failed';
+                        const code = e instanceof CapabilityError ? e.code : 'detect-failed';
+                        results[req.id] = { ok: false, checkedAt, error: { message, code } };
+                    }
                 }
+                return { protocolVersion: 1, results };
+            } finally {
+                await context.dispose?.();
             }
-            return { protocolVersion: 1, results };
         };
         if (!effects.length || !custody?.executeEffects) return await execute(requests);
         // The same effect classification selects placement once. Admit the
@@ -214,7 +231,8 @@ export function createCapabilitiesService(opts: {
         if (!cap || !cap.invoke) {
             return { ok: false, error: { message: `Unsupported capability: ${String(id)}`, code: 'unsupported-capability' } };
         }
-        if (!Object.prototype.hasOwnProperty.call(cap.descriptor.methods ?? {}, method)) {
+        const optionalMethod = Object.hasOwn(cap.optionalMethods ?? {}, method) ? cap.optionalMethods?.[method] : undefined;
+        if (!Object.hasOwn(cap.descriptor.methods ?? {}, method) && !await optionalMethod?.isAvailable()) {
             return { ok: false, error: { message: `Unsupported method: ${method}`, code: 'unsupported-method' } };
         }
 

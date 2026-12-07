@@ -139,7 +139,7 @@ describe('createCapabilitiesService', () => {
     expect({ effects, discoveries, admissions }).toEqual({ effects: 3, discoveries: 1, admissions: 4 });
   });
 
-  it('describes Run protocol support without native or Account discovery and reflects the existing gate', () => {
+  it('describes Run protocol support without native or Account discovery and reflects the existing gate', async () => {
     const env = createEnvKeyScope(['HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED']);
     const service = createCapabilitiesService({
       capabilities: [executionRunsCapability],
@@ -149,7 +149,7 @@ describe('createCapabilitiesService', () => {
     });
     try {
       env.patch({ HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED: '1' });
-      expect(service.describe().capabilities).toContainEqual(expect.objectContaining({
+      expect((await service.describe()).capabilities).toContainEqual(expect.objectContaining({
         id: 'tool.executionRuns',
         protocol: { version: 2, available: true, features: {
           detachedScope: true, startAndWait: true, exactInputResults: true,
@@ -157,7 +157,7 @@ describe('createCapabilitiesService', () => {
         } },
       }));
       env.patch({ HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED: '0' });
-      expect(service.describe().capabilities).toContainEqual(expect.objectContaining({
+      expect((await service.describe()).capabilities).toContainEqual(expect.objectContaining({
         id: 'tool.executionRuns', protocol: expect.objectContaining({ version: 2, available: false }),
       }));
     } finally { env.restore(); }

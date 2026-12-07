@@ -4,7 +4,7 @@ import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins
 import type { ManagedDependencyStatus } from '@happier-dev/plugin-sdk/managed-services';
 
 import { createInstallableCapability } from '@/capabilities/deps/installables';
-import type { Capability } from '@/capabilities/service';
+import type { CapabilitiesDetectContext, Capability } from '@/capabilities/service';
 import type { CapabilityDetectRequest, CapabilityId } from '@/capabilities/types';
 import {
   getRuntimeInstallableAdapter,
@@ -31,7 +31,7 @@ export async function createInstallableCapabilities(params: Readonly<{
   installablesRegistry: InstallablesRegistry;
   existingCapabilityIds?: ReadonlySet<CapabilityId>;
   getRuntimeInstallableAdapter?: RuntimeInstallableAdapterResolver;
-  readManagedDependencyStatus?: (dependency: PluginContributionIdentityV1) => Promise<ManagedDependencyStatus>;
+  readManagedDependencyStatus?: (dependency: PluginContributionIdentityV1, context: CapabilitiesDetectContext) => Promise<ManagedDependencyStatus>;
   managedDependencyContributions?: readonly ResolvedInstallableContribution[];
 }>): Promise<Capability[]> {
   const resolveAdapter = params.getRuntimeInstallableAdapter ?? getRuntimeInstallableAdapter;
@@ -60,8 +60,8 @@ export async function createInstallableCapabilities(params: Readonly<{
     const dependency = dependenciesByInstallId.get(descriptor.key)?.find(entry =>
       entry.pluginId === contribution.owner.pluginId && entry.manifestPath === contribution.owner.manifestPath)?.managedDependency;
     const readStatus = params.readManagedDependencyStatus;
-    capabilities.push(createInstallableCapability(descriptor, adapter, dependency && readStatus
-      ? () => readStatus(dependency) : undefined));
+    capabilities.push(createInstallableCapability(descriptor, adapter, dependency ? context => readStatus
+      ? readStatus(dependency, context) : context.readManagedDependencyStatus?.(dependency) : undefined));
   }
 
   return capabilities;
@@ -71,7 +71,7 @@ export async function createInstallableCapabilitiesFromContributions(params: Rea
   installables?: readonly ResolvedInstallableContribution[];
   existingCapabilityIds?: ReadonlySet<CapabilityId>;
   getRuntimeInstallableAdapter?: RuntimeInstallableAdapterResolver;
-  readManagedDependencyStatus?: (dependency: PluginContributionIdentityV1) => Promise<ManagedDependencyStatus>;
+  readManagedDependencyStatus?: (dependency: PluginContributionIdentityV1, context: CapabilitiesDetectContext) => Promise<ManagedDependencyStatus>;
 }>): Promise<Capability[]> {
   const installablesRegistry = params.installables
     ? createInstallablesRegistryFromResolvedContributions(params.installables)

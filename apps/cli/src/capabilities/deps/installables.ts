@@ -2,7 +2,7 @@ import type { InstallableDependencyDescriptor } from '@happier-dev/protocol/inst
 import type { ManagedDependencyStatus } from '@happier-dev/plugin-sdk/managed-services';
 
 import { CapabilityError } from '../errors';
-import type { Capability } from '../service';
+import type { CapabilitiesDetectContext, Capability } from '../service';
 import type { CapabilitiesInvokeResponse } from '../types';
 import type {
   RuntimeInstallableAdapter,
@@ -37,7 +37,7 @@ function mapInstallResult(result: RuntimeInstallableInstallResult): Capabilities
 export function createInstallableCapability(
   descriptor: InstallableDependencyDescriptor,
   adapter: RuntimeInstallableAdapter,
-  readManagedDependencyStatus?: () => Promise<ManagedDependencyStatus>,
+  readManagedDependencyStatus?: (context: CapabilitiesDetectContext) => Promise<ManagedDependencyStatus> | undefined,
 ): Capability {
   return {
     effects: { detect: ['private_read', 'process'], invoke: {
@@ -50,9 +50,9 @@ export function createInstallableCapability(
       title: descriptor.display.name,
       methods: INSTALLABLE_CAPABILITY_METHODS,
     },
-    detect: async ({ request }) => {
-      if (readManagedDependencyStatus) {
-        const status = await readManagedDependencyStatus();
+    detect: async ({ request, context }) => {
+      const status = await readManagedDependencyStatus?.(context);
+      if (status) {
         const ready = status.state === 'ready' || status.state === 'updateAvailable';
         const executablePresent = ready ? status.executable !== undefined : status.state === 'missing' ? false : null;
         return {

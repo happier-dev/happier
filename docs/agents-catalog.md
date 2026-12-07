@@ -2286,6 +2286,11 @@ purpose-default catalog remains Native; availability alone does not select a def
 
 ### Agent CLI install and update jobs (0.3 development)
 
+Capability detection for managed dependencies uses one daemon runtime lease per
+admitted detection group. A capability description resolves optional passive
+realtime setup methods from their Agent adapters. Direct invocation resolves
+support for the selected Agent, and unrelated detects leave those adapters cold.
+
 Current development Machine metadata publishes `agentInventory`: the installed
 Agent IDs and the observation time of the published install facts. Equal probes
 do not republish metadata; the Machine publisher still retains their newer

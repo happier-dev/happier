@@ -2,7 +2,6 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CapabilitiesDescribeResponse } from '@/capabilities/types';
 import { reloadConfiguration } from '@/configuration';
 import { SAMPLE_PLUGIN_ID } from '@/plugins/testkit/samplePackage';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -189,7 +188,7 @@ describe('createCliCapabilitiesService installable dependencies', () => {
 
         const { createCliCapabilitiesService: createService } = await import('./capabilities');
         const service = await createService({ readPluginCatalog: async () => [] });
-        const described = service.describe() as CapabilitiesDescribeResponse;
+        const described = await service.describe();
 
         expect(described.capabilities.find((capability) => capability.id === 'cli.acmeExternal'))
             .toMatchObject({ id: 'cli.acmeExternal', kind: 'cli' });
@@ -206,7 +205,7 @@ describe('createCliCapabilitiesService installable dependencies', () => {
         try {
             const { createCliCapabilitiesService: createService } = await import('./capabilities');
             const service = await createService();
-            const described = service.describe() as CapabilitiesDescribeResponse;
+            const described = await service.describe();
 
             // dep.gh proves the described set includes executable installables,
             // so the codex-acp absence below is discriminating rather than
@@ -235,7 +234,7 @@ describe('createCliCapabilitiesService dep.gh', () => {
 
         try {
             const service = await createCliCapabilitiesService();
-            const described = service.describe() as CapabilitiesDescribeResponse;
+            const described = await service.describe();
 
             expect(described.capabilities.find((capability) => capability.id === 'dep.gh')).toMatchObject({
                 id: 'dep.gh',
@@ -262,7 +261,7 @@ describe('createCliCapabilitiesService dep.az', () => {
 
         try {
             const service = await createCliCapabilitiesService();
-            const described = service.describe() as CapabilitiesDescribeResponse;
+            const described = await service.describe();
 
             const azCapability = described.capabilities.find((capability) => capability.id === 'dep.az');
             expect(azCapability).toMatchObject({
@@ -573,7 +572,7 @@ describe('createCliCapabilitiesService tool.plugins', () => {
             await mkdir(folderSource, { recursive: true });
             await writeFile(singleFileSource, 'export function activate() {}\n', 'utf8');
             const service = await createCliCapabilitiesService();
-            expect((service.describe() as CapabilitiesDescribeResponse).capabilities
+            expect((await service.describe()).capabilities
                 .find((capability) => capability.id === 'tool.plugins')).toMatchObject({
                 methods: expect.objectContaining({ edit: expect.any(Object) }),
             });
@@ -747,7 +746,7 @@ describe('createCliCapabilitiesService tool.plugins', () => {
     it.each(['develop', 'unregisterDevelopment', 'test', 'pack', 'install', 'update', 'setUpdatePolicy',
         'enable', 'disable', 'rollback', 'uninstall', 'forgetTrust'])('rejects retired plugin mutation capability %s', async (method) => {
         const service = await createCliCapabilitiesService();
-        const described = service.describe() as CapabilitiesDescribeResponse;
+        const described = await service.describe();
         expect(described.capabilities.find((capability) => capability.id === 'tool.plugins')?.methods)
             .not.toHaveProperty(method);
         await expect(service.invoke({
@@ -812,7 +811,7 @@ describe('createCliCapabilitiesService tool.plugins', () => {
                     }],
                 },
             });
-            const described = service.describe() as CapabilitiesDescribeResponse;
+            const described = await service.describe();
             expect(described.capabilities.find((capability) => capability.id === 'tool.plugins')).toMatchObject({
                 methods: expect.objectContaining({
                     create: expect.any(Object),

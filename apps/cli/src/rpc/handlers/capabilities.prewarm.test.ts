@@ -300,7 +300,7 @@ describe('registerCapabilitiesHandlers prewarm', () => {
         const home = vi.spyOn(axios, 'post').mockRejectedValue(new Error('Home unavailable'));
         disposers.push(async () => { home.mockRestore(); });
         const service = await createCliCapabilitiesService();
-        expect(service.describe().capabilities).toContainEqual(expect.objectContaining({ id: 'cli.codex' }));
+        expect((await service.describe()).capabilities).toContainEqual(expect.objectContaining({ id: 'cli.codex' }));
         const detected = await service.detect({ requests: [{ id: 'cli.codex', params: { includeLatestVersion: false } }] });
         expect(detected.results['cli.codex']).toMatchObject({ ok: true });
         // Account enablement was decided by the active runtime admission, not rediscovered by this consumer.

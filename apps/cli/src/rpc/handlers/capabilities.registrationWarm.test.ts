@@ -9,7 +9,9 @@ import { reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import type { RpcHandler } from '@/api/rpc/types';
 import { createFilesystemEffectAdmission } from './fileSystem/accessPolicy/filesystemEffectAdmission';
-import { registerCapabilitiesHandlers } from './capabilities';
+import { createCliCapabilitiesService, registerCapabilitiesHandlers } from './capabilities';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 
 type Coverage = { result: Array<{ functions: Array<{ functionName: string; ranges: Array<{ count: number }> }> }> };
 
@@ -74,11 +76,11 @@ describe('capabilities service creation at handler registration', () => {
             await settle();
         });
         expect(atRegistration).toEqual({ getService: 0, createCapabilitiesService: 0 });
-        const onDemand = await countCalls(['createCapabilitiesService'], async () => {
+        const onDemand = await countCalls(['createCapabilitiesService', 'resolveCliPassiveRealtimeSetupProbeSupport'], async () => {
             await detect(handlers);
             await detect(handlers);
         });
-        expect(onDemand).toEqual({ createCapabilitiesService: 1 });
+        expect(onDemand).toEqual({ createCapabilitiesService: 1, resolveCliPassiveRealtimeSetupProbeSupport: 0 });
     });
 
     it('starts building the service at registration for a registrar that warms it', async () => {
@@ -87,4 +89,30 @@ describe('capabilities service creation at handler registration', () => {
         });
         expect(atRegistration).toEqual({ getService: 1 });
     });
+
+    it('shares one authoritative runtime lease across a managed dependency detect batch', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-capabilities-dependency-batch-'));
+        roots.push(root);
+        environment.patch({ HAPPIER_HOME_DIR: root });
+        reloadConfiguration();
+        const startup = await pluginReloadController.acquireRuntimeRegistry({
+            resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({ happyHomeDir: root }),
+        });
+        await startup.release();
+        try {
+            const service = await createCliCapabilitiesService();
+            const acquire = 'tryAcquireAuthoritativePluginRuntimeRegistryLease';
+            const counts = await countCalls([acquire], async () => {
+                const requests = [{ id: 'dep.crabbox' }, { id: 'dep.web-json-language-server' }] as const;
+                const response = await service.detect({ requests: [...requests] });
+                for (const { id } of requests) {
+                    expect(response.results[id]).toMatchObject({ ok: true, data: { state: expect.any(String) } });
+                }
+            });
+            expect(counts[acquire]).toBe(1);
+        } finally {
+            await pluginReloadController.shutdown();
+        }
+    });
+
 });
