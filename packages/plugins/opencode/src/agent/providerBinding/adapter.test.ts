@@ -4,6 +4,7 @@ import {
   ProviderConnectionIdSchema,
   resolveProviderBindingCompatibilityWithFingerprintV1,
 } from '@happier-dev/protocol';
+import { buildProviderReasoningModelOptions } from '@happier-dev/plugin-sdk/providers';
 import type {
   AgentProviderBindingMaterializeInput,
   AgentProviderBindingPrepareInput,
@@ -101,6 +102,31 @@ describe('OpenCode provider-binding adapter V1', () => {
       provider: { [key]: { models: { 'vendor/model': {
         name: 'Vendor model', temperature: true, limit: { context: 0, output: 2048 },
       } } } },
+    });
+  });
+
+  it('configures the selected Provider model to use its declared native effort variants', async () => {
+    const input = materializeInput();
+    const model = {
+      ...input.binding.selection.model,
+      capabilities: { reasoningControls: 'supported' as const },
+      modelOptions: [...buildProviderReasoningModelOptions({ supportedLevels: ['low', 'high'] })],
+    };
+    const output = await OPENCODE_PROVIDER_BINDING_ADAPTER_V1.materialize({
+      ...input,
+      binding: { ...input.binding, selection: { ...input.binding.selection, model } },
+    });
+
+    expect(inlineConfig(output)).toMatchObject({
+      provider: {
+        [input.prepared.adapterBindingKey!]: {
+          models: {
+            'vendor/model': {
+              variants: { low: { reasoningEffort: 'low' }, high: { reasoningEffort: 'high' } },
+            },
+          },
+        },
+      },
     });
   });
 

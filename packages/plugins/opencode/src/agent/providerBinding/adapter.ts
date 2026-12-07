@@ -7,6 +7,7 @@ import type {
   AgentProviderBindingPrepareInput,
   AgentProviderBindingPrepared,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { readProviderReasoningEffortOption } from '@happier-dev/plugin-sdk/providers';
 
 type ProviderBindingMaterialization = Awaited<ReturnType<AgentProviderBindingAdapter['materialize']>>;
 type ProviderBindingEnvOverlay = Extract<ProviderBindingMaterialization, { kind: 'spawnEnv' }>['env'];
@@ -169,12 +170,15 @@ async function materializeOpenCodeProviderBindingV1(
   if (!isSupportedProtocol(protocol)) {
     throw new Error('OpenCode provider binding does not support this wire protocol');
   }
+  const model = input.binding.selection.model;
+  const effortValues = readProviderReasoningEffortOption(model)?.options?.map(({ value }) => value) ?? [];
   // Native config expands environment/file references before consuming model
   // and header strings. Provider catalog data is literal, not native config.
   // Only this adapter may author the credential reference below.
   const literalData = JSON.stringify([
-    input.binding.selection.model.id,
-    input.binding.selection.model.name,
+    model.id,
+    model.name,
+    effortValues,
     input.binding.endpoint.normalizedUrl,
     input.binding.endpoint.publicHeaders,
   ]);
@@ -208,7 +212,7 @@ async function materializeOpenCodeProviderBindingV1(
   const config = {
     $schema: 'https://opencode.ai/config.json',
     enabled_providers: [adapterBindingKey],
-    model: `${adapterBindingKey}/${input.binding.selection.model.id}`,
+    model: `${adapterBindingKey}/${model.id}`,
     ...(temperature != null ? {
       agent: { build: { temperature }, plan: { temperature } },
     } : {}),
@@ -218,8 +222,11 @@ async function materializeOpenCodeProviderBindingV1(
         name: 'Happier provider',
         options,
         models: {
-          [input.binding.selection.model.id]: {
-            name: input.binding.selection.model.name,
+          [model.id]: {
+            name: model.name,
+            ...(effortValues.length > 0 ? {
+              variants: Object.fromEntries(effortValues.map(effort => [effort, { reasoningEffort: effort }])),
+            } : {}),
             ...(temperature != null ? { temperature: true } : {}),
             // OpenCode requires context alongside output. Zero is its existing
             // unknown-context default for these custom, uncatalogued models.

@@ -4054,6 +4054,10 @@ omitting the option leaves inherited/default configuration to the Agent's
 normalization. A model switch does not make retained effort a fresh explicit
 choice; for example, Codex omits unsupported inherited effort at startup.
 
+For OpenCode Provider bindings, the adapter writes the admitted model’s
+declared effort tiers as native model variants. Sessions and Execution Runs
+select the requested variant through the OpenCode runtime.
+
 ## Session lifecycle
 
 In unreleased 0.3, the CodeBuddy Agent requires a bearer credential for
