@@ -234,6 +234,7 @@ function readPoolRouting(
   return {
     next: selected ? readUsagePoolAccount(pool, accounts, selected.profileId) : null,
     firstBack: retry && retryAccount ? { account: retryAccount, retryAtMs: retry.retryAtMs } : null,
+    reading: state === 'loading',
   };
 }
 
@@ -327,7 +328,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
       formatMoment(retry.retryAtMs, nowMs)].join(' · ');
   // Until the selector answers, which account leads is not known: the headline's room is held and no caption is said,
   // so the tightest standing in never turns into the next account after arrival (acceptance 11-13 #2).
-  const deciding = singlePool !== undefined && next === null && [...selections?.values() ?? []].some(state => state === 'loading');
+  const deciding = singlePool?.reading === true && next === null;
   const spentRetry = next === null && !deciding ? singlePool?.firstBack ?? null : null;
   // Beside other widgets the headline account is one figure and one meter and the rest one line: the next account
   // always, the tightest standing in when the pooled bar has no room for a label per segment. Listing them instead
@@ -337,6 +338,8 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   // not change the pooled figure, so it leads before the selector answers too. Only "first back at" (every route used
   // up) says more than it.
   const pooledHeadline = projection.pooledHeadline?.kind === 'available' && spentRetry === null ? projection.pooledHeadline : null;
+  // Quota can arrive before switching order. Plans keeps Next in place while the selector for this headline answers.
+  const nextReading = isPlans && pooledHeadline !== null && deciding;
   const memberCount = projection.pooledHeadline?.kind === 'member_count' ? projection.pooledHeadline.accountCount : null;
   const compact = pooled && pooledHeadline === null && memberCount === null && (next !== null || deciding
     || width !== null && width / Math.max(1, drawn.length) < POOLED_COLUMN_LABEL_MIN_WIDTH_PX);
@@ -599,9 +602,9 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
           </Text>
         </View>
       ) : null}
-      {isPlans && nextPoolAccount ? (
-        <Text style={[styles.subline, text.detail]} numberOfLines={1} testID={`${props.testID}.nextAccount`}>
-          {nextLine(nextPoolAccount)}
+      {isPlans && (nextPoolAccount || nextReading) ? (
+        <Text style={[styles.subline, text.detail]} testID={`${props.testID}.nextAccount`}>
+          {nextPoolAccount ? nextLine(nextPoolAccount) : `${t('common.next')} · ${t('usage.board.plans.hintLoading')}`}
         </Text>
       ) : null}
       {pooledCells !== null && pooled ? (
@@ -642,6 +645,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
                   {run.pool && selections !== null ? (
                     <UsagePoolHead serverId={props.serverId} query={props.query} pools={projection.pools} accounts={projection.accounts}
                       selections={selections} nameOf={nameOf} nowMs={nowMs} pool={run.pool} title={run.pool.name!} routingSummary={summary}
+                      loadingInHeadline={nextReading}
                       testID={`${props.testID}.usedFirst.${run.pool.groupId}`} />
                   ) : (
                     <Text style={[styles.poolLabel, text.detail]} numberOfLines={1}>

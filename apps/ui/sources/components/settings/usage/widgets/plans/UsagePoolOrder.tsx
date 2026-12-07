@@ -233,13 +233,13 @@ type PoolOrderProps = Readonly<{
  * ends soonest first") or why its order is not read, and "Why this account?". The meters under it carry each member's
  * place and the one in use, so the order is never listed again; every member's reason is in Why.
  */
-export function UsagePoolHead(props: Omit<PoolOrderProps, 'testID'> & Readonly<{ pool: UsagePlanPool; title: string; testID: string; routingSummary?: string }>) {
+export function UsagePoolHead(props: PoolOrderProps & Readonly<{ pool: UsagePlanPool; title: string; routingSummary?: string; loadingInHeadline?: boolean }>) {
   const text = usePlanText();
   const state = props.selections.get(props.pool.key) ?? 'not_loaded';
   const ordered = readOrderedQueue(state);
   // A cause every pool shares is said once under them all (H30), never in each head.
   const causeBelow = readSharedUnreadCause(props.pools, props.selections) !== null;
-  const cause = causeBelow ? null : bareQueueCause(state);
+  const cause = causeBelow || (state === 'loading' && props.loadingInHeadline) ? null : bareQueueCause(state);
   const members = ordered ? readUsagePoolMembers(props.pool, props.accounts, ordered.selection, ordered.activeAccountRef) : [];
   // A pool of one has no order to explain: its head is its name (and a cause, if any).
   const explained = members.length > 1;

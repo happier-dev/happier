@@ -1160,6 +1160,51 @@ async function renderPooledLimits(fixture: ReturnType<typeof pooledLimitsSlice>,
   return { screen, captions };
 }
 
+it.each([1440, 390])('keeps one Next line through an admitted selector change at %i px (Q43)', async (width) => {
+  const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const { UsagePageCaptionHost } = await import('./usageBodyKit');
+  type Member = 'max' | 'pro';
+  const fixture = (selected: Member | null, maxUsed: number) => {
+    const decision = selected === null ? undefined : selectConnectedServiceAuthGroupCandidate({
+      nowMs: Date.now(), activeProfileId: selected, allowCurrentProfileRetry: true,
+      policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority' },
+      members: ['max', 'pro'].map((profileId, priority) => ({ profileId, priority, createdAtMs: 1, enabled: true })),
+      memberStatesByProfileId: new Map(),
+    });
+    const { query, slice, model } = pooledLimitsSlice({ max: { used: maxUsed, limit: 100 }, pro: { used: 150, limit: 200 } }, decision);
+    return { query, model, slice: selected === null ? { ...slice, pools: slice.pools!.map(pool => ({ ...pool,
+      selection: { status: 'pending' as const, machineId: 'machine' },
+    })) } : slice };
+  };
+  const view = (selected: Member | null, maxUsed: number) => {
+    const { query, model, slice } = fixture(selected, maxUsed);
+    return <InjectedAuthProvider credentials={null}>
+      <WidgetPresentationProvider value={{ size: 'large', footprint: { columns: 1, columnSpan: 1, rowSpan: 1, width: 'full', height: 'regular' },
+        geometry: { width, height: 640 } }}>
+        <UsagePageCaptionHost period={null} metric={null} basisSaid={false} layoutId="plans">
+          <UsageCapacityWidget id="usage_capacity" model={{ ...model, slice }} slice={slice} query={query} serverId="home" testID="capacity" />
+        </UsagePageCaptionHost>
+      </WidgetPresentationProvider>
+    </InjectedAuthProvider>;
+  };
+  const screen = await renderScreen(view('max', 26));
+  const nextLine = () => String(screen.findHostByTestId('capacity.nextAccount')?.props.children);
+  const nextLabel = t('common.next');
+  expect(nextLine()).toMatch(new RegExp(`^${nextLabel} .*74%`));
+
+  // On a fresh mount after the flip, quota can publish before the daemon's new selection.
+  await screen.update(view(null, 85));
+  const loading = t('usage.board.plans.hintLoading');
+  expect(screen.getTextContent()).toContain('22%');
+  expect(nextLine()).toBe(`${nextLabel} · ${loading}`);
+  expect(screen.getTextContent().split(loading)).toHaveLength(2);
+
+  await screen.update(view('pro', 85));
+  expect(nextLine()).toMatch(new RegExp(`^${nextLabel} .*25%`));
+  expect(screen.getTextContent()).not.toContain(loading);
+  expect(screen.getTextContent().split(`${nextLabel} `)).toHaveLength(2);
+});
+
 it('leads Limits with the pool\'s remaining over its summed caps, across its counted members, one segment each (owner 12-05, lab d2top-A)', async () => {
   // Max 74 of 100 left and Pro 50 of 200 left: 124 / 300 = 41% (an unweighted mean of the two would say 50%).
   // Plus is outside the pool: the figure does not count it, so neither does the bar.
