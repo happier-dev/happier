@@ -42,28 +42,74 @@ type SettingsPageSearchDoc = Readonly<{
     setting?: SettingsPageSearchResult['setting'];
 }>;
 
+const rowAnchorsByDeclaration = new WeakMap<SettingsPageDeclaration, ReadonlySet<string>>();
+
+function readDeclarationRowAnchors(declaration: SettingsPageDeclaration): ReadonlySet<string> {
+    const cached = rowAnchorsByDeclaration.get(declaration);
+    if (cached) return cached;
+    const anchors = new Set<string>();
+    for (const section of Object.values(declaration.sectionRefs)) {
+        for (const anchor of section.settingAnchors) {
+            anchors.add(anchor);
+        }
+    }
+    rowAnchorsByDeclaration.set(declaration, anchors);
+    return anchors;
+}
+
+function areBooleanMapsEqual(
+    left: Readonly<Record<string, boolean>> | null,
+    right: Readonly<Record<string, boolean>>,
+): boolean {
+    if (!left) return false;
+    const leftKeys = Object.keys(left);
+    const rightKeys = Object.keys(right);
+    if (leftKeys.length !== rightKeys.length) return false;
+    for (const key of rightKeys) {
+        if (left[key] !== right[key]) return false;
+    }
+    return true;
+}
+
+type ResolvedDynamicSubpageRoutes = ReadonlyMap<SettingsPageDeclaration, string | null>;
+
+function areResolvedDynamicSubpageRoutesEqual(
+    left: ResolvedDynamicSubpageRoutes | null,
+    right: ResolvedDynamicSubpageRoutes,
+): boolean {
+    if (!left || left.size !== right.size) return false;
+    for (const [declaration, resolvedRoute] of right) {
+        if (!left.has(declaration) || left.get(declaration) !== resolvedRoute) return false;
+    }
+    return true;
+}
+
 function buildSettingDocs(params: Readonly<{
     pageId: SettingsPageId;
     pageRoute: string;
     pageTitle: string;
     features: Readonly<Record<string, boolean>>;
     host: SettingsHost;
-    routeContext?: SettingsRouteContext;
+    allowDynamicRoutes: boolean;
+    resolvedDynamicSubpageRoutes: ResolvedDynamicSubpageRoutes;
     declarations: readonly SettingsPageDeclaration[];
 }>): SettingsPageSearchDoc[] {
     const docs: SettingsPageSearchDoc[] = [];
     for (const declaration of params.declarations) {
-        if (declaration.pageId !== params.pageId) continue;
         // A sub-page's settings open its own route, under the catalog page in the result path.
-        const route = declaration.subpage?.route ?? params.pageRoute;
+        const subpageRoute = declaration.subpage?.route;
+        const route = typeof subpageRoute === 'function'
+            ? (params.allowDynamicRoutes ? (params.resolvedDynamicSubpageRoutes.get(declaration) ?? null) : null)
+            : (subpageRoute ?? params.pageRoute);
+        if (route === null) continue;
         const subpageTitle = declaration.subpage ? String(t(declaration.subpage.titleKey)) : null;
         const pagePath = subpageTitle ? [params.pageTitle, subpageTitle] : [params.pageTitle];
-        const rowAnchors = new Set(Object.values(declaration.sectionRefs).flatMap(section => section.settingAnchors));
+        const rowAnchors = readDeclarationRowAnchors(declaration);
         for (const ref of Object.values(declaration.settings) as readonly SettingRef[]) {
             if (!rowAnchors.has(ref.anchor)) continue;
             if (ref.featureId && params.features[ref.featureId] !== true) continue;
             if (!settingRendersOnHost(ref, params.host)) continue;
-            const href = buildSettingHref(route, ref, params.routeContext);
+            const href = buildSettingHref(route, ref);
             if (href === null) continue;
             docs.push(buildSettingDoc({ pageId: params.pageId, route: href, pagePath, ref }));
         }
@@ -96,10 +142,16 @@ function buildSearchDocs(
     nodes: readonly ResolvedSettingsPageNode[],
     features: Readonly<Record<string, boolean>>,
     host: SettingsHost,
-    routeContext: SettingsRouteContext,
+    resolvedDynamicSubpageRoutes: ResolvedDynamicSubpageRoutes,
     scopedRouteAdmission: Readonly<{ teams: boolean; homeAdministration: boolean }>,
     declarations: readonly SettingsPageDeclaration[],
 ): SettingsPageSearchDoc[] {
+    const declarationsByPageId = new Map<SettingsPageId, SettingsPageDeclaration[]>();
+    for (const declaration of declarations) {
+        const list = declarationsByPageId.get(declaration.pageId);
+        if (list) list.push(declaration);
+        else declarationsByPageId.set(declaration.pageId, [declaration]);
+    }
     const out: SettingsPageSearchDoc[] = [];
     const visit = (items: readonly ResolvedSettingsPageNode[], ancestors: readonly string[]) => {
         for (const item of items) {
@@ -116,12 +168,22 @@ function buildSearchDocs(
                     keywords: item.keywords ?? [],
                     pathTokens: ancestors,
                 });
-                const scopedContext = (item.id === 'teams' && !scopedRouteAdmission.teams)
-                    || (item.id === 'homeAdministration' && !scopedRouteAdmission.homeAdministration)
-                    ? undefined
-                    : routeContext;
-                // A setting opens its own page, never the page's entry link.
-                out.push(...buildSettingDocs({ pageId: item.id, pageRoute: settingsRoutePathname(item.route), pageTitle: title, features, host, routeContext: scopedContext, declarations }));
+                const pageDeclarations = declarationsByPageId.get(item.id);
+                if (pageDeclarations) {
+                    const allowDynamicRoutes = !((item.id === 'teams' && !scopedRouteAdmission.teams)
+                        || (item.id === 'homeAdministration' && !scopedRouteAdmission.homeAdministration));
+                    // A setting opens its own page, never the page's entry link.
+                    out.push(...buildSettingDocs({
+                        pageId: item.id,
+                        pageRoute: settingsRoutePathname(item.route),
+                        pageTitle: title,
+                        features,
+                        host,
+                        allowDynamicRoutes,
+                        resolvedDynamicSubpageRoutes,
+                        declarations: pageDeclarations,
+                    }));
+                }
             }
 
             if (item.children) {
@@ -163,10 +225,18 @@ export function useResolvedSettingsPageCatalog(): ResolvedSettingsPageCatalog & 
         ? collectDeclaredFeatureIds(presentation.SETTINGS_PAGE_DECLARATIONS).filter(featureId => !SETTINGS_PAGE_FEATURE_IDS.includes(featureId))
         : EMPTY_SEARCH_FEATURE_IDS, [presentation]);
     const searchDecisions = useFeatureDecisions(searchFeatureIds);
-    const featureSnapshot = React.useMemo(() => ({
-        ...pageFeatures,
-        ...Object.fromEntries(searchFeatureIds.map(id => [id, searchDecisions[id]?.state === 'enabled'])),
-    }), [pageFeatures, searchFeatureIds, searchDecisions]);
+    const prevFeatureSnapshotRef = React.useRef<Readonly<Record<string, boolean>> | null>(null);
+    const featureSnapshot = React.useMemo(() => {
+        const next: Record<string, boolean> = { ...pageFeatures };
+        for (const id of searchFeatureIds) {
+            next[id] = searchDecisions[id]?.state === 'enabled';
+        }
+        if (areBooleanMapsEqual(prevFeatureSnapshotRef.current, next)) {
+            return prevFeatureSnapshotRef.current!;
+        }
+        prevFeatureSnapshotRef.current = next;
+        return next;
+    }, [pageFeatures, searchFeatureIds, searchDecisions]);
     const localizePluginText = useProjectedPluginLocalizedTextResolver();
     const pluginKeyboardCommands = usePluginKeyboardCommands();
     const voiceDeclarationRevision = React.useSyncExternalStore(
@@ -184,10 +254,29 @@ export function useResolvedSettingsPageCatalog(): ResolvedSettingsPageCatalog & 
         localizePluginText, storage.getState().settings, pluginKeyboardCommands,
     ) ?? EMPTY_DECLARATIONS, [presentation, localizePluginText, voiceDeclarationRevision, voiceProviderId, voiceLanguageKind, pluginKeyboardCommands]);
 
-    const searchDocs = React.useMemo(() => buildSearchDocs(tree, featureSnapshot, host, routeContext, {
+    // Only declarations with a function subpage route actually depend on routeContext.
+    // Stabilize their resolved href strings by value so typing in /search (?q=...) never
+    // rebuilds the entire settings search index when no setting destination changed.
+    const prevDynamicRoutesRef = React.useRef<ResolvedDynamicSubpageRoutes | null>(null);
+    const resolvedDynamicSubpageRoutes = React.useMemo<ResolvedDynamicSubpageRoutes>(() => {
+        const next = new Map<SettingsPageDeclaration, string | null>();
+        for (const declaration of declarations) {
+            const subpageRoute = declaration.subpage?.route;
+            if (typeof subpageRoute === 'function') {
+                next.set(declaration, subpageRoute(routeContext));
+            }
+        }
+        if (areResolvedDynamicSubpageRoutesEqual(prevDynamicRoutesRef.current, next)) {
+            return prevDynamicRoutesRef.current!;
+        }
+        prevDynamicRoutesRef.current = next;
+        return next;
+    }, [declarations, routeContext]);
+
+    const searchDocs = React.useMemo(() => buildSearchDocs(tree, featureSnapshot, host, resolvedDynamicSubpageRoutes, {
         teams: teamRouteAdmitted,
         homeAdministration: homeRouteAdmitted,
-    }, declarations), [declarations, featureSnapshot, homeRouteAdmitted, host, routeContext, teamRouteAdmitted, tree]);
+    }, declarations), [declarations, featureSnapshot, homeRouteAdmitted, host, resolvedDynamicSubpageRoutes, teamRouteAdmitted, tree]);
 
     const search = React.useMemo(() => {
         const find = createSettingsCatalogSearch(searchDocs, doc => Boolean(doc.setting));

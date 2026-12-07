@@ -70,7 +70,7 @@ export function useSessionPluginRuntime(params: Readonly<{
     // currentness owner cannot subscribe, describe, or settle a second local
     // snapshot. Every registered-pane fact below instead comes from the exact
     // driver snapshot AppPane admitted.
-    const scopedProjection = useScopedPluginUiProjection(hasRegisteredPaneScope
+    const scopedProjection = useScopedPluginUiProjection(hasRegisteredPaneScope || params.address === null
         ? { machineId: null, serverId: null, enabled: false }
         : { machineId: directMachineId, serverId: directServerId, sections: SESSION_PLUGIN_UI_SECTIONS });
     const machineId = hasRegisteredPaneScope

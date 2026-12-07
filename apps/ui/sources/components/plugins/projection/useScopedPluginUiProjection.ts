@@ -37,10 +37,10 @@ export function useScopedPluginUiProjection(params: Readonly<{
     });
     // Purpose admission consumes the selected Machine's complete declaration and currentness.
     // The app-wide Account/UI union omits Machine catalogs and has independent readiness.
-    const accountUiProjection = hostBundledUiEnabled && !params.includeConnectedAccountPurposes
+    const accountUiProjection = enabled && hostBundledUiEnabled && !params.includeConnectedAccountPurposes
         ? availability?.accountUiProjection ?? null : null;
-    const [machineUnion] = React.useState(createPluginUiProjectionUnionPublication);
-    const [accountMerge] = React.useState(createInstalledPluginUiProjectionPublication);
+    const machineUnionRef = React.useRef<ReturnType<typeof createPluginUiProjectionUnionPublication> | null>(null);
+    const accountMergeRef = React.useRef<ReturnType<typeof createInstalledPluginUiProjectionPublication> | null>(null);
     // Stamp the exact Machine's retained/current rows before introducing an
     // independently current Account catalog. The aggregate interaction bit
     // cannot turn an offline Machine contribution into executable authority.
@@ -55,14 +55,23 @@ export function useScopedPluginUiProjection(params: Readonly<{
         }
         return origins;
     }, [packages]);
-    const stampedMachine = machineUnion.publish(accountUiProjection && machine.machineId ? [{
-        machineId: machine.machineId, serverId: machine.serverId,
-        projection: machine.pluginUiProjection, phase: machine.phase,
-        interactionEnabled: machine.interactionEnabled, unavailableReasonCode: machine.unavailableReasonCode,
-    }] : [], machineOrigins);
-    const pluginUiProjection = accountMerge.publish(accountUiProjection ? [accountUiProjection] : [],
-        accountUiProjection ? stampedMachine.pluginUiProjection : machine.pluginUiProjection);
-    const { phase, interactionEnabled, unavailableReasonCode } = projectPluginUiProjectionAvailability(machine, accountUiProjection);
+    let pluginUiProjection = machine.pluginUiProjection;
+    if (enabled && (accountUiProjection || machine.pluginUiProjection)) {
+        const stampedMachine = accountUiProjection && machine.machineId
+            ? (machineUnionRef.current ??= createPluginUiProjectionUnionPublication()).publish([{
+                machineId: machine.machineId, serverId: machine.serverId,
+                projection: machine.pluginUiProjection, phase: machine.phase,
+                interactionEnabled: machine.interactionEnabled, unavailableReasonCode: machine.unavailableReasonCode,
+            }], machineOrigins)
+            : null;
+        pluginUiProjection = (accountMergeRef.current ??= createInstalledPluginUiProjectionPublication()).publish(
+            accountUiProjection ? [accountUiProjection] : [],
+            accountUiProjection ? (stampedMachine?.pluginUiProjection ?? null) : machine.pluginUiProjection,
+        );
+    }
+    const { phase, interactionEnabled, unavailableReasonCode } = enabled
+        ? projectPluginUiProjectionAvailability(machine, accountUiProjection)
+        : machine;
     return React.useMemo(() => ({ ...machine, pluginUiProjection, accountLifetime, phase, interactionEnabled, unavailableReasonCode }),
         [accountLifetime, interactionEnabled, machine, phase, pluginUiProjection, unavailableReasonCode]);
 }

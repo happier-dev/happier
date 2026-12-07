@@ -262,25 +262,34 @@ export function projectUsageQueryBatch(input: UsageQueryProjectionInput): UsageQ
             coach: coach && input.coachSuppressions && applyUsageCoachPreferences(coach, input.coachSuppressions, Date.now()) });
 
     };
-    const dirty = queries.filter(query => {
-        const key = getUsageQueryKey(query);
+    const queryKeys = queries.map(getUsageQueryKey);
+    const dirty: UsageQuery[] = [];
+    for (let index = 0; index < queries.length; index++) {
+        const query = queries[index]!;
+        const key = queryKeys[index]!;
         const retained = state.slices.get(key);
         // admittedPrevious is this read's own last output, used to reuse
         // calculations. Consuming it is not a change to an admitted source.
-        if (!retained) return true;
+        if (!retained) {
+            dirty.push(query);
+            continue;
+        }
         const inputs = inputsFor(query, key, retained.slice);
-        return Object.entries(inputs).some(([name, value]) => value !== retained.inputs[name]);
-    });
+        if (Object.entries(inputs).some(([name, value]) => value !== retained.inputs[name])) {
+            dirty.push(query);
+        }
+    }
     const projected = dirty.length ? projectChangedUsageQueryBatch({ ...input, accounting, queries: dirty }, accountSettings) : undefined;
     const retain = (projected: UsageQueryBatchResult | undefined) => {
         const changed = new Map(projected?.results.map(slice => [slice.key, slice]));
-        const results = queries.map(query => {
-            const key = getUsageQueryKey(query);
+        const results = queries.map((_query, index) => {
+            const key = queryKeys[index]!;
             return changed.get(key) ?? state.slices.get(key)!.slice;
         });
         const batch = retainUsageQueryResultReferences({ v: 1, results }, state.batch);
-        for (const [index, query] of queries.entries()) {
-            const key = getUsageQueryKey(query);
+        for (let index = 0; index < queries.length; index++) {
+            const query = queries[index]!;
+            const key = queryKeys[index]!;
             const slice = batch.results[index]!;
             state.slices.set(key, { inputs: inputsFor(query, key, slice), slice });
         }

@@ -27,6 +27,31 @@ export type EnsureActivePluginAccountCollectionContractInput = Readonly<{
 }> & (Readonly<{ ref: PluginCollectionContractRefV1; collectionId?: never }>
     | Readonly<{ ref?: never; collectionId: string }>);
 
+const normalizedContractsByManifest = new WeakMap<object, ReturnType<typeof normalizePluginAccountCollectionContractsV1>>();
+const claimBodyByManifest = new WeakMap<object, string>();
+
+function readNormalizedManifestContracts(
+    pluginId: string,
+    manifest: Readonly<{ contributes: Readonly<{ accountCollections: Parameters<typeof normalizePluginAccountCollectionContractsV1>[0]['contributions'] }> }>,
+): ReturnType<typeof normalizePluginAccountCollectionContractsV1> {
+    const cached = normalizedContractsByManifest.get(manifest);
+    if (cached) return cached;
+    const normalized = normalizePluginAccountCollectionContractsV1({
+        pluginId,
+        contributions: manifest.contributes.accountCollections,
+    });
+    normalizedContractsByManifest.set(manifest, normalized);
+    return normalized;
+}
+
+function readSerializedClaimBody(manifest: object): string {
+    const cached = claimBodyByManifest.get(manifest);
+    if (cached !== undefined) return cached;
+    const serialized = JSON.stringify({ manifest });
+    claimBodyByManifest.set(manifest, serialized);
+    return serialized;
+}
+
 export function createPluginAccountCollectionContractBootstrap(
     dependencies: PluginAccountCollectionContractBootstrapDependencies,
 ): (input: EnsureActivePluginAccountCollectionContractInput) => Promise<boolean> {
@@ -46,12 +71,11 @@ export function createPluginAccountCollectionContractBootstrap(
         if (!current(input)) return false;
         if (selected.kind !== 'available' || selected.release !== null || selected.sourceCustody.kind !== 'bundled_first_party'
             || selected.sourceCustody.packagedRuntime.kind !== 'source_declaration') return false;
-        const contracts = normalizePluginAccountCollectionContractsV1({ pluginId: input.pluginId,
-            contributions: selected.manifest.contributes.accountCollections });
+        const contracts = readNormalizedManifestContracts(input.pluginId, selected.manifest);
         if (!contracts.some(ref => ref.collectionId === (input.ref?.collectionId ?? input.collectionId)
             && (!input.ref || (ref.schemaVersion === input.ref.schemaVersion
                 && ref.contractDigest === input.ref.contractDigest && ref.pluginId === input.ref.pluginId)))) return false;
-        const key = JSON.stringify([input.accountLifetime.scope.serverId, input.accountLifetime.scope.accountId, input.pluginId, selected.custodyId]);
+        const key = `${input.accountLifetime.scope.serverId}\0${input.accountLifetime.scope.accountId}\0${input.pluginId}\0${selected.custodyId}`;
         const incumbent = pending.get(key);
         let operation = incumbent?.lifetime === input.accountLifetime ? incumbent.promise : undefined;
         if (!operation) {
@@ -65,7 +89,7 @@ export function createPluginAccountCollectionContractBootstrap(
                     if (!input.accountLifetime.isCurrent() || selection.kind !== 'available' || selection.custodyId !== selected.custodyId) return false;
                     const response = await authority.request(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.collectionWriters.claim'], {
                         method: 'POST', headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ manifest: selected.manifest }), signal: controller.signal,
+                        body: readSerializedClaimBody(selected.manifest), signal: controller.signal,
                     });
                     if (!response.ok) return false;
                     const result = PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.safeParse(await response.json());

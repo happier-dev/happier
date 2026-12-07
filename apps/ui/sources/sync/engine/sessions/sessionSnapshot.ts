@@ -87,6 +87,7 @@ import { orderRowsForSessionListHydration } from './sessionListHydrationPriority
 import { createHydrationApplyQueue, type HydrationApplyFlushReason } from '../hydrationApplyQueue';
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readSessionListRenderableOwnerMetadataView } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isUserFacingSession } from '@/sync/domains/session/listing/isUserFacingSession';
 import { hasAuthoritativeSessionRouteData, isHydratedSessionCurrentForListState } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
 import { validateSessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions';
@@ -822,7 +823,8 @@ function buildHydratedSessionRenderablePatch(
             patch.imageInputAvailability = hydratedRenderable.imageInputAvailability;
         }
         if (hydratedRenderable.metadata != null
-            && JSON.stringify(hydratedRenderable.forkV1 ?? null) !== JSON.stringify(currentRenderable.forkV1 ?? null)) {
+            && hydratedRenderable.forkV1 !== currentRenderable.forkV1
+            && !sameStrictJsonValue(hydratedRenderable.forkV1 ?? null, currentRenderable.forkV1 ?? null)) {
             patch.forkV1 = hydratedRenderable.forkV1;
         }
         if (hydratedRenderable.metadata != null
@@ -848,8 +850,11 @@ function buildHydratedSessionRenderablePatch(
             patch[SESSION_OWNER_METADATA_PROJECTION] = hydratedRenderable[SESSION_OWNER_METADATA_PROJECTION];
         }
         const patchSummary = <K extends 'workDisplay' | 'workflowHeadline' | 'agentActivityHeadline' | 'guardState'>(field: K) => {
-            if (JSON.stringify(hydratedRenderable[field] ?? null) !== JSON.stringify(currentRenderable[field] ?? null)) {
-                patch[field] = hydratedRenderable[field];
+            const nextValue = hydratedRenderable[field];
+            const prevValue = currentRenderable[field];
+            if (nextValue === prevValue || (nextValue == null && prevValue == null)) return;
+            if (!sameStrictJsonValue(nextValue ?? null, prevValue ?? null)) {
+                patch[field] = nextValue;
             }
         };
         patchSummary('workDisplay');

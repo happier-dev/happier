@@ -139,26 +139,40 @@ export function decodeBundledDeclarationJson(value) {
     }
     const record = /** @type {Record<string, unknown>} */ (node);
     if (!isRoot) {
-      const keys = Object.keys(record);
-      if (keys.length === 1) {
-        if (keys[0] === REF_KEY && typeof record[REF_KEY] === 'number') {
-          const index = record[REF_KEY];
-          if (hydratedPool[index] === undefined) {
-            hydratedPool[index] = hydrate(pool[index], false);
+      const hasRef = Object.hasOwn(record, REF_KEY);
+      const hasEscape = !hasRef && Object.hasOwn(record, ESCAPE_KEY);
+      if (hasRef || hasEscape) {
+        let keyCount = 0;
+        for (const key in record) {
+          if (Object.hasOwn(record, key)) {
+            keyCount += 1;
+            if (keyCount > 1) break;
           }
-          return hydratedPool[index];
         }
-        if (keys[0] === ESCAPE_KEY && isPlainRecord(record[ESCAPE_KEY])) {
-          const inner = record[ESCAPE_KEY];
-          for (const key of Object.keys(inner)) {
-            inner[key] = hydrate(inner[key], false);
+        if (keyCount === 1) {
+          if (hasRef && typeof record[REF_KEY] === 'number') {
+            const index = record[REF_KEY];
+            if (hydratedPool[index] === undefined) {
+              hydratedPool[index] = hydrate(pool[index], false);
+            }
+            return hydratedPool[index];
           }
-          return inner;
+          if (hasEscape && isPlainRecord(record[ESCAPE_KEY])) {
+            const inner = record[ESCAPE_KEY];
+            for (const key in inner) {
+              if (Object.hasOwn(inner, key)) {
+                inner[key] = hydrate(inner[key], false);
+              }
+            }
+            return inner;
+          }
         }
       }
     }
-    for (const key of Object.keys(record)) {
-      record[key] = hydrate(record[key], false);
+    for (const key in record) {
+      if (Object.hasOwn(record, key)) {
+        record[key] = hydrate(record[key], false);
+      }
     }
     return record;
   };

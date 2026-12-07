@@ -32,6 +32,25 @@ const EMPTY_EFFECTIVE_INPUT_FIELDS: readonly InputFieldHint[] = Object.freeze([]
 const EMPTY_DRAFT_INPUT: Readonly<Record<string, JsonValue>> = Object.freeze({});
 const EMPTY_OPTION_REQUESTS: readonly never[] = Object.freeze([]);
 const EMPTY_BOUND_UNAVAILABLE = Object.freeze({ status: 'unavailable' as const, fields: [] as readonly WidgetInputIssueV1[] });
+const widgetTargetByDescriptor = new WeakMap<WidgetCandidate, ReturnType<typeof readWidgetInputTargetV1>>();
+const resourceValuesByMap = new WeakMap<object, readonly unknown[]>();
+
+function readCachedWidgetInputTarget(descriptor: WidgetCandidate) {
+    const cached = widgetTargetByDescriptor.get(descriptor);
+    if (cached) return cached;
+    const target = readWidgetInputTargetV1(descriptor);
+    widgetTargetByDescriptor.set(descriptor, target);
+    return target;
+}
+
+function readCachedResourceValues<T extends object>(resourcesById: Readonly<Record<string, T>> | undefined): readonly T[] {
+    if (!resourcesById) return EMPTY_WIDGET_RESOURCES;
+    const cached = resourceValuesByMap.get(resourcesById);
+    if (cached) return cached as readonly T[];
+    const values = Object.values(resourcesById);
+    resourceValuesByMap.set(resourcesById, values);
+    return values;
+}
 
 /** Physical placement supplies context; exact Session and Project admission retain their existing owners. */
 type ConfiguredWidgetTargetOptions = Readonly<{
@@ -76,7 +95,7 @@ function useConfiguredWidgetTargetFacts(input: ConfiguredWidgetTargetOptions, re
         () => composeWidgetGroupContextV1({ providedContext: input.providedContext, groupBindings: input.groupBindings }),
         [input.providedContext, input.groupBindings],
     );
-    const targetDeclaration = readWidgetInputTargetV1(input.descriptor);
+    const targetDeclaration = readCachedWidgetInputTarget(input.descriptor);
     const sessionPath = targetDeclaration.kind === 'session' ? targetDeclaration.path : undefined;
     const viewer = useActiveServerAccountScope();
     const workspaceRefs = useProjectAccountWorkspaceRefs(enabled && targetDeclaration.kind === 'workspace');
@@ -138,17 +157,13 @@ function useConfiguredWidgetTargetFacts(input: ConfiguredWidgetTargetOptions, re
     const resolvedDescriptor = candidate ?? input.descriptor;
     const resolutionRuntime = candidate ? executableRuntime : input.appRuntime;
     const resolutionResources = React.useMemo(
-        () => resolutionRuntime.pluginUiProjection?.resourcesById
-            ? Object.values(resolutionRuntime.pluginUiProjection.resourcesById)
-            : EMPTY_WIDGET_RESOURCES,
+        () => readCachedResourceValues(resolutionRuntime.pluginUiProjection?.resourcesById),
         [resolutionRuntime.pluginUiProjection?.resourcesById],
     );
     const executableResources = React.useMemo(
-        () => executableRuntime.pluginUiProjection?.resourcesById
-            ? (executableRuntime.pluginUiProjection.resourcesById === resolutionRuntime.pluginUiProjection?.resourcesById
-                ? resolutionResources
-                : Object.values(executableRuntime.pluginUiProjection.resourcesById))
-            : EMPTY_WIDGET_RESOURCES,
+        () => executableRuntime.pluginUiProjection?.resourcesById === resolutionRuntime.pluginUiProjection?.resourcesById
+            ? resolutionResources
+            : readCachedResourceValues(executableRuntime.pluginUiProjection?.resourcesById),
         [executableRuntime.pluginUiProjection?.resourcesById, resolutionRuntime.pluginUiProjection?.resourcesById, resolutionResources],
     );
     const bound = React.useMemo(() => {
@@ -222,10 +237,6 @@ function useConfiguredWidgetTargetFacts(input: ConfiguredWidgetTargetOptions, re
     }, [inputTypesById]);
     const optionReadsDemanded = enabled && currentViewer && currentDefinition && bound.status === 'ready'
         && (builtin ? targetDeclaration.kind !== 'session' || selectedCanRead : executableRuntime.phase === 'current' && executableRuntime.interactionEnabled);
-    const refreshKey = React.useMemo(
-        () => optionReadsDemanded ? JSON.stringify([candidate?.inputs, fields.map(field => readInputType(field))]) : '',
-        [optionReadsDemanded, candidate?.inputs, fields, readInputType],
-    );
     const optionRequests = React.useMemo(
         () => optionReadsDemanded
             ? fields.filter(field => readInputFieldOptionsConstraint(field, readInputType(field),
@@ -239,8 +250,13 @@ function useConfiguredWidgetTargetFacts(input: ConfiguredWidgetTargetOptions, re
             : EMPTY_OPTION_REQUESTS,
         [optionReadsDemanded, fields, readInputType, input.instance.bindings, draftInput, consumer],
     );
+    const hasOptionRequests = optionRequests.length > 0;
+    const refreshKey = React.useMemo(
+        () => optionReadsDemanded && hasOptionRequests ? JSON.stringify([candidate?.inputs, fields.map(field => readInputType(field))]) : '',
+        [optionReadsDemanded, hasOptionRequests, candidate?.inputs, fields, readInputType],
+    );
     const optionReads = useInputFieldOptions({
-        enabled: optionReadsDemanded,
+        enabled: optionReadsDemanded && hasOptionRequests,
         serverId: input.scope.serverId,
         machineId: targetDeclaration.kind === 'session' ? selectedRuntime.machineId : input.appRuntime.machineId,
         pluginUiProjection: executableRuntime.pluginUiProjection,

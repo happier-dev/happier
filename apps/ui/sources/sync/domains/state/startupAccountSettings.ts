@@ -28,8 +28,13 @@ export function loadStartupAccountPrivacyChoices(): Readonly<{ analyticsOptOut: 
         if (!scope) return null;
         const loaded = loadAccountSettings(scope);
         if (loaded.version === null) return null;
-        const settings = settingsParse(loaded.settings);
-        return { analyticsOptOut: settings.analyticsOptOut, crashReportsOptOut: settings.crashReportsOptOut };
+        const raw = loaded.settings && typeof loaded.settings === 'object' && !Array.isArray(loaded.settings)
+            ? loaded.settings as Record<string, unknown>
+            : null;
+        return {
+            analyticsOptOut: typeof raw?.analyticsOptOut === 'boolean' ? raw.analyticsOptOut : false,
+            crashReportsOptOut: typeof raw?.crashReportsOptOut === 'boolean' ? raw.crashReportsOptOut : false,
+        };
     } catch (error) {
         console.error('Failed to read account privacy choices for startup', error);
         return null;

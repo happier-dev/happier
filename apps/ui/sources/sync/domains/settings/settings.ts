@@ -47,10 +47,36 @@ type SettingsSchemaShape = {
     -readonly [Key in keyof SettingsSchemaCatalogShape]: SettingsSchemaCatalogShape[Key];
 };
 
-export const SettingsSchema: z.ZodMiniObject<SettingsSchemaShape> = z.object({
-    ...ACCOUNT_SETTING_ARTIFACTS.shape,
-    ...LOCAL_ACCOUNT_SETTING_ARTIFACTS.shape,
-});
+let materializedSettingsSchema: z.ZodMiniObject<SettingsSchemaShape> | undefined;
+function readSettingsSchema(): z.ZodMiniObject<SettingsSchemaShape> {
+    return materializedSettingsSchema ??= z.object({
+        ...ACCOUNT_SETTING_ARTIFACTS.shape,
+        ...LOCAL_ACCOUNT_SETTING_ARTIFACTS.shape,
+    });
+}
+
+export const SettingsSchema: z.ZodMiniObject<SettingsSchemaShape> = new Proxy(
+    {} as z.ZodMiniObject<SettingsSchemaShape>,
+    {
+        get(_target, property) {
+            const concrete = readSettingsSchema();
+            const value: unknown = Reflect.get(concrete, property, concrete);
+            return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(concrete) : value;
+        },
+        has(_target, property) {
+            return Reflect.has(readSettingsSchema(), property);
+        },
+        ownKeys() {
+            return Reflect.ownKeys(readSettingsSchema());
+        },
+        getOwnPropertyDescriptor(_target, property) {
+            return Reflect.getOwnPropertyDescriptor(readSettingsSchema(), property);
+        },
+        getPrototypeOf() {
+            return Reflect.getPrototypeOf(readSettingsSchema());
+        },
+    },
+);
 
 /**
  * Protocol owns the persisted shape, including bounded compatibility roots.
@@ -117,12 +143,23 @@ function asSettingsRecord(value: unknown): Record<string, unknown> {
         : {};
 }
 
+function isEmptySettingsInput(value: unknown): boolean {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return true;
+    for (const _key in value as Record<string, unknown>) {
+        if (Object.hasOwn(value, _key)) return false;
+    }
+    return true;
+}
+
 /**
  * Protocol parses every server-synced key and preserves forward-compatible unknown keys. UI
  * migrations translate predecessor shapes and reparse changed migration inputs; device-local
  * fields are projected separately and are never part of the Protocol persistence contract.
  */
 export function settingsParse(settings: unknown): Settings {
+    if (isEmptySettingsInput(settings)) {
+        return settingsDefaults;
+    }
     const raw = { ...asSettingsRecord(settings) };
     // Read the development-era duplicate id once at Settings ingress. Subsequent
     // edits/reset write only the original command, preserving its existing bindings.

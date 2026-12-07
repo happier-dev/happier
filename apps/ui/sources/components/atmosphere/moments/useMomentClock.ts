@@ -51,10 +51,15 @@ export function useGlyphClock(
             }
             scheduled = () => cancelAnimationFrame(frame);
         };
-        const resume = () => {
-            stop();
+        let lastResumeStateKey: string | null = null;
+        const resume = (force = false) => {
             const presented = readHostActivelyViewed() && presentation.get();
             const inViewport = viewport?.get();
+            const hostFocused = digitCadence ? readHostActivelyFocused() : false;
+            const nextResumeStateKey = `${presented ? 1 : 0}|${inViewport ?? ''}|${hostFocused ? 1 : 0}`;
+            if (!force && lastResumeStateKey === nextResumeStateKey) return;
+            lastResumeStateKey = nextResumeStateKey;
+            stop();
             const visible = presented && inViewport !== 'hidden';
             if (!visible && motion?.kind === 'sequence') motion.onSuspended?.();
             if (!readiness) { hiddenWarm.current = null; return; }
@@ -65,7 +70,7 @@ export function useGlyphClock(
                 }
                 return;
             }
-            if (visible && inViewport !== 'backdrop' && readiness === 'ready' && digitCadence && readHostActivelyFocused()) digitStart = performance.now();
+            if (visible && inViewport !== 'backdrop' && readiness === 'ready' && digitCadence && hostFocused) digitStart = performance.now();
 
             if (!motion) {
                 if (visible) { draw(0); digitsAtRest(0); }
@@ -124,10 +129,11 @@ export function useGlyphClock(
                 return false;
             });
         };
-        resume();
-        const unsubscribePresentation = presentation.subscribe(resume);
-        const unsubscribeHost = subscribeToHostActivelyViewed(resume);
-        const unsubscribeViewport = viewport?.subscribe(resume);
+        const onEnvironmentChange = () => resume(false);
+        resume(true);
+        const unsubscribePresentation = presentation.subscribe(onEnvironmentChange);
+        const unsubscribeHost = subscribeToHostActivelyViewed(onEnvironmentChange);
+        const unsubscribeViewport = viewport?.subscribe(onEnvironmentChange);
         return () => { stop(); unsubscribePresentation(); unsubscribeHost(); unsubscribeViewport?.(); };
     }, [motion, readiness, paint, presentation, warmWhenHidden, viewport, digitCadence]);
 }

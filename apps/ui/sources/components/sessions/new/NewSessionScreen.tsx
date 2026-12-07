@@ -79,7 +79,10 @@ const NewSessionWizard = retryableLazy(async () => ({
  */
 export type NewSessionScreenPresentation = 'screen' | 'embedded';
 
-function NewSessionScreenInner(props: Readonly<{
+const EMPTY_BINDING_SERVER_IDS: readonly string[] = Object.freeze([]);
+const EMPTY_STATUS_BADGES: ReadonlyArray<AgentInputStatusBadge> = Object.freeze([]);
+
+const NewSessionScreenInner = React.memo(function NewSessionScreenInner(props: Readonly<{
     presentation: NewSessionScreenPresentation;
     composerTopContent?: React.ReactNode;
     draftConflict?: boolean;
@@ -90,6 +93,8 @@ function NewSessionScreenInner(props: Readonly<{
     draftOrigin?: 'ordinary' | null;
     statusBadges?: ReadonlyArray<AgentInputStatusBadge>;
     renderStatusTrailingActions?: NewSessionStatusTrailingActions;
+    onStartAnother?: () => void;
+    launchHandOffRef?: React.MutableRefObject<(() => void) | null>;
     automationExactTurnRetarget?: ExactTurnAutomationPrefill | null;
     fixedDirectoryIntent?: SessionDirectoryIntentV1;
     inputPlaceholder?: string;
@@ -158,7 +163,7 @@ function NewSessionScreenInner(props: Readonly<{
             </React.Suspense>
         </NewSessionLaunchSurface>
     );
-}
+});
 
 /**
  * A Bot draft (lab `b-new`) is the ordinary composer under its own identity: the name-as-title header
@@ -324,7 +329,7 @@ export function NewSessionScreen(props: NewSessionScreenProps) {
     const bindingServerId = draftScope && !areServerAccountScopesEqual(activeLifetime?.scope, draftScope)
         ? draftScope.serverId
         : null;
-    const bindingServerIds = React.useMemo(() => bindingServerId ? [bindingServerId] : [], [bindingServerId]);
+    const bindingServerIds = React.useMemo(() => bindingServerId ? [bindingServerId] : EMPTY_BINDING_SERVER_IDS, [bindingServerId]);
     const requestedDraftScopeBindings = useServerCredentialAccountScopeBindings(bindingServerIds);
     const requestedDraftScopeBinding = draftScope
         ? [...requestedDraftScopeBindings.values()].find((binding) => (
@@ -490,6 +495,7 @@ function NewSessionScreenReady(props: NewSessionScreenProps & Readonly<{
     const authoringOriginKey = authoringOriginValue === undefined ? null : JSON.stringify(authoringOriginValue);
     // The draft's Project origin keeps its identity until its stored value changes.
     const authoringOrigin = React.useMemo(() => {
+        if (authoringOriginValue === undefined) return null;
         const parsed = StoredPluginUiNewSessionSeedOriginV1Schema.safeParse(authoringOriginValue);
         return parsed.success ? parsed.data : null;
     }, [authoringOriginKey]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -512,10 +518,13 @@ function NewSessionScreenReady(props: NewSessionScreenProps & Readonly<{
         () => (authoringOrigin ? <ProjectSetupDraftFootnote origin={authoringOrigin} /> : null),
         [authoringOrigin],
     );
-    const statusBadges = React.useMemo(() => [
-        ...(draftSyncStatusBadge ? [draftSyncStatusBadge] : []),
-        ...(draftConflictBanner.statusBadge ? [draftConflictBanner.statusBadge] : []),
-    ], [draftConflictBanner.statusBadge, draftSyncStatusBadge]);
+    const statusBadges = React.useMemo(() => {
+        if (!draftSyncStatusBadge && !draftConflictBanner.statusBadge) return EMPTY_STATUS_BADGES;
+        return [
+            ...(draftSyncStatusBadge ? [draftSyncStatusBadge] : []),
+            ...(draftConflictBanner.statusBadge ? [draftConflictBanner.statusBadge] : []),
+        ];
+    }, [draftConflictBanner.statusBadge, draftSyncStatusBadge]);
     // A seeded draft opens on its own first screen (Create a pet); a suggestion fills the composer and never sends.
     const introFact = exactDraft?.intro;
     const fillSuggestion = React.useCallback((text: string) => {

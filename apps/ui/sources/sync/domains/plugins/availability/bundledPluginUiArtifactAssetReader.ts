@@ -1,13 +1,24 @@
-import { readBundledAssetBytes } from '@/utils/assets/readBundledAssetBytes';
+import { readBundledAssetJson } from '@/utils/assets/readBundledAssetBytes';
 
 import { decodeBundledDeclarationJson } from './bundledDeclarationJsonCodec.mjs';
 import type { BundledPluginUiAppArtifactFile, PluginHostBundledUiDeclaration, PluginHostBundledUiTargetedDeclaration } from './bundledPluginUiArtifactInventory';
 
 export { readBundledAssetBytes as readBundledPluginUiAppArtifactAssetBytes } from '@/utils/assets/readBundledAssetBytes';
 
+const inFlightBundledJsonReads = new Map<BundledPluginUiAppArtifactFile['asset'], Promise<unknown>>();
+
 async function readBundledPluginUiJsonAsset<T>(asset: BundledPluginUiAppArtifactFile['asset']): Promise<T> {
-    const bytes = await readBundledAssetBytes(asset);
-    return decodeBundledDeclarationJson(JSON.parse(new TextDecoder().decode(bytes))) as T;
+    const existing = inFlightBundledJsonReads.get(asset);
+    if (existing) return existing as Promise<T>;
+    const operation = readBundledAssetJson<T>(asset)
+        .then(parsed => decodeBundledDeclarationJson(parsed) as T)
+        .finally(() => {
+            if (inFlightBundledJsonReads.get(asset) === operation) {
+                inFlightBundledJsonReads.delete(asset);
+            }
+        });
+    inFlightBundledJsonReads.set(asset, operation);
+    return operation;
 }
 
 /** The build-owned declaration is trusted data; selection stays with its caller. */
