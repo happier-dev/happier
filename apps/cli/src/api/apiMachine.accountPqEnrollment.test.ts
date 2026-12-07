@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { verifyAccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
@@ -8,12 +9,15 @@ import * as persistence from '@/persistence';
 import type { Machine } from './types';
 import { ApiMachineClient } from './apiMachine';
 
-const { io, get, patch } = vi.hoisted(() => ({ io: vi.fn(), get: vi.fn(), patch: vi.fn() }));
+const { io } = vi.hoisted(() => ({ io: vi.fn() }));
 vi.mock('socket.io-client', () => ({ io }));
-vi.mock('axios', () => ({ default: { get, patch, defaults: {}, isAxiosError: () => false }, isAxiosError: () => false }));
 vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({ pqcWriterActivationEnabled: true }));
 
-afterEach(() => vi.restoreAllMocks());
+const originalAdapter = axios.defaults.adapter;
+afterEach(() => {
+    axios.defaults.adapter = originalAdapter;
+    vi.restoreAllMocks();
+});
 
 it('enrolls retained original recovery custody through the existing authenticated Account observation', async () => {
     const secret = randomBytes(32);
@@ -27,27 +31,28 @@ it('enrolls retained original recovery custody through the existing authenticate
     const facts = { homeId, accountId, ed25519Pk: Buffer.from(deriveEd25519KeyPair(secret).publicKey).toString('base64url'), predecessorInstallations: [] };
     const requests: string[] = [];
     let enrolled = false;
-    get.mockImplementation(async (url: string) => {
-        const path = new URL(url).pathname;
-        requests.push(`GET ${path}`);
-        if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
-        if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({
-            mode: 'e2ee', ...(enrolled ? { pqEnrollmentAvailable: true as const } : {}),
-        }) };
-        throw new Error(`Unexpected request: ${path}`);
-    });
-    patch.mockImplementation(async (url: string, body: unknown) => {
-        expect(new URL(url).pathname).toBe('/v1/account/encryption');
-        const operation = body as { operation: string; mlDsa65Pk: string; xWingDraft11Pk: string; incumbentSignature: string; possessionSignature: string };
+    axios.defaults.adapter = async config => {
+        const path = new URL(axios.getUri(config)).pathname;
+        const method = config.method?.toUpperCase();
+        const reply = (data: unknown) => ({ status: 200, statusText: 'OK', headers: {}, config, data });
+        if (method === 'GET') {
+            requests.push(`GET ${path}`);
+            if (path === '/v1/account/profile') return reply({ id: accountId });
+            if (path === '/v1/account/encryption/currentness') return reply(createAccountEncryptionCurrentnessFixture({
+                mode: 'e2ee', ...(enrolled ? { pqEnrollmentAvailable: true as const } : {}),
+            }));
+        }
+        if (method !== 'PATCH' || path !== '/v1/account/encryption') throw new Error(`Unexpected request: ${method} ${path}`);
+        const operation = JSON.parse(String(config.data)) as { operation: string; mlDsa65Pk: string; xWingDraft11Pk: string; incumbentSignature: string; possessionSignature: string };
         requests.push(`PATCH ${operation.operation}`);
-        if (operation.operation === 'prepare_pq_enrollment') return { status: 200, data: { status: 'ready', ...facts } };
+        if (operation.operation === 'prepare_pq_enrollment') return reply({ status: 'ready', ...facts });
         expect(operation.operation).toBe('enroll_pq');
         const enrollment = { binding: { v: 1, ...facts, mlDsa65Pk: operation.mlDsa65Pk, xWingDraft11Pk: operation.xWingDraft11Pk },
             incumbentSignature: operation.incumbentSignature, possessionSignature: operation.possessionSignature };
         expect(await verifyAccountPqEnrollmentV1(enrollment, facts)).not.toBeNull();
         enrolled = true;
-        return { status: 200, data: { status: 'enrolled', enrollment } };
-    });
+        return reply({ status: 'enrolled', enrollment });
+    };
     const createMachineClient = () => {
         const machine: Machine = { id: 'legacy-machine', encryptionMode: 'e2ee', metadata: null, metadataVersion: 0,
             daemonState: null, daemonStateVersion: 0, encryptionKey: secret, encryptionVariant: 'legacy' };
