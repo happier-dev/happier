@@ -25,6 +25,8 @@ import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkf
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { createAutomation } from '@/app/automations/automationCrudService';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
+import { encodeAutomationRunCause } from '@/app/automations/automationRunCauseCodec';
+import { projectAdmittedAutomationPresetPlacement } from '@/app/automations/automationRunPresetPlacement';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import { claimPluginWebhookDeliveryV1 } from '@/app/plugins/webhooks/claimStore';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -443,6 +445,49 @@ describe('managed preset acquisition for unattended automation runs (real storag
             },
         });
         expect(afterBind.presetAcquisitions).toBeUndefined();
+    });
+
+    it('binds an admitted delegated preset only to the requester-owned sandbox', async () => {
+        const { account: custodian, controller } = await createControllerAccount();
+        const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const presetId = `preset_${randomUUID()}`;
+        const now = new Date();
+        const automation = await db.automation.create({ data: {
+            accountId: requester.id, name: 'Delegated preset bind', enabled: true, templateVersion: 2,
+            templateCiphertext: createPresetWorkflowTemplate({ homeId, presetId, controllerMachineId: controller.id }),
+        } });
+        const run = await db.automationRun.create({ data: {
+            accountId: requester.id, automationId: automation.id, originKind: 'automation',
+            scheduledAt: now, dueAt: now, ...encodeAutomationRunCause({ kind: 'manual', invokedAt: now.getTime() }),
+            occurrenceKey: `delegated-bind-${randomUUID()}`,
+            admittedPresetPlacement: projectAdmittedAutomationPresetPlacement({ homeId, presetId,
+                controller: { machineId: controller.id, installationId: controller.installationId!, custodianAccountId: custodian.id } }),
+        } });
+        const wrongGuest = await createEnrolledSandbox({
+            custodianAccountId: custodian.id, enrolledAccountId: custodian.id,
+            controllerMachineId: controller.id, controllerInstallationId: controller.installationId!,
+            presetId, runId: run.id,
+        });
+        await expect(inTx(tx => bindPresetAcquiredMachineToAutomationRunInTx(tx, {
+            custodianAccountId: custodian.id, homeId,
+            controller: { machineId: controller.id, installationId: controller.installationId! },
+            runId: run.id, managedId: wrongGuest.managed.id, enrolledMachineId: wrongGuest.guest.id,
+        }))).rejects.toMatchObject({ code: 'permission_denied' });
+        await db.managedMachine.delete({ where: { id: wrongGuest.managed.id } });
+
+        const target = await createEnrolledSandbox({
+            custodianAccountId: custodian.id, enrolledAccountId: requester.id,
+            controllerMachineId: controller.id, controllerInstallationId: controller.installationId!,
+            presetId, runId: run.id,
+        });
+        expect(await inTx(tx => bindPresetAcquiredMachineToAutomationRunInTx(tx, {
+            custodianAccountId: custodian.id, homeId,
+            controller: { machineId: controller.id, installationId: controller.installationId! },
+            runId: run.id, managedId: target.managed.id, enrolledMachineId: target.guest.id,
+        }))).toEqual({ bound: true });
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, include: { assignments: true } }))
+            .toMatchObject({ accountId: requester.id, managedCreationId: target.managed.id,
+                assignments: [{ machineId: target.guest.id }] });
     });
 
     it('enforces cross-Account manage authority and homeId boundaries at admission, census, and bind', async () => {

@@ -254,7 +254,7 @@ export type AdmittedManagedPresetTarget =
     | Readonly<{
         homeId: string;
         presetId: string;
-        controller: Extract<MachineAdmission, { kind: 'admitted' }>;
+        controller: Readonly<{ machineId: string; installationId: string; custodianAccountId: string }>;
     }>
     | Readonly<{
         homeId: string;
@@ -350,17 +350,6 @@ async function requireManagedPresetBindAuthorityInTx(tx: Tx, input: Readonly<{
     });
     if (!guest || classifyMachineAvailabilityState(guest) !== 'available' || !guest.installationId) {
         throw new ManagedMachineError('enrollment_retired');
-    }
-    if (input.controller) {
-        const controllerAccess = await resolveMachineAdmissionInTx(tx, {
-            actorAccountId: input.requesterAccountId,
-            machineId: input.controller.machineId,
-            requiredRole: 'manage',
-            requireOnline: false,
-        });
-        if (controllerAccess.kind !== 'admitted' || controllerAccess.installationId !== input.controller.installationId) {
-            throw new ManagedMachineError('permission_denied');
-        }
     }
     // Enforce requester-enrolled sandbox isolation (no custodian fallback).
     if (guest.accountId !== input.requesterAccountId) {
