@@ -92,11 +92,13 @@ export function createHostWorkbenchClient(
       skipInitialReadOnLiveWatch: true,
       watchResource(resource, listener, requestOptions) {
         const selected = { ...requestOptions, input };
-        admission = hostApi.watchResource(resource, listener, selected).then(handle => {
+        admission = hostApi.watchResource(resource, listener, selected);
+        return admission.then(handle => {
           subscriptionId = handle.subscriptionId;
           changed();
-          // Forward the host snapshot to the shared store. A digest alone cannot supply the descriptor.
-          return { ...handle, admittedDigest: undefined };
+          if (handle.initialSnapshot !== undefined) return handle;
+          // Old acknowledgements leave the store to load the descriptor from the mounted Resource.
+          return { dispose: () => handle.dispose() };
         }, error => {
           if ('environment' in target && isPluginError(error)
             && (error.code === 'plugin_resource_transport_unavailable' || error.code === 'plugin_resource_transport_not_supported')) {
@@ -107,7 +109,6 @@ export function createHostWorkbenchClient(
           }
           throw error;
         });
-        return admission;
       },
       async readResource(resource, requestOptions) {
         // Snapshot and invoke use the same admitted producer, including its selected target.

@@ -156,6 +156,30 @@ it('settles an aborted read while its shared connection watch is still opening',
   }
 });
 
+it.each([['snapshot', 0], ['digest only', 1], ['legacy without a digest', 1]] as const)(
+  'opens a watched connection from a %s acknowledgement with %i follow-up reads', async (acknowledgement, reads) => {
+    const descriptor = createDatabaseDescriptorV1Fixture();
+    const payload = JSON.stringify({ descriptor, ownWriteRevision: 0, relationRevisions: [] });
+    const content = { digest: `sha256:${computeSha256HexDigest(payload)}`,
+      contentType: 'application/json', bytes: new TextEncoder().encode(payload) };
+    const readResource = vi.fn(async () => content);
+    const watchResource = vi.fn<PluginUiHostApi['watchResource']>(async () => ({
+      subscriptionId: 'watched-connection',
+      dispose() {},
+      ...(acknowledgement === 'legacy without a digest' ? {} : { admittedDigest: content.digest }),
+      ...(acknowledgement === 'snapshot' ? { initialSnapshot: content } : {}),
+    }));
+    const fixture = await createHostFixture(`watched-connection-${acknowledgement}`, { readResource });
+    const client = createHostWorkbenchClient({ ...fixture.context.hostApi, watchResource }, { pageLocation: false });
+    try {
+      const { target } = descriptor;
+      await expect(client.describe(target, new AbortController().signal)).resolves.toEqual({ descriptor, connection: 'watch' });
+      expect(watchResource).toHaveBeenCalledTimes(1);
+      expect(readResource).toHaveBeenCalledTimes(reads);
+    } finally { client.dispose(); await fixture.dispose(); }
+  },
+);
+
 it('relays the exact Environment describe and read without a subscription when the watch transport is absent', async () => {
   const descriptor = { ...createDatabaseDescriptorV1Fixture(), target: {
     kind: 'deployment_service', environment: { serverId: 'home', projectSourceId: 'project', environmentId: 'environment' },
