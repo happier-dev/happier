@@ -48,6 +48,8 @@ export class GuardViewUnavailableError extends Error {
     super(reason); this.name = 'GuardViewUnavailableError';
   }
 }
+const GUARD_SUMMARY_INTERVAL_MS = 15_000;
+
 export function createGuardWatch(input: GuardWatchInput) {
   const nowMs = input.nowMs ?? Date.now;
   type Read = Readonly<{ facts: GuardFacts; view: MachineGuardViewV1; now: number; terminalRows?: readonly GuardTerminalPreview[] }>;
@@ -247,10 +249,12 @@ export function createGuardWatch(input: GuardWatchInput) {
     observation = new AbortController();
     let sampleCursor = input.sampler.latest()?.sampledAt ?? 0;
     // Subscribe before the gap-closing read so owner changes cannot be missed.
-    // Viewed previews share the sampler's summary clock and the canonical census.
+    // Viewed previews share the sampler's clock and the canonical census, but refresh
+    // native measurements at most every 15 s even when a faster viewing cadence is active.
     releases = [input.sampler.demand('summary'), input.sampler.subscribe(() => {
       const sample = input.sampler.samplesSince(sampleCursor, 'summary').at(-1);
       if (!sample) return;
+      if (sample.sampledAt >= sampleCursor && sample.sampledAt - sampleCursor < GUARD_SUMMARY_INTERVAL_MS) return;
       sampleCursor = sample.sampledAt;
       pendingSummary = sample;
       refresh();

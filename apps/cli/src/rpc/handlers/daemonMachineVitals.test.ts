@@ -264,8 +264,8 @@ describe('Machine vitals Machine admission', () => {
         expect(reads).toHaveLength(1);
         expect(reads[0]).toMatchObject({ sampledAt: initialTime + 60_000, intervalMs: 2_000, overviewExtras: true });
     });
-    it('keeps the five-minute wire series continuous at the summary cadence for summary demand', async () => {
-        const { sampler, handlers } = await sampledSetup();
+    it('keeps the five-minute wire series continuous at the selected cadence for summary demand', async () => {
+        const { sampler, handlers } = await sampledSetup(undefined, { intervalMs: 15_000 });
         const release = sampler.demand('summary');
         try {
             for (let tick = 0; tick < 12; tick++) await advance(sampler, 15_000);
@@ -301,12 +301,12 @@ describe('Machine vitals Machine admission', () => {
         const pending = handlers.get(RPC_METHODS.DAEMON_VITALS_WATCH)!({ machineId: 'm', view: 'summary', sinceSampledAt: initialTime }, context('recipient', 'use', async () => valid));
         await advance(sampler, 0);
         valid = false;
-        await advance(sampler, 15_000);
+        await advance(sampler, 2_000);
         expect(await pending).toMatchObject({ changed: true });
-        await advance(sampler, 45_000);
-        expect(reads.at(-1)?.sampledAt).toBe(initialTime + 15_000);
+        await advance(sampler, 58_000);
+        expect(reads.at(-1)?.sampledAt).toBe(initialTime + 2_000);
         await advance(sampler, 1000);
-        expect(reads.at(-1)?.sampledAt).toBe(initialTime + 15_000);
+        expect(reads.at(-1)?.sampledAt).toBe(initialTime + 2_000);
     });
     it('releases cadence and extras demand when the RPC transport cancels a parked watch', async () => {
         const { sampler, handlers, reads } = await sampledSetup(undefined, { mode: 'while_viewing' });
@@ -323,20 +323,15 @@ describe('Machine vitals Machine admission', () => {
         expect(reads).toHaveLength(1);
         expect(sampler.minutes(initialTime)).toEqual([]);
     });
-    it('does not resolve summary watches on two-second live ticks', async () => {
+    it('resolves summary watches on the shared viewing cadence while live demand is held', async () => {
         const { sampler, handlers } = await sampledSetup();
         const evaluations = vi.spyOn(sampler, 'samplesSince');
         const releaseLive = sampler.demand('live');
         try {
-            let resolved = false;
             const pending = handlers.get(RPC_METHODS.DAEMON_VITALS_WATCH)!({ machineId: 'm', view: 'summary', sinceSampledAt: initialTime }, context('recipient', 'use'));
-            void pending.then(() => { resolved = true; });
-            await advance(sampler, 14_000);
-            expect(sampler.latest()?.sampledAt).toBe(initialTime + 14_000);
-            expect(resolved).toBe(false);
-            await advance(sampler, 2000);
-            expect(MachineVitalsWatchResultV1Schema.parse(await pending)).toMatchObject({ changed: true, samples: [{ sampledAt: initialTime + 16_000 }] });
-            expect(evaluations, 'one cursor evaluation at arm plus one for each of eight live points').toHaveBeenCalledTimes(9);
+            await advance(sampler, 2_000);
+            expect(MachineVitalsWatchResultV1Schema.parse(await pending)).toMatchObject({ changed: true, samples: [{ sampledAt: initialTime + 2_000, intervalMs: 2_000 }] });
+            expect(evaluations, 'one cursor evaluation at arm plus one for the next viewing sample').toHaveBeenCalledTimes(2);
         } finally { releaseLive(); }
     });
     it('evaluates an immediately ready Watch cursor once even when it is no longer retained', async () => {

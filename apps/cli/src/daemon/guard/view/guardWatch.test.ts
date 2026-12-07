@@ -93,6 +93,15 @@ describe('Guard requester view and parked watch', () => {
     let memoryPages = 1;
     const procfs = localServiceProcfsFixture([...tracked.map(item => ({ pid: item.pid })), { pid: 1004 }, { pid: 1005 },
       ...(withProjectServices ? [{ pid: 1006 }, { pid: 1007 }] : [])]);
+    const readProcFileSync = (path: string) => {
+      if (path === '/proc/self/auxv') {
+        const value = Buffer.alloc(32); value.writeBigUInt64LE(6n, 0); value.writeBigUInt64LE(4096n, 8); return value;
+      }
+      const result = procfs.readFileSync(path);
+      if (path === '/proc/1005/stat') return String(result).replace('(node)', `(${guardName})`);
+      if (/\/proc\/100[1-467]\/stat$/u.test(path)) return String(result).replace(/4096 1$/u, `4096 ${memoryPages}`);
+      return result;
+    };
     const ownership = createProcessOwnershipRuntime({ daemonScopeKey: '123456789abc', platform: 'linux',
       censusDependencies: { platform: 'linux', linuxBoundary: { ...procfs,
         readdir: async path => {
@@ -100,15 +109,8 @@ describe('Guard requester view and parked watch', () => {
           if (held) { held.entered(); await held.waiting; }
           nativeReads++; return procfs.readdir(path);
         },
-        readFile: async path => {
-          if (path === '/proc/self/auxv') {
-            const value = Buffer.alloc(32); value.writeBigUInt64LE(6n, 0); value.writeBigUInt64LE(4096n, 8); return value;
-          }
-          const result = await procfs.readFile(path);
-          if (path === '/proc/1005/stat') return String(result).replace('(node)', `(${guardName})`);
-          if (/\/proc\/100[1-467]\/stat$/u.test(path)) return String(result).replace(/4096 1$/u, `4096 ${memoryPages}`);
-          return result;
-        },
+        readFile: async path => readProcFileSync(path),
+        readFileSync: path => readProcFileSync(path),
       } },
       listRoots: snapshot => { rootReads++; return snapshot.rows.filter(row => row.pid >= 1001 && row.pid <= 1004
         || withProjectServices && row.pid >= 1006 && row.pid <= 1007).map(row => ({
