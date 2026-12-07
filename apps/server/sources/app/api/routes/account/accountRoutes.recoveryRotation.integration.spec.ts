@@ -43,8 +43,10 @@ import {
 import * as terminalProvisioning from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { auth } from '@/app/auth/auth';
+import { transitionMachineContentKeyInTx } from '@/app/machines/transitionMachineContentKeyInTx';
 import { hashPasswordMaterial } from '@/app/auth/password/passwordMaterialVerifier';
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { prepareE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
@@ -71,7 +73,7 @@ async function createRotationAccountFixture(withPassword = true) {
     const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(legacySecret).publicKey;
     const contentPublicKeySig = signAccountContentKeyBindingV1({ accountSigningSecretKey: incumbent.secretKey, contentPublicKey });
     const account = await db.account.create({ data: {
-        publicKey: privacyKit.encodeHex(incumbent.publicKey), encryptionMode: 'e2ee',
+        publicKey: privacyKit.encodeHex(new Uint8Array(incumbent.publicKey)), encryptionMode: 'e2ee',
         contentPublicKey: new Uint8Array(contentPublicKey), contentPublicKeySig,
     } });
     const accountId = account.id;
@@ -81,7 +83,7 @@ async function createRotationAccountFixture(withPassword = true) {
     const nonce = new Uint8Array(12).fill(45);
     const encryption = createCipheriv('aes-256-gcm', wrappingKey, nonce);
     const envelope = { v: 1 as const, accountSigningPublicKey,
-        kdf: { algorithm: 'argon2id13' as const, salt: toWire(new Uint8Array(16).fill(46)), opsLimit: 3, memLimitBytes: 67108864, outputBytes: 32 },
+        kdf: { algorithm: 'argon2id13' as const, salt: toWire(new Uint8Array(16).fill(46)), opsLimit: 3, memLimitBytes: 67108864, outputBytes: 32 as const },
         cipher: { algorithm: 'aes256gcm' as const, nonce: toWire(nonce) },
     };
     encryption.setAAD(createPasswordEnvelopeAadV1(envelope));
@@ -335,6 +337,40 @@ describe('Account recovery key rotation', () => {
             });
             expect((await auth.verifyPat(apiToken.token)).ok).toBe(true);
             const pendingBeforeRotation = await issue();
+            // Machine key conversions prepared for the pre-rotation key, one Machine per attempt so that
+            // each credential class gets its own verdict.
+            const retiredContentPublicKey = tweetnacl.box.keyPair.fromSecretKey(legacySecret).publicKey;
+            const wire = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
+            const prepareRetiredKeyConversion = async (name: string, nextKey?: Uint8Array) => {
+                const sealForRetiredKey = () => sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: randomBytes(32),
+                    recipientPublicKey: retiredContentPublicKey, randomBytes });
+                const machine = await db.machine.create({ data: { id: `${name}-${accountId}`, accountId,
+                    metadata: 'encrypted-metadata', dataEncryptionKey: sealForRetiredKey() } });
+                const input = { machineId: machine.id,
+                    expected: { dataEncryptionKey: wire(machine.dataEncryptionKey!),
+                        metadataVersion: machine.metadataVersion, daemonStateVersion: machine.daemonStateVersion },
+                    next: { dataEncryptionKey: wire(nextKey ?? sealForRetiredKey()), metadata: 'encrypted-metadata-next', daemonState: null } };
+                return { machine, input, post: (token: string) => app.inject({ method: 'POST',
+                    url: `/v1/machines/${machine.id}/content-key/transition`, headers: headers(token), payload: input }) };
+            };
+            const conversions = {
+                revoked: await prepareRetiredKeyConversion('revoked-credentials'),
+                inFlight: await prepareRetiredKeyConversion('in-flight-request'),
+                reissuedDevice: await prepareRetiredKeyConversion('reissued-device'),
+                reissuedTerminal: await prepareRetiredKeyConversion('reissued-terminal'),
+                retiredRoot: await prepareRetiredKeyConversion('retired-root',
+                    createMachineDataEncryptionKeyV1({ contentRoot, randomBytes }).dataEncryptionKey),
+            };
+            const preRotationTerminalToken = await auth.createToken(accountId, undefined,
+                { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
+            // Before the commit both pre-rotation credentials reach the owner (a mismatched basis is a conflict, never a 401).
+            const probe = { ...conversions.revoked.input, expected: { ...conversions.revoked.input.expected, metadataVersion: 99 } };
+            for (const token of [fixture.token, preRotationTerminalToken]) {
+                const reached = await app.inject({ method: 'POST', url: `/v1/machines/${conversions.revoked.machine.id}/content-key/transition`,
+                    headers: headers(token), payload: probe });
+                expect(reached.statusCode, reached.body).toBe(200);
+                expect(reached.json().kind).toBe('conflict');
+            }
             const nextSecret = new Uint8Array(32).fill(58);
             await rotate({ token: fixture.token, currentSecret: recoverySecret,
                 newSecret: nextSecret, roots: [contentRoot], expectedRevision: 1, beforeCommit: async () => {
@@ -360,6 +396,30 @@ describe('Account recovery key rotation', () => {
             const loginAfterFirst = await signIn(await issue(), nextSecret);
             expect(loginAfterFirst.statusCode, loginAfterFirst.body).toBe(200);
             const activeAfterFirst = loginAfterFirst.json().token;
+            // After the commit, no credential may have a write accepted that was prepared for the retired key.
+            const terminalAfterFirst = await signIn(await issue(), nextSecret, 'terminal');
+            expect(terminalAfterFirst.statusCode, terminalAfterFirst.body).toBe(200);
+            const verdict = async (response: Awaited<ReturnType<typeof conversions.revoked.post>>) =>
+                response.statusCode === 200 ? response.json().kind : response.statusCode;
+            const outcomes = {
+                revokedDeviceToken: await verdict(await conversions.revoked.post(fixture.token)),
+                revokedTerminalToken: await verdict(await conversions.revoked.post(preRotationTerminalToken)),
+                revokedApiToken: await verdict(await conversions.revoked.post(apiToken.token)),
+                // Authenticated before the commit, applied after it: the route has nothing left to check but its owner.
+                requestInFlightAcrossCommit: (await inTx(tx => transitionMachineContentKeyInTx({
+                    tx, accountId, input: conversions.inFlight.input }))).kind,
+                reissuedDeviceToken: await verdict(await conversions.reissuedDevice.post(activeAfterFirst)),
+                reissuedTerminalToken: await verdict(await conversions.reissuedTerminal.post(terminalAfterFirst.json().token)),
+                reissuedDeviceTokenRetiredRoot: await verdict(await conversions.retiredRoot.post(activeAfterFirst)),
+            };
+            expect(outcomes).toEqual({
+                revokedDeviceToken: 401, revokedTerminalToken: 401, revokedApiToken: 401,
+                requestInFlightAcrossCommit: 'refused', reissuedDeviceToken: 'refused',
+                reissuedTerminalToken: 'refused', reissuedDeviceTokenRetiredRoot: 'refused',
+            });
+            for (const { machine } of Object.values(conversions)) {
+                expect(await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).toEqual(machine);
+            }
             expect((await prepare(activeAfterFirst)).historyCapsule).toBe(toWire(first.history));
 
             const newestSecret = new Uint8Array(32).fill(59);
@@ -521,6 +581,19 @@ describe('Account recovery key rotation', () => {
             expect(staleRegistration.statusCode, staleRegistration.body).toBe(400);
             const pairedRegistration = await registerPairedMachine(second.xWingDraft11Pk);
             expect(pairedRegistration.statusCode, pairedRegistration.body).toBe(200);
+            // A wrap under the current root is admitted only once this installation acknowledged the current binding.
+            const convertPairedMachineKey = async () => {
+                const row = await db.machine.findUniqueOrThrow({ where: { id: pairedMachineId } });
+                const response = await app.inject({ method: 'POST', url: `/v1/machines/${pairedMachineId}/content-key/transition`,
+                    headers: headers(pairedWire.token), payload: { machineId: pairedMachineId,
+                        expected: { dataEncryptionKey: wire(row.dataEncryptionKey!),
+                            metadataVersion: row.metadataVersion, daemonStateVersion: row.daemonStateVersion },
+                        next: { dataEncryptionKey: wire(createMachineDataEncryptionKeyV1({ contentRoot: second.newRoot, randomBytes }).dataEncryptionKey),
+                            metadata: 'encrypted-metadata-next', daemonState: null } } });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json().kind;
+            };
+            expect(await convertPairedMachineKey()).toBe('refused');
             const pairedRequest = { ...request, machineId: pairedMachineId, installationId: pairedInstallationId,
                 installationEd25519Pk, signInId: pairedSignInId, xwingPk: installationXWingPublicKey };
             const pairedAck = { ...ack, requestId: computeMachineContentRootRequestIdV1(pairedRequest), source: 'paired' as const };
@@ -535,6 +608,7 @@ describe('Account recovery key rotation', () => {
             });
             expect(pairedAcknowledgement.statusCode, pairedAcknowledgement.body).toBe(200);
             expect(pairedAcknowledgement.json()).toEqual({ phase: 'ready' });
+            expect(await convertPairedMachineKey()).toBe('committed');
 
 
             const unlocked = await app.inject({ method: 'POST', url: '/v1/auth/email/unlock', payload: {
