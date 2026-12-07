@@ -48,8 +48,12 @@ const DiscussionInlineReferenceV1Schema = lazyZodSchema(() => {
   return z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<typeof schema.shape, z.core.$strict>;
 });
 
-const DiscussionExpressionAttachmentV1Schema = lazyZodSchema(
-  (): z.ZodMiniType<z.infer<typeof PortableComposerAttachmentV1Schema>> => PortableComposerAttachmentV1Schema,
+// Give action declarations a reference to the schema while preserving its parsed type.
+export interface DiscussionExpressionAttachmentSchemaV1
+  extends z.ZodMiniType<z.infer<typeof PortableComposerAttachmentV1Schema>> {}
+
+const DiscussionExpressionAttachmentV1Schema = lazyZodSchema<DiscussionExpressionAttachmentSchemaV1>(
+  () => PortableComposerAttachmentV1Schema,
 );
 
 export const DiscussionMessagePartV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
