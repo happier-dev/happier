@@ -2377,6 +2377,9 @@ and public route. Broker-authored refusals still use
 `mapProviderBrokerApplicationFailure`; resource Test retains its closed failure
 projection. Forwarding a vendor response does not classify a failed resource Test
 as available or add an automatic retry.
+An external client may repeat a public header with the exact value configured on
+the connection. The pinned HTTP transport sends the configured value once and
+refuses any different caller value before contacting the upstream.
 Its file-only
 `[ProviderBroker] Endpoint discovery refused` record retains a closed
 `discoveryCause`, `httpStatus` only when HTTP responded, `discoveryElapsedMs`,

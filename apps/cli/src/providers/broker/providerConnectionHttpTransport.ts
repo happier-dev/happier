@@ -86,7 +86,10 @@ function requestHeaders(input: OpenInput, request: ManagedServiceRequest, lease:
   for (const [rawName, value] of Object.entries(request.headers ?? {})) {
     const name = rawName.toLowerCase();
     if (!mayForwardHeader(name) || material.has(name)) continue;
-    if (Object.hasOwn(input.endpoint.publicHeaders, name)) throw sourceUnavailable();
+    if (Object.hasOwn(input.endpoint.publicHeaders, name)) {
+      if (value !== input.endpoint.publicHeaders[name]) throw sourceUnavailable();
+      continue;
+    }
     headers[name] = value;
   }
   return withProviderBrokerGenerationHeaderDefaultsV1(request,

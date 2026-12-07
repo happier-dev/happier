@@ -109,6 +109,15 @@ describe('Provider Connection pinned HTTP transport', () => {
     expect(requests[0]?.headers['anthropic-version']).toBe('2023-01-01');
   });
 
+  it('forwards Messages when the caller uses the admitted Anthropic version', async () => {
+    const { access, requests } = await fixture('anthropic', undefined, undefined, { 'anthropic-version': '2023-06-01' });
+    const response = await access.request({ method: 'POST', pathAndQuery: '/v1/messages',
+      headers: { 'Anthropic-Version': '2023-06-01' } });
+    expect(response.status).toBe(200);
+    await readProviderBrokerResponseBody(response.body);
+    expect(requests.map(request => request.headers['anthropic-version'])).toEqual(['2023-06-01']);
+  });
+
   it.each([401, 403])('reports upstream HTTP %i to the acquired lease without replaying the request', async status => {
     const { access, requests, close, onResponse } = await fixture('openai-responses', '127.0.0.1', status);
     const response = await access.request({ method: 'POST', pathAndQuery: '/v1/responses' });
