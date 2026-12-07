@@ -169,10 +169,8 @@ export async function executeCurrentUiContextAction(
         };
         return withActionAutomationNoticesV1({ ok: true, result }, outcome.automationNotices);
     }
-    const errorCode = outcome?.code === 'outcome_unknown' ? PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE
-        : outcome?.errorCode ?? (outcome?.code === 'denied' ? 'permission_denied'
-        : outcome?.code ?? 'unsupported_action');
-    return withActionAutomationNoticesV1({ ok: false, errorCode, error: outcome?.code ?? 'current_ui_command_unavailable' }, outcome?.automationNotices);
+    if (outcome) return projectCurrentUiContextActionOutcome(outcome, outcome.code);
+    return { ok: false, errorCode: 'unsupported_action', error: 'current_ui_command_unavailable' };
 }
 
 /** The generic executor borrows the mounted dispatcher, including its nested host services. */
@@ -217,10 +215,13 @@ export async function executeCurrentUiContextContributedAction(
 }
 
 /** Preserve the mounted dispatcher's authored settlement at every Action adapter. */
-export function projectCurrentUiContextActionOutcome(outcome: CurrentUiContextVoiceInvocationOutcome): ActionExecuteResult {
+export function projectCurrentUiContextActionOutcome(
+    outcome: CurrentUiContextVoiceInvocationOutcome,
+    fallbackErrorCode = 'contributed_action_unavailable',
+): ActionExecuteResult {
     if (outcome.ok) return withActionAutomationNoticesV1({ ok: true as const, result: outcome.result ?? null }, outcome.automationNotices);
     const errorCode = outcome.code === 'outcome_unknown' ? PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE
-        : outcome.errorCode ?? (outcome.code === 'denied' ? 'permission_denied' : 'contributed_action_unavailable');
+        : outcome.errorCode ?? (outcome.code === 'denied' ? 'permission_denied' : fallbackErrorCode);
     const failure = normalizeActionExecutorThrownError(createPluginSurfaceActionFailureError({
         ...outcome, code: errorCode, reason: errorCode,
     }));

@@ -21941,6 +21941,8 @@ const enUsage = {
       resume: "Resume",
       stop: "Stop",
       deleteHistory: "Delete history",
+      deleteRefused: ({ source, count }: { source: string; count: number }) => `Collection stopped for ${source} and cleared ${count} pending ${plural({ count, singular: 'record', plural: 'records' })}. History deletion did not complete.`,
+      deleteUnconfirmed: ({ source, count }: { source: string; count: number }) => `Collection stopped for ${source} and cleared ${count} pending ${plural({ count, singular: 'record', plural: 'records' })}. History deletion is unconfirmed.`,
       deleteTitle: ({ agent, machine }: { agent: string | number; machine: string | number }) => `Delete ${agent} history from ${machine}?`,
       deleteMessage: "Removes the usage counted from this source and stops reading it until you add it again. Usage from Happier sessions isn't affected.",
       deleted: ({ count }: { count: string | number }) => `Deleted ${count} ${plural({ count: Number(count), singular: 'counted record', plural: 'counted records' })}`,

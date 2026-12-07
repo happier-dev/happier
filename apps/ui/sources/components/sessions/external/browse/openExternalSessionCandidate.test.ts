@@ -57,7 +57,7 @@ describe('openExternalSessionCandidate', () => {
             body: { content: { t: 'plain', v: { actionsSettingsV1 } }, version: 2 },
         });
         const params = input();
-        expect(await openExternalSessionCandidate(params)).toBe('failed');
+        expect(await openExternalSessionCandidate(params)).toMatchObject({ ok: false });
         expect(boundary.ensure).not.toHaveBeenCalled();
         expect(params.openSession).not.toHaveBeenCalled();
     });

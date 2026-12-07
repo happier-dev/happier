@@ -13,7 +13,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { captureUsageAnalyticsBatchInTx, projectUsageAnalyticsBatch } from "./query/readUsageAnalyticsBatch";
 import { prepareUsageAnalyticsSnapshot } from './query/projectUsageAnalyticsPopulation';
 import { captureUsageAnalyticsInTx, projectUsageAnalytics, queryUsageAnalytics } from "./usageQueryService";
-import { deleteNativeUsageHistory, recordLegacyUsageReport, recordUsageEvent } from "./usageWriteService";
+import { deleteNativeUsageHistory, recordLegacyUsageReport, recordNativeUsageEventBatch, recordUsageEvent } from "./usageWriteService";
 
 async function createUsageOwner(label: string): Promise<{ accountId: string; sessionId: string }> {
     const account = await db.account.create({
@@ -85,6 +85,33 @@ describe("usageQueryService scoped aggregation", () => {
         await harness.close();
     });
 
+    it.each(['single', 'batch'] as const)('attributes only the claimed Claude native Session through %s ingest', async ingest => {
+        const { accountId, sessionId } = await createUsageOwner('claude-native-link');
+        const machine = await db.machine.create({ data: { id: 'claude-native-link-machine', accountId, metadata: '{}' } });
+        const externalIdentityTag = `direct:v1:${'a'.repeat(64)}`;
+        await db.session.update({ where: { id: sessionId }, data: { externalIdentityTag } });
+
+        const base = {
+            observedAt: Date.UTC(2026, 0, 1), agentId: 'claude', source: 'claude-native', scope: 'turn_delta',
+            isCumulative: false, tokens: { input: 5, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 5 },
+            cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' },
+        } as const;
+        const events = [externalIdentityTag, `direct:v1:${'b'.repeat(64)}`].map((tag, index) => {
+            const subject = { kind: 'native' as const, machineId: machine.id,
+                agent: { pluginId: 'happier.agent.claude', localId: 'claude' },
+                sourceRootKey: 'fixture-root', nativeSessionKey: `fixture-session-${index}` };
+            const event = UsageEventIngestRequestSchema.parse({ ...base, subject,
+                nativeSessionLink: { sessionId, externalIdentityTag: tag }, externalKey: `fixture-event-${index}` });
+            return { ...event, subject };
+        });
+        if (ingest === 'batch') expect(await recordNativeUsageEventBatch(accountId, events, () => false)).toEqual({ acknowledgedCount: 2 });
+        else for (const event of events) expect(await recordUsageEvent(accountId, event)).toMatchObject({ ok: true });
+
+        expect(await db.usageEvent.findMany({
+            where: { accountId }, orderBy: { externalKey: 'asc' }, select: { sessionId: true },
+        })).toEqual([{ sessionId }, { sessionId: null }]);
+    });
+
     beforeEach(() => {
         harness.resetEnv();
     });
@@ -96,6 +123,7 @@ describe("usageQueryService scoped aggregation", () => {
             () => db.usageEvent.deleteMany(),
             () => db.usageReport.deleteMany(),
             () => db.session.deleteMany(),
+            () => db.machine.deleteMany(),
             () => db.account.deleteMany(),
         ]);
     });

@@ -297,10 +297,16 @@ describe('Usage Sources consent controller', () => {
         const reading: UsageSourceV1 = { ...source, consent: 'enabled', status: 'reading', coverage: 'partial', pendingCount: 7 };
         const stopped: UsageSourceV1 = { ...reading, consent: 'disabled', status: 'stopped' };
         const history: string[] = ['retained'];
+        let refuseDelete = true;
         const { controller } = harness(async request => {
             if (request.actionId === 'usage.sources.consent.set') { entered.resolve(); return consent.promise; }
             if (request.actionId === 'usage.sources.stop') return { source: stopped };
-            if (request.actionId === 'usage.sources.history.delete') { history.splice(0); return { success: true, deletedEventCount: 4 }; }
+            if (request.actionId === 'usage.sources.history.delete') {
+                if (refuseDelete) return { ok: false, errorCode: 'machine-not-found', error: 'machine-not-found',
+                    details: { consent: 'disabled', discardedPendingCount: 4 } };
+                history.splice(0);
+                return { success: true, deletedEventCount: 4 };
+            }
             return { sources: [source] };
         });
         await controller.discover();
@@ -313,6 +319,14 @@ describe('Usage Sources consent controller', () => {
         await controller.stop('source');
         expect(controller.getSnapshot()).toMatchObject({ sources: [stopped], historyDeletion: null });
         expect(history).toEqual(['retained']);
+        await expect(controller.deleteHistory('source', { startMs: 10, endMs: 20 }))
+            .resolves.toMatchObject({ ok: false, errorCode: 'machine-not-found' });
+        expect(history).toEqual(['retained']);
+        expect(controller.getSnapshot().historyDeletion).toMatchObject({
+            sourceId: 'source', dateRange: { startMs: 10, endMs: 20 },
+            local: { consent: 'disabled', discardedPendingCount: 4 }, error: { errorCode: 'machine-not-found' },
+        });
+        refuseDelete = false;
         await controller.deleteHistory('source', { startMs: 10, endMs: 20 });
         expect(history).toEqual([]);
         expect(controller.getSnapshot()).toMatchObject({ sources: [stopped], historyDeletion: {

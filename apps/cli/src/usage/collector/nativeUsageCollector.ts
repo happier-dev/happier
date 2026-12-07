@@ -1,5 +1,5 @@
 import type { AgentExternalSessionAccountingObservation, AgentExternalSessionsReadAccountingResult, AgentExternalSessionsResult } from '@happier-dev/plugin-sdk/sessions/external';
-import type { UsageSourceDateRangeV1, UsageSourceV1 } from '@happier-dev/protocol/usage/usageSources';
+import type { UsageSourceDateRangeV1, UsageSourceDeleteLocalSettlementV1, UsageSourceV1 } from '@happier-dev/protocol/usage/usageSources';
 import type { DeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import type { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import { isNativeUsageIngestRefusalCode, type createUsageObservationPublisher } from '../createUsageObservationPublisher';
@@ -9,7 +9,6 @@ import { AsyncLock } from '@/utils/lock';
 import { isProvenPreDispatchConnectionFailure } from '@/api/client/classifyServerEndpointError';
 import { readHttpStatus } from '@/api/client/httpStatusError';
 import { deriveNativeUsageAccountingIdentity, deriveNativeUsageOverlapIdentity } from './nativeUsageAccountingIdentity';
-import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents';
 import type { NativeUsageSourceDescriptor } from './nativeUsageSourceDiscovery';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -175,7 +174,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         const source = requireSource(life.sourceId);
         const resolveProject = input.beginProjectResolution?.(life.controller.signal);
         const links = input.nativeSessionLinks;
-        if (!links || resolveBundledAgentIdFromContributionIdentity(source.agent) !== 'codex') {
+        if (!links) {
             await settlePublication(life, await publishRows(life, resolveProject));
             return;
         }
@@ -190,7 +189,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             return;
         }
         // The Machine backfill gates only admission of a previously unseen
-        // Codex link. Publish ready rows first, including proven absences.
+        // external Session link. Publish ready rows first, including proven absences.
         const wasWaiting = (row: NativeUsageCaptureSource['pending'][number]) =>
             unresolved.has(identity(source, row).nativeSessionKey ?? '');
         const ready = await publishRows(life, resolveProject, row => !wasWaiting(row));
@@ -626,10 +625,15 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                     return await input.deleteHistory(current, range);
                 } catch (error) {
                     const status = readHttpStatus(error);
-                    if (status === 400 || status === 401 || status === 403 || status === 404
-                        || isProvenPreDispatchConnectionFailure(error)) throw error;
-                    // Home may have committed this scoped delete before the acknowledgement was lost.
-                    throw new Error('usage_source_mutation_outcome_unknown', { cause: error });
+                    // A missing acknowledgement can follow a committed Home delete.
+                    const errorCode = status === 404 ? 'machine-not-found' : status === 400 ? 'invalid-params'
+                        : status === 401 || status === 403 ? 'access_denied'
+                        : isProvenPreDispatchConnectionFailure(error) ? 'usage_source_unavailable'
+                        : 'usage_source_mutation_outcome_unknown';
+                    const details: UsageSourceDeleteLocalSettlementV1 = {
+                        consent: 'disabled', discardedPendingCount: previous.pending.length - current.pending.length,
+                    };
+                    return { ok: false as const, errorCode, error: errorCode, effectAttempted: true, details };
                 }
             });
         },

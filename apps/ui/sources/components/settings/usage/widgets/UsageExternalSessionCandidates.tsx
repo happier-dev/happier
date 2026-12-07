@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { HAPPIER_PAGE_METRICS, HappierList, HappierListItem, HappierListSection } from '@happier-dev/plugin-ui/presentation';
+import { projectActionResultForCurrentUiCommand } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -147,6 +148,7 @@ export function UsageExternalSessionCandidates(props: Readonly<{
                     openSession: sessionId => { router.push(buildScopedSessionRouteHref({ sessionId,
                         serverId: props.lifetime.scope.serverId }) as Parameters<typeof router.push>[0]); },
                 });
+                if (typeof outcome === 'object') return projectActionResultForCurrentUiCommand(outcome);
                 return outcome === 'opened' ? { ok: true as const } : { ok: false as const, code: 'unavailable' as const };
             } })) : []),
         ...(outside.length && listing.nextCursor && !listing.loadingMore ? [{ key: 'next',

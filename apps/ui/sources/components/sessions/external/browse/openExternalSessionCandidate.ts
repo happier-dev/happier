@@ -1,10 +1,13 @@
 import { ExternalSessionLinkEnsureResponseSchema, type ExternalSessionsAgentId, type ExternalSessionsSource } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { ExternalSessionsRpcErrorCodeSchema } from '@happier-dev/protocol/sessions/external/rpcErrorCodes';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { resolveChatFindSeed, type ChatFindSeed } from '@/components/appShell/panes/fileFindSeedHandoff';
 
 import { Modal, type CustomModalConfig } from '@/modal';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
-import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
 
 import { resolveExternalSessionBrowseRpcErrorMessage, resolveExternalSessionBrowseThrownErrorMessage } from './externalSessionBrowseErrorPresentation';
@@ -13,6 +16,8 @@ import { resolveExternalSessionBrowseCompatibleLinkSource, resolveExternalSessio
 import { readExternalSessionBrowseCandidateKey, readExternalSessionBrowseCandidatePath, type ExternalSessionBrowseCandidate } from './useExternalSessionBrowseCandidates';
 
 const executeLink = createFrontDoorActionExecute();
+
+type ExternalSessionCandidateOpenResult = 'opened' | 'picked' | 'ignored' | 'failed' | ActionExecuteResult;
 
 export type ExternalSessionCandidateFind = Readonly<{ query: string; sourceItemId: string }>;
 export type ExternalSessionCandidateFindSeed = ChatFindSeed;
@@ -63,7 +68,7 @@ export async function openExternalSessionCandidate(params: Readonly<{
     commandBridge?: CustomModalConfig['commandBridge'];
     openSession(sessionId: string, target: ExternalSessionCandidateOpenTarget, find?: ExternalSessionCandidateFindSeed): void | Promise<void>;
     find?: ExternalSessionCandidateFind;
-}>): Promise<'opened' | 'picked' | 'ignored' | 'failed'> {
+}>): Promise<ExternalSessionCandidateOpenResult> {
     const { candidate, agentId, source, state } = params;
     const interaction = params.interaction ?? 'openSession';
     if (!params.actionsAllowed || !params.isSelectionCurrent()
@@ -131,12 +136,18 @@ export async function openExternalSessionCandidate(params: Readonly<{
             ...(target.accountId ? { expectedAccountId: target.accountId } : {}),
             signal: controller.signal,
         });
-        requireActionSuccess(action);
-        const result = ExternalSessionLinkEnsureResponseSchema.parse(action.result);
         if (!requestIsCurrent()) return 'ignored';
+        if (isDeferredApprovalResult(action)) return action;
+        if (!action.ok) {
+            const code = ExternalSessionsRpcErrorCodeSchema.safeParse(action.errorCode);
+            Modal.alert(t('common.error'), resolveExternalSessionBrowseRpcErrorMessage(code.success ? code.data : 'internal_error', 'link'),
+                undefined, { commandBridge: params.commandBridge });
+            return action;
+        }
+        const result = ExternalSessionLinkEnsureResponseSchema.parse(action.result);
         if (!result.ok) {
             Modal.alert(t('common.error'), resolveExternalSessionBrowseRpcErrorMessage(result.errorCode, 'link'), undefined, { commandBridge: params.commandBridge });
-            return 'failed';
+            return result;
         }
         await params.openSession(result.sessionId, openTarget, find);
         return 'opened';

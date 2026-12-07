@@ -133,14 +133,19 @@ describe('Usage shared outside-session candidates', () => {
     });
     it('lets an agent browse the same mounted outside sessions and continue the chosen candidate', async () => {
         restoreExecutorModuleLoader = await installRealActionExecutorModuleLoader();
-        storage.setState(state => ({ settings: { ...state.settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
-            v: 1, approvalWaivedSurfaces: { 'sessions.external.link.ensure': ['ui', 'agent'] },
-        }) } }));
+        const setLinkApproval = (waiveForAgent: boolean) => storage.setState(state => ({ settings: {
+            ...state.settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
+                v: 1, approvalWaivedSurfaces: { 'sessions.external.link.ensure': waiveForAgent ? ['ui', 'agent'] : ['ui'] },
+            }),
+        } }));
+        setLinkApproval(false);
         const originalRpc = rpc.getMockImplementation();
         let candidateReads = 0;
+        let refuseLink = true;
         rpc.mockImplementation(async call => {
             if (call.method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE)
-                return { ok: true, sessionId: 'continued', created: true };
+                return refuseLink ? { ok: false, errorCode: 'agent_unavailable', error: 'Agent unavailable' }
+                    : { ok: true, sessionId: 'continued', created: true };
             if (call.method === RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST) {
                 candidateReads++;
                 if (candidateReads === 2) return { ok: false, errorCode: 'agent_unavailable', error: 'Agent unavailable' };
@@ -171,8 +176,15 @@ describe('Usage shared outside-session candidates', () => {
         await waitForHomeGovernance(async () => { await flushHookEffects(); expect(screen.findByTestId('outside.continue.outside')).toBeTruthy(); });
         await invoke('externalSessions.settingsTitle: common.next', { ok: false, errorCode: 'agent_unavailable' });
         expect(screen.findByTestId('outside.continue.outside')).toBeTruthy();
+        await invoke('usage.board.sources.continueInHappier: Native work', { ok: true, result: {
+            kind: 'approval_request_created', artifactId: expect.any(String), actionId: 'sessions.external.link.ensure',
+        } });
+        expect(rpc.mock.calls.filter(([call]) => call.method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE)).toHaveLength(0);
+        setLinkApproval(true);
+        await invoke('usage.board.sources.continueInHappier: Native work', { ok: false, errorCode: 'agent_unavailable' });
+        refuseLink = false;
         const previousContinue = await invoke('usage.board.sources.continueInHappier: Native work');
-        expect(rpc.mock.calls.filter(([call]) => call.method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE)).toHaveLength(1);
+        expect(rpc.mock.calls.filter(([call]) => call.method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE)).toHaveLength(2);
         await screen.update(<UsageExternalSessionCandidates source={{ ...source, sourceId: 'next-source' }} lifetime={lifetime} online testID="outside" />);
         expect(await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
             input: { commandId: previousContinue }, context: { surface: 'agent' } })).toMatchObject({ ok: false });
@@ -180,7 +192,7 @@ describe('Usage shared outside-session candidates', () => {
         await invoke('externalSessions.browseTitle');
         await waitForHomeGovernance(async () => { await flushHookEffects(); expect(screen.findByTestId('outside.continue.outside')).toBeTruthy(); });
         await screen.pressByTestIdAsync('outside.continue.outside');
-        expect(rpc.mock.calls.filter(([call]) => call.method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE)).toHaveLength(2);
+        expect(rpc.mock.calls.filter(([call]) => call.method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_LINK_ENSURE)).toHaveLength(3);
     });
     it('refuses a human Continue while the canonical link Action is disabled', async () => {
         restoreExecutorModuleLoader = await installRealActionExecutorModuleLoader();

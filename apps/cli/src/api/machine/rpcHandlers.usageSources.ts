@@ -1,6 +1,7 @@
 import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID, USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_STOP_ACTION_ID, USAGE_SOURCE_ROOT_SET_ACTION_ID, USAGE_SOURCE_HISTORY_DELETE_ACTION_ID } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
 import { USAGE_SOURCE_ACTION_IDS, USAGE_SOURCE_ACTION_INPUT_SCHEMAS, parseUsageSourceActionResult,
   type UsageSourceV1, type UsageSourceDateRangeV1 } from '@happier-dev/protocol/usage/usageSources';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '../rpc/types';
 import { usageSourceMutationAcknowledgedScopeRetired } from '@happier-dev/protocol/actions/executor/usageSourceActions';
 import { doesMachineRpcTargetMatchAdmission } from './machineRpcAuthorization';
@@ -12,7 +13,7 @@ export type NativeUsageSourceService = Readonly<{
   setConsent(sourceId: string, enabled: boolean, signal?: AbortSignal): Promise<UsageSourceV1>;
   stop(sourceId: string, signal?: AbortSignal): Promise<UsageSourceV1>;
   setRoot(sourceId: string, root: string | null, signal?: AbortSignal): Promise<UsageSourceV1>;
-  deleteHistory(sourceId: string, dateRange?: UsageSourceDateRangeV1, signal?: AbortSignal): Promise<{ success: true; deletedEventCount: number }>;
+  deleteHistory(sourceId: string, dateRange?: UsageSourceDateRangeV1, signal?: AbortSignal): Promise<{ success: true; deletedEventCount: number } | ActionExecuteFailure>;
 }>;
 export type NativeUsageSourceRpcOwner = Readonly<{
   serverId: string; machineId: string; installationId: string; custodianAccountId: string;
@@ -61,7 +62,10 @@ export function registerMachineUsageSourceRpcHandlers(params: NativeUsageSourceR
           }
           case USAGE_SOURCE_HISTORY_DELETE_ACTION_ID: {
             const request = USAGE_SOURCE_ACTION_INPUT_SCHEMAS[actionId].parse(input);
-            result = await params.service.deleteHistory(request.sourceId, request.dateRange, context.signal); break;
+            const deletion = await params.service.deleteHistory(request.sourceId, request.dateRange, context.signal);
+            if ('ok' in deletion) return await current(context) ? deletion : failure(deletion.errorCode);
+            result = deletion;
+            break;
           }
         }
         const read = actionId === USAGE_SOURCE_DISCOVER_ACTION_ID || actionId === USAGE_SOURCE_GET_ACTION_ID;
@@ -76,9 +80,6 @@ export function registerMachineUsageSourceRpcHandlers(params: NativeUsageSourceR
         if ('source' in admitted) return { source: { ...admitted.source, serverId: input.serverId } };
         return admitted;
       } catch (error) {
-        if (error instanceof Error && error.message === 'usage_source_mutation_outcome_unknown') {
-          return failure(error.message);
-        }
         if (context.signal.aborted) return failure('cancelled');
         // Only owner-authored, content-free conditions cross the RPC boundary.
         if (error instanceof Error) {

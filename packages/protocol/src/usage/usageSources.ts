@@ -131,6 +131,13 @@ export const UsageSourceResultV1Schema = lazyZodSchema(() => z.strictObject({ so
 export const UsageSourceDeleteResultV1Schema = lazyZodSchema(() => z.strictObject({
   success: z.literal(true), deletedEventCount: z.number().check(z.int(), z.nonnegative()),
 }));
+/** Durable Machine effects when the subsequent Home delete cannot be acknowledged. */
+export const UsageSourceDeleteLocalSettlementV1Schema = lazyZodSchema(() => z.strictObject({
+  consent: z.literal('disabled'),
+  discardedPendingCount: z.number().check(z.int(), z.nonnegative()),
+}));
+export type UsageSourceDeleteLocalSettlementV1 = z.infer<typeof UsageSourceDeleteLocalSettlementV1Schema>;
+
 export const UsageSourceDismissResultV1Schema = lazyZodSchema(() => z.strictObject({
   status: z.enum(['dismissed', 'restored', 'unavailable']),
 }));

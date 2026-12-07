@@ -5,7 +5,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES, isBundledAgentId } from '@happier-dev/agents/agent-ids';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { areSameAgentRoutingIdentity, normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
-import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents';
 import { isDeepStrictEqual } from "node:util";
 import type { UsageEventIngestRefusalCode, UsageEventIngestRequest, UsageNativeAccountingSubject, UsageNativeHistoryDeleteRequest, UsageObservationCost, UsageObservationTokens } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { UsageNativeAccountingSubjectSchema, readUsageAccountingMetadata } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -804,7 +803,7 @@ type NativeUsageLinkCandidate = Readonly<{ subject: UsageNativeAccountingSubject
 function nativeUsageLinkCandidate(request: UsageEventIngestRequest): NativeUsageLinkCandidate | undefined {
     const { subject, nativeSessionLink } = request;
     if (subject?.linkedSessionId) return { subject };
-    if (subject && nativeSessionLink?.externalIdentityTag && resolveBundledAgentIdFromContributionIdentity(subject.agent) === 'codex') {
+    if (subject && nativeSessionLink?.externalIdentityTag) {
         return { subject: { ...subject, linkedSessionId: nativeSessionLink.sessionId }, externalIdentityTag: nativeSessionLink.externalIdentityTag };
     }
 }

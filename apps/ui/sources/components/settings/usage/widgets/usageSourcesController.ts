@@ -1,7 +1,8 @@
 import { USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID, USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_ROOT_SET_ACTION_ID, USAGE_SOURCE_STOP_ACTION_ID, USAGE_SOURCE_HISTORY_DELETE_ACTION_ID } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
 import { ActionApprovalRequestCreatedResultSchema, type ActionApprovalRequestCreatedResult,
     type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { buildUsageSourceDismissalsKvKey, isDismissibleUsageSource, USAGE_SOURCE_ACTION_INPUT_SCHEMAS, USAGE_SOURCE_CONSENT_DISCLOSURE,
+import { buildUsageSourceDismissalsKvKey, isDismissibleUsageSource, UsageSourceDeleteLocalSettlementV1Schema,
+    type UsageSourceDeleteLocalSettlementV1, USAGE_SOURCE_ACTION_INPUT_SCHEMAS, USAGE_SOURCE_CONSENT_DISCLOSURE,
     type UsageSourceActionId, type UsageSourceActionInputById, type UsageSourceActionOutputById, type UsageSourceDateRangeV1,
     type UsageSourcesActionListV1, type UsageSourceV1 } from '@happier-dev/protocol/usage/usageSources';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -24,7 +25,8 @@ export type UsageSourcesSnapshot = Readonly<{
     pending: readonly UsageSourcesOperation[];
     error: ActionExecuteFailure | null;
     approval: ActionApprovalRequestCreatedResult | null;
-    historyDeletion: Readonly<{ sourceId: string; deletedEventCount: number; dateRange?: UsageSourceDateRangeV1 }> | null;
+    historyDeletion: (Readonly<{ sourceId: string; dateRange?: UsageSourceDateRangeV1 }> &
+        (Readonly<{ deletedEventCount: number }> | Readonly<{ local: UsageSourceDeleteLocalSettlementV1; error: ActionExecuteFailure }>)) | null;
     /** The last whole-machine read failed: said once for the machine, while every source keeps its own status. */
     machineReadFailed: boolean;
 }>;
@@ -180,7 +182,13 @@ export function createUsageSourcesController(options: Readonly<{
             if (!current()) return failure('action_account_scope_changed');
             if (!operations.has(controller)) return failure('cancelled');
             if (!result.ok) {
-                publishFailure(actionId, sourceId, result);
+                const local = actionId === USAGE_SOURCE_HISTORY_DELETE_ACTION_ID
+                    ? UsageSourceDeleteLocalSettlementV1Schema.safeParse(result.details) : undefined;
+                if (local?.success && sourceId !== undefined) {
+                    const range = 'dateRange' in input ? input.dateRange : undefined;
+                    publish({ ...snapshot, error: result, historyDeletion: { sourceId, local: local.data, error: result,
+                        ...(range === undefined ? {} : { dateRange: range }) } });
+                } else publishFailure(actionId, sourceId, result);
                 return result;
             }
             const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);

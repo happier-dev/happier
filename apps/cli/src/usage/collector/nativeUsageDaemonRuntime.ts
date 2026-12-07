@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents';
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import axios from '@/api/client/credentialAxios';
 import type { AgentExternalSessionSource, AgentExternalSessionsReadAccountingResult, AgentExternalSessionsResult } from '@happier-dev/plugin-sdk/sessions/external';
@@ -125,10 +126,15 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
         ...(input.waitForExternalSessionIdentityBackfill ? {
             nativeSessionLinks: {
                 waitForBackfill: input.waitForExternalSessionIdentityBackfill,
-                resolve: (source, nativeSessionIds, signal) => lookupClaimedExternalSessionIdentities({
-                    token: input.token, machineId: input.authority.machineId, agentId: 'codex',
-                    remoteSessionIds: nativeSessionIds, sourceKey: source.sourceKey, signal,
-                }),
+                resolve: (source, nativeSessionIds, signal) => {
+                    const agentId = readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(sourceAgents), source.agent)
+                        ?? resolveBundledAgentIdFromContributionIdentity(source.agent);
+                    if (!agentId) return Promise.resolve(new Map());
+                    return lookupClaimedExternalSessionIdentities({
+                        token: input.token, machineId: input.authority.machineId, agentId,
+                        remoteSessionIds: nativeSessionIds, sourceKey: source.sourceKey, signal,
+                    });
+                },
             },
         } : {}),
         onSourceChanged: () => {

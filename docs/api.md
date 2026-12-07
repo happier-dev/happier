@@ -3549,8 +3549,10 @@ coverage partial. Account authentication and owned Session checks apply at the
 route boundary. Native observations instead carry a strict `subject` with an owned
 registered Machine, qualified Agent, opaque source-root and native-session keys,
 without creating a Happier Session. The same ingest/write owner verifies any
-claimed Session link against admitted runtime evidence. Native publication never
-falls back to a legacy Session usage report on an unsupported server.
+claimed Session link against an indexed external Session claim or admitted runtime
+evidence. The Machine resolves the claim with its qualified Agent and source
+key. Native publication never falls back to a legacy Session usage report on an
+unsupported server.
 Numeric accounting remains queryable for E2EE Sessions under
 the approved usage disclosure contract, without exposing transcript content.
 
@@ -3716,7 +3718,12 @@ captured read owner and expose Retry.
 `POST /v2/usage-events/delete-native-history` deletes only the authenticated
 Account's native captures for the owned Machine and opaque source-root key,
 optionally within inclusive `startMs`/`endMs` bounds. Runtime captures and other
-source roots remain intact; it is not vendor-log cleanup.
+source roots remain intact; it is not vendor-log cleanup. The 0.3
+`usage.sources.history.delete` Action first stops capture and discards the
+selected pending records on the Machine. If Home refuses deletion or its
+acknowledgement is lost, the failure carries that code and the completed local
+effects in `details.consent` and `details.discardedPendingCount` while the
+requester's scope is current.
 
 `usage.sources.importCoverage` reads accepted native Usage records through
 `POST /v2/usage/sources/import-coverage` on matching 0.3 Homes. The Account read

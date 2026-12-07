@@ -174,6 +174,9 @@ describe('consented native accounting collector', () => {
         const keyFor = (nativeSessionId: string) => deriveNativeUsageAccountingIdentity({
             authority, storage, agent: codex, sourceKey: 'codex-root', nativeSessionId,
         }).nativeSessionKey!;
+        const piThreadKey = deriveNativeUsageAccountingIdentity({
+            authority, storage, agent: pi, sourceKey: 'pi-root', nativeSessionId: 'other-agent',
+        }).nativeSessionKey!;
         const linked = { sessionId: 'happier-session', externalIdentityTag: `direct:v1:${'a'.repeat(64)}` };
         await store.save({ v: 1, authority, sources: [
             { sourceId: 'codex', sourceKey: 'codex-root', agent: codex,
@@ -182,7 +185,8 @@ describe('consented native accounting collector', () => {
                 threadLinks: { [keyFor('linked')]: linked, [keyFor('absent')]: null,
                     ...(sibling === 'replay' ? { [keyFor('legacy')]: linked } : {}) } },
             { sourceId: 'pi', sourceKey: 'pi-root', agent: pi, source: { kind: 'piAgentDir', agentDir: directory },
-                root: directory, supported: true, consented: true, pending: [pending('other-agent', 7)] },
+                root: directory, supported: true, consented: true, pending: [pending('other-agent', 7)],
+                threadLinks: { [piThreadKey]: null } },
         ] });
         let settle!: (ready: boolean) => void;
         let readiness = new Promise<boolean>(resolve => { settle = resolve; });
@@ -276,20 +280,21 @@ describe('consented native accounting collector', () => {
         }
     });
 
-    it('seals a first Codex claim and its accepted Project together before publishing', async () => {
+    it.each(['codex', 'claude'] as const)('seals a first %s claim and its accepted Project together before publishing', async provider => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-native-linked-project-'));
         const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
         const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
         const custody = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
-        const agent = { pluginId: 'happier.agent.codex', localId: 'codex' };
+        const agent = { pluginId: `happier.agent.${provider}`, localId: provider };
         const witness = { rootPath: directory };
         const nativeSessionId = 'thread';
         const linked = { sessionId: 'happier-session', externalIdentityTag: `direct:v1:${'a'.repeat(64)}` };
         const threadKey = deriveNativeUsageAccountingIdentity({ authority, storage, agent, sourceKey: 'codex-root', nativeSessionId }).nativeSessionKey!;
         await custody.save({ v: 1, authority, sources: [{ sourceId: 'codex', sourceKey: 'codex-root', agent,
-            source: { kind: 'codexHome', home: 'user', homePath: directory }, root: directory,
+            source: provider === 'codex' ? { kind: 'codexHome', home: 'user', homePath: directory }
+                : { kind: 'claudeConfig', configDir: directory }, root: directory,
             supported: true, consented: true, pending: [{ nativeSessionId, inferenceId: 'paid', observedAt: 10, project: witness,
-                observation: { provider: 'codex', source: 'native', scope: 'turn_delta', key: 'paid', modelId: 'gpt-5.4',
+                observation: { provider, source: 'native', scope: 'turn_delta', key: 'paid', modelId: 'model',
                     tokens: { input: 5, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 5 },
                     cost: null, contextUsedTokens: null, contextWindowTokens: null } }] }] });
         let seals = 0;
@@ -967,7 +972,7 @@ describe('consented native accounting collector', () => {
             await restarted.dispose();
         } finally { await rm(directory, { recursive: true, force: true }); }
     });
-    it.each(['delete', 'invalid_root', 'unavailable_pending'] as const)('source effect %s preserves the authorized lifetime and pending boundary', async effect => {
+    it.each(['delete', 'delete_refused', 'invalid_root', 'unavailable_pending'] as const)('source effect %s preserves the authorized lifetime and pending boundary', async effect => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-native-delete-'));
         try {
             await mkdir(join(directory, 'sessions'));
@@ -1006,7 +1011,9 @@ describe('consented native accounting collector', () => {
                     expect(range).toEqual({ startMs: 10, endMs: 10 });
                     // Explicit deletion retires local pending before outward HTTP success.
                     expect((await store.load()).sources[0].pending).toEqual([]);
-                    deletes++; return { success: true, deletedEventCount: 1 };
+                    deletes++;
+                    if (effect === 'delete_refused') throw Object.assign(new Error('Machine not found'), { response: { status: 404 } });
+                    return { success: true, deletedEventCount: 1 };
                 },
             });
             await collector.initialize();
@@ -1020,9 +1027,15 @@ describe('consented native accounting collector', () => {
                 expect(demands).toBe(0);
                 await collector.flushPending();
                 expect(published).toHaveLength(1);
-            } else if (effect === 'delete') {
+            } else if (effect === 'delete' || effect === 'delete_refused') {
                 expect((await store.load()).sources[0].pending).toHaveLength(1);
-                await expect(collector.deleteHistory('root', { startMs: 10, endMs: 10 })).resolves.toEqual({ success: true, deletedEventCount: 1 });
+                const settlement = collector.deleteHistory('root', { startMs: 10, endMs: 10 });
+                if (effect === 'delete_refused') {
+                    await expect(settlement).resolves.toMatchObject({
+                        ok: false, errorCode: 'machine-not-found', details: { consent: 'disabled', discardedPendingCount: 1 },
+                    });
+                } else await expect(settlement).resolves.toEqual({ success: true, deletedEventCount: 1 });
+                expect((await store.load()).sources[0].pending).toEqual([]);
                 expect((await store.load()).sources[0].consented).toBe(false);
                 expect(demands).toBe(0);
                 expect(deletes).toBe(1);

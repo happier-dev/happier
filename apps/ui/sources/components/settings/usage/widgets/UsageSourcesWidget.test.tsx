@@ -161,6 +161,7 @@ function machineBoundary(initial: UsageSourceV1 = found, initialDiscovery?: read
   let discovery = initialDiscovery;
   let discoveryFails = false;
   let rootWriteFails = false;
+  let deleteRefusedAfterLocalStop = false;
   let discoveryHeld: Promise<never> | null = null;
   const settings = ActionsSettingsV1Schema.parse({
     v: 1,
@@ -192,7 +193,14 @@ function machineBoundary(initial: UsageSourceV1 = found, initialDiscovery?: read
           current = { ...current, consent: 'disabled', status: 'stopped' };
           return { source: current };
         }
-        if (request.actionId === 'usage.sources.history.delete') return { success: true, deletedEventCount: 3 };
+        if (request.actionId === 'usage.sources.history.delete') {
+          if (deleteRefusedAfterLocalStop) {
+            current = { ...current, consent: 'disabled', status: 'found', pendingCount: 0 };
+            return { ok: false, errorCode: 'machine-not-found', error: 'machine-not-found',
+              effectAttempted: true, details: { consent: 'disabled', discardedPendingCount: 4 } };
+          }
+          return { success: true, deletedEventCount: 3 };
+        }
         if (request.actionId === 'usage.sources.root.set') {
           if (rootWriteFails) return { ok: false, errorCode: 'usage_source_unavailable', error: 'usage_source_unavailable' };
           current = { ...current, root: { kind: request.input.root === null ? 'default' : 'override', path: request.input.root ?? found.root.path }, consent: 'disabled', status: 'found' };
@@ -205,6 +213,7 @@ function machineBoundary(initial: UsageSourceV1 = found, initialDiscovery?: read
   } as Partial<ActionExecutorDeps> as ActionExecutorDeps);
   return { calls, executor, setDiscovery: (sources: readonly UsageSourceV1[]) => { discovery = sources; },
     failRootWrite: (fails = true) => { rootWriteFails = fails; },
+    refuseDeleteAfterLocalStop: () => { deleteRefusedAfterLocalStop = true; },
     failDiscovery: (fails = true) => { discoveryFails = fails; },
     holdDiscovery: () => { discoveryHeld = new Promise<never>(() => {}); } };
 }
@@ -623,6 +632,21 @@ describe('Usage Sources body', () => {
     expect(boundary.calls).not.toContain('usage.sources.history.delete');
     await chooseOption(screen, card, 'delete');
     expect(boundary.calls).toContain('usage.sources.history.delete');
+  });
+
+  it('keeps the partial Delete settlement visible when the source becomes a found row', async () => {
+    const boundary = machineBoundary({ ...found, consent: 'enabled', status: 'ready', pendingCount: 4 });
+    boundary.refuseDeleteAfterLocalStop();
+    const screen = await mount(boundary.executor);
+    const card = 'sources.machine.mac.source.claude-default';
+    await vi.waitFor(() => expect(screen.findByTestId(`${card}.counted`)?.props.value).toBe(true));
+    await chooseOption(screen, card, 'delete');
+    const wake = UsageSourcesInvalidationV1Schema.parse({
+      type: 'usage-sources-invalidated', machineId: 'mac', installationId: 'installation',
+    });
+    await act(async () => { applyUsageSocketUpdate(wake, 'home', 'account'); });
+    await vi.waitFor(() => expect(screen.findByTestId(`${card}.add`)).toBeTruthy());
+    expect(screen.getTextContent()).toContain('usage.board.sources.deleteRefused');
   });
 
   it('shows the server disclosure only where a source can be enabled, not under a source that cannot be read', async () => {

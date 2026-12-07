@@ -436,6 +436,9 @@ const MachineSources = React.memo(function MachineSources(
       areSameAgentRoutingIdentity(agentId, buildQualifiedPluginContributionKey(source.agent))));
   const scoped = selectUsageSourceDiscoveryInventory(snapshot.sources).filter(inScope);
   const dismissedSources = selectUsageSourceDiscoveryInventory(snapshot.dismissedSources).filter(inScope);
+  const deletion = snapshot.historyDeletion;
+  const partialDelete = deletion && 'local' in deletion ? deletion : null;
+  const deleteSource = partialDelete && scoped.find(source => source.sourceId === partialDelete.sourceId);
   const rows = scoped.map(source => ({ source, status: resolveUsageSourceRowStatus(source) }));
   const tracked = rows.filter(row => row.status.kind !== 'found' && row.status.kind !== 'missing');
   const found = rows.filter(row => row.status.kind === 'found');
@@ -519,6 +522,15 @@ const MachineSources = React.memo(function MachineSources(
         onLayout={event => { if (near) { const height = event.nativeEvent.layout.height; setBodyHeight(previous => previous === height ? previous : height); } }}>
       {!near ? <View style={{ height: bodyHeight }} /> : null}
       {near && snapshot.approval ? <Text style={[styles.note, text.detail]}>{t('usage.board.sources.approvalPending')}</Text> : null}
+      {near && partialDelete && deleteSource ? (
+        <SurfaceFreshnessLine testID={`${props.testID}.deleteSettlement`} tone="warning"
+          reason={t(partialDelete.error.errorCode === 'usage_source_mutation_outcome_unknown'
+            ? 'usage.board.sources.deleteUnconfirmed' : 'usage.board.sources.deleteRefused', {
+            source: deleteSource.root.path ? formatPathRelativeToHome(deleteSource.root.path, props.homeDir)
+              : usageAgentTitle(usageSourceAgentKey(deleteSource)),
+            count: partialDelete.local.discardedPendingCount,
+          })} />
+      ) : null}
       {controller ? groupUsageSourceRows(listed).map(group => {
         const groupTestID = `${props.testID}.agent.${group.agentId}`;
         const renderImport = (testID: string) => near && group.latestImport
@@ -783,7 +795,8 @@ function TrackedSourceRow(props: SourceRowProps & Readonly<{ status: UsageSource
       <SourceIdentity agentId={agentId} agent={agent} folder={folder} serverId={props.serverId} grouped={props.grouped !== undefined}>
         {props.importLine}
         {inlineState ? null : shownState}
-        {deletion ? <Text style={[styles.note, text.detail]}>{t('usage.board.sources.deleted', { count: deletion.deletedEventCount })}</Text> : null}
+        {deletion && 'deletedEventCount' in deletion
+          ? <Text style={[styles.note, text.detail]}>{t('usage.board.sources.deleted', { count: deletion.deletedEventCount })}</Text> : null}
       </SourceIdentity>
       {inlineState ? shownState : null}
       <View style={styles.controls}>
