@@ -13,6 +13,13 @@ import { loadMermaidWebViewRuntime, readLoadedMermaidWebViewRuntime } from './me
 
 const MAX_MERMAID_WEBVIEW_MESSAGE_BYTES = 1_024;
 const MAX_MERMAID_WEBVIEW_HEIGHT_PX = 100_000;
+const MERMAID_WEBVIEW_STYLE = { flex: 1 } as const;
+const MERMAID_ORIGIN_WHITELIST = ['*'];
+const MemoizedWebView = React.memo(WebView);
+
+function handleMermaidShouldStartLoadWithRequest(request: { url: string }): boolean {
+    return shouldAllowMermaidWebViewNavigation(request.url);
+}
 
 type MermaidWebViewMessage =
     | Readonly<{ type: 'dimensions'; height: number }>
@@ -51,7 +58,7 @@ export const MermaidRenderer = React.memo((props: {
     content: string;
 }) => {
     const { theme } = useUnistyles();
-    const [dimensions, setDimensions] = React.useState({ width: 0, height: 200 });
+    const [height, setHeight] = React.useState(200);
     // The runtime is a packaged asset read on the first diagram; the box keeps its size meanwhile.
     // A failed read mounts without it, and the page's own error path reports the diagram.
     const [runtime, setRuntime] = React.useState<string | null | undefined>(readLoadedMermaidWebViewRuntime);
@@ -76,18 +83,15 @@ export const MermaidRenderer = React.memo((props: {
         Modal.alert(t('common.error'), t('markdown.copyFailed'), [{ text: t('common.ok'), style: 'cancel' }]);
     }, [copyFeedback, props.content, writeClipboard]);
 
-    const onLayout = React.useCallback((event: { nativeEvent: { layout: { width: number } } }) => {
-        const { width } = event.nativeEvent.layout;
-        setDimensions(prev => ({ ...prev, width }));
-    }, []);
-
     // Never interpolate Mermaid source into HTML; treat it as data to prevent XSS.
     // Escape '<' so sequences like '</script>' cannot terminate the script tag.
     const mermaidContentLiteral = React.useMemo(
         () => JSON.stringify(props.content).replace(/</g, '\\u003c'),
         [props.content],
     );
-    const html = `
+    const backgroundColor = theme.colors.surface.elevated;
+    const webViewSource = React.useMemo(() => ({
+        html: `
         <!DOCTYPE html>
         <html>
         <head>
@@ -98,7 +102,7 @@ export const MermaidRenderer = React.memo((props: {
                 body {
                     margin: 0;
                     padding: 16px;
-                    background-color: ${theme.colors.surface.elevated};
+                    background-color: ${backgroundColor};
                 }
                 #mermaid-container {
                     display: flex;
@@ -161,11 +165,19 @@ export const MermaidRenderer = React.memo((props: {
             </script>
         </body>
         </html>
-    `;
+    `,
+    }), [backgroundColor, mermaidContentLiteral]);
+
+    const handleWebViewMessage = React.useCallback((event: { nativeEvent: { data: string } }) => {
+        const data = parseMermaidWebViewMessage(event.nativeEvent.data);
+        if (data?.type === 'dimensions') {
+            setHeight((prev) => (data.height > prev ? data.height : prev));
+        }
+    }, []);
 
     return (
-        <View style={style.container} onLayout={onLayout}>
-            <View style={[style.innerContainer, { height: dimensions.height }]}>
+        <View style={style.container}>
+            <View style={[style.innerContainer, { height }]}>
                 <View style={style.copyButtonWrapper}>
                     <Pressable testID="mermaid-copy-button" style={style.copyButton} onPress={copyMermaid}>
                         {copyFeedback.isCopied('mermaid') ? (
@@ -175,12 +187,12 @@ export const MermaidRenderer = React.memo((props: {
                         )}
                     </Pressable>
                 </View>
-                {runtime !== undefined ? <WebView
-                    source={{ html }}
-                    style={{ flex: 1 }}
+                {runtime !== undefined ? <MemoizedWebView
+                    source={webViewSource}
+                    style={MERMAID_WEBVIEW_STYLE}
                     scrollEnabled={false}
-                    originWhitelist={['*']}
-                    onShouldStartLoadWithRequest={(request) => shouldAllowMermaidWebViewNavigation(request.url)}
+                    originWhitelist={MERMAID_ORIGIN_WHITELIST}
+                    onShouldStartLoadWithRequest={handleMermaidShouldStartLoadWithRequest}
                     injectedJavaScriptBeforeContentLoaded={runtime ?? undefined}
                     injectedJavaScriptForMainFrameOnly
                     javaScriptCanOpenWindowsAutomatically={false}
@@ -193,15 +205,7 @@ export const MermaidRenderer = React.memo((props: {
                     domStorageEnabled={false}
                     sharedCookiesEnabled={false}
                     thirdPartyCookiesEnabled={false}
-                    onMessage={(event) => {
-                        const data = parseMermaidWebViewMessage(event.nativeEvent.data);
-                        if (data?.type === 'dimensions') {
-                            setDimensions(prev => ({
-                                ...prev,
-                                height: Math.max(prev.height, data.height),
-                            }));
-                        }
-                    }}
+                    onMessage={handleWebViewMessage}
                 /> : null}
             </View>
         </View>

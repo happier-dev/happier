@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const postMessageSpy = vi.fn();
 let lastWebViewProps: any = null;
+let webViewRenderCount = 0;
 const unistylesState = vi.hoisted(() => ({
     themeOverride: {
         dark: true,
@@ -32,6 +33,7 @@ vi.mock('react-native', async () => {
 
 vi.mock('react-native-webview', () => ({
     WebView: React.forwardRef((props: any, ref: any) => {
+        webViewRenderCount += 1;
         lastWebViewProps = props;
         if (ref) {
             ref.current = {
@@ -650,5 +652,39 @@ describe('CodeMirrorWebViewSurface (native)', () => {
 
         expect(lastWebViewProps?.source?.html).toContain('#00ffaa');
         expect(lastWebViewProps?.source?.html).not.toBe(firstHtml);
+    });
+
+    it('keeps WebView mounted without re-renders or source prop churn across value updates', async () => {
+        postMessageSpy.mockClear();
+        lastWebViewProps = null;
+        webViewRenderCount = 0;
+
+        const onChange = vi.fn();
+        const screen = await renderScreen(React.createElement(CodeMirrorWebViewSurface, {
+            resetKey: 'stable-source',
+            value: 'line 1',
+            language: 'typescript',
+            onChange,
+        }));
+        try {
+            expect(webViewRenderCount).toBe(1);
+            const initialSource = lastWebViewProps?.source;
+
+            for (let i = 2; i <= 6; i += 1) {
+                await act(async () => {
+                    await screen.update(React.createElement(CodeMirrorWebViewSurface, {
+                        resetKey: 'stable-source',
+                        value: `line ${i}`,
+                        language: 'typescript',
+                        onChange,
+                    }));
+                });
+            }
+
+            expect(webViewRenderCount).toBe(1);
+            expect(lastWebViewProps?.source).toBe(initialSource);
+        } finally {
+            await screen.unmount();
+        }
     });
 });

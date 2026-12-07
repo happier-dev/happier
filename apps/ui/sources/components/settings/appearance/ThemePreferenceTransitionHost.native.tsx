@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useOptionalAuth } from '@/auth/context/AuthContext';
-import { PixelRatio, StyleSheet, View } from 'react-native';
+import { PixelRatio, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import Animated, { cancelAnimation, Easing, runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { Canvas, Image, Picture, createPicture, type SkCanvas, type SkImage } from '@shopify/react-native-skia';
 import { captureNativeLayer } from '@/components/ui/motion/stepMotion/freezeLayer.native';
@@ -16,10 +16,13 @@ import { registerNativeThemePreferenceTransitionController } from './themePrefer
 import { THEME_TRANSITION_DURATION_MS, THEME_TRANSITION_EASING_BEZIER } from './themePreferenceTransitionMotion';
 
 type Overlay = Readonly<{ image: SkImage; direction: 'sunrise' | 'night'; horizon: boolean; ink: string }>;
+const FLEX_ONE_STYLE = { flex: 1 } as const;
 
 /** Reveals the incoming theme with the Horizon or the native wipe. */
 export function ThemePreferenceTransitionHost(props: Readonly<{ children: React.ReactNode }>) {
     const surface = React.useRef<View>(null);
+    const sizeRef = React.useRef({ width: 0, height: 0 });
+    const overlayActiveRef = React.useRef(false);
     const [size, setSize] = React.useState({ width: 0, height: 0 });
     const [overlay, setOverlay] = React.useState<Overlay | null>(null);
     const [playing, setPlaying] = React.useState(false);
@@ -31,6 +34,14 @@ export function ThemePreferenceTransitionHost(props: Readonly<{ children: React.
     const reveal = useSharedValue(0);
     const clip = useAnimatedStyle(() => ({ height: size.height * (1 - reveal.value) }));
     const finish = React.useCallback(() => { complete.current?.(); complete.current = null; }, []);
+    const handleLayout = React.useCallback((event: LayoutChangeEvent) => {
+        const { width, height } = event.nativeEvent.layout;
+        if (sizeRef.current.width === width && sizeRef.current.height === height) return;
+        sizeRef.current = { width, height };
+        if (overlayActiveRef.current) {
+            setSize({ width, height });
+        }
+    }, []);
     React.useEffect(() => {
         disposed.current = false;
         let horizon = false;
@@ -48,6 +59,9 @@ export function ThemePreferenceTransitionHost(props: Readonly<{ children: React.
             showOverlay(image, direction = 'sunrise') {
                 horizon = preference.current;
                 reveal.value = 0;
+                overlayActiveRef.current = true;
+                const latestSize = sizeRef.current;
+                setSize(prev => (prev.width === latestSize.width && prev.height === latestSize.height ? prev : latestSize));
                 // The switch applied before the overlay shows: its digits take the incoming theme's ink.
                 setOverlay({ image, direction, horizon, ink: readThemeRuntimeInk() });
             },
@@ -58,15 +72,16 @@ export function ThemePreferenceTransitionHost(props: Readonly<{ children: React.
                 else reveal.value = withTiming(1, { duration: THEME_TRANSITION_DURATION_MS, easing: Easing.bezier(...THEME_TRANSITION_EASING_BEZIER) }, () => { runOnJS(finish)(); });
             }),
             hideOverlay() {
+                overlayActiveRef.current = false;
                 setPlaying(false); setOverlay(null);
             },
             releaseSurface: image => image.dispose(),
         });
         const unregister = registerNativeThemePreferenceTransitionController(controller);
-        return () => { disposed.current = true; unregister(); cancelAnimation(reveal); finish(); };
+        return () => { disposed.current = true; overlayActiveRef.current = false; unregister(); cancelAnimation(reveal); finish(); };
     }, [reveal, finish]);
-    return <View style={{ flex: 1 }} onLayout={event => setSize(event.nativeEvent.layout)}>
-        <View ref={surface} collapsable={false} style={{ flex: 1 }}>{props.children}</View>
+    return <View style={FLEX_ONE_STYLE} onLayout={handleLayout}>
+        <View ref={surface} collapsable={false} style={FLEX_ONE_STYLE}>{props.children}</View>
         {overlay ? <View pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={StyleSheet.absoluteFill}>
             {overlay.horizon ? <HorizonOverlay overlay={overlay} size={size} playing={playing} onDone={finish} /> : <Animated.View style={[StyleSheet.absoluteFill, { overflow: 'hidden' }, clip]}>
                 <CapturedTheme image={overlay.image} size={size} />

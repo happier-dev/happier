@@ -20,14 +20,20 @@ export type WebViewBridgeChunkV1 = Readonly<{
 
 export type WebViewBridgeMessageV1 = WebViewBridgeEnvelopeV1 | WebViewBridgeChunkV1;
 
-function decodeUtf8Base64(value: string): string {
-    const bytes = decodeBase64(value);
-    return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+let cachedUtf8Encoder: TextEncoder | null = null;
+let cachedUtf8Decoder: TextDecoder | null = null;
+
+function getUtf8Encoder(): TextEncoder {
+    return (cachedUtf8Encoder ??= new TextEncoder());
 }
 
-function encodeUtf8Base64(value: string): string {
-    const bytes = new TextEncoder().encode(value);
-    return encodeBase64(bytes, 'base64');
+function getUtf8Decoder(): TextDecoder {
+    return (cachedUtf8Decoder ??= new TextDecoder('utf-8', { fatal: false }));
+}
+
+function decodeUtf8Base64(value: string): string {
+    const bytes = decodeBase64(value);
+    return getUtf8Decoder().decode(bytes);
 }
 
 function chunkString(value: string, maxChunkBytes: number): string[] {
@@ -39,21 +45,26 @@ function chunkString(value: string, maxChunkBytes: number): string[] {
     return out;
 }
 
-/**
- * Encodes an envelope as either a single message or a sequence of chunk messages.
- *
- * Chunk payloads are base64-encoded JSON to avoid WebView postMessage UTF-16 edge cases.
- */
-export function encodeChunkedEnvelope(params: Readonly<{
-    envelope: WebViewBridgeEnvelopeV1;
+function encodeChunkMessagesIfNeeded(params: Readonly<{
+    encodedJson: string;
     maxChunkBytes: number;
     messageId: string;
-}>): WebViewBridgeMessageV1[] {
-    const encodedJson = JSON.stringify(params.envelope);
-    const base64 = encodeUtf8Base64(encodedJson);
+}>): WebViewBridgeChunkV1[] | null {
+    // Each UTF-16 code unit encodes to at most 3 UTF-8 bytes, and every 3 bytes become 4 base64 chars,
+    // so `base64.length <= encodedJson.length * 4`. Skip UTF-8 & base64 encoding entirely when guaranteed to fit.
+    if (params.maxChunkBytes > 0 && params.encodedJson.length * 4 <= params.maxChunkBytes) {
+        return null;
+    }
 
+    const bytes = getUtf8Encoder().encode(params.encodedJson);
+    const base64Length = Math.ceil(bytes.byteLength / 3) * 4;
+    if (params.maxChunkBytes > 0 && base64Length <= params.maxChunkBytes) {
+        return null;
+    }
+
+    const base64 = encodeBase64(bytes, 'base64');
     if (base64.length <= params.maxChunkBytes) {
-        return [params.envelope];
+        return null;
     }
 
     const parts = chunkString(base64, params.maxChunkBytes);
@@ -67,6 +78,44 @@ export function encodeChunkedEnvelope(params: Readonly<{
             data,
         },
     }));
+}
+
+/**
+ * Encodes an envelope as either a single message or a sequence of chunk messages.
+ *
+ * Chunk payloads are base64-encoded JSON to avoid WebView postMessage UTF-16 edge cases.
+ */
+export function encodeChunkedEnvelope(params: Readonly<{
+    envelope: WebViewBridgeEnvelopeV1;
+    maxChunkBytes: number;
+    messageId: string;
+}>): WebViewBridgeMessageV1[] {
+    const encodedJson = JSON.stringify(params.envelope);
+    const chunks = encodeChunkMessagesIfNeeded({
+        encodedJson,
+        maxChunkBytes: params.maxChunkBytes,
+        messageId: params.messageId,
+    });
+    return chunks ?? [params.envelope];
+}
+
+/**
+ * Serializes an envelope directly into wire JSON strings, avoiding a second
+ * `JSON.stringify` pass on the common unchunked fast path.
+ */
+export function serializeChunkedEnvelope(params: Readonly<{
+    envelope: WebViewBridgeEnvelopeV1;
+    maxChunkBytes: number;
+    messageId: string;
+}>): string[] {
+    const encodedJson = JSON.stringify(params.envelope);
+    const chunks = encodeChunkMessagesIfNeeded({
+        encodedJson,
+        maxChunkBytes: params.maxChunkBytes,
+        messageId: params.messageId,
+    });
+    if (!chunks) return [encodedJson];
+    return chunks.map((chunk) => JSON.stringify(chunk));
 }
 
 type PendingChunks = {
@@ -165,7 +214,7 @@ export function decodeChunkedEnvelope(params: Readonly<{
     const nowMs = resolveNowMs(params.nowMs);
     const pendingTtlMs = params.pendingTtlMs ?? DEFAULT_PENDING_TTL_MS;
     const maxPendingMessages = params.maxPendingMessages ?? DEFAULT_MAX_PENDING_MESSAGES;
-    pruneExpiredPendingChunks(nowMs, pendingTtlMs);
+    if (pendingByMessageId.size > 0) pruneExpiredPendingChunks(nowMs, pendingTtlMs);
 
     const existing = pendingByMessageId.get(messageId);
     if (!existing) {

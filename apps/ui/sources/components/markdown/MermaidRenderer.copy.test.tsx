@@ -42,10 +42,11 @@ vi.mock('expo-router', async () => {
 });
 
 let lastWebViewHtml: string | null = null;
-const webViewCapture = vi.hoisted((): { props: Record<string, unknown> | null } => ({ props: null }));
+const webViewCapture = vi.hoisted((): { props: Record<string, unknown> | null; renderCount: number } => ({ props: null, renderCount: 0 }));
 const getCapturedWebViewProps = (): Record<string, unknown> | null => webViewCapture.props;
 vi.mock('react-native-webview', () => ({
   WebView: (props: any) => {
+    webViewCapture.renderCount += 1;
     lastWebViewHtml = props?.source?.html ?? null;
     webViewCapture.props = props;
     return null;
@@ -235,6 +236,40 @@ describe('MermaidRenderer', () => {
     } finally {
       act(() => {
         tree?.unmount();
+      });
+    }
+  });
+
+  it('keeps WebView source identity stable and avoids WebView re-renders on height updates and copy feedback', async () => {
+    const { MermaidRenderer } = await import('./MermaidRenderer');
+    webViewCapture.props = null;
+    webViewCapture.renderCount = 0;
+
+    const screen = await renderScreen(<MermaidRenderer content={'graph TD\nA-->B'} />);
+    try {
+      await waitForMountedWebView();
+      const initialSource = getCapturedWebViewProps()?.source;
+      const rendersAfterMount = webViewCapture.renderCount;
+      expect(rendersAfterMount).toBe(1);
+
+      const onMessage = getCapturedWebViewProps()?.onMessage as ((e: { nativeEvent: { data: string } }) => void) | undefined;
+      expect(typeof onMessage).toBe('function');
+
+      await act(async () => {
+        onMessage?.({ nativeEvent: { data: JSON.stringify({ type: 'dimensions', height: 360 }) } });
+        onMessage?.({ nativeEvent: { data: JSON.stringify({ type: 'dimensions', height: 360 }) } });
+        onMessage?.({ nativeEvent: { data: JSON.stringify({ type: 'dimensions', height: 240 }) } });
+      });
+
+      await screen.pressByTestIdAsync('mermaid-copy-button');
+
+      // Height updates and Copy button state must never re-render WebView or mint a new source object
+      // (which reloads Android Chromium WebView via loadDataWithBaseURL).
+      expect(webViewCapture.renderCount).toBe(rendersAfterMount);
+      expect(getCapturedWebViewProps()?.source).toBe(initialSource);
+    } finally {
+      act(() => {
+        screen.tree.unmount();
       });
     }
   });

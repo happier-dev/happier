@@ -302,6 +302,9 @@ function createMessageId(): string {
     return Math.random().toString(36).slice(2);
 }
 
+const TIPTAP_WEBVIEW_STYLE = { flex: 1 } as const;
+const MemoizedWebView = React.memo(WebView);
+
 export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, MarkdownEditorProps>(
     function TiptapWebViewSurface(props, ref) {
         const { theme } = useUnistyles();
@@ -383,20 +386,24 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
         onChangeRef.current = props.onChange;
         onUnavailableRef.current = props.onUnavailable;
 
+        const sharedHistory = Boolean(props.history);
+        const proseVertical = proseLayout.prose.vertical;
+        const proseHorizontal = proseLayout.prose.horizontal;
         const html = React.useMemo(
             () =>
                 buildTiptapWebViewHtml({
                     theme: webViewTheme,
-                    proseInset: proseLayout.prose,
+                    proseInset: { vertical: proseVertical, horizontal: proseHorizontal },
                     readOnly,
-                    sharedHistory: Boolean(props.history),
+                    sharedHistory,
                     changeDebounceMs,
                     maxChunkBytes,
                     uiFontScale,
                     osFontScale: typeof PixelRatio.getFontScale === 'function' ? PixelRatio.getFontScale() : 1,
                 }),
-            [webViewTheme, proseLayout, readOnly, changeDebounceMs, maxChunkBytes, uiFontScale, Boolean(props.history)],
+            [webViewTheme, proseVertical, proseHorizontal, readOnly, changeDebounceMs, maxChunkBytes, uiFontScale, sharedHistory],
         );
+        const webViewSource = React.useMemo(() => ({ html }), [html]);
 
         // Forward ref to `handleEnvelope` (defined below). The messenger reads its
         // `onEnvelope` callback fresh on every inbound message, so wiring through a
@@ -864,11 +871,11 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
                     backgroundColor: webViewTheme.backgroundColor,
                 }}
             >
-                <WebView
+                <MemoizedWebView
                     key={props.resetKey}
                     ref={messenger.webViewRef}
-                    source={{ html }}
-                    style={{ flex: 1 }}
+                    source={webViewSource}
+                    style={TIPTAP_WEBVIEW_STYLE}
                     onMessage={messenger.onMessage}
                 />
             </View>

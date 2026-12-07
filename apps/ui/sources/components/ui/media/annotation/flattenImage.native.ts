@@ -16,12 +16,24 @@ function clippedRect(rect: ImageRectV1, source: ImageAnnotationSource): ImageRec
   return { x, y, width: Math.max(0, Math.min(source.width, Math.ceil(rect.x + rect.width)) - x), height: Math.max(0, Math.min(source.height, Math.ceil(rect.y + rect.height)) - y) };
 }
 
+function disposeQuietly(resource: { dispose?: () => void } | null | undefined): void {
+  try {
+    resource?.dispose?.();
+  } catch {
+    // Cleanup never replaces a settled flatten outcome.
+  }
+}
+
 async function decodeSource(source: ImageAnnotationSource): Promise<SkImage | null> {
   try {
     const input = annotationImageDataSource(source.uri);
     if (input === null) return null;
     const data = input instanceof Uint8Array ? Skia.Data.fromBytes(input) : await Skia.Data.fromURI(input);
-    return decodeAnnotationImage(data, source);
+    try {
+      return decodeAnnotationImage(data, source);
+    } finally {
+      disposeQuietly(data);
+    }
   } catch {
     return null;
   }
@@ -38,35 +50,52 @@ function blurredRegion(untouched: SkImage, rect: ImageRectV1, size: ImageMarkSiz
   if (!(pixels instanceof Uint8Array)) throw new Error('Blur pixels unavailable');
   const raw = new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.length);
   const burned = pixelateSourcePixels(raw, region.width, region.height, blurBlockEdge(size, source.scale));
-  const image = Skia.Image.MakeImage(info, Skia.Data.fromBytes(new Uint8Array(burned.buffer, burned.byteOffset, burned.length)), region.width * 4);
-  if (!image) throw new Error('Blur raster unavailable');
-  return { image, region };
+  const data = Skia.Data.fromBytes(new Uint8Array(burned.buffer, burned.byteOffset, burned.length));
+  try {
+    const image = Skia.Image.MakeImage(info, data, region.width * 4);
+    if (!image) throw new Error('Blur raster unavailable');
+    return { image, region };
+  } finally {
+    disposeQuietly(data);
+  }
 }
 
 /** Blur reads only the untouched raster; every vector is drawn afterwards in document order (D4). */
 export async function flattenAnnotatedImage(source: ImageAnnotationSource, document: ImageMarksDocumentV1): Promise<FlattenImageResult> {
   const image = await decodeSource(source);
   if (!image) return { ok: false, reason: 'decodeFailed' };
+  let original: ReturnType<typeof Skia.Surface.Make> = null;
+  let output: ReturnType<typeof Skia.Surface.Make> = null;
+  let untouched: SkImage | null = null;
+  let outputSnapshot: SkImage | null = null;
+  let drawPaint: ReturnType<typeof Skia.Paint> | null = null;
   try {
     await loadMarkTypeface();
     const crop = clippedRect(document.crop ?? { x: 0, y: 0, width: source.width, height: source.height }, source);
     if (!crop.width || !crop.height) return { ok: false, reason: 'canvasUnavailable' };
-    const original = Skia.Surface.Make(source.width, source.height);
-    const output = Skia.Surface.Make(crop.width, crop.height);
+    original = Skia.Surface.Make(source.width, source.height);
+    output = Skia.Surface.Make(crop.width, crop.height);
     if (!original || !output) return { ok: false, reason: 'canvasUnavailable' };
+    drawPaint = Skia.Paint();
     original.getCanvas().drawImageRect(
       image,
       Skia.XYWHRect(0, 0, image.width(), image.height()),
       Skia.XYWHRect(0, 0, source.width, source.height),
-      Skia.Paint(),
+      drawPaint,
     );
-    const untouched = original.makeImageSnapshot();
+    untouched = original.makeImageSnapshot();
     const canvas = output.getCanvas();
     canvas.drawImage(untouched, -crop.x, -crop.y);
     for (const mark of document.marks) {
       if (mark.kind !== 'blur') continue;
       const burned = blurredRegion(untouched, mark.rect, mark.size, source);
-      if (burned) canvas.drawImage(burned.image, burned.region.x - crop.x, burned.region.y - crop.y);
+      if (burned) {
+        try {
+          canvas.drawImage(burned.image, burned.region.x - crop.x, burned.region.y - crop.y);
+        } finally {
+          disposeQuietly(burned.image);
+        }
+      }
     }
     canvas.translate(-crop.x, -crop.y);
     const numbers = stepNumbers(document);
@@ -74,9 +103,17 @@ export async function flattenAnnotatedImage(source: ImageAnnotationSource, docum
       if (mark.kind !== 'blur') drawMarkGeometry(canvas, getMarkGeometry(mark, source.scale, numbers[mark.id], measureMarkText));
     }
     output.flush();
-    return { ok: true, png: output.makeImageSnapshot().encodeToBytes(ImageFormat.PNG), width: crop.width, height: crop.height };
+    outputSnapshot = output.makeImageSnapshot();
+    return { ok: true, png: outputSnapshot.encodeToBytes(ImageFormat.PNG), width: crop.width, height: crop.height };
   } catch {
     return { ok: false, reason: 'canvasUnavailable' };
+  } finally {
+    disposeQuietly(outputSnapshot);
+    disposeQuietly(untouched);
+    disposeQuietly(drawPaint);
+    disposeQuietly(output);
+    disposeQuietly(original);
+    disposeQuietly(image);
   }
 }
 

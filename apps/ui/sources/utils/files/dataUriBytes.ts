@@ -7,7 +7,8 @@ export function dataUriBytes(uri: string): Uint8Array | null {
     const comma = uri.indexOf(',');
     if (comma < 0) return null;
     try {
-        const payload = decodeURIComponent(uri.slice(comma + 1));
+        const raw = uri.slice(comma + 1);
+        const payload = raw.includes('%') ? decodeURIComponent(raw) : raw;
         return uri.slice(0, comma).split(';').includes('base64') ? decodeBase64(payload) : encodeUTF8(payload);
     } catch {
         return null;

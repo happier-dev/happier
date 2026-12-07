@@ -6,7 +6,7 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import type { CodeEditorCommand, CodeEditorDocumentChange, CodeEditorFindHandle, CodeEditorFindSnapshot, CodeEditorHandle, CodeEditorProps, CodeEditorHistory, EditorDecoration, EditorDecorationLayer } from '../codeEditorTypes';
-import { encodeChunkedEnvelope, decodeChunkedEnvelope } from '@/components/ui/webview/bridge/chunkedBridge';
+import { decodeChunkedEnvelope, serializeChunkedEnvelope } from '@/components/ui/webview/bridge/chunkedBridge';
 import { buildCodeMirrorWebViewHtml } from '../bridge/codemirrorWebViewHtml';
 import { resolveCodeMirrorWebViewLanguageSpec } from '../bridge/resolveCodeMirrorWebViewLanguageSpec';
 import { resolveCodeEditorTheme } from '../editorTheme';
@@ -43,6 +43,9 @@ function readEditorPosition(payload: unknown) {
         || typeof character !== 'number' || !Number.isInteger(character) || character < 0) return null;
     return { line, character };
 }
+
+const CODEMIRROR_WEBVIEW_STYLE = { flex: 1 } as const;
+const MemoizedWebView = React.memo(WebView);
 
 export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeEditorProps>(function CodeMirrorWebViewSurface(
     props,
@@ -186,11 +189,15 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
         ],
     );
 
+    const webViewSource = React.useMemo(() => ({ html }), [html]);
+
     const postEnvelope = React.useCallback(
         (envelope: { v: 1; type: string; payload: unknown }) => {
-            const messages = encodeChunkedEnvelope({ envelope, maxChunkBytes, messageId: createMessageId() });
-            for (const msg of messages) {
-                webViewRef.current?.postMessage(JSON.stringify(msg));
+            const webView = webViewRef.current;
+            if (!webView) return;
+            const serialized = serializeChunkedEnvelope({ envelope, maxChunkBytes, messageId: createMessageId() });
+            for (const message of serialized) {
+                webView.postMessage(message);
             }
         },
         [maxChunkBytes],
@@ -501,19 +508,8 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
         };
     }, [props.resetKey, html, settleNextEditApply]);
 
-    return (
-        <View
-            ref={containerRef}
-            collapsable={false}
-            testID={props.testID}
-            style={{ flex: 1, borderWidth: canvas ? 0 : 1, borderColor: editorTheme.dividerColor, borderRadius: canvas ? 0 : 10, overflow: 'hidden', backgroundColor: editorTheme.backgroundColor }}
-        >
-            <WebView
-                key={props.resetKey}
-                ref={webViewRef}
-                source={{ html }}
-                style={{ flex: 1 }}
-                onMessage={(event) => {
+    const onMessageRef = React.useRef<(event: { nativeEvent: { data: string } }) => void>(() => {});
+    onMessageRef.current = (event) => {
                     const raw = event.nativeEvent.data;
                     let parsed: any = null;
                     try {
@@ -802,7 +798,24 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
                         pending.resolve(true);
                         return;
                     }
-                }}
+    };
+    const handleWebViewMessage = React.useCallback((event: { nativeEvent: { data: string } }) => {
+        onMessageRef.current(event);
+    }, []);
+
+    return (
+        <View
+            ref={containerRef}
+            collapsable={false}
+            testID={props.testID}
+            style={{ flex: 1, borderWidth: canvas ? 0 : 1, borderColor: editorTheme.dividerColor, borderRadius: canvas ? 0 : 10, overflow: 'hidden', backgroundColor: editorTheme.backgroundColor }}
+        >
+            <MemoizedWebView
+                key={props.resetKey}
+                ref={webViewRef}
+                source={webViewSource}
+                style={CODEMIRROR_WEBVIEW_STYLE}
+                onMessage={handleWebViewMessage}
             />
         </View>
     );

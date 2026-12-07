@@ -10,6 +10,7 @@ import { installSignedOutAuthForTest } from '@/dev/testkit/fixtures/signedOutAut
 const postMessageSpy = vi.fn();
 const openURLSpy = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 let lastWebViewProps: any = null;
+let webViewRenderCount = 0;
 const unistylesState = vi.hoisted(() => ({
     themeOverride: {
         dark: true,
@@ -35,6 +36,7 @@ vi.mock('react-native', async () => {
 
 vi.mock('react-native-webview', () => ({
     WebView: React.forwardRef((props: any, ref: any) => {
+        webViewRenderCount += 1;
         lastWebViewProps = props;
         if (ref) {
             ref.current = {
@@ -716,5 +718,33 @@ describe('TiptapWebViewSurface (native)', () => {
         expect(padding).toBe(`${prose.vertical}px ${prose.horizontal}px`);
         const { StyleSheet } = await import('react-native');
         expect(StyleSheet.flatten(screen.findHostByTestId('surface')!.props.style).borderWidth).toBe(frameWidth);
+    });
+
+    it('keeps WebView mounted without re-renders or source prop churn across value updates', async () => {
+        postMessageSpy.mockClear();
+        lastWebViewProps = null;
+        webViewRenderCount = 0;
+
+        const onChange = vi.fn();
+        const screen = await renderScreen(
+            <TiptapWebViewSurface resetKey="stable-source" value="# v1" onChange={onChange} />,
+        );
+        try {
+            expect(webViewRenderCount).toBe(1);
+            const initialSource = lastWebViewProps?.source;
+
+            for (let i = 2; i <= 6; i += 1) {
+                await act(async () => {
+                    await screen.update(
+                        <TiptapWebViewSurface resetKey="stable-source" value={`# v${i}`} onChange={onChange} />,
+                    );
+                });
+            }
+
+            expect(webViewRenderCount).toBe(1);
+            expect(lastWebViewProps?.source).toBe(initialSource);
+        } finally {
+            await screen.unmount();
+        }
     });
 });

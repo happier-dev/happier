@@ -102,4 +102,54 @@ describe('flattenAnnotatedImage (native)', () => {
     expect(calls.log).toContain('svg text');
     expect(calls.log.indexOf('path')).toBeGreaterThan(calls.log.indexOf('svg'));
   });
+
+  it('disposes native Skia surfaces and snapshots, pixelates without per-pixel TypedArray.set, and skips decodeURIComponent on plain base64 data URIs', async () => {
+    // 1. Pixelate cost contract: 0 per-pixel Uint8ClampedArray.prototype.set calls (was W*H = 4096 calls).
+    const width = 64, height = 64, blockEdge = 16;
+    const raw = new Uint8ClampedArray(width * height * 4);
+    for (let i = 0; i < raw.length; i += 1) raw[i] = (i * 53 + 17) & 255;
+    const setSpy = vi.spyOn(Uint8ClampedArray.prototype, 'set');
+    let burned: Uint8ClampedArray;
+    try {
+      burned = pixelateSourcePixels(raw, width, height, blockEdge);
+      expect(setSpy).not.toHaveBeenCalled();
+    } finally {
+      setSpy.mockRestore();
+    }
+    expect(burned.length).toBe(raw.length);
+    // Spot-check first block mean against exact mathematical average.
+    let r = 0, g = 0, b = 0, a = 0;
+    for (let y = 0; y < blockEdge; y += 1) {
+      for (let x = 0; x < blockEdge; x += 1) {
+        const off = (y * width + x) * 4;
+        r += raw[off]!; g += raw[off + 1]!; b += raw[off + 2]!; a += raw[off + 3]!;
+      }
+    }
+    const count = blockEdge * blockEdge;
+    expect(Array.from(burned.slice(0, 4))).toEqual([
+      Math.round(r / count), Math.round(g / count), Math.round(b / count), Math.round(a / count),
+    ]);
+
+    // 2. Native Skia surface & snapshot disposal contract (no native GPU/RAM leaks on flatten).
+    calls.disposedSurfaces = 0;
+    calls.disposedSnapshots = 0;
+    const decodeUriSpy = vi.spyOn(globalThis, 'decodeURIComponent');
+    try {
+      const result = await flattenAnnotatedImage(
+        { ...source, uri: 'data:image/png;base64,iVBORw0KGgo=' },
+        {
+          v: 1,
+          image: { width: 4, height: 4, scale: 1 },
+          marks: [{ id: 'b', kind: 'blur', rect: { x: 0, y: 0, width: 4, height: 4 }, size: 'm' }],
+        },
+      );
+      expect(result).toMatchObject({ ok: true });
+      // Plain base64 data URI has no '%' escapes -> 0 decodeURIComponent scans.
+      expect(decodeUriSpy).not.toHaveBeenCalled();
+      expect(calls.disposedSurfaces).toBe(2);
+      expect(calls.disposedSnapshots).toBe(2);
+    } finally {
+      decodeUriSpy.mockRestore();
+    }
+  });
 });
