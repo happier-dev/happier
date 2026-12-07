@@ -7,7 +7,7 @@ import type { HappierUiTheme } from '../../environment/types.js';
 import { useOptionalHappierUiAccessibility, useOptionalHappierUiLocalization, useOptionalHappierUiPalette } from '../../environment/context.js';
 import { useHappierNativeMinimumInteractiveTargetSize } from '../../environment/interactiveTarget.js';
 import { HappierPressable } from '../interaction/Pressable.js';
-import { isHappierFocusVisible } from '../interaction/focusVisible.js';
+import { HAPPIER_FOCUS_RING_DELEGATED_STYLE as POINT_RING_CONTROL, isHappierFocusVisible } from '../interaction/focusVisible.js';
 import type { HappierHitReach } from '../../environment/interactiveTarget.js';
 import { HAPPIER_MOTION_V1 } from '../interaction/motion.js';
 import type { HappierFocusable, HappierLayoutChangeEvent, HappierPortableStyle } from '../portableTypes.js';
@@ -20,9 +20,6 @@ import { SeriesHistoryDatum } from './SeriesHistoryDatum.js';
 import { buildHappierSeriesPath, describeHappierSeriesBucket, describeHappierSeriesCoordinate, formatHappierDataValue, resolveHappierSeriesGeometry, resolveHappierSeriesRampColor, resolveHappierSeriesRampStep, type HappierSeries, type HappierSeriesBucket } from './dataModel.js';
 import { HappierDataValuesToggle } from './ValuesToggle.js';
 import { HappierSkeletonBlock } from '../feedback/Skeleton.js';
-
-/** The ring is drawn on the focused point; the hit column draws no outline of its own. */
-const POINT_RING_CONTROL = Platform.OS === 'web' ? ({ outlineStyle: 'none' } as unknown as ViewStyle) : null;
 
 /** A line-chart fill between caller-produced bounds; it adds no values or forecast semantics. */
 export type StackedSeriesBand = Readonly<{
