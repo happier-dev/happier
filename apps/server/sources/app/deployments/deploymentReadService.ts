@@ -2,6 +2,7 @@ import { openArtifactStoredContentBytes } from '@/app/artifacts/artifactStoredCo
 import { readDeploymentDomainArtifactV1, readDeploymentDomainHostnameV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { ProjectSourceOwnerV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { DeploymentTelemetryAssignmentsV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { DEPLOYMENT_TELEMETRY_ORIGIN_DOMAIN_STATE, deploymentTelemetryCandidateSelect, deploymentTelemetryCapabilitiesSelect,
     projectDeploymentTelemetryCapabilities, readWorkersTelemetryCandidate } from './deploymentPublication';
@@ -495,6 +496,60 @@ export async function readDeploymentArrivalInTx(tx: Tx, actorAccountId: string, 
     return activity.environmentCount > 0;
 }
 
+/** Index-servable discovery of Environments with a Link grant for the caller's effective principals. */
+async function readLinkGrantedEnvironmentIdsInTx(
+    tx: Tx,
+    actorAccountId: string,
+    principals: readonly PrincipalRefV1[],
+    excludedSourceIds: ReadonlySet<string>,
+    projectSourceId?: string,
+): Promise<string[]> {
+    const artifactFilter = {
+        deletedAt: null,
+        kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
+    } as const;
+    const select = {
+        artifact: {
+            select: {
+                deploymentTargetLinks: {
+                    select: { environmentId: true, environment: { select: { projectSourceId: true } } },
+                    ...(projectSourceId ? { where: { environment: { projectSourceId } } } : {}),
+                },
+            },
+        },
+    } as const;
+    const envIds = new Set<string>();
+    const collect = (rows: readonly Readonly<{ artifact: Readonly<{ deploymentTargetLinks: readonly Readonly<{ environmentId: string; environment: Readonly<{ projectSourceId: string }> }>[] }> }>[]) => {
+        for (const row of rows) {
+            for (const link of row.artifact.deploymentTargetLinks) {
+                if (!excludedSourceIds.has(link.environment.projectSourceId)) {
+                    envIds.add(link.environmentId);
+                }
+            }
+        }
+    };
+    // Read each principal arm through its own ArtifactGrant index (never an OR of correlated arms).
+    collect(await tx.artifactGrant.findMany({
+        where: { principalKind: 'account', accountId: actorAccountId, artifact: artifactFilter },
+        select,
+    }));
+    const teamIds = [...new Set(principals.flatMap(principal => principal.kind === 'team' ? [principal.teamId] : []))];
+    for (const chunk of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 6 })) {
+        collect(await tx.artifactGrant.findMany({
+            where: { principalKind: 'team', teamId: { in: [...chunk] }, artifact: artifactFilter },
+            select,
+        }));
+    }
+    const groupIds = [...new Set(principals.flatMap(principal => principal.kind === 'group' ? [principal.groupId] : []))];
+    for (const chunk of portableQueryChunks({ values: groupIds, bindingsPerValue: 1, fixedBindings: 6 })) {
+        collect(await tx.artifactGrant.findMany({
+            where: { principalKind: 'group', teamGroupId: { in: [...chunk] }, artifact: artifactFilter },
+            select,
+        }));
+    }
+    return [...envIds];
+}
+
 /** Source and exact Machine selectors reach the relational owner before pagination, never private bodies. */
 export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: string, input: DeploymentEnvironmentListInputV1,
     authentication: DeploymentAuthentication = {},
@@ -528,9 +583,18 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
     // Deployment content uses the incumbent Artifact-backed structural page budget.
     const limit = Math.min(input.limit ?? ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1);
     // Newly generated Environment ids lead the finite inventory; continuation visits older ids.
-    // When listing without a pre-admitted Source (multi-tenant scan) or with a post-query repository filter,
-    // scan only admission columns first so unauthorized candidate windows never hydrate 5 relations.
-    const deferHydration = !input.projectSourceId || Boolean(input.previewRepository);
+    const emptyInventoryResult = () => ({
+        ok: true as const,
+        items: [],
+        projectSources: [],
+        currentDeployments: [],
+        runtimeTargetLinks: [],
+        coverage: 'complete' as const,
+        ...(input.includeTotal ? { totalCount: 0 } : {}),
+        ...(input.environmentIds === undefined ? { servingDeployments: [], liveAddressDomains: [] } : {}),
+        ...(input.dataTargetLinks ? { dataTargetLinks: [] } : {}),
+        nextCursor: null,
+    });
     const hydratedInclude = {
         principals: deploymentEnvironmentPrincipalSelect,
         previewCompanionOfEnvironment: { select: { previewTemplateEnvironmentId: true } },
@@ -546,15 +610,6 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
     const readRows = (where: Prisma.DeploymentEnvironmentWhereInput) => tx.deploymentEnvironment.findMany({
         where, orderBy: { id: 'desc' }, take: limit + 1, include: hydratedInclude,
     });
-    const readCandidateRows = (where: Prisma.DeploymentEnvironmentWhereInput) => tx.deploymentEnvironment.findMany({
-        where, orderBy: { id: 'desc' }, take: limit + 1,
-        select: { id: true, projectSourceId: true, contentArtifactId: true, previewTargetLinkId: true },
-    });
-    const readHydratedRows = (ids: readonly string[]) => ids.length === 0
-        ? Promise.resolve([])
-        : tx.deploymentEnvironment.findMany({
-            where: { id: { in: [...ids] } }, orderBy: { id: 'desc' }, include: hydratedInclude,
-        });
     // Source metadata access does not imply an openable private Environment.
     // Admit headers in batches through the Artifact owner (including Source
     // custody and recipient envelopes), then fill the existing page window.
@@ -665,22 +720,10 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
         }
         return readable.slice(0, limit + 1);
     };
-    const readReadableCandidateRows = async (where: Prisma.DeploymentEnvironmentWhereInput): Promise<Awaited<ReturnType<typeof readCandidateRows>>> => {
-        const readable: Awaited<ReturnType<typeof readCandidateRows>> = [];
-        let scannedThrough: string | undefined;
-        while (readable.length <= limit) {
-            const candidates = await readCandidateRows(scannedThrough ? { AND: [where, { id: { lt: scannedThrough } }] } : where);
-            if (!candidates.length) break;
-            readable.push(...await admitRows(candidates));
-            if (candidates.length <= limit) break;
-            scannedThrough = candidates.at(-1)!.id;
-        }
-        return readable.slice(0, limit + 1);
-    };
     // Carry only the existing page window into the next query. The database
     // merges it with that selection chunk in its native collation, preserving
     // the ordinary list/cursor contract without a JavaScript ordering copy.
-    const fixedBindings = limit + 1 // Retained page candidates.
+    const baseFixedBindings = limit + 1 // Retained page candidates.
         + 1 // Continuation through unreadable candidate windows.
         + 2 // List take/offset.
         + (input.environmentIds === undefined ? 1 : 0) // Latest receipt take.
@@ -691,16 +734,69 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
         + (input.previewCompanionOfEnvironmentId === undefined ? 0 : 1)
         + (cursor ? 1 : 0)
         + (input.machineId ? 7 + deploymentInProgressStates().length : 0);
+    // Push actor visibility into SQL before take: limit + 1 so multi-tenant inventories never scan foreign rows.
+    // admitRows() remains the final authoritative authorization check on the returned window.
+    let visibilityScopes: Array<{ where?: Prisma.DeploymentEnvironmentWhereInput; bindings: number }> = [{ bindings: 0 }];
+    if (!input.projectSourceId || projectSourceFailure !== null) {
+        const sourceScope = await resolveProjectSourceQueryScopeInTx(tx, { actorAccountId, authentication, includeDeleted: true });
+        if (!sourceScope.ok) {
+            return projectSourceFailure ?? emptyInventoryResult();
+        }
+        let readableSourceIds: string[] = [];
+        if (!input.projectSourceId) {
+            const provider = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
+            const sourceTable = prismaRuntime.raw(provider === 'mysql' ? '`ProjectSource`' : '"ProjectSource"');
+            const sourceIdColumn = prismaRuntime.raw(provider === 'mysql' ? 's.`id`' : 's."id"');
+            readableSourceIds = (await tx.$queryRaw<Array<{ id: string }>>(prismaRuntime.sql`
+                SELECT ${sourceIdColumn} AS id FROM ${sourceTable} s WHERE ${sourceScope.where}
+            `)).map(row => row.id);
+        }
+        const readableSourceIdSet = new Set(readableSourceIds);
+        const linkOnlyEnvIds = await readLinkGrantedEnvironmentIdsInTx(
+            tx, actorAccountId, sourceScope.principals, readableSourceIdSet, input.projectSourceId,
+        );
+        if (readableSourceIds.length === 0 && linkOnlyEnvIds.length === 0) {
+            return projectSourceFailure ?? emptyInventoryResult();
+        }
+        const reserveForIds = input.environmentIds !== undefined || input.previewPullRequestIds !== undefined ? 128 : 0;
+        const scopeFixedBindings = baseFixedBindings + reserveForIds;
+        if (readableSourceIds.length > 0 && linkOnlyEnvIds.length > 0) {
+            const combined = portableQueryChunks({
+                values: [...readableSourceIds, ...linkOnlyEnvIds],
+                bindingsPerValue: 1,
+                fixedBindings: scopeFixedBindings,
+            });
+            if (combined.length === 1) {
+                visibilityScopes = [{
+                    where: { OR: [{ projectSourceId: { in: readableSourceIds } }, { id: { in: linkOnlyEnvIds } }] },
+                    bindings: readableSourceIds.length + linkOnlyEnvIds.length,
+                }];
+            } else {
+                visibilityScopes = [
+                    ...portableQueryChunks({ values: readableSourceIds, bindingsPerValue: 1, fixedBindings: scopeFixedBindings })
+                        .map(ids => ({ where: { projectSourceId: { in: [...ids] } } as Prisma.DeploymentEnvironmentWhereInput, bindings: ids.length })),
+                    ...portableQueryChunks({ values: linkOnlyEnvIds, bindingsPerValue: 1, fixedBindings: scopeFixedBindings })
+                        .map(ids => ({ where: { id: { in: [...ids] } } as Prisma.DeploymentEnvironmentWhereInput, bindings: ids.length })),
+                ];
+            }
+        } else if (readableSourceIds.length > 0) {
+            visibilityScopes = portableQueryChunks({ values: readableSourceIds, bindingsPerValue: 1, fixedBindings: scopeFixedBindings })
+                .map(ids => ({ where: { projectSourceId: { in: [...ids] } } as Prisma.DeploymentEnvironmentWhereInput, bindings: ids.length }));
+        } else {
+            visibilityScopes = portableQueryChunks({ values: linkOnlyEnvIds, bindingsPerValue: 1, fixedBindings: scopeFixedBindings })
+                .map(ids => ({ where: { id: { in: [...ids] } } as Prisma.DeploymentEnvironmentWhereInput, bindings: ids.length }));
+        }
+    }
+    const maxVisibilityBindings = visibilityScopes.reduce((max, scope) => Math.max(max, scope.bindings), 0);
+    const fixedBindings = baseFixedBindings + maxVisibilityBindings;
     const bindingsPerValue = input.environmentIds !== undefined && input.previewPullRequestIds !== undefined ? 2 : 1;
     const environmentChunks = input.environmentIds === undefined ? [undefined]
         : portableQueryChunks({ values: [...new Set(input.environmentIds)], bindingsPerValue, fixedBindings });
     const previewChunks = input.previewPullRequestIds === undefined ? [undefined]
         : portableQueryChunks({ values: [...new Set(input.previewPullRequestIds)], bindingsPerValue, fixedBindings });
     let hydratedRows: Awaited<ReturnType<typeof readRows>> = [];
-    let candidateRows: Awaited<ReturnType<typeof readCandidateRows>> = [];
     let totalCount = 0;
     let totalComplete = true;
-    let countHydratedTotal = false;
     const countTotalRows = (admitted: readonly Parameters<typeof projectDeploymentEnvironmentHeader>[0][]) => {
         for (const row of admitted) {
             const header = projectDeploymentListRow(() => projectDeploymentEnvironmentHeader(row, input.serverId, admissionForRow(row)!,
@@ -709,63 +805,56 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
             else totalComplete = false;
         }
     };
-    for (const environmentIds of environmentChunks) {
-        for (const previewPullRequestIds of previewChunks) {
-            const selectionWhere = (after: string | undefined): Prisma.DeploymentEnvironmentWhereInput => ({
-                ...(input.includeDeleted ? {} : { deletedAt: null }),
-                ...(input.projectSourceId ? { projectSourceId: input.projectSourceId } : {}),
-                ...(input.previewCompanionOfEnvironmentId === undefined ? {} : {
-                    previewCompanionOfEnvironmentId: input.previewCompanionOfEnvironmentId }),
-                ...(input.previewPullRequestIds === undefined ? {} : { purpose: 'preview',
-                    previewPullRequestId: { in: previewPullRequestIds ? [...previewPullRequestIds] : undefined } }),
-                ...(input.previewRepositoryId === undefined ? {} : { previewRepositoryId: input.previewRepositoryId }),
-                ...(input.previewTemplateEnvironmentId === undefined ? {} : { purpose: 'preview',
-                    previewTemplateEnvironmentId: input.previewTemplateEnvironmentId }),
-                ...(after || environmentIds !== undefined ? { id: {
-                    ...(environmentIds === undefined ? {} : { in: [...environmentIds] }),
-                    ...(after ? { lt: after } : {}),
-                } } : {}),
-                ...(input.machineId ? deploymentMachineReferenceWhere(input.machineId) : {}),
-            });
-            const where = selectionWhere(cursor);
-            if (deferHydration) {
-                candidateRows = await readReadableCandidateRows(candidateRows.length ? { OR: [where, { id: { in: candidateRows.map(row => row.id) } }] } : where);
-            } else {
+    for (const visibilityScope of visibilityScopes) {
+        for (const environmentIds of environmentChunks) {
+            for (const previewPullRequestIds of previewChunks) {
+                const selectionWhere = (after: string | undefined): Prisma.DeploymentEnvironmentWhereInput => ({
+                    ...(input.includeDeleted ? {} : { deletedAt: null }),
+                    ...(input.projectSourceId ? { projectSourceId: input.projectSourceId } : {}),
+                    ...(input.previewCompanionOfEnvironmentId === undefined ? {} : {
+                        previewCompanionOfEnvironmentId: input.previewCompanionOfEnvironmentId }),
+                    ...(input.previewPullRequestIds === undefined ? {} : { purpose: 'preview',
+                        previewPullRequestId: { in: previewPullRequestIds ? [...previewPullRequestIds] : undefined } }),
+                    ...(input.previewRepositoryId === undefined ? {} : { previewRepositoryId: input.previewRepositoryId }),
+                    ...(input.previewTemplateEnvironmentId === undefined ? {} : { purpose: 'preview',
+                        previewTemplateEnvironmentId: input.previewTemplateEnvironmentId }),
+                    ...(after || environmentIds !== undefined ? { id: {
+                        ...(environmentIds === undefined ? {} : { in: [...environmentIds] }),
+                        ...(after ? { lt: after } : {}),
+                    } } : {}),
+                    ...(input.machineId ? deploymentMachineReferenceWhere(input.machineId) : {}),
+                    ...(visibilityScope.where ? { AND: [visibilityScope.where] } : {}),
+                });
+                const where = selectionWhere(cursor);
                 hydratedRows = await readReadableRows(hydratedRows.length ? { OR: [where, { id: { in: hydratedRows.map(row => row.id) } }] } : where);
-            }
-            const currentRows = deferHydration ? candidateRows : hydratedRows;
-            if (input.includeTotal) {
-                // A cursorless, exhausted single selection has already admitted
-                // the whole inventory. Continuations and chunked selections still count from the start.
-                if (!cursor && environmentChunks.length === 1 && previewChunks.length === 1 && currentRows.length <= limit) {
-                    if (deferHydration) countHydratedTotal = true;
-                    else countTotalRows(hydratedRows);
-                    continue;
-                }
-                // Full-selection metadata only: no receipts, Domains, runtime
-                // members or Artifact bodies are hydrated for the total.
-                const admittedPageArtifactIds = new Set(currentRows.map(row => row.contentArtifactId));
-                let after: string | undefined;
-                while (true) {
-                    const candidates = await tx.deploymentEnvironment.findMany({ where: selectionWhere(after), orderBy: { id: 'desc' },
-                        take: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, include: {
-                            principals: deploymentEnvironmentPrincipalSelect,
-                            previewCompanionOfEnvironment: { select: { previewTemplateEnvironmentId: true } },
-                        } });
-                    countTotalRows(await admitRows(candidates, admittedPageArtifactIds));
-                    if (candidates.length < ARTIFACT_LIST_PAGE_MAX_ITEMS_V1) break;
-                    after = candidates.at(-1)!.id;
+                if (input.includeTotal) {
+                    // A cursorless, exhausted single selection has already admitted
+                    // the whole inventory. Continuations and chunked selections still count from the start.
+                    if (!cursor && environmentChunks.length === 1 && previewChunks.length === 1 && visibilityScopes.length === 1 && hydratedRows.length <= limit) {
+                        countTotalRows(hydratedRows);
+                        continue;
+                    }
+                    // Full-selection metadata only: no receipts, Domains, runtime
+                    // members or Artifact bodies are hydrated for the total.
+                    const admittedPageArtifactIds = new Set(hydratedRows.map(row => row.contentArtifactId));
+                    let after: string | undefined;
+                    while (true) {
+                        const candidates = await tx.deploymentEnvironment.findMany({ where: selectionWhere(after), orderBy: { id: 'desc' },
+                            take: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, include: {
+                                principals: deploymentEnvironmentPrincipalSelect,
+                                previewCompanionOfEnvironment: { select: { previewTemplateEnvironmentId: true } },
+                            } });
+                        countTotalRows(await admitRows(candidates, admittedPageArtifactIds));
+                        if (candidates.length < ARTIFACT_LIST_PAGE_MAX_ITEMS_V1) break;
+                        after = candidates.at(-1)!.id;
+                    }
                 }
             }
         }
     }
-    const finalRowCount = deferHydration ? candidateRows.length : hydratedRows.length;
-    if (projectSourceFailure && finalRowCount === 0) return projectSourceFailure;
-    const hasNext = finalRowCount > limit;
-    const selected = deferHydration
-        ? await readHydratedRows(candidateRows.slice(0, limit).map(row => row.id))
-        : hydratedRows.slice(0, limit);
-    if (countHydratedTotal) countTotalRows(selected);
+    if (projectSourceFailure && hydratedRows.length === 0) return projectSourceFailure;
+    const hasNext = hydratedRows.length > limit;
+    const selected = hydratedRows.slice(0, limit);
     const items: ReturnType<typeof projectDeploymentEnvironmentHeader>[] = [];
     const projectSources = new Map<string, Pick<DeploymentSourceAdmission['source'], 'id' | 'name'>>();
     const currentDeployments: ReturnType<typeof projectDeploymentReceiptHeader>[] = [];

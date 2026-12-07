@@ -57,6 +57,7 @@ async function resolveSourceVisibilityInTx(tx: Tx, input: Readonly<{
     }
     return {
         readable,
+        principals,
         selectTeam(teamId: string) {
             if (!admission.admittedTeam(teamId)) {
                 return membershipTeamIds.has(teamId) ? { kind: 'unavailable' } as const : { kind: 'empty' } as const;
@@ -81,7 +82,7 @@ export async function resolveProjectSourceQueryScopeInTx(tx: Tx, input: Readonly
     authentication?: Partial<TeamOperationAuthenticationContext>;
     /** The summary's same-transaction structural admission; Source qualification remains native. */
     admittedTeamActor?: TeamActorContext;
-}>): Promise<Readonly<{ ok: true; where: Prisma.Sql; sharedWithTeamGroupIds: ReadonlySet<string> }> | Readonly<{ ok: false; error: ProjectSourcesFailureV1['error'] }>> {
+}>): Promise<Readonly<{ ok: true; where: Prisma.Sql; sharedWithTeamGroupIds: ReadonlySet<string>; principals: readonly PrincipalRefV1[] }> | Readonly<{ ok: false; error: ProjectSourcesFailureV1['error'] }>> {
     const visibility = await resolveSourceVisibilityInTx(tx, {
         ...input, admittedTeamActors: input.admittedTeamActor ? [input.admittedTeamActor] : undefined,
     });
@@ -90,7 +91,8 @@ export async function resolveProjectSourceQueryScopeInTx(tx: Tx, input: Readonly
     const selected = selection?.kind === 'selected' ? selection.where : selection?.kind === 'empty'
         ? prismaRuntime.sql`1 = 0` : prismaRuntime.sql`1 = 1`;
     return { ok: true, where: prismaRuntime.sql`${input.includeDeleted ? prismaRuntime.empty : prismaRuntime.sql`${column('deletedAt')} IS NULL AND `}${visibility.readable} AND ${selected}`,
-        sharedWithTeamGroupIds: new Set(selection?.kind === 'selected' ? selection.groupIds : []) };
+        sharedWithTeamGroupIds: new Set(selection?.kind === 'selected' ? selection.groupIds : []),
+        principals: visibility.principals };
 }
 
 /** The directory asks for presence, with one admission and portable native reads per page. */

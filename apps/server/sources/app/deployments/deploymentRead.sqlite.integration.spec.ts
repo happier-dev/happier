@@ -1033,4 +1033,144 @@ describe('deployment detail admission cost', () => {
         expect(scopedQueries.filter(q => q === 'DeploymentDomain.findMany')).toHaveLength(1);
     });
 
+    it('scopes listDeploymentEnvironments to actor-accessible ProjectSources and Link grants in SQL without scanning foreign-tenant rows', async () => {
+        const actor = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Multi-tenant env scope team' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: foreign.id, role: 'owner' },
+            { teamId: team.id, accountId: actor.id, role: 'member' },
+        ] });
+
+        const personalSource = await inTx(tx => createProjectSourceInTx(tx, actor.id,
+            { serverId, requestKey: randomUUID(), name: 'Actor personal source', audience: [] }));
+        const teamSource = await inTx(tx => createProjectSourceInTx(tx, foreign.id,
+            { serverId, requestKey: randomUUID(), name: 'Team shared source',
+                audience: [{ principal: { kind: 'team', teamId: team.id }, level: 'view' }] }));
+        const foreignSource = await inTx(tx => createProjectSourceInTx(tx, foreign.id,
+            { serverId, requestKey: randomUUID(), name: 'Foreign noisy source', audience: [] }));
+        if (!personalSource.ok || !teamSource.ok || !foreignSource.ok) throw new Error('Expected ProjectSources');
+
+        const actorMachine = await db.machine.create({ data: { id: randomUUID(), accountId: actor.id, metadata: '{}' } });
+        const foreignMachine = await db.machine.create({ data: { id: randomUUID(), accountId: foreign.id, metadata: '{}' } });
+        const makeContent = async (accountId: string, kind: string) => {
+            const artifact = await createArtifact({ actorUserId: accountId, artifactId: randomUUID(), kind: `v1:other:${kind}`,
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Tenant env scope' })),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: '{}' })),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+            if (!artifact.ok) throw new Error(artifact.error);
+            return { contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+        };
+
+        // Seed 150 foreign-tenant Environments with newest IDs (sort ahead of actor rows under ORDER BY id DESC).
+        const foreignEnvContent = await makeContent(foreign.id, 'deployment-environment.v1');
+        const foreignEnvRows = Array.from({ length: 150 }, (_, index) => ({
+            id: `zzz-foreign-mt-${String(index).padStart(4, '0')}-${randomUUID()}`,
+            projectSourceId: foreignSource.source.id,
+            createdByAccountId: foreign.id,
+            protection: 'nonProduction',
+            purpose: 'standard',
+            deployerMode: 'managers',
+            controllerMachineId: foreignMachine.id,
+            ...foreignEnvContent,
+        }));
+        await db.deploymentEnvironment.createMany({ data: foreignEnvRows });
+
+        // Seed 3 actor-accessible Environments with older IDs:
+        // 1) Personal owned ProjectSource
+        const personalEnvId = `aaa-actor-personal-${randomUUID()}`;
+        await db.deploymentEnvironment.create({ data: {
+            id: personalEnvId,
+            projectSourceId: personalSource.source.id,
+            createdByAccountId: actor.id,
+            protection: 'nonProduction',
+            purpose: 'standard',
+            deployerMode: 'managers',
+            controllerMachineId: actorMachine.id,
+            ...await makeContent(actor.id, 'deployment-environment.v1'),
+        } });
+
+        // 2) Team-shared ProjectSource
+        const teamEnvId = `aaa-actor-team-${randomUUID()}`;
+        await db.deploymentEnvironment.create({ data: {
+            id: teamEnvId,
+            projectSourceId: teamSource.source.id,
+            createdByAccountId: foreign.id,
+            protection: 'nonProduction',
+            purpose: 'standard',
+            deployerMode: 'managers',
+            controllerMachineId: foreignMachine.id,
+            ...await makeContent(foreign.id, 'deployment-environment.v1'),
+        } });
+
+        // 3) Link-grant-only Environment on foreign ProjectSource
+        const linkEnvId = `aaa-actor-link-${randomUUID()}`;
+        await db.deploymentEnvironment.create({ data: {
+            id: linkEnvId,
+            projectSourceId: foreignSource.source.id,
+            createdByAccountId: foreign.id,
+            protection: 'nonProduction',
+            purpose: 'standard',
+            deployerMode: 'managers',
+            controllerMachineId: foreignMachine.id,
+            ...await makeContent(foreign.id, 'deployment-environment.v1'),
+        } });
+        const linkContent = await makeContent(foreign.id, 'deployment-target-link.v1');
+        await db.deploymentTargetLink.create({ data: {
+            environmentId: linkEnvId,
+            createdByAccountId: foreign.id,
+            role: 'runtime',
+            sourceKind: 'host',
+            hostTargetId: 'own-server',
+            targetKind: 'ownServer',
+            state: 'configured',
+            ...linkContent,
+        } });
+        await db.artifactGrant.create({ data: {
+            artifactId: linkContent.contentArtifactId,
+            principalKind: 'account',
+            accountId: actor.id,
+            accessLevel: 'view',
+            createdByAccountId: foreign.id,
+        } });
+
+        // Actor lists environments with limit=10 and includeTotal=true: must NOT scan 150 foreign rows!
+        const actorEnvQueries: string[] = [];
+        const stopActor = observeSqliteRequests({ before: request => {
+            if (request.model === 'DeploymentEnvironment' && request.action === 'findMany') {
+                actorEnvQueries.push(`${request.model}.${request.action}`);
+            }
+        } });
+        let actorResult: Awaited<ReturnType<typeof listDeploymentEnvironmentsInTx>>;
+        try {
+            actorResult = await inTx(tx => listDeploymentEnvironmentsInTx(tx, actor.id, {
+                serverId, limit: 10, includeTotal: true,
+            }));
+        } finally { stopActor(); }
+
+        expect(actorResult.ok).toBe(true);
+        if (!actorResult.ok) throw new Error(actorResult.error);
+        expect(actorResult.items.map(item => item.id).sort()).toEqual([linkEnvId, personalEnvId, teamEnvId].sort());
+        expect(actorResult.totalCount).toBe(3);
+        expect(actorResult.nextCursor).toBeNull();
+        expect(actorEnvQueries.length, 'must scope DeploymentEnvironment in SQL without multi-batch foreign-tenant scan').toBeLessThanOrEqual(2);
+
+        // Outsider with zero accessible ProjectSources and zero Link grants performs 0 DeploymentEnvironment reads.
+        const outsiderEnvQueries: string[] = [];
+        const stopOutsider = observeSqliteRequests({ before: request => {
+            if (request.model === 'DeploymentEnvironment' && request.action === 'findMany') {
+                outsiderEnvQueries.push(`${request.model}.${request.action}`);
+            }
+        } });
+        let outsiderResult: Awaited<ReturnType<typeof listDeploymentEnvironmentsInTx>>;
+        try {
+            outsiderResult = await inTx(tx => listDeploymentEnvironmentsInTx(tx, outsider.id, {
+                serverId, limit: 10, includeTotal: true,
+            }));
+        } finally { stopOutsider(); }
+        expect(outsiderResult).toMatchObject({ ok: true, items: [], totalCount: 0, nextCursor: null });
+        expect(outsiderEnvQueries).toHaveLength(0);
+    });
+
 });
