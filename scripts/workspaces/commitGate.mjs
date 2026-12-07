@@ -13,7 +13,7 @@ import { BOARD_PATH, commitLane, commitMessageLane } from '../board/postBoardEnt
 import { commitSourceSyntax } from './commitSourceSyntax.mjs';
 import { commitPluginManifests } from './commitPluginManifests.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from './commitLockfile.mjs';
-import { COMMIT_SOURCE_PATH, commitChangedPaths, commitImportsOverlap, commitLocalImportClosure, commitProducerClosure, createRevisionViewReader, gitIn, observeCommitImportClosure, restoresHeadImports as verifyHeadImportRepair, reuseCommitImportClosure } from './commitProducerClosure.mjs';
+import { COMMIT_SOURCE_PATH, commitChangedPaths, commitImportsOverlap, commitLocalImportClosure, commitProducerClosure, createRevisionViewReader, gitIn, observeCommitImportClosure, restoresHeadImports as verifyHeadImportRepair, reuseCommitImportClosure, reuseCommitWorkingSources } from './commitProducerClosure.mjs';
 import { commitPrismaRuntimeImports } from './commitPrismaRuntimeImports.mjs';
 import { commitExtensionBoundaries } from './commitExtensionBoundaries.mjs';
 import { commitImportCycles, RESOLUTION_INPUT } from './commitImportCycles.mjs';
@@ -278,8 +278,8 @@ async function checkPreparedPacket({ repo, git, head, packet, exact, message, pr
   }
   if (readView) {
     const guards = [
-      ['local import closure', () => commitLocalImportClosure({ ...basis, readView })],
-      ['producer closure', () => commitProducerClosure({ ...basis, readView })],
+      ['local import closure', () => commitLocalImportClosure({ ...basis, readView, observe })],
+      ['producer closure', () => commitProducerClosure({ ...basis, readView, observe })],
       ['plugin import boundary', () => commitExtensionBoundaries(basis)],
     ];
     const notes = [];
@@ -458,6 +458,12 @@ async function identifyHeadRestoration({ repo, git, ref, packet, message, replay
 
 const PREPARED_PACKET = 'HAPPIER_COMMIT_GATE_PREPARED ';
 
+const importObservation = () => ({
+  files: new Set(), missingDirectories: new Set(), workingSources: new Map(), reverseTerms: new Set(),
+});
+const serializeImportObservation = observe => Object.fromEntries(Object.entries(observe).map(([name, value]) =>
+  [name, typeof value === 'boolean' ? value : [...value]]));
+
 const touchesGeneratedInputs = (path, inputs) => inputs.some(input => path === input || path.startsWith(`${input}/`));
 
 function reusableFreshness({ repo, head, tree, previous }) {
@@ -513,12 +519,16 @@ async function refreshPreparedPacket({ repo, git, head, packet, message, priorit
         : 'commit gate: reused preparation after disjoint ref advance');
       return { head, tree: exact.tree, inputs: result.inputs, importClosure: prepared.importClosure, generated: prepared.generated, message: prepared.message, inheritedManifestDrift: result.inheritedManifestDrift, reused: true };
     }
-    const readView = createRevisionViewReader(repo, { trackedOnly: true });
+    const observe = importObservation();
+    const readView = createRevisionViewReader(repo, { trackedOnly: true, observe });
     if (commitImportsOverlap({ paths, intervening, preparedTree: prepared.tree, replayedTree: exact.tree, readView })) return;
-    const result = await checkPreparedPacket({ repo, git, head, packet, exact, message, priority, readView });
-    if (result.gate || result.priorityExpired) return { head, ...result };
+    const result = await checkPreparedPacket({ repo, git, head, packet, exact, message, priority, readView, observe });
+    observeCommitImportClosure({ paths, view: readView(exact.tree) });
+    const importClosure = serializeImportObservation(observe);
+    if (result.gate || result.priorityExpired) return { head, importClosure, ...result };
     console.error('commit gate: reused preparation after disjoint ref advance');
-    return { head, tree: exact.tree, inheritedManifestDrift: prepared.inheritedManifestDrift, reused: true };
+    return { head, tree: exact.tree, inputs: prepared.inputs, importClosure, generated: prepared.generated,
+      message: prepared.message, inheritedManifestDrift: prepared.inheritedManifestDrift, reused: true };
   } finally { timing.recheckMs += performance.now() - checkAt; }
 }
 
@@ -552,11 +562,10 @@ async function preparePacket({ repo, ref, packet, message, priority, replayScrat
     timing.applyMs += performance.now() - applyAt;
     const checkAt = performance.now();
     try {
-      const observe = offQueue ? { files: new Set(), missingDirectories: new Set(), workingSources: new Map(), reverseTerms: new Set() } : undefined;
+      const observe = offQueue ? importObservation() : undefined;
       const freshness = offQueue && !exact.generated ? reusableFreshness({ repo, head, tree: exact.tree, previous }) : undefined;
       const result = await checkPreparedPacket({ repo, git, head, packet, exact, message, priority, observe, freshness });
-      const importClosure = observe && Object.fromEntries(Object.entries(observe).map(([name, value]) =>
-        [name, typeof value === 'boolean' ? value : [...value]]));
+      const importClosure = observe && serializeImportObservation(observe);
       const regeneratedMessage = exact.generated && generatedReplayMessage(git, message, packet.tree, exact.tree, generatedOutputs);
       if (result.inputs && exact.generated) result.inputs = [...new Set([...generationInputs, ...result.inputs])];
       return { head, tree: exact.tree, timing, importClosure, generated: exact.generated, message: regeneratedMessage, ...result };
@@ -717,14 +726,25 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
       for (const [phase, elapsed] of Object.entries(prepared.timing)) timing[phase] += elapsed;
       return recordResult(prepared);
     };
-    const refresh = async (previous, head, { lockHeld = true, fastOnly = false } = {}) => {
+    const refresh = async (previous, head, { lockHeld = true, beforeLock = false, fastOnly = false,
+      confirmWorkingSources = false } = {}) => {
       if (!lockHeld) return await plan({ previous, offQueue: true });
+      if (confirmWorkingSources) {
+        const started = performance.now();
+        try {
+          if (reuseCommitWorkingSources(repo, previous.importClosure.workingSources)) return previous;
+          return;
+        } finally { timing.publicationChecksMs += performance.now() - started; }
+      }
       const phase = { applyMs: 0, recheckMs: 0 };
       try {
         return recordResult(await refreshPreparedPacket({ ...request, git, head, previous, timing: phase, fastOnly }));
+      } catch (error) {
+        if (!beforeLock) throw error;
+        return { head, unavailable: error.message };
       } finally {
-        timing.publicationApplyMs += phase.applyMs;
-        timing.publicationChecksMs += phase.recheckMs;
+        timing[beforeLock ? 'applyMs' : 'publicationApplyMs'] += phase.applyMs;
+        timing[beforeLock ? 'recheckMs' : 'publicationChecksMs'] += phase.recheckMs;
       }
     };
     const publish = async (moveRef, prepared) => {

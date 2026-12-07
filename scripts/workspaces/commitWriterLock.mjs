@@ -304,6 +304,13 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
       await waitForPredecessors();
       beforeAdmission?.();
 
+      // Keep the FIFO ticket while walking the ordinary packet's moved basis.
+      // A verified repair can still advance the ref before we take flock.
+      const observedHead = !initialPreparation && refresh && prepared && currentHead();
+      const observed = observedHead && observedHead !== prepared.head
+        ? await refresh(prepared, observedHead, { beforeLock: true })
+        : prepared;
+
       lock = openSync(path, 'a');
       const waitingAt = performance.now();
       await flock(repo, lock, ['-x']);
@@ -346,7 +353,14 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
             prepared = await prepare(recheck, retried);
             continue;
           }
-          prepared = refresh && await refresh(prepared, head);
+          if (head === observedHead) {
+            prepared = observed?.importClosure?.workingSources.length
+              ? await refresh(observed, head, { confirmWorkingSources: true })
+              : observed;
+          } else {
+            const previous = observed?.tree && observed.importClosure ? observed : prepared;
+            prepared = refresh && await refresh(previous, head, { fastOnly: true });
+          }
           // Reserve a publication turn after the one off-queue retry.
           if (!prepared && yielded && refresh) reservePriorityTurn();
         }

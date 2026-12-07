@@ -639,10 +639,10 @@ for (const dependencySucceeds of [false, true]) {
 }
 
 
-for (const [overlap, offQueue] of [[false, false], [true, false], [false, true], [true, true]]) {
-  test(offQueue && !overlap ? 'an off-queue packet publishes after a disjoint advance without rerunning import closure'
+for (const [overlap, offQueue, breaksImport] of [[false, false], [true, false], [false, true], [true, true], [true, false, true]]) {
+  test(breaksImport ? 'a transitive export removed after preparation is refused before publication' : offQueue && !overlap ? 'an off-queue packet publishes after a disjoint advance without rerunning import closure'
     : offQueue ? 'an off-queue transitive producer change reruns closure before reuse' : overlap
-    ? 'a transitive producer change allows three disjoint publications during the full recheck'
+    ? 'an ordinary packet rechecks a transitive producer change at its FIFO turn'
     : 'unrelated ref advances during preparation do not send a frozen packet back through admission', { skip: !hasFlock }, async t => {
     const repo = await mkdtemp(join(tmpdir(), 'happier-moving-commit-gate-'));
     t.after(() => rm(repo, { recursive: true, force: true }));
@@ -652,7 +652,7 @@ for (const [overlap, offQueue] of [[false, false], [true, false], [false, true],
     git('config', 'user.name', 'Commit Gate Fixture');
     git('config', 'user.email', 'commit-gate@example.invalid');
     await write('selected.mjs', 'export const selected = 0;\n');
-    await write('middle.mjs', "export { leaf } from './leaf.mjs';\n");
+    await write('middle.mjs', "export * from './leaf.mjs';\n");
     await write('leaf.mjs', 'export const leaf = 0;\n');
     for (const index of [1, 2, 3]) await write(`later-${index}.txt`, 'base\n');
     await write('unrelated.mjs', 'export const unrelated = 0;\n');
@@ -686,7 +686,7 @@ if [ -n "\${TEST_LATER:-}" ]; then
   exit
 fi
 "$@"
-if [ -f admissions ] && [ -n "$TEST_OVERLAP" ]; then
+if [ -f admissions ] && [ -n "$TEST_OVERLAP" ] && [ "$P03_CP_PREPARE_OFF_QUEUE" = true ]; then
   index=0
   for candidate in $TEST_PEERS; do
     index=$((index + 1))
@@ -716,7 +716,7 @@ if [ "$(wc -l < admissions)" -eq 1 ]; then
   for value in 1 2; do
     path=unrelated.mjs
     binding=unrelated
-    if [ "$value" = 2 ] && [ -n "$TEST_OVERLAP" ]; then path=leaf.mjs; binding=leaf; fi
+    if [ "$value" = 2 ] && [ -n "$TEST_OVERLAP" ] && [ -z "$TEST_BREAKS_IMPORT" ]; then path=leaf.mjs; binding=leaf; fi
     printf 'export const %s = %s;\n' "$binding" "$value" > "$path"
     export TEST_CHANGED_PATH="$path"
     GIT_INDEX_FILE="$PWD/.git/peer-index" flock -x .git/p03-commit-partial.lock sh -ec '
@@ -730,7 +730,32 @@ if [ "$(wc -l < admissions)" -eq 1 ]; then
   done
 fi
   `, { mode: 0o755 });
+    if (breaksImport) {
+      // The writer is about to acquire flock, after seeing the two disjoint
+      // publications. Publish one more commit at that exact system boundary.
+      await mkdir(join(repo, 'bin'));
+      await write('bin/flock', `#!/bin/sh
+set -eu
+if [ "$#" -eq 2 ] && [ "$1" = -x ] && [ "$2" = 3 ] && [ ! -f late-winner ]; then
+  GIT_INDEX_FILE="$PWD/.git/late-index" "$TEST_FLOCK" -x .git/p03-commit-partial.lock sh -ec '
+    git read-tree HEAD
+    printf "export const renamed = 3;\\n" > leaf.mjs
+    git add leaf.mjs
+    parent=$(git rev-parse HEAD)
+    next=$(git commit-tree "$(git write-tree)" -p "$parent" -m "test: late producer change")
+    git update-ref HEAD "$next" "$parent"
+    printf "%s\\n" "$next" > late-winner
+  '
+fi
+exec "$TEST_FLOCK" "$@"
+`, { mode: 0o755 });
+    }
     const env = { ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: '1', TEST_OVERLAP: overlap ? 'yes' : '',
+      TEST_BREAKS_IMPORT: breaksImport ? 'yes' : '',
+      ...(breaksImport && {
+        TEST_FLOCK: execFileSync('sh', ['-c', 'command -v flock'], { encoding: 'utf8' }).trim(),
+        PATH: join(repo, 'bin') + ':' + process.env.PATH,
+      }),
       P03_CP_PREPARE_OFF_QUEUE: String(offQueue),
       TEST_NODE: process.execPath, TEST_GATE: gate, TEST_PEERS: later.join(' '), TEST_REF: ref };
     const child = spawn(process.execPath, [gate, '--candidate=' + candidate, '--ref=' + ref,
@@ -738,10 +763,23 @@ fi
     let output = '';
     for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { output += chunk; });
     const [status] = await once(child, 'close');
-    assert.equal(status, 0, output);
     const winners = (await readFile(join(repo, 'winners'), 'utf8')).trim().split('\n');
     assert.equal(winners.length, 2);
-    if (overlap) {
+    if (breaksImport) {
+      assert.equal(status, COMMIT_GATE_EXIT.refused, output);
+      assert.match(output, /local import closure/u);
+      assert.match(output, /leaf/u);
+      assert.equal(git('rev-parse', 'HEAD'), (await readFile(join(repo, 'late-winner'), 'utf8')).trim());
+      return;
+    }
+    assert.equal(status, 0, output);
+    const hold = JSON.parse(/commit gate: lock held \d+ ms (.+)$/mu.exec(output)[1]).hold;
+    if (!overlap) {
+      t.diagnostic(`exclusive lock held ${hold.elapsedMs} ms (publication checks ${hold.recheckMs} ms)`);
+      const fullCheck = output.indexOf('publication local import closure:');
+      assert.ok(fullCheck === -1 || fullCheck < output.indexOf('ref lock acquisition'), output);
+    }
+    if (overlap && offQueue) {
       assert.equal(await access(join(repo, 'published-during-recheck')).then(() => true, () => false), true,
         'three disjoint packets published before the retry returned');
       assert.equal(git('rev-parse', 'HEAD~4'), winners[1]);
@@ -751,7 +789,8 @@ fi
       assert.equal(git('show', 'HEAD:leaf.mjs'), 'export const leaf = 2;');
     } else {
       assert.equal(git('rev-parse', 'HEAD^'), winners[1]);
-      assert.equal(git('show', 'HEAD:unrelated.mjs'), 'export const unrelated = 2;');
+      assert.equal(git('show', overlap ? 'HEAD:leaf.mjs' : 'HEAD:unrelated.mjs'),
+        overlap ? 'export const leaf = 2;' : 'export const unrelated = 2;');
     }
     assert.equal(git('show', 'HEAD:selected.mjs'), selected);
     assert.match(await readFile(join(repo, 'selected.mjs'), 'utf8'), /other lane working bytes/u);

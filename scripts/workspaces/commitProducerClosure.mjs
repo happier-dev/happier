@@ -740,10 +740,14 @@ export function reuseCommitImportClosure({ repo, head, intervening, previous }) 
       if (error.status !== 1) throw error;
     }
   }
-  if (!previous.workingSources.length) return true;
-  const changes = workingTreeChanges(git);
+  return reuseCommitWorkingSources(repo, previous.workingSources);
+}
+
+export function reuseCommitWorkingSources(repo, sources) {
+  if (!sources.length) return true;
+  const changes = workingTreeChanges(gitIn(repo));
   const checkoutRoot = realpathSync(repo);
-  return previous.workingSources.every(([file, digest]) => digest === (changes.has(file)
+  return sources.every(([file, digest]) => digest === (changes.has(file)
     ? sourceDigest(readWorkingSource(repo, checkoutRoot, file)) : null));
 }
 
