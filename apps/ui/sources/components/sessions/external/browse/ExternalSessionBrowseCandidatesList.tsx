@@ -302,10 +302,11 @@ function renderBrowseCandidateRightAccessory(
             ) : null}
             {deleteAction ? (
                 <ExternalSessionBrowseCandidateActions
+                    candidate={candidate}
                     candidateKey={deleteAction.candidateKey}
                     candidateTitle={deleteAction.candidateTitle}
                     deleting={deleteAction.deleting}
-                    onDelete={() => deleteAction.onDelete(candidate)}
+                    onDelete={deleteAction.onDelete}
                 />
             ) : null}
         </View>
@@ -318,21 +319,29 @@ function renderBrowseCandidateRightAccessory(
  * keyboard users reach it the same way, and it carries its own accessible name
  * because a bare ellipsis says nothing about which session it acts on.
  */
+const EMPTY_COMPACT_ACTION_IDS: string[] = [];
+const NOOP = () => undefined;
+
 const ExternalSessionBrowseCandidateActions = React.memo(
     function ExternalSessionBrowseCandidateActions(props: Readonly<{
+        candidate: ExternalSessionBrowseCandidate;
         candidateKey: string;
         candidateTitle: string;
         deleting: boolean;
-        onDelete: () => void;
+        onDelete: (candidate: ExternalSessionBrowseCandidate) => void;
     }>) {
+        const handleDelete = React.useCallback(
+            () => props.onDelete(props.candidate),
+            [props.candidate, props.onDelete],
+        );
         const actions = React.useMemo((): ItemAction[] => [{
             id: 'delete_agent_session',
             title: t('common.delete'),
             icon: 'trash',
             destructive: true,
             disabled: props.deleting,
-            onPress: props.onDelete,
-        }], [props.deleting, props.onDelete]);
+            onPress: handleDelete,
+        }], [handleDelete, props.deleting]);
         return (
             <ItemRowActions
                 title={props.candidateTitle}
@@ -340,7 +349,7 @@ const ExternalSessionBrowseCandidateActions = React.memo(
                 // One destructive control always behind the overflow: a compact
                 // row must not surface a delete icon under the user's thumb.
                 compactThreshold={Number.POSITIVE_INFINITY}
-                compactActionIds={[]}
+                compactActionIds={EMPTY_COMPACT_ACTION_IDS}
                 overflowTriggerTestID={`external-session-candidate-actions:${props.candidateKey}`}
                 overflowTriggerAccessibilityLabel={t(
                     'externalSessions.browseCandidateActionsAccessibilityLabel',
@@ -414,12 +423,16 @@ function buildCandidateVirtualizedSource(params: Readonly<{
     }
     const items: SelectionListVirtualizedOptionSourceItem[] = [];
     const navigationOptionIndexes: number[] = [];
+    const navigationIndexByOptionIndex: number[] = new Array(params.candidates.length).fill(-1);
     const itemIndexByOptionIndex: number[] = [];
+    const optionIndexById = new Map<string, number>();
+    let indexedNavigationCursor = 0;
     let positionInSet = 0;
     for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
         items.push({ kind: 'section-header', key: `project:${groups[groupIndex]!.path}::header`, sectionIndex: groupIndex });
         for (const candidateIndex of groups[groupIndex]!.candidateIndexes) {
             positionInSet += 1;
+            navigationIndexByOptionIndex[candidateIndex] = navigationOptionIndexes.length;
             navigationOptionIndexes.push(candidateIndex);
             const candidate = params.candidates[candidateIndex]!;
             itemIndexByOptionIndex[candidateIndex] = items.length;
@@ -576,8 +589,21 @@ function buildCandidateVirtualizedSource(params: Readonly<{
         },
         getOptionId,
         findOptionIndexById: (optionId: string): number => {
-            for (const candidateIndex of navigationOptionIndexes) {
-                if (getOptionId(candidateIndex) === optionId) return candidateIndex;
+            const cached = optionIndexById.get(optionId);
+            if (cached !== undefined) return cached;
+            // Incrementally index only as far as needed so a 10k-row virtualized mount
+            // looking up row 0 never reads unmounted candidate keys, while every key is
+            // read at most once across the lifetime of the listing (O(1) thereafter).
+            while (indexedNavigationCursor < navigationOptionIndexes.length) {
+                const candidateIndex = navigationOptionIndexes[indexedNavigationCursor]!;
+                indexedNavigationCursor += 1;
+                const key = getOptionId(candidateIndex);
+                if (!optionIndexById.has(key)) {
+                    optionIndexById.set(key, candidateIndex);
+                }
+                if (key === optionId) {
+                    return optionIndexById.get(optionId) ?? candidateIndex;
+                }
             }
             return -1;
         },
@@ -589,7 +615,9 @@ function buildCandidateVirtualizedSource(params: Readonly<{
         },
         getNextFocusableOptionIndex: (currentCandidateIndex: number, direction: -1 | 1): number => {
             if (navigationOptionIndexes.length === 0) return -1;
-            const currentNavigationIndex = navigationOptionIndexes.indexOf(currentCandidateIndex);
+            const currentNavigationIndex = currentCandidateIndex >= 0 && currentCandidateIndex < navigationIndexByOptionIndex.length
+                ? navigationIndexByOptionIndex[currentCandidateIndex]!
+                : -1;
             let navigationIndex = currentNavigationIndex >= 0
                 ? currentNavigationIndex
                 : direction === 1 ? -1 : 0;
@@ -804,28 +832,26 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
             theme,
         ],
     );
-    const rootStep = React.useMemo<SelectionListStep>(() => {
-        const hasSearchQuery = props.searchQuery.trim().length > 0;
-        return {
-            id: 'external-session-candidates',
-            inputPlaceholder: props.searchPlaceholder ?? t('externalSessions.browseSearchPlaceholder'),
-            disableInputFilter: true,
-            // The same keys as Search / ⌘K, shown only with a hardware keyboard.
-            footerHints: [
-                { id: 'move', label: '↑↓', description: t('commandPalette.hints.move') },
-                { id: 'open', label: '↵', description: t('commandPalette.hints.open') },
-                { id: 'close', label: 'esc', description: t('commandPalette.hints.close') },
-            ],
-            // Only reached while a cursor page is still continuing; a settled empty listing and a
-            // search without matches are content states below.
-            emptyStateLabel: isContentSearch ? '' : t(hasSearchQuery
-                ? 'externalSessions.browseNoSearchResults'
-                : 'externalSessions.browseNoCandidates'),
-            sections: [],
-            ...(virtualizedOptionSource === null ? {} : { virtualizedOptionSource }),
-        };
-    }, [isContentSearch, props.searchPlaceholder, props.searchQuery, virtualizedOptionSource]);
-    const handleSelect = React.useCallback(() => undefined, []);
+    const hasSearchQuery = props.searchQuery.trim().length > 0;
+    const rootStep = React.useMemo<SelectionListStep>(() => ({
+        id: 'external-session-candidates',
+        inputPlaceholder: props.searchPlaceholder ?? t('externalSessions.browseSearchPlaceholder'),
+        disableInputFilter: true,
+        // The same keys as Search / ⌘K, shown only with a hardware keyboard.
+        footerHints: [
+            { id: 'move', label: '↑↓', description: t('commandPalette.hints.move') },
+            { id: 'open', label: '↵', description: t('commandPalette.hints.open') },
+            { id: 'close', label: 'esc', description: t('commandPalette.hints.close') },
+        ],
+        // Only reached while a cursor page is still continuing; a settled empty listing and a
+        // search without matches are content states below.
+        emptyStateLabel: isContentSearch ? '' : t(hasSearchQuery
+            ? 'externalSessions.browseNoSearchResults'
+            : 'externalSessions.browseNoCandidates'),
+        sections: [],
+        ...(virtualizedOptionSource === null ? {} : { virtualizedOptionSource }),
+    }), [hasSearchQuery, isContentSearch, props.searchPlaceholder, virtualizedOptionSource]);
+    const handleSelect = NOOP;
     const searchIncompleteAnnouncement = !isContentSearch && props.searchIncomplete && props.candidates.length > 0
         ? t('externalSessions.browseSearchIncomplete', {
             count: props.candidates.length,
@@ -1122,6 +1148,46 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
         </View>
     ) : undefined;
 
+    const pagination = React.useMemo(() => (
+        hasLoadedRows || props.nextCursor !== null
+            ? {
+                hasMore: props.nextCursor !== null,
+                loadingMore: props.loadingMore || retainedRowsLoading,
+                requestKey: props.paginationRequestKey,
+                // Retained rows outlive the connection. Without the offline
+                // presentation here the footer falls through to the end-of-list
+                // marker and asserts the listing is complete while it is stale.
+                error: presentationError ?? projectionFailureMessage,
+                onEndReached: isContentSearch ? searchMoreConversations : props.onLoadMore,
+                moreNotice: nothingNewFromMore && props.nextCursor !== null ? t('conversationSearch.moreNothingNew') : null,
+                onRetry: props.onRetry,
+                loadingLabel: t('common.loading'),
+                moreLabel: t(isContentSearch ? 'externalSessions.browseContentMore' : 'common.more'),
+                retryLabel: t('common.retry'),
+                // A conversation search closes with what it could not cover, on the rows' edge like History's line, or with nothing.
+                endReachedLabel: isContentSearch
+                    ? [nothingNewFromMore ? t('conversationSearch.moreExhausted') : '', showContentCoverage ? contentCoverageText ?? '' : ''].filter(Boolean).join(' ')
+                    : t('common.done'),
+                ...(isContentSearch ? { endReachedPlacement: 'edge' as const } : {}),
+            }
+            : undefined
+    ), [
+        contentCoverageText,
+        hasLoadedRows,
+        isContentSearch,
+        nothingNewFromMore,
+        presentationError,
+        projectionFailureMessage,
+        props.loadingMore,
+        props.nextCursor,
+        props.onLoadMore,
+        props.onRetry,
+        props.paginationRequestKey,
+        retainedRowsLoading,
+        searchMoreConversations,
+        showContentCoverage,
+    ]);
+
     return (
         <View testID="direct-session-candidates-root" style={styles.root} onLayout={handleRootLayout}>
             <SelectionList
@@ -1172,7 +1238,7 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
                     </View>
                 ) : undefined}
                 onSelect={handleSelect}
-                onRequestClose={props.onRequestClose ?? (() => undefined)}
+                onRequestClose={props.onRequestClose ?? NOOP}
                 // Opening browse lands on the search field, not on the band's ⋯.
                 autoFocusInputOnWeb
                 disableTransitions
@@ -1180,27 +1246,7 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
                 fillAvailableSpace
                 showsVerticalScrollIndicator
                 contentState={contentState}
-                pagination={hasLoadedRows || props.nextCursor !== null ? {
-                    hasMore: props.nextCursor !== null,
-                    loadingMore: props.loadingMore || retainedRowsLoading,
-                    requestKey: props.paginationRequestKey,
-                    // Retained rows outlive the connection. Without the offline
-                    // presentation here the footer falls through to the end-of-list
-                    // marker and asserts the listing is complete while it is stale.
-                    error: presentationError ?? projectionFailureMessage,
-                    onEndReached: isContentSearch ? searchMoreConversations : props.onLoadMore,
-                    moreNotice: nothingNewFromMore && props.nextCursor !== null ? t('conversationSearch.moreNothingNew') : null,
-                    onRetry: props.onRetry,
-                    loadingLabel: t('common.loading'),
-                    moreLabel: t(isContentSearch ? 'externalSessions.browseContentMore' : 'common.more'),
-                    retryLabel: t('common.retry'),
-                    // A conversation search ends with what it could not cover, or with nothing at all.
-                    // A conversation search closes with what it could not cover, on the rows' edge like History's line, or with nothing.
-                    endReachedLabel: isContentSearch
-                        ? [nothingNewFromMore ? t('conversationSearch.moreExhausted') : '', showContentCoverage ? contentCoverageText ?? '' : ''].filter(Boolean).join(' ')
-                        : t('common.done'),
-                    ...(isContentSearch ? { endReachedPlacement: 'edge' as const } : {}),
-                } : undefined}
+                pagination={pagination}
             />
         </View>
     );

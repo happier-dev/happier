@@ -208,6 +208,29 @@ type ExternalSessionObservationReconcilerParams = Readonly<{
     ) => () => void;
 }>;
 
+function stringArraysEqual(
+    left: readonly string[] | undefined,
+    right: readonly string[] | undefined,
+): boolean {
+    const a = left ?? [];
+    const b = right ?? [];
+    if (a.length !== b.length) return false;
+    for (let index = 0; index < a.length; index += 1) {
+        if (a[index] !== b[index]) return false;
+    }
+    return true;
+}
+
+function watchFileChangesEqual(
+    left: ExternalAgentObservationWatchFileChangesV1 | undefined,
+    right: ExternalAgentObservationWatchFileChangesV1 | undefined,
+): boolean {
+    if (left === right) return true;
+    if (!left || !right) return false;
+    return stringArraysEqual(left.files, right.files)
+        && stringArraysEqual(left.topologyDirectories, right.topologyDirectories);
+}
+
 function resourceIdentityKey(identity: ExternalSessionObservationResourceIdentity): string {
     return JSON.stringify([
         identity.pluginId,
@@ -1080,9 +1103,9 @@ export function createExternalSessionObservationReconciler(
      */
     const detachLink = async (
         link: LinkRecord,
-        options?: Readonly<{ retainResource?: boolean }>,
+        options?: Readonly<{ retainResource?: boolean; skipObserverReconcile?: boolean }>,
     ): Promise<void> => {
-        if (!options?.retainResource && link.resource.links.size === 1 && link.resource.accounting.size === 0) {
+        if (!options?.retainResource && !options?.skipObserverReconcile && link.resource.links.size === 1 && link.resource.accounting.size === 0) {
             await deactivateResource(link.resource);
             return;
         }
@@ -1090,7 +1113,7 @@ export function createExternalSessionObservationReconciler(
             linksBySessionId.delete(link.identity.sessionId);
         }
         removeLinkFromResource(link);
-        if (options?.retainResource) return;
+        if (options?.retainResource || options?.skipObserverReconcile) return;
         await reconcileObserverDemand(link.resource);
     };
 
@@ -1271,7 +1294,7 @@ export function createExternalSessionObservationReconciler(
         demand: ExternalSessionObservationDemand;
         onFacts: (facts: readonly ExternalAgentObservationLeafFactV1[]) => void;
         awaitObserverAdmission?: boolean;
-    }>) {
+    }>, internalOptions?: Readonly<{ skipObserverReconcile?: boolean }>) {
         if (disposed) {
             return { state: 'disposed' } as const;
         }
@@ -1283,13 +1306,13 @@ export function createExternalSessionObservationReconciler(
                 && existingLink.identity.linkGeneration === input.link.linkGeneration
                 && existingLink.identity.linkKey === input.link.linkKey
             ) {
-                await detachLink(existingLink);
+                await detachLink(existingLink, internalOptions);
             }
             return { state: 'not-demanded' } as const;
         }
         if (input.resource.retirementSignal?.aborted) {
             if (existingLink) {
-                await detachLink(existingLink);
+                await detachLink(existingLink, internalOptions);
             }
             return { state: 'superseded' } as const;
         }
@@ -1307,7 +1330,7 @@ export function createExternalSessionObservationReconciler(
                 && existingLink.resource.changeObservation
                     !== input.link.changeObservation
             ) {
-                await detachLink(existingLink);
+                await detachLink(existingLink, internalOptions);
                 return { state: 'disposition-mismatch' } as const;
             }
             if (
@@ -1338,7 +1361,9 @@ export function createExternalSessionObservationReconciler(
                 initialRedescription =
                     requestResourceRedescription(existingLink.resource);
             }
-            await reconcileObserverDemand(existingLink.resource);
+            if (!internalOptions?.skipObserverReconcile) {
+                await reconcileObserverDemand(existingLink.resource);
+            }
             if (input.awaitObserverAdmission && initialRedescription) {
                 await initialRedescription;
                 const admittedLink =
@@ -1364,7 +1389,7 @@ export function createExternalSessionObservationReconciler(
             && existingResource.changeObservation !== input.link.changeObservation
         ) {
             if (existingLink) {
-                await detachLink(existingLink);
+                await detachLink(existingLink, internalOptions);
             }
             return { state: 'disposition-mismatch' } as const;
         }
@@ -1372,6 +1397,7 @@ export function createExternalSessionObservationReconciler(
         if (existingLink) {
             await detachLink(existingLink, {
                 retainResource: existingLink.resource.key === nextResourceKey,
+                ...(internalOptions?.skipObserverReconcile ? { skipObserverReconcile: true } : {}),
             });
         }
 
@@ -1403,7 +1429,9 @@ export function createExternalSessionObservationReconciler(
             initialRedescription = requestResourceRedescription(nextResource);
         }
 
-        await reconcileObserverDemand(nextResource);
+        if (!internalOptions?.skipObserverReconcile) {
+            await reconcileObserverDemand(nextResource);
+        }
         if (input.awaitObserverAdmission && initialRedescription) {
             await initialRedescription;
             const admittedLink =
@@ -1622,6 +1650,20 @@ export function createExternalSessionObservationReconciler(
                         }
                     })();
                 const affectedResources = new Set<ResourceRecord>();
+                const observerReconcileResources = new Set<ResourceRecord>();
+                const evidenceLinkKeysByResource = new Map<
+                    ResourceRecord,
+                    Set<ExternalAgentObservationLinkKeyV1>
+                >();
+                const recordEvidenceLink = (link: LinkRecord): void => {
+                    if (!isCurrentLink(link) || !isStatusEvidenceDemanded(link.demand)) return;
+                    let linkKeys = evidenceLinkKeysByResource.get(link.resource);
+                    if (!linkKeys) {
+                        linkKeys = new Set();
+                        evidenceLinkKeysByResource.set(link.resource, linkKeys);
+                    }
+                    linkKeys.add(link.identity.linkKey);
+                };
                 for (const entry of redescribed) {
                     if (
                         disposed
@@ -1636,6 +1678,7 @@ export function createExternalSessionObservationReconciler(
                             ) === true;
                         if (changedCurrentPath) {
                             affectedResources.add(entry.original.resource);
+                            recordEvidenceLink(entry.original);
                             requestTranscriptRefreshForLink(entry.original);
                         }
                         continue;
@@ -1664,19 +1707,46 @@ export function createExternalSessionObservationReconciler(
                         // record before the new link can be used for admission.
                         requestTranscriptRefreshForLink(entry.original);
                     }
-                    await reconcileLink({
-                        resource: entry.result.resource,
-                        link: entry.result.link,
-                        demand: entry.original.demand,
-                        onFacts: entry.original.onFacts,
-                    });
+                    const originalResource = entry.original.resource;
+                    const nextResourceKey = resourceIdentityKey(entry.result.resource);
+                    const descriptorUnchanged =
+                        originalResource.key === nextResourceKey
+                        && entry.original.identity.linkGeneration === entry.result.link.linkGeneration
+                        && entry.original.identity.linkKey === entry.result.link.linkKey
+                        && entry.original.identity.changeObservation === entry.result.link.changeObservation
+                        && watchFileChangesEqual(
+                            entry.original.identity.watchFileChanges,
+                            entry.result.link.watchFileChanges,
+                        );
+                    if (!descriptorUnchanged) {
+                        await reconcileLink({
+                            resource: entry.result.resource,
+                            link: entry.result.link,
+                            demand: entry.original.demand,
+                            onFacts: entry.original.onFacts,
+                        }, { skipObserverReconcile: true });
+                        observerReconcileResources.add(originalResource);
+                    }
                     const current = linksBySessionId.get(entry.result.link.sessionId);
                     if (!current || !isCurrentLink(current)) continue;
+                    if (!descriptorUnchanged) {
+                        observerReconcileResources.add(current.resource);
+                    }
                     affectedResources.add(current.resource);
+                    recordEvidenceLink(current);
                 }
-                for (const affected of affectedResources) {
-                    if (!topologyRedescription) {
-                        requestObservedResourceReconciliation(affected);
+                // Coalesce watcher/observer demand reconciliation to once per
+                // affected resource instead of O(N) per-link tear-down/re-attach.
+                for (const affected of observerReconcileResources) {
+                    if (affected.links.size === 0 && affected.accounting.size === 0) {
+                        await deactivateResource(affected);
+                    } else {
+                        await reconcileObserverDemand(affected);
+                    }
+                }
+                for (const [affected, linkKeys] of evidenceLinkKeysByResource) {
+                    if (!topologyRedescription && linkKeys.size > 0) {
+                        void requestResourceReconciliation(affected, linkKeys).catch(() => undefined);
                     }
                 }
                 if (

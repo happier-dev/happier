@@ -2,6 +2,7 @@ import {
     EXTERNAL_SESSION_STATUS_DEMAND_EVENT_V1,
     buildExternalSessionStatusDemandReplaceV1,
     type ExternalSessionStatusDemandEntryV1,
+    type ExternalSessionStatusDemandReplaceV1,
 } from '@happier-dev/protocol/sessions/external/statusDemandV1';
 
 type DemandLink = Readonly<Omit<ExternalSessionStatusDemandEntryV1, 'demand'>>;
@@ -14,15 +15,44 @@ type DemandSnapshot = Readonly<{
 
 type DemandEmitter = (
     event: typeof EXTERNAL_SESSION_STATUS_DEMAND_EVENT_V1,
-    payload: ReturnType<typeof buildExternalSessionStatusDemandReplaceV1>,
+    payload: ExternalSessionStatusDemandReplaceV1,
 ) => void;
 
 function buildEntries(snapshot: DemandSnapshot): ExternalSessionStatusDemandEntryV1[] {
-    return [
-        ...snapshot.loaded.map((entry) => ({ ...entry, demand: 'loaded' as const })),
-        ...snapshot.visible.map((entry) => ({ ...entry, demand: 'visible' as const })),
-        ...snapshot.open.map((entry) => ({ ...entry, demand: 'open' as const })),
-    ];
+    const entries: ExternalSessionStatusDemandEntryV1[] = new Array(
+        snapshot.loaded.length + snapshot.visible.length + snapshot.open.length,
+    );
+    let offset = 0;
+    for (let i = 0; i < snapshot.loaded.length; i += 1) {
+        entries[offset++] = { ...snapshot.loaded[i]!, demand: 'loaded' };
+    }
+    for (let i = 0; i < snapshot.visible.length; i += 1) {
+        entries[offset++] = { ...snapshot.visible[i]!, demand: 'visible' };
+    }
+    for (let i = 0; i < snapshot.open.length; i += 1) {
+        entries[offset++] = { ...snapshot.open[i]!, demand: 'open' };
+    }
+    return entries;
+}
+
+function entriesEqual(
+    left: ReadonlyArray<ExternalSessionStatusDemandEntryV1>,
+    right: ReadonlyArray<ExternalSessionStatusDemandEntryV1>,
+): boolean {
+    if (left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+        const a = left[i]!;
+        const b = right[i]!;
+        if (
+            a.machineId !== b.machineId
+            || a.sessionId !== b.sessionId
+            || a.linkGeneration !== b.linkGeneration
+            || a.demand !== b.demand
+        ) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /**
@@ -34,15 +64,19 @@ export function createExternalSessionStatusDemandBatcher(
 ) {
     let revision = 0;
     let currentEntries: ExternalSessionStatusDemandEntryV1[] = [];
-    let currentSignature: string | null = null;
+    let hasEmitted = false;
 
     const emitCurrent = (): void => {
         revision += 1;
-        const payload = buildExternalSessionStatusDemandReplaceV1({
+        // `currentEntries` is already validated, deduplicated, and sorted by
+        // `buildExternalSessionStatusDemandReplaceV1` in `replace()`, so emitting
+        // or resending avoids a redundant O(N log N) re-parse/sort pass.
+        params.emit(EXTERNAL_SESSION_STATUS_DEMAND_EVENT_V1, {
+            v: 1,
+            type: 'replace',
             revision,
-            entries: currentEntries,
+            entries: currentEntries.slice(),
         });
-        params.emit(EXTERNAL_SESSION_STATUS_DEMAND_EVENT_V1, payload);
     };
 
     return {
@@ -51,16 +85,15 @@ export function createExternalSessionStatusDemandBatcher(
                 revision: 0,
                 entries: buildEntries(snapshot),
             }).entries;
-            if (currentSignature === null && next.length === 0) return;
-            const signature = JSON.stringify(next);
-            if (signature === currentSignature) return;
+            if (!hasEmitted && next.length === 0) return;
+            if (hasEmitted && entriesEqual(currentEntries, next)) return;
             currentEntries = next;
-            currentSignature = signature;
+            hasEmitted = true;
             emitCurrent();
         },
 
         resend(): void {
-            if (currentSignature === null) return;
+            if (!hasEmitted) return;
             emitCurrent();
         },
     };

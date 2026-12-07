@@ -38,6 +38,7 @@ import type {
 } from './createExternalSessionFollowLeaseManager';
 import {
     resolveExternalSessionObservationLinkInput,
+    resolveExternalSessionObservationLinkInputsBatch,
     type ExternalSessionObservationLinkInput,
 } from './resolveExternalSessionObservationLinkInput';
 
@@ -137,6 +138,19 @@ export async function listCurrentExternalSessionPassivePolicies(params: Readonly
         candidates.prune(discardedIds);
     } catch (error) {
         logExternalSessionsInternalError('external_session.passive_inventory_cleanup', error);
+    }
+    if (!params.resolveLinkInput) {
+        if (params.signal.aborted) return [];
+        const observations = await resolveExternalSessionObservationLinkInputsBatch({
+            items: linked,
+            credentials,
+            signal: params.signal,
+            concurrency: PASSIVE_OBSERVATION_RESOLVE_CONCURRENCY,
+        });
+        return linked.map((candidate, index) => ({
+            sessionId: candidate.sessionId,
+            observation: observations[index] ?? null,
+        }));
     }
     const resolved: ExternalSessionPassivePolicy[] = [];
     for (

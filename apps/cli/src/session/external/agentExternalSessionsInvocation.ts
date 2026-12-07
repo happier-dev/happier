@@ -284,6 +284,7 @@ export async function bindAgentExternalSessionsManagedEndpointRead(input: Readon
 type CursorScope = Readonly<{
     method: 'listCandidates' | 'pageTranscript' | 'readAfterTranscript';
     source: AgentExternalSessionSource;
+    sourceDigest?: string;
     maxSerializedBytes: number;
     remoteSessionId?: string;
 }>;
@@ -637,7 +638,7 @@ function encodeQualifiedCursor(
         p: identity.pluginId,
         a: identity.agentId,
         g: identity.occurrenceId,
-        s: sourceDigest(scope.source),
+        s: scope.sourceDigest ?? sourceDigest(scope.source),
         ...(tailSource ? { t: sourceDigest(tailSource) } : {}),
         m: scope.method,
         r: scope.remoteSessionId ?? null,
@@ -663,7 +664,7 @@ function decodeInputCursor(
     try {
         const decoded: unknown = JSON.parse(Buffer.from(cursor.slice(prefix.length), 'base64url').toString('utf8'));
         const record = readStrictRecord(decoded, ['v', 'p', 'a', 'g', 's', 'm', 'r', 'c'], ['t']);
-        const expectedSource = sourceDigest(scope.source);
+        const expectedSource = scope.sourceDigest ?? sourceDigest(scope.source);
         if (
             !record
             || record.v !== 1
@@ -823,6 +824,7 @@ function parseTranscriptPageValue(
         ? Object.freeze({
             method: 'readAfterTranscript' as const,
             source: scope.source,
+            ...(scope.sourceDigest ? { sourceDigest: scope.sourceDigest } : {}),
             maxSerializedBytes: scope.maxSerializedBytes,
             ...(scope.remoteSessionId === undefined ? {} : { remoteSessionId: scope.remoteSessionId }),
         })
@@ -1129,6 +1131,12 @@ async function invokeBounded<T>(params: Readonly<{
     }
 }
 
+/** Module-private brand for results already validated and byte-bounded in operation(). */
+const PREVALIDATED_BOUNDED_RESULT = Symbol('prevalidatedBoundedResult');
+type PrevalidatedBoundedResult<T> = Readonly<{
+    [PREVALIDATED_BOUNDED_RESULT]: Extract<AgentExternalSessionsResult<T>, { ok: true }>;
+}>;
+
 /** Cursor qualification consumes the caller's reply budget, not the leaf's data. */
 async function invokeBoundedQualifiedTranscriptPage<T>(params: Readonly<{
     signal: AbortSignal;
@@ -1153,7 +1161,9 @@ async function invokeBoundedQualifiedTranscriptPage<T>(params: Readonly<{
                 if (nativeBytes > producerBytes) return agentError('transcript_page_byte_budget');
                 if (!parsed.ok) return parsed;
                 const qualifiedBytes = serializedResultBytes(parsed);
-                if (qualifiedBytes <= params.maxSerializedBytes) return value;
+                if (qualifiedBytes <= params.maxSerializedBytes) {
+                    return { [PREVALIDATED_BOUNDED_RESULT]: parsed } satisfies PrevalidatedBoundedResult<T>;
+                }
                 // Re-read the same cursor under the same operation lifetime.
                 // This strictly decreases the budget by measured overhead and
                 // lets the producer retain every omitted row in its cursor.
@@ -1161,7 +1171,12 @@ async function invokeBoundedQualifiedTranscriptPage<T>(params: Readonly<{
             }
             return agentError('transcript_page_byte_budget');
         },
-        parse: (value) => parseAndBoundResult(value, params.parseValue, params.maxSerializedBytes),
+        parse: (value) => {
+            if (value !== null && typeof value === 'object' && PREVALIDATED_BOUNDED_RESULT in value) {
+                return (value as PrevalidatedBoundedResult<T>)[PREVALIDATED_BOUNDED_RESULT];
+            }
+            return parseAndBoundResult(value, params.parseValue, params.maxSerializedBytes);
+        },
     });
 }
 
@@ -1471,7 +1486,12 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
                 request.searchTerm === '' ? undefined : request.searchTerm,
             );
             const scope = parsedSource && maxSerializedBytes !== null
-                ? Object.freeze({ method: 'listCandidates' as const, source: parsedSource, maxSerializedBytes })
+                ? Object.freeze({
+                    method: 'listCandidates' as const,
+                    source: parsedSource,
+                    sourceDigest: sourceDigest(parsedSource),
+                    maxSerializedBytes,
+                })
                 : null;
             const cursor = request.cursor === undefined || !scope
                 ? request.cursor
@@ -1643,7 +1663,13 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
             const maxItems = readMaxItems(request.maxItems);
             const maxSerializedBytes = readMaxSerializedBytes(request.maxSerializedBytes);
             const scope = parsedSource && remoteSessionId && maxSerializedBytes !== null
-                ? Object.freeze({ method: 'pageTranscript' as const, source: parsedSource, remoteSessionId, maxSerializedBytes })
+                ? Object.freeze({
+                    method: 'pageTranscript' as const,
+                    source: parsedSource,
+                    sourceDigest: sourceDigest(parsedSource),
+                    remoteSessionId,
+                    maxSerializedBytes,
+                })
                 : null;
             const cursor = request.cursor === undefined || !scope
                 ? request.cursor
@@ -1700,7 +1726,13 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
             const maxItems = readMaxItems(request.maxItems);
             const maxSerializedBytes = readMaxSerializedBytes(request.maxSerializedBytes);
             const scope = parsedSource && remoteSessionId && maxSerializedBytes !== null
-                ? Object.freeze({ method: 'readAfterTranscript' as const, source: parsedSource, remoteSessionId, maxSerializedBytes })
+                ? Object.freeze({
+                    method: 'readAfterTranscript' as const,
+                    source: parsedSource,
+                    sourceDigest: sourceDigest(parsedSource),
+                    remoteSessionId,
+                    maxSerializedBytes,
+                })
                 : null;
             const cursor = scope ? decodeInputCursor(request.cursor, params.identity, scope) : null;
             if (!parsedSource || !remoteSessionId || maxItems === null || maxSerializedBytes === null || cursor === null || !scope) {

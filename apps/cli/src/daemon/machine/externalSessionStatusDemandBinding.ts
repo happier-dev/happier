@@ -9,6 +9,7 @@ import {
 } from '@/api/session/external/leases/createExternalSessionStatusDemandReconciler';
 import {
     loadCanonicalCurrentExternalSessionStatusDemandLink,
+    loadCanonicalCurrentExternalSessionStatusDemandLinksBatch,
     type CurrentExternalSessionStatusDemandLink,
 } from '@/api/session/external/leases/applyExternalSessionStatusDemandBatch';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -95,6 +96,31 @@ export function bindExternalSessionStatusDemand(
             return current?.machineId === machineId
                 && current.linkGeneration === input.linkGeneration;
         }),
+        ...(!params.isCurrentLink && !params.loadCurrentLink
+            ? {
+                validateCurrentLinks: async (inputs) => {
+                    const uniqueSessionIds = [...new Set(inputs.map((entry) => entry.sessionId))];
+                    let loadedBySessionId: ReadonlyMap<string, CurrentExternalSessionStatusDemandLink | null>;
+                    try {
+                        loadedBySessionId = await loadCanonicalCurrentExternalSessionStatusDemandLinksBatch({
+                            sessionIds: uniqueSessionIds,
+                            machineId,
+                        });
+                    } catch {
+                        // Preserve provisional admission on transient canonical load failure.
+                        return inputs.map(() => true);
+                    }
+                    for (const [sessionId, current] of loadedBySessionId) {
+                        passAdmittedLinks.set(sessionId, current);
+                    }
+                    return inputs.map((entry) => {
+                        const current = loadedBySessionId.get(entry.sessionId) ?? null;
+                        return current?.machineId === machineId
+                            && current.linkGeneration === entry.linkGeneration;
+                    });
+                },
+            }
+            : {}),
         onDemandChanges: async (changes) => {
             try {
                 await params.onDemandChanges(changes);

@@ -90,6 +90,7 @@ type AppTheme = Theme;
 
 const EXTERNAL_SESSION_BROWSE_SEARCH_DEBOUNCE_MS = 250;
 const executeCandidateDelete = createFrontDoorActionExecute();
+const EMPTY_BROWSE_CANDIDATES: readonly ExternalSessionBrowseCandidate[] = [];
 
 export type ExternalSessionsBrowseScopeLock = Readonly<{
     machineId: string;
@@ -414,15 +415,29 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
     const memoryProvider = useMemorySearchProvider(credentialServerId && effectiveSelectedMachineId
         ? { kind: 'exact', serverId: credentialServerId, machineId: effectiveSelectedMachineId } : { kind: 'none' },
     { enabled: searchTarget === 'content', conversationSearch: true, corpora: ['external_transcripts'] });
-    const sourceDeclaration = selectedProviderId ? daemonMergedProjectionInputs?.pluginProjectionV2
-        ?.agentsById[selectedProviderId]?.externalSessions?.sources.find(declaration => declaration.sourceKind === selectedSource?.kind) : null;
-    const parsedContentSource = searchTarget === 'content' && selectedSource && sourceDeclaration
-        ? parseExternalSessionsSourceForDeclaration(sourceDeclaration, selectedSource) : null;
-    const contentSource = selectedProviderId && parsedContentSource && sourceDeclaration ? {
-        agentId: selectedProviderId, source: parsedContentSource,
-        sourceKey: resolveExternalSessionsSourceKeyForDeclaration(sourceDeclaration, parsedContentSource),
-        contentSearch: contentSearchSupported,
-    } : undefined;
+    const sourceDeclaration = React.useMemo(
+        () => (selectedProviderId
+            ? daemonMergedProjectionInputs?.pluginProjectionV2
+                ?.agentsById[selectedProviderId]?.externalSessions?.sources.find(declaration => declaration.sourceKind === selectedSource?.kind) ?? null
+            : null),
+        [daemonMergedProjectionInputs?.pluginProjectionV2, selectedProviderId, selectedSource?.kind],
+    );
+    const parsedContentSource = React.useMemo(
+        () => (searchTarget === 'content' && selectedSource && sourceDeclaration
+            ? parseExternalSessionsSourceForDeclaration(sourceDeclaration, selectedSource)
+            : null),
+        [searchTarget, selectedSource, sourceDeclaration],
+    );
+    const contentSource = React.useMemo(() => (
+        selectedProviderId && parsedContentSource && sourceDeclaration
+            ? {
+                agentId: selectedProviderId,
+                source: parsedContentSource,
+                sourceKey: resolveExternalSessionsSourceKeyForDeclaration(sourceDeclaration, parsedContentSource),
+                contentSearch: contentSearchSupported,
+            }
+            : undefined
+    ), [contentSearchSupported, parsedContentSource, selectedProviderId, sourceDeclaration]);
     const contentSearchTerm = searchQuery.trim() ? candidateSearchTerm : '';
     const contentResults = useConversationSearch({
         accountLifetime: contentLifetime, machineIds: effectiveSelectedMachineId ? [effectiveSelectedMachineId] : [],
@@ -436,11 +451,23 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
         enabled: searchTarget === 'content' && contentSource !== undefined
             && contentSearchTerm === (searchQuery.trim() ? searchQuery : ''),
     });
-    const contentCandidates = contentSource && effectiveSelectedMachineId
-        ? projectConversationSearchCandidates(contentResults.result?.hits ?? [], { ...contentSource, machineId: effectiveSelectedMachineId }, contentSearchTerm) : [];
+    const contentCandidates = React.useMemo(
+        () => (contentSource && effectiveSelectedMachineId
+            ? projectConversationSearchCandidates(
+                contentResults.result?.hits ?? [],
+                { ...contentSource, machineId: effectiveSelectedMachineId },
+                contentSearchTerm,
+            )
+            : EMPTY_BROWSE_CANDIDATES),
+        [contentResults.result?.hits, contentSearchTerm, contentSource, effectiveSelectedMachineId],
+    );
     const contentFailure = contentResults.result?.failures?.find(failure => failure.machineId === effectiveSelectedMachineId
         && failure.agentId === contentSource?.agentId && failure.sourceKey === contentSource.sourceKey);
     const contentContinuation = contentResults.result?.continuations?.[0];
+    const contentLoadMore = React.useCallback(
+        () => (contentContinuation ? contentResults.loadMore(contentContinuation) : Promise.resolve()),
+        [contentContinuation, contentResults],
+    );
     const contentIndexReady = contentResults.result?.sources?.[0]?.indexReady === true;
     const contentScanAvailable = contentSearchSupported && hasConversationSearchScanFallback(contentResults.result);
     // Return runs a scan; with Search on demand off on this machine (and no ready index) it cannot, so say why.
@@ -477,7 +504,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
         cancelled: contentResults.cancelled === true, autoLinkPolicyScope: null, candidateDeleteSupported: false,
         error: contentFailure ? resolveExternalSessionBrowseRpcErrorMessage(contentFailure.errorCode, 'list', { retryable: contentFailure.retryable })
             : contentResults.error ? resolveExternalSessionBrowseThrownErrorMessage(contentResults.error, 'list') : null,
-        loadMore: () => contentContinuation ? contentResults.loadMore(contentContinuation) : Promise.resolve(),
+        loadMore: contentLoadMore,
         stopContentSearch: contentResults.cancel, reload: contentResults.reload, removeCandidate: metadataResults.removeCandidate,
     };
     const contentCoverage = contentResults.result?.machines[0]?.status === 'ok' ? 'complete' as const : 'partial' as const;
@@ -857,9 +884,11 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
         router,
         setAutoLinkPolicyEnabled,
     ]);
-    const menu = menuActions.length > 0 ? (
-        <PageHeaderMenu testID="external-sessions-browse-menu" actions={menuActions} />
-    ) : null;
+    const menu = React.useMemo(() => (
+        menuActions.length > 0 ? (
+            <PageHeaderMenu testID="external-sessions-browse-menu" actions={menuActions} />
+        ) : null
+    ), [menuActions]);
     const machineFilter = useMachineAdministrationTargetFilter({
         selection: administrationTargetSelection,
         testIDPrefix: 'external-sessions.browse.administration.target',
@@ -943,10 +972,16 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
         selectedSourceLabel,
         sourceSelectItems,
     ]);
-    const onRequestClose = props.onRequestClose ?? (() => router.back());
+    const handleDefaultRequestClose = React.useCallback(() => router.back(), [router]);
+    const onRequestClose = props.onRequestClose ?? handleDefaultRequestClose;
+    const handleSelectSearchTarget = React.useCallback((target: 'metadata' | 'content') => {
+        setCandidateSearchTerm('');
+        setSubmittedContentSearch(null);
+        setSearchTarget(target);
+    }, []);
     // Titles | Conversations is part of asking (Find lab H2): beside the field on wide layouts, its own row
     // on a phone where the field needs the width, a row beneath the field like a search scope bar.
-    const searchTargetControl = (
+    const searchTargetControl = React.useMemo(() => (
         <SegmentedTabBar
             role="radiogroup"
             testIDPrefix="external-sessions-search-target"
@@ -956,30 +991,64 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
                 { id: 'content', label: t('externalSessions.browseConversations') },
             ]}
             activeTabId={searchTarget}
-            onSelectTab={(target) => {
-                setCandidateSearchTerm('');
-                setSubmittedContentSearch(null);
-                setSearchTarget(target);
-            }}
+            onSelectTab={handleSelectSearchTarget}
             compact
             // In the band each choice hugs its word (an even split clipped "Conversations"); on a phone the bar
             // spans its row, where an even split has room for both.
             segmentSizing={phone ? 'equal' : 'content'}
         />
-    );
-    const bandTrailing = menu || props.closeButton || !phone ? (
-        <View style={styles.bandTrailing}>
-            {phone ? null : searchTargetControl}
-            {menu}
-            {props.closeButton ? (
-                <AppHeaderCloseButton
-                    testID="external-sessions-browse-close"
-                    accessibilityLabel={t('common.close')}
-                    onPress={onRequestClose}
-                />
-            ) : null}
-        </View>
-    ) : null;
+    ), [handleSelectSearchTarget, phone, searchTarget]);
+    const bandTrailing = React.useMemo(() => (
+        menu || props.closeButton || !phone ? (
+            <View style={styles.bandTrailing}>
+                {phone ? null : searchTargetControl}
+                {menu}
+                {props.closeButton ? (
+                    <AppHeaderCloseButton
+                        testID="external-sessions-browse-close"
+                        accessibilityLabel={t('common.close')}
+                        onPress={onRequestClose}
+                    />
+                ) : null}
+            </View>
+        ) : null
+    ), [menu, onRequestClose, phone, props.closeButton, searchTargetControl, styles.bandTrailing]);
+    const handleOpenContentSearchSettings = React.useCallback(() => {
+        if (props.closeButton) onRequestClose();
+        router.push(SETTINGS_ROUTES.search as never);
+    }, [onRequestClose, props.closeButton, router]);
+    const handleSelectCandidateProp = React.useCallback((
+        candidate: ExternalSessionBrowseCandidate,
+        selectionAuthorityGeneration: number,
+    ) => {
+        void handleOpenCandidate(candidate, selectionAuthorityGeneration);
+    }, [handleOpenCandidate]);
+    const handleDeleteCandidateProp = React.useCallback((
+        candidate: ExternalSessionBrowseCandidate,
+        selectionAuthorityGeneration: number,
+    ) => {
+        void handleDeleteCandidate(candidate, selectionAuthorityGeneration);
+    }, [handleDeleteCandidate]);
+    const handleLoadMoreProp = React.useCallback(() => {
+        void loadMore();
+    }, [loadMore]);
+    const handleRetryProp = React.useCallback(() => {
+        if (daemonMergedProjection.phase !== 'ready' && effectiveSelectedMachineId) {
+            setDaemonProjectionRefreshKey((current) => current + 1);
+            return;
+        }
+        void (searchTarget === 'content' && contentFailure ? contentResults.loadMore(contentFailure)
+            : nextCursor ? loadMore() : reload());
+    }, [
+        contentFailure,
+        contentResults,
+        daemonMergedProjection.phase,
+        effectiveSelectedMachineId,
+        loadMore,
+        nextCursor,
+        reload,
+        searchTarget,
+    ]);
     const agentName = selectedAgentProjection?.title ?? null;
     const searchPlaceholder = searchTarget === 'content'
         ? t('externalSessions.browseContentPlaceholder')
@@ -1046,38 +1115,17 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
                         contentSearchExplicitlyUnsupported={contentSearchCapability === false && !contentIndexReady}
                         contentSearchSubmitted={contentSearchSubmitted}
                         contentScanAvailable={contentScanAvailable}
-                        {...(contentOnDemandOff ? { onOpenContentSearchSettings: () => {
-                            if (props.closeButton) onRequestClose();
-                            router.push(SETTINGS_ROUTES.search as never);
-                        } } : {})}
+                        {...(contentOnDemandOff ? { onOpenContentSearchSettings: handleOpenContentSearchSettings } : {})}
                         contentCoverageLabel={contentCoverageLabel}
                         contentCoverage={contentCoverage}
                         onSearchSubmit={handleContentSearchSubmit}
                         onSearchQueryChange={handleSearchQueryChange}
                         selectionAuthorityGeneration={candidateActionAuthorityGeneration}
-                        onSelectCandidate={(candidate, selectionAuthorityGeneration) => {
-                            void handleOpenCandidate(candidate, selectionAuthorityGeneration);
-                        }}
-                        {...(candidateDeleteSupported
-                            ? {
-                                onDeleteCandidate: (
-                                    candidate: ExternalSessionBrowseCandidate,
-                                    selectionAuthorityGeneration: number,
-                                ) => {
-                                    void handleDeleteCandidate(candidate, selectionAuthorityGeneration);
-                                },
-                            }
-                            : {})}
-                        onLoadMore={() => { void loadMore(); }}
+                        onSelectCandidate={handleSelectCandidateProp}
+                        {...(candidateDeleteSupported ? { onDeleteCandidate: handleDeleteCandidateProp } : {})}
+                        onLoadMore={handleLoadMoreProp}
                         onStopContentSearch={stopContentSearch}
-                        onRetry={searchTarget === 'content' && contentFailure?.retryable === false ? undefined : () => {
-                            if (daemonMergedProjection.phase !== 'ready' && effectiveSelectedMachineId) {
-                                setDaemonProjectionRefreshKey((current) => current + 1);
-                                return;
-                            }
-                            void (searchTarget === 'content' && contentFailure ? contentResults.loadMore(contentFailure)
-                                : nextCursor ? loadMore() : reload());
-                        }}
+                        onRetry={searchTarget === 'content' && contentFailure?.retryable === false ? undefined : handleRetryProp}
                         onRequestClose={onRequestClose}
                     />
                 </FloatingChromeClearedFrame>

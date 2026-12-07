@@ -25,6 +25,13 @@ type ExternalSessionStatusDemandReconcilerParams = Readonly<{
         sessionId: string;
         linkGeneration: string;
     }>): boolean | Promise<boolean>;
+    /** Optional batch preflight over deduplicated `(sessionId, linkGeneration)` entries. */
+    validateCurrentLinks?(
+        inputs: readonly Readonly<{
+            sessionId: string;
+            linkGeneration: string;
+        }>[],
+    ): Promise<readonly boolean[]>;
     onDemandChanges(
         changes: readonly ExternalSessionStatusDemandChange[],
     ): void | Promise<void>;
@@ -249,6 +256,48 @@ export function createExternalSessionStatusDemandReconciler(
         cancelScheduledRetry();
     };
 
+    const validateUniqueLinks = async (
+        linksByKey: Iterable<readonly [string, DemandedLink]>,
+    ): Promise<Map<string, boolean>> => {
+        const uniqueEntries: Array<readonly [string, DemandedLink]> = [];
+        const seen = new Set<string>();
+        for (const [key, link] of linksByKey) {
+            if (seen.has(key)) continue;
+            seen.add(key);
+            uniqueEntries.push([key, link]);
+        }
+        const resultsByKey = new Map<string, boolean>();
+        if (uniqueEntries.length === 0) return resultsByKey;
+        const verdicts = params.validateCurrentLinks
+            ? await params.validateCurrentLinks(uniqueEntries.map(([, link]) => link))
+            : await Promise.all(uniqueEntries.map(([, link]) => params.isCurrentLink(link)));
+        for (let index = 0; index < uniqueEntries.length; index += 1) {
+            resultsByKey.set(uniqueEntries[index]![0], verdicts[index] === true);
+        }
+        return resultsByKey;
+    };
+
+    const retainCurrentClientLinks = async (
+        nextClients: Map<string, ClientDemand>,
+    ): Promise<void> => {
+        const allEntries: Array<readonly [string, DemandedLink]> = [];
+        for (const client of nextClients.values()) {
+            for (const entry of client.linksByKey) {
+                allEntries.push(entry);
+            }
+        }
+        const verdictsByKey = await validateUniqueLinks(allEntries);
+        for (const client of nextClients.values()) {
+            const retained = new Map<string, DemandedLink>();
+            for (const [key, link] of client.linksByKey) {
+                if (verdictsByKey.get(key) === true) {
+                    retained.set(key, link);
+                }
+            }
+            client.linksByKey = retained;
+        }
+    };
+
     reconcileCredentialInvalidation = async (): Promise<void> => {
         credentialInvalidationPending = true;
         const desiredUnion = unionDemand(clients.values());
@@ -271,15 +320,7 @@ export function createExternalSessionStatusDemandReconciler(
             uncertainLinksByKey.clear();
 
             const nextClients = cloneClients();
-            for (const client of nextClients.values()) {
-                const retained = new Map<string, DemandedLink>();
-                for (const [key, link] of client.linksByKey) {
-                    if (await params.isCurrentLink(link)) {
-                        retained.set(key, link);
-                    }
-                }
-                client.linksByKey = retained;
-            }
+            await retainCurrentClientLinks(nextClients);
             commitClients(nextClients);
             await reconcileDesired(true);
             credentialInvalidationPending = false;
@@ -328,16 +369,10 @@ export function createExternalSessionStatusDemandReconciler(
         for (const entry of message.entries) {
             dedupedEntries.set(linkKey(entry), entry);
         }
-        const checkedEntries = await Promise.all(
-            [...dedupedEntries.entries()].map(async ([key, entry]) => ({
-                key,
-                entry,
-                current: await params.isCurrentLink(entry),
-            })),
-        );
+        const verdictsByKey = await validateUniqueLinks(dedupedEntries);
         const linksByKey = new Map<string, DemandedLink>();
-        for (const { key, entry, current } of checkedEntries) {
-            if (!current) {
+        for (const [key, entry] of dedupedEntries) {
+            if (verdictsByKey.get(key) !== true) {
                 continue;
             }
             linksByKey.set(key, entry);
@@ -377,15 +412,7 @@ export function createExternalSessionStatusDemandReconciler(
             await enqueue(async () => {
                 if (disposed) return;
                 const nextClients = cloneClients();
-                for (const client of nextClients.values()) {
-                    const retained = new Map<string, DemandedLink>();
-                    for (const [key, link] of client.linksByKey) {
-                        if (await params.isCurrentLink(link)) {
-                            retained.set(key, link);
-                        }
-                    }
-                    client.linksByKey = retained;
-                }
+                await retainCurrentClientLinks(nextClients);
                 commitClients(nextClients);
                 await reconcilePendingInvalidationOrDesired(true);
             });
