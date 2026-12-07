@@ -125,19 +125,35 @@ export function attachWebScrollReadingAnchor(
     node !== scroller && isAnchorNode(node) && scroller.contains(node as never);
   const read = () => {
     cancelRestore();
+    readingScrollTop = scroller.scrollTop;
+    scrollOffset = 0;
+    const active = win.document.activeElement;
+    const activeInside = inside(active);
+    const hasOverflow = scroller.scrollHeight > scroller.clientHeight;
+    // An unscrolled, non-overflowing, unfocused scroller (e.g. a freshly mounted empty composer)
+    // has no reading offset to preserve; skipping layout/hit-test queries avoids synchronous
+    // forced reflows during mount commits.
+    if (readingScrollTop === 0 && !hasOverflow && !activeInside) {
+      anchors = [];
+      return;
+    }
     const viewport = scroller.getBoundingClientRect();
     const nodes: AnchorNode[] = [];
     const add = (node: unknown) => {
       if (inside(node) && !nodes.includes(node)) nodes.push(node);
     };
-    const active = win.document.activeElement;
-    if (inside(active)) {
+    if (activeInside) {
       const selectionAnchor = readSelectionAnchor(win, active);
       if (selectionAnchor !== null) nodes.push(selectionAnchor);
+      add(active);
     }
-    add(active);
     const elementFromPoint = win.document.elementFromPoint;
-    const hits = typeof elementFromPoint !== 'function' ? [] : PROBE_FRACTIONS.map((fraction) =>
+    const shouldProbePoints =
+      typeof elementFromPoint === 'function'
+      && viewport.width > 0
+      && viewport.height > 0
+      && (hasOverflow || readingScrollTop > 0 || nodes.length === 0);
+    const hits = !shouldProbePoints ? [] : PROBE_FRACTIONS.map((fraction) =>
       elementFromPoint.call(win.document,
         viewport.left + viewport.width / 2,
         viewport.top + 1 + fraction * viewport.height,
@@ -149,8 +165,6 @@ export function attachWebScrollReadingAnchor(
       node,
       offset: node.getBoundingClientRect().top - viewport.top,
     }));
-    readingScrollTop = scroller.scrollTop;
-    scrollOffset = 0;
   };
   // The first anchor the current layout still shows; a hidden (display: none) node has no position.
   const heldAnchor = () =>

@@ -1,9 +1,9 @@
 import { Editor, Extension, type NodeViewRenderer } from '@tiptap/core';
 import { closeHistory } from '@tiptap/pm/history';
 import { Slice, type Node as ProseMirrorNode } from '@tiptap/pm/model';
-import { NodeSelection, Plugin, TextSelection, type Transaction } from '@tiptap/pm/state';
+import { EditorState, NodeSelection, Plugin, TextSelection, type Transaction } from '@tiptap/pm/state';
 import { Step, StepResult } from '@tiptap/pm/transform';
-import { Decoration, DecorationSet } from '@tiptap/pm/view';
+import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 import { INLINE_REFERENCE_ATTACHMENT_SCHEME_V1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { parseMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { reconcileStructuredInputMentionsWithTextChange } from '@/components/sessions/agentInput/structuredInputMentions';
@@ -72,6 +72,147 @@ class ComposerHistoryStep extends Step {
     toJSON() { return { stepType: 'composerHistoryEffect' }; }
 }
 
+type ComposerEditorDelegate = {
+    nodeView: NodeViewRenderer;
+    decorations: (state: EditorState) => DecorationSet;
+    appendTransaction: (
+        transactions: readonly Transaction[],
+        previous: EditorState,
+        state: EditorState,
+    ) => Transaction | null;
+    handleKeyDown: (view: EditorView, event: KeyboardEvent) => boolean;
+    handlePaste: (view: EditorView, event: ClipboardEvent) => boolean;
+    handleKeyUp: () => boolean;
+    handleCopy: (view: EditorView, event: ClipboardEvent) => boolean;
+    handleCut: (view: EditorView, event: ClipboardEvent) => boolean;
+    handleCompositionStart: () => boolean;
+    handleCompositionEnd: () => boolean;
+    handleClick: (view: EditorView, position: number, event: MouseEvent) => boolean;
+    onUpdate: () => void;
+    onSelectionUpdate: (params: { transaction: Transaction }) => void;
+    onFocus: () => void;
+    onBlur: () => void;
+};
+
+type PooledComposerEditorHost = {
+    delegate: ComposerEditorDelegate;
+    editor: Editor;
+};
+
+// Bounded by active composer topology (primary session composer + docked/new-session composer).
+// Recycling a detached Editor avoids rebuilding TipTap's ExtensionManager, ProseMirror Schema DFA,
+// plugins, and EditorView DOM listeners on every session switch.
+const MAX_POOLED_COMPOSER_EDITORS = 2;
+const BASELINE_EDITOR_DOM_ATTRIBUTES = new Set([
+    'class',
+    'contenteditable',
+    'translate',
+    'role',
+    'data-happier-text-input',
+]);
+const pooledComposerEditors: PooledComposerEditorHost[] = [];
+
+const INACTIVE_DELEGATE: ComposerEditorDelegate = {
+    nodeView: () => ({ dom: document.createElement('span') }),
+    decorations: () => DecorationSet.empty,
+    appendTransaction: () => null,
+    handleKeyDown: () => false,
+    handlePaste: () => false,
+    handleKeyUp: () => false,
+    handleCopy: () => false,
+    handleCut: () => false,
+    handleCompositionStart: () => false,
+    handleCompositionEnd: () => false,
+    handleClick: () => false,
+    onUpdate: () => undefined,
+    onSelectionUpdate: () => undefined,
+    onFocus: () => undefined,
+    onBlur: () => undefined,
+};
+
+function createEmptyComposerDoc(editor: Editor): ProseMirrorNode {
+    return editor.schema.nodeFromJSON({ type: 'doc', content: [{ type: 'paragraph' }] });
+}
+
+function resetEditorDomForPool(dom: HTMLElement): void {
+    const attrNames: string[] = [];
+    for (let index = 0; index < dom.attributes.length; index += 1) {
+        const name = dom.attributes[index]?.name;
+        if (name && !BASELINE_EDITOR_DOM_ATTRIBUTES.has(name.toLowerCase())) {
+            attrNames.push(name);
+        }
+    }
+    for (const name of attrNames) dom.removeAttribute(name);
+    dom.style.cssText = '';
+}
+
+function acquirePooledComposerEditorHost(
+    element: HTMLElement,
+    editable: boolean,
+    delegate: ComposerEditorDelegate,
+): Readonly<{ host: PooledComposerEditorHost; reused: boolean }> {
+    for (let index = pooledComposerEditors.length - 1; index >= 0; index -= 1) {
+        const candidate = pooledComposerEditors[index]!;
+        if (candidate.editor.isDestroyed) {
+            pooledComposerEditors.splice(index, 1);
+            continue;
+        }
+        if (candidate.editor.view.dom.ownerDocument !== element.ownerDocument) continue;
+        pooledComposerEditors.splice(index, 1);
+        candidate.delegate = delegate;
+        element.appendChild(candidate.editor.view.dom);
+        (candidate.editor.options as unknown as { element: HTMLElement }).element = element;
+        if (candidate.editor.isEditable !== editable) {
+            candidate.editor.setEditable(editable, false);
+        }
+        return { host: candidate, reused: true };
+    }
+
+    const host: PooledComposerEditorHost = { delegate, editor: null as unknown as Editor };
+    const proxyNodeView: NodeViewRenderer = (args) => host.delegate.nodeView(args);
+    const proxyPresentation = Extension.create({
+        name: 'composerPresentation',
+        addProseMirrorPlugins() {
+            return [new Plugin({
+                props: {
+                    decorations: (state) => host.delegate.decorations(state),
+                },
+                appendTransaction: (transactions, previous, state) =>
+                    host.delegate.appendTransaction(transactions, previous, state),
+            })];
+        },
+    });
+    host.editor = new Editor({
+        element,
+        extensions: [...createComposerEditorExtensions(proxyNodeView), proxyPresentation],
+        content: { type: 'doc', content: [{ type: 'paragraph' }] },
+        editable,
+        injectCSS: false,
+        // The core Delete extension only emits `delete` events (a deferred combined transform per
+        // document change); nothing here listens to them.
+        enableCoreExtensions: { delete: false },
+        editorProps: {
+            attributes: { 'data-happier-text-input': 'true' },
+            handleKeyDown: (view, event) => host.delegate.handleKeyDown(view, event),
+            handlePaste: (view, event) => host.delegate.handlePaste(view, event),
+            handleDrop: () => true,
+            handleDOMEvents: {
+                keyup: () => host.delegate.handleKeyUp(),
+                copy: (view, event) => host.delegate.handleCopy(view, event),
+                cut: (view, event) => host.delegate.handleCut(view, event),
+                compositionstart: () => host.delegate.handleCompositionStart(),
+                compositionend: () => host.delegate.handleCompositionEnd(),
+            },
+            handleClick: (view, position, event) => host.delegate.handleClick(view, position, event),
+        },
+        onUpdate: () => host.delegate.onUpdate(),
+        onSelectionUpdate: (args) => host.delegate.onSelectionUpdate(args),
+        onFocus: () => host.delegate.onFocus(),
+        onBlur: () => host.delegate.onBlur(),
+    });
+    return { host, reused: false };
+}
+
 /** Owns editor transactions; bindings stay on node identity across steps and undo. */
 export function createComposerEditorController(element: HTMLElement, initial: ComposerEditorControllerOptions) {
     let options = initial;
@@ -86,6 +227,7 @@ export function createComposerEditorController(element: HTMLElement, initial: Co
     let heldChange = false;
     let dropOffset: number | null = null;
     let mounted = false;
+    let destroyed = false;
     let historyScope = {};
     const isComposing = () => composing || editor.view.composing;
     let previousAttachmentIds = new Set(initial.attachmentIds ?? []);
@@ -122,7 +264,7 @@ export function createComposerEditorController(element: HTMLElement, initial: Co
         dom.contentEditable = 'false';
         dom.setAttribute('data-composer-chip', '');
         // A chip placed while the person is composing settles in; a loaded draft's chips arrive still.
-        if (mounted && !editor.isDestroyed && editor.view.hasFocus()) {
+        if (mounted && !destroyed && !editor.isDestroyed && editor.view.hasFocus()) {
             dom.setAttribute('data-entering', '');
             dom.addEventListener('animationend', () => dom.removeAttribute('data-entering'), { once: true });
         }
@@ -137,7 +279,7 @@ export function createComposerEditorController(element: HTMLElement, initial: Co
         let rendered: ReturnType<ComposerChipRenderer> | undefined;
         const remove = () => {
             const position = getPos();
-            if (position === undefined || editor.isDestroyed) return;
+            if (position === undefined || destroyed || editor.isDestroyed) return;
             const current = editor.state.doc.nodeAt(position);
             if (current !== node) return;
             editor.view.dispatch(editor.state.tr.delete(position, position + node.nodeSize).scrollIntoView());
@@ -166,59 +308,6 @@ export function createComposerEditorController(element: HTMLElement, initial: Co
             destroy: () => { chipRefreshers.delete(refresh); rendered?.destroy(); },
         };
     };
-    const presentation = Extension.create({
-        name: 'composerPresentation',
-        addProseMirrorPlugins() {
-            return [new Plugin({
-                props: {
-                    decorations(state) {
-                        const current = mapping(state.doc);
-                        const decorations: Decoration[] = [];
-                        for (const entry of options.decorations ?? []) {
-                            const from = current.offsetToPosition(entry.start);
-                            const to = current.offsetToPosition(entry.end);
-                            if (from >= to) continue;
-                            const treatment = typeof entry.treatment === 'string' ? entry.treatment : entry.treatment.kind;
-                            decorations.push(Decoration.inline(from, to, {
-                                'data-composer-decoration': treatment,
-                                ...(entry.label ? { title: entry.label, 'aria-description': entry.label } : {}),
-                            }));
-                        }
-                        // A range selection paints the chips it covers like the text around them.
-                        if (!state.selection.empty && !(state.selection instanceof NodeSelection)) {
-                            const { from, to } = state.selection;
-                            state.doc.nodesBetween(from, to, (node, position) => {
-                                if (node.type.name === 'composerReference' && position >= from && position + node.nodeSize <= to) {
-                                    decorations.push(Decoration.node(position, position + node.nodeSize, { 'data-in-selection': '' }));
-                                }
-                            });
-                        }
-                        // A keyed widget keeps its node across unrelated updates, so the caret's fade-in plays once.
-                        if (dropOffset !== null) decorations.push(Decoration.widget(current.offsetToPosition(dropOffset), drawDropCaret, { key: 'composer-drop-caret' }));
-                        return DecorationSet.create(state.doc, decorations);
-                    },
-                },
-                appendTransaction(transactions, _previous, state) {
-                    for (const transaction of transactions) {
-                        for (const step of transaction.steps) {
-                            if (step instanceof ComposerHistoryStep) {
-                                for (const id of step.effect(step.direction)) removedAttachmentIds.delete(id);
-                            }
-                        }
-                    }
-                    if (removedAttachmentIds.size === 0 || !transactions.some(transaction => transaction.docChanged)) return null;
-                    const removals: Array<{ from: number; to: number }> = [];
-                    state.doc.descendants((node, position) => {
-                        if (node.type.name === 'composerReference' && isRemovedAttachment(node)) removals.push({ from: position, to: position + node.nodeSize });
-                    });
-                    if (removals.length === 0) return null;
-                    const transaction = state.tr.setMeta('addToHistory', false);
-                    for (const range of removals.reverse()) transaction.delete(range.from, range.to);
-                    return transaction;
-                },
-            })];
-        },
-    });
     const insertPlainText = (text: string) => {
         const content = editor.schema.nodeFromJSON(composerTextToDoc(text, [])).firstChild!.content;
         editor.view.dispatch(editor.state.tr.replaceSelection(new Slice(content, 0, 0)).scrollIntoView());
@@ -239,114 +328,145 @@ export function createComposerEditorController(element: HTMLElement, initial: Co
         if (cut && options.editable !== false) editor.view.dispatch(editor.state.tr.deleteSelection().scrollIntoView());
         return true;
     };
-    const editor = new Editor({
-        element,
-        extensions: [...createComposerEditorExtensions(nodeView), presentation],
-        content: { type: 'doc', content: [{ type: 'paragraph' }] },
-        editable: initial.editable !== false,
-        injectCSS: false,
-        // The core Delete extension only emits `delete` events (a deferred combined transform per
-        // document change); nothing here listens to them.
-        enableCoreExtensions: { delete: false },
-        editorProps: {
-            attributes: { 'data-happier-text-input': 'true' },
-            handleKeyDown(_view, event) {
-                if (isComposing() || event.isComposing || event.keyCode === 229) return false;
-                pasteInline = event.key.toLowerCase() === 'v' && event.shiftKey && !event.altKey
-                    && isComposerPlatformModPressed(event, { platformOS: 'web' });
-                if (event.key === 'Enter' && editor.state.selection instanceof NodeSelection) {
-                    const selection = editor.state.selection;
-                    const reference = bindings.get(selection.node);
-                    if (reference?.activation === 'button' && reference.onOpen) {
-                        const origin = editor.view.nodeDOM(selection.from);
-                        reference.onOpen(origin instanceof HTMLElement ? origin : undefined);
-                        return true;
+    const activeDelegate: ComposerEditorDelegate = {
+        nodeView,
+        decorations(state) {
+            const current = mapping(state.doc);
+            const decorations: Decoration[] = [];
+            for (const entry of options.decorations ?? []) {
+                const from = current.offsetToPosition(entry.start);
+                const to = current.offsetToPosition(entry.end);
+                if (from >= to) continue;
+                const treatment = typeof entry.treatment === 'string' ? entry.treatment : entry.treatment.kind;
+                decorations.push(Decoration.inline(from, to, {
+                    'data-composer-decoration': treatment,
+                    ...(entry.label ? { title: entry.label, 'aria-description': entry.label } : {}),
+                }));
+            }
+            // A range selection paints the chips it covers like the text around them.
+            if (!state.selection.empty && !(state.selection instanceof NodeSelection)) {
+                const { from, to } = state.selection;
+                state.doc.nodesBetween(from, to, (node, position) => {
+                    if (node.type.name === 'composerReference' && position >= from && position + node.nodeSize <= to) {
+                        decorations.push(Decoration.node(position, position + node.nodeSize, { 'data-in-selection': '' }));
+                    }
+                });
+            }
+            // A keyed widget keeps its node across unrelated updates, so the caret's fade-in plays once.
+            if (dropOffset !== null) decorations.push(Decoration.widget(current.offsetToPosition(dropOffset), drawDropCaret, { key: 'composer-drop-caret' }));
+            return DecorationSet.create(state.doc, decorations);
+        },
+        appendTransaction(transactions, _previous, state) {
+            for (const transaction of transactions) {
+                for (const step of transaction.steps) {
+                    if (step instanceof ComposerHistoryStep) {
+                        for (const id of step.effect(step.direction)) removedAttachmentIds.delete(id);
                     }
                 }
-                if (options.onKeyDown?.(event, read())) return true;
-                if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight')
-                    && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
-                    const { selection, tr } = editor.state;
-                    if (selection instanceof NodeSelection && selection.node.type.name === 'composerReference') {
-                        const position = event.key === 'ArrowLeft' ? selection.from : selection.to;
+            }
+            if (removedAttachmentIds.size === 0 || !transactions.some(transaction => transaction.docChanged)) return null;
+            const removals: Array<{ from: number; to: number }> = [];
+            state.doc.descendants((node, position) => {
+                if (node.type.name === 'composerReference' && isRemovedAttachment(node)) removals.push({ from: position, to: position + node.nodeSize });
+            });
+            if (removals.length === 0) return null;
+            const transaction = state.tr.setMeta('addToHistory', false);
+            for (const range of removals.reverse()) transaction.delete(range.from, range.to);
+            return transaction;
+        },
+        handleKeyDown(_view, event) {
+            if (isComposing() || event.isComposing || event.keyCode === 229) return false;
+            pasteInline = event.key.toLowerCase() === 'v' && event.shiftKey && !event.altKey
+                && isComposerPlatformModPressed(event, { platformOS: 'web' });
+            if (event.key === 'Enter' && editor.state.selection instanceof NodeSelection) {
+                const selection = editor.state.selection;
+                const reference = bindings.get(selection.node);
+                if (reference?.activation === 'button' && reference.onOpen) {
+                    const origin = editor.view.nodeDOM(selection.from);
+                    reference.onOpen(origin instanceof HTMLElement ? origin : undefined);
+                    return true;
+                }
+            }
+            if (options.onKeyDown?.(event, read())) return true;
+            if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight')
+                && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+                const { selection, tr } = editor.state;
+                if (selection instanceof NodeSelection && selection.node.type.name === 'composerReference') {
+                    const position = event.key === 'ArrowLeft' ? selection.from : selection.to;
+                    editor.view.dispatch(tr.setSelection(TextSelection.create(tr.doc, position)));
+                    return true;
+                }
+                if (selection.empty) {
+                    const node = event.key === 'ArrowLeft' ? selection.$head.nodeBefore : selection.$head.nodeAfter;
+                    if (node?.type.name === 'composerReference') {
+                        const position = selection.head + (event.key === 'ArrowLeft' ? -node.nodeSize : node.nodeSize);
                         editor.view.dispatch(tr.setSelection(TextSelection.create(tr.doc, position)));
                         return true;
                     }
-                    if (selection.empty) {
-                        const node = event.key === 'ArrowLeft' ? selection.$head.nodeBefore : selection.$head.nodeAfter;
-                        if (node?.type.name === 'composerReference') {
-                            const position = selection.head + (event.key === 'ArrowLeft' ? -node.nodeSize : node.nodeSize);
-                            editor.view.dispatch(tr.setSelection(TextSelection.create(tr.doc, position)));
-                            return true;
-                        }
-                    }
                 }
-                if (event.key !== 'Backspace' && event.key !== 'Delete') return false;
-                const { selection, tr } = editor.state;
-                if (selection instanceof NodeSelection && selection.node.type.name === 'composerReference') {
-                    editor.view.dispatch(tr.deleteSelection().scrollIntoView());
-                    return true;
+            }
+            if (event.key !== 'Backspace' && event.key !== 'Delete') return false;
+            const { selection, tr } = editor.state;
+            if (selection instanceof NodeSelection && selection.node.type.name === 'composerReference') {
+                editor.view.dispatch(tr.deleteSelection().scrollIntoView());
+                return true;
+            }
+            if (!selection.empty) return false;
+            const neighbor = event.key === 'Backspace' ? selection.$from.nodeBefore : selection.$from.nodeAfter;
+            if (neighbor?.type.name !== 'composerReference') return false;
+            const from = event.key === 'Backspace' ? selection.from - neighbor.nodeSize : selection.from;
+            if (event.key === 'Backspace') editor.view.dispatch(tr.setSelection(NodeSelection.create(tr.doc, from)));
+            else editor.view.dispatch(tr.delete(from, from + neighbor.nodeSize).scrollIntoView());
+            return true;
+        },
+        handlePaste(_view, event) {
+            if (!event.clipboardData || options.editable === false) return false;
+            const keepInline = pasteInline;
+            pasteInline = false;
+            if (!isComposing() && options.onPasteFiles?.(event)) return true;
+            const plain = event.clipboardData.getData('text/plain');
+            if (!plain) return false;
+            const { text } = normalizeImportedComposerText(plain);
+            const consumed = !keepInline && !isComposing() && options.onPasteText?.(text, read().selection);
+            if (text && !consumed) insertPlainText(text);
+            event.preventDefault();
+            return true;
+        },
+        handleKeyUp: () => { pasteInline = false; return false; },
+        handleCopy: (_view, event) => clipboard(event, false),
+        handleCut: (_view, event) => clipboard(event, true),
+        handleCompositionStart: () => { composing = true; compositionText = read().text; return false; },
+        handleCompositionEnd: () => {
+            composing = false;
+            // The browser's final input mutation belongs to ProseMirror first.
+            queueMicrotask(() => {
+                if (destroyed || editor.isDestroyed) return;
+                if (deferred) {
+                    const next = deferred;
+                    deferred = null;
+                    const current = read();
+                    // An echo of the editor's own text is older than the committed
+                    // composition: keep the live document and apply only presentation.
+                    update(deferredEcho
+                        ? { ...next, text: current.text, references: current.references }
+                        : next);
                 }
-                if (!selection.empty) return false;
-                const neighbor = event.key === 'Backspace' ? selection.$from.nodeBefore : selection.$from.nodeAfter;
-                if (neighbor?.type.name !== 'composerReference') return false;
-                const from = event.key === 'Backspace' ? selection.from - neighbor.nodeSize : selection.from;
-                if (event.key === 'Backspace') editor.view.dispatch(tr.setSelection(NodeSelection.create(tr.doc, from)));
-                else editor.view.dispatch(tr.delete(from, from + neighbor.nodeSize).scrollIntoView());
-                return true;
-            },
-            handlePaste(_view, event) {
-                if (!event.clipboardData || options.editable === false) return false;
-                const keepInline = pasteInline;
-                pasteInline = false;
-                if (!isComposing() && options.onPasteFiles?.(event)) return true;
-                const plain = event.clipboardData.getData('text/plain');
-                if (!plain) return false;
-                const { text } = normalizeImportedComposerText(plain);
-                const consumed = !keepInline && !isComposing() && options.onPasteText?.(text, read().selection);
-                if (text && !consumed) insertPlainText(text);
-                event.preventDefault();
-                return true;
-            },
-            handleDrop: () => true,
-            handleDOMEvents: {
-                keyup: () => { pasteInline = false; return false; },
-                copy: (_view, event) => clipboard(event, false),
-                cut: (_view, event) => clipboard(event, true),
-                compositionstart: () => { composing = true; compositionText = read().text; return false; },
-                compositionend: () => {
-                    composing = false;
-                    // The browser's final input mutation belongs to ProseMirror first.
-                    queueMicrotask(() => {
-                        if (editor.isDestroyed) return;
-                        if (deferred) {
-                            const next = deferred;
-                            deferred = null;
-                            const current = read();
-                            // An echo of the editor's own text is older than the committed
-                            // composition: keep the live document and apply only presentation.
-                            update(deferredEcho
-                                ? { ...next, text: current.text, references: current.references }
-                                : next);
-                        }
-                        compositionText = null;
-                        if (heldChange && !isComposing()) {
-                            heldChange = false;
-                            options.onChange?.(read(), false);
-                        }
-                    });
-                    return false;
-                },
-            },
-            handleClick(_view, position, event) {
-                if (!event.metaKey && !event.ctrlKey) return false;
-                const current = mapping();
-                const offset = current.positionToOffset(position);
-                const entry = options.decorations?.find(entry => offset >= entry.start && offset <= entry.end && typeof entry.treatment === 'object');
-                if (!entry || typeof entry.treatment !== 'object') return false;
-                options.onOpenLink?.(entry.treatment.url);
-                return true;
-            },
+                compositionText = null;
+                if (heldChange && !isComposing()) {
+                    heldChange = false;
+                    options.onChange?.(read(), false);
+                }
+            });
+            return false;
+        },
+        handleClick(_view, position, event) {
+            if (!event.metaKey && !event.ctrlKey) return false;
+            const current = mapping();
+            const offset = current.positionToOffset(position);
+            const entry = options.decorations?.find(entry => offset >= entry.start && offset <= entry.end && typeof entry.treatment === 'object');
+            if (!entry || typeof entry.treatment !== 'object') return false;
+            options.onOpenLink?.(entry.treatment.url);
+            return true;
         },
         onUpdate: () => {
             if (!applyingExternal) {
@@ -368,7 +488,9 @@ export function createComposerEditorController(element: HTMLElement, initial: Co
         },
         onFocus: () => options.onFocus?.(),
         onBlur: () => { pasteInline = false; options.onBlur?.(); },
-    });
+    };
+    const { host, reused } = acquirePooledComposerEditorHost(element, initial.editable !== false, activeDelegate);
+    const editor = host.editor;
 
     function bind(doc: ProseMirrorNode, text: string, references: readonly ComposerEditorReference[]) {
         const bound = boundComposerEditorReferences(text, references);
@@ -448,7 +570,30 @@ export function createComposerEditorController(element: HTMLElement, initial: Co
             replaceDocument(next.text, references);
         }
     }
-    replaceDocument(initial.text, initial.references ?? [], { start: initial.text.length, end: initial.text.length });
+    const initialReferences = initial.references ?? [];
+    const hasInitialContent =
+        initial.text.length > 0
+        || initialReferences.length > 0
+        || (initial.decorations?.length ?? 0) > 0;
+    if (hasInitialContent) {
+        if (reused) {
+            const nextDoc = editor.schema.nodeFromJSON(composerTextToDoc(initial.text, initialReferences));
+            bind(nextDoc, initial.text, initialReferences);
+            const mappedNext = mapping(nextDoc);
+            const endPos = mappedNext.offsetToPosition(initial.text.length);
+            const freshState = EditorState.create({
+                schema: editor.schema,
+                doc: nextDoc,
+                selection: TextSelection.create(nextDoc, endPos, endPos),
+                plugins: editor.state.plugins,
+            });
+            applyingExternal = true;
+            try { editor.view.updateState(freshState); }
+            finally { applyingExternal = false; }
+        } else {
+            replaceDocument(initial.text, initialReferences, { start: initial.text.length, end: initial.text.length });
+        }
+    }
     mounted = true;
     return {
         editor, read, update,
@@ -485,6 +630,36 @@ export function createComposerEditorController(element: HTMLElement, initial: Co
             dropOffset = offset;
             editor.view.dispatch(editor.state.tr.setMeta('addToHistory', false));
         },
-        destroy: () => editor.destroy(),
+        destroy() {
+            if (destroyed) return;
+            destroyed = true;
+            host.delegate = INACTIVE_DELEGATE;
+            deferred = null;
+            mappedDocument = null;
+            if (
+                !editor.isDestroyed
+                && !editor.view.composing
+                && pooledComposerEditors.length < MAX_POOLED_COMPOSER_EDITORS
+            ) {
+                const dom = editor.view.dom;
+                if (dom.ownerDocument.activeElement === dom) dom.blur();
+                (editor as unknown as { isFocused: boolean }).isFocused = false;
+                // Swap to a fresh empty state before detaching so every chip NodeView destroys
+                // immediately, history resets cleanly, and no prior session document is retained.
+                const emptyState = EditorState.create({
+                    schema: editor.schema,
+                    doc: createEmptyComposerDoc(editor),
+                    plugins: editor.state.plugins,
+                });
+                editor.view.updateState(emptyState);
+                chipRefreshers.clear();
+                dom.remove();
+                resetEditorDomForPool(dom);
+                pooledComposerEditors.push(host);
+                return;
+            }
+            chipRefreshers.clear();
+            editor.destroy();
+        },
     };
 }

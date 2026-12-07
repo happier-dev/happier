@@ -433,4 +433,33 @@ describe('attachWebScrollReadingAnchor', () => {
     observers.forEach((callback) => callback());
     expect(stepOffset()).toBe(before);
   });
+
+  it('performs 0 elementFromPoint and 0 getBoundingClientRect calls on mount of an unscrolled non-overflowing composer', () => {
+    const page = createLayout({ rowsAbove: 0, scrollTop: 0, width: 1440 });
+    page.layout.contentHeight = 40;
+    page.layout.viewportHeight = 160;
+    vi.spyOn(page.win.document, 'activeElement', 'get').mockReturnValue(null);
+
+    const detach = attachWebScrollReadingAnchor(page);
+    expect(page.counts.elementFromPoint).toBe(0);
+    expect(page.counts.boundingRects).toBe(0);
+
+    // Focusing the non-overflowing composer at scrollTop=0 also avoids elementFromPoint hit-tests.
+    vi.spyOn(page.win.document, 'activeElement', 'get').mockReturnValue(page.focused);
+    page.emit('focusin');
+    expect(page.counts.elementFromPoint).toBe(0);
+
+    // Once content grows and scrolls, normal reading-anchor restoration still works.
+    page.layout.contentHeight = 2000;
+    page.layout.rowsAbove = 400;
+    page.layout.scrollTop = 180;
+    page.emit('scroll');
+    page.emit('scrollend');
+    const offset = page.focusedOffset();
+    page.layout.width = 390;
+    page.layout.rowsAbove = 760;
+    page.relayout();
+    expect(page.focusedOffset()).toBe(offset);
+    detach();
+  });
 });

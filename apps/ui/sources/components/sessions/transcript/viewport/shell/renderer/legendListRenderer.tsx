@@ -511,26 +511,77 @@ function LegendListTranscriptRendererInner<TItem>(
     const onContentSizeChangeRef = React.useRef(props.onContentSizeChange);
     // Publish before child layout callbacks, but never from an abandoned same-session render.
     useCommittedTranscriptRef(onContentSizeChangeRef, props.onContentSizeChange);
+    const onCommitLayoutEffectRef = React.useRef(props.onCommitLayoutEffect);
+    useCommittedTranscriptRef(onCommitLayoutEffectRef, props.onCommitLayoutEffect);
     const paneHeaderScrollSinkRef = React.useRef(paneHeaderScrollSink);
     useCommittedTranscriptRef(paneHeaderScrollSinkRef, paneHeaderScrollSink);
-    const emitSynthesizedContentSize = React.useCallback(() => {
-        // A landing, restore or prepend moves the list without a scroll event of its own: the header's
-        // shade reads the settled offset on the same layout commit.
-        // The Legend surface may not have published a state yet; a missing offset reports nothing.
-        const settledOffset = webScrollableElementRef.current?.scrollTop ?? legendListRef.current?.getState()?.scroll;
-        if (typeof settledOffset === 'number') {
-            paneHeaderScrollSinkRef.current?.reportTopDistance(settledOffset);
-            scrollActivity.onScroll({ nativeEvent: { contentOffset: { x: 0, y: settledOffset } } });
+    const webSettledOffsetRafRef = React.useRef<number | null>(null);
+    const cancelWebSettledOffsetReport = React.useCallback(() => {
+        const frame = webSettledOffsetRafRef.current;
+        if (frame === null) return;
+        webSettledOffsetRafRef.current = null;
+        if (typeof globalThis.cancelAnimationFrame === 'function') {
+            globalThis.cancelAnimationFrame(frame);
         }
-        const height = legendListRef.current?.getState().contentLength;
-        if (typeof height !== 'number' || !Number.isFinite(height) || height <= 0) return;
-        if (lastEmittedContentHeightRef.current === height) return;
+    }, []);
+    React.useEffect(() => cancelWebSettledOffsetReport, [cancelWebSettledOffsetReport]);
+    const reportSettledOffset = React.useCallback((settledOffset: number | undefined) => {
+        if (typeof settledOffset !== 'number' || !Number.isFinite(settledOffset)) return;
+        paneHeaderScrollSinkRef.current?.reportTopDistance(settledOffset);
+        scrollActivity.onScroll({ nativeEvent: { contentOffset: { x: 0, y: settledOffset } } });
+    }, [scrollActivity]);
+    const scheduleWebSettledOffsetReport = React.useCallback(() => {
+        if (webSettledOffsetRafRef.current !== null) return;
+        if (typeof globalThis.requestAnimationFrame !== 'function') {
+            reportSettledOffset(legendListRef.current?.getState()?.scroll);
+            return;
+        }
+        webSettledOffsetRafRef.current = globalThis.requestAnimationFrame(() => {
+            webSettledOffsetRafRef.current = null;
+            const element = webScrollableElementRef.current;
+            const settledOffset = (element && element.isConnected ? element.scrollTop : undefined)
+                ?? legendListRef.current?.getState()?.scroll;
+            reportSettledOffset(settledOffset);
+        });
+    }, [reportSettledOffset]);
+    const hasReportedInitialWebSettledOffsetRef = React.useRef(false);
+    const emitSynthesizedContentSize = React.useCallback((options?: Readonly<{ forceOffsetSync?: boolean }>) => {
+        // A landing, restore or prepend moves the list without a scroll event of its own: the header's
+        // shade reads the settled offset. Never read DOM `element.scrollTop` synchronously inside
+        // React layout commits or per-item measurement loops — doing so forces a full synchronous
+        // browser layout recalculation on dirty DOM across O(N) items. Coalesce the physical web
+        // read to one animation frame on real geometry/load transitions while publishing Legend's
+        // pure-JS `contentLength` immediately.
+        const state = legendListRef.current?.getState();
+        const height = state?.contentLength;
+        const heightChanged =
+            typeof height === 'number'
+            && Number.isFinite(height)
+            && height > 0
+            && lastEmittedContentHeightRef.current !== height;
+        const shouldSyncOffset =
+            options?.forceOffsetSync === true
+            || heightChanged
+            || !hasReportedInitialWebSettledOffsetRef.current;
+        if (shouldSyncOffset) {
+            if (isWebFrame && webScrollableElementRef.current !== null) {
+                hasReportedInitialWebSettledOffsetRef.current = true;
+                scheduleWebSettledOffsetReport();
+            } else {
+                const stateScroll = state?.scroll;
+                if (typeof stateScroll === 'number' && Number.isFinite(stateScroll)) {
+                    hasReportedInitialWebSettledOffsetRef.current = true;
+                }
+                reportSettledOffset(stateScroll);
+            }
+        }
+        if (!heightChanged) return;
         lastEmittedContentHeightRef.current = height;
         // Width is not part of Legend's public state surface and no transcript consumer reads
         // it (the shell handler is `(_, h) => ...`), so the synthesized signal reports 0.
         scrollActivity.onContentSizeChange?.(0, height);
         onContentSizeChangeRef.current?.(0, height);
-    }, [scrollActivity]);
+    }, [isWebFrame, reportSettledOffset, scheduleWebSettledOffsetReport, scrollActivity]);
 
     const readWebScrollMetrics = React.useCallback((): WebTranscriptScrollMetrics | null => {
         if (!isWebFrame || typeof document === 'undefined' || typeof window === 'undefined') return null;
@@ -614,11 +665,13 @@ function LegendListTranscriptRendererInner<TItem>(
         webDomObservation: props.webDomObservation,
     });
 
-    const readRendererAtEndObservation = React.useCallback((): Readonly<{
+    const readRendererAtEndObservation = React.useCallback((
+        preReadWebMetrics?: WebTranscriptScrollMetrics | null,
+    ): Readonly<{
         state: TranscriptRendererAtEndState;
         contentScrollable: boolean;
     }> | null => {
-        const metrics = readWebScrollMetrics();
+        const metrics = preReadWebMetrics !== undefined ? preReadWebMetrics : readWebScrollMetrics();
         if (metrics) {
             return {
                 state: resolveLegendRendererAtEndStateFromWebMetrics({
@@ -686,10 +739,13 @@ function LegendListTranscriptRendererInner<TItem>(
         context?: Readonly<{
             offsetMoved?: boolean;
             pendingCause?: TranscriptViewportMutationCause;
+            webMetrics?: WebTranscriptScrollMetrics | null;
             webMovementFact?: WebScrollMovementFact;
         }>,
     ) => {
-        const observation = readRendererAtEndObservation();
+        const emit = props.onRendererAtEndChange;
+        if (isWebFrame && !emit) return;
+        const observation = readRendererAtEndObservation(context?.webMetrics);
         if (!observation) return;
         const state = observation.state;
         // Native may latch held-'end' from a quiet SCROLLABLE at-end observation.
@@ -723,24 +779,23 @@ function LegendListTranscriptRendererInner<TItem>(
         // before that public callback, so withhold following without updating either
         // baseline; the callback must still classify and publish the same arrival.
         if (state.isFollowing && hasLiveKeyedHeldIntent()) return;
-        const webScroll = webScrollableElementRef.current?.scrollTop;
-        const currentOffset = isWebFrame && typeof webScroll === 'number' && Number.isFinite(webScroll)
-            ? webScroll
-            : legendListRef.current?.getState().scroll;
-        const offsetMoved = context?.offsetMoved ?? (
-            !isWebFrame
-            && lastObservedScrollOffsetRef.current !== null
-            && typeof currentOffset === 'number'
-            && Number.isFinite(currentOffset)
-            && Math.abs(currentOffset - lastObservedScrollOffsetRef.current) >= 1
-        );
-        if (
-            !isWebFrame
-            && lastObservedScrollOffsetRef.current === null
-            && typeof currentOffset === 'number'
-            && Number.isFinite(currentOffset)
-        ) {
-            lastObservedScrollOffsetRef.current = currentOffset;
+        let offsetMoved = context?.offsetMoved;
+        if (!isWebFrame) {
+            const currentOffset = legendListRef.current?.getState().scroll;
+            if (offsetMoved === undefined) {
+                offsetMoved =
+                    lastObservedScrollOffsetRef.current !== null
+                    && typeof currentOffset === 'number'
+                    && Number.isFinite(currentOffset)
+                    && Math.abs(currentOffset - lastObservedScrollOffsetRef.current) >= 1;
+            }
+            if (
+                lastObservedScrollOffsetRef.current === null
+                && typeof currentOffset === 'number'
+                && Number.isFinite(currentOffset)
+            ) {
+                lastObservedScrollOffsetRef.current = currentOffset;
+            }
         }
         const pendingCause = context?.pendingCause ?? 'layout';
         const cause = isWebFrame
@@ -749,11 +804,10 @@ function LegendListTranscriptRendererInner<TItem>(
             : resolveLegendNativeAtEndPublicationCause({
                 dragOrMomentumLive: userScrollIntent.isGestureActive(),
                 isFollowing: state.isFollowing,
-                offsetMoved,
+                offsetMoved: offsetMoved ?? false,
                 pendingCause,
                 scrollIntentAgeMs: Date.now() - userScrollIntent.lastInputAtMs(),
             });
-        const emit = props.onRendererAtEndChange;
         if (!emit) return;
         // Publish CHANGES only: geometry ticks (ResizeObserver, layout commits, state
         // listeners) re-observe identical facts at high frequency during streaming, and each
@@ -862,9 +916,11 @@ function LegendListTranscriptRendererInner<TItem>(
 
     const handleLegendScroll = React.useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
         invalidateNativePhysicalViewportCapture();
+        cancelWebSettledOffsetReport();
         const cause = pendingViewportCauseRef.current;
-        const state = readRendererAtEndState();
-        const webScroll = webScrollableElementRef.current?.scrollTop;
+        const webMetrics = isWebFrame ? readWebScrollMetrics() : null;
+        const state = readRendererAtEndObservation(isWebFrame ? webMetrics : undefined)?.state ?? null;
+        const webScroll = webMetrics?.scrollTop;
         const nextScrollOffset = isWebFrame && typeof webScroll === 'number' && Number.isFinite(webScroll)
             ? webScroll
             : event.nativeEvent.contentOffset.y;
@@ -883,8 +939,7 @@ function LegendListTranscriptRendererInner<TItem>(
         paneHeaderScrollSink?.reportTopDistance(nextScrollOffset);
         const webMovementFact: WebScrollMovementFact | undefined = (() => {
             if (!isWebFrame) return undefined;
-            const metrics = readWebScrollMetrics();
-            if (!metrics) {
+            if (!webMetrics) {
                 return {
                     atEndPublicationCause: cause === 'command' ? 'command' : 'layout',
                     direction: null,
@@ -895,14 +950,14 @@ function LegendListTranscriptRendererInner<TItem>(
                 };
             }
             return props.webDomObservation.observeGenuineScrollMovement({
-                distanceFromBottom: Math.max(0, metrics.scrollHeight - metrics.clientHeight - metrics.scrollTop),
+                distanceFromBottom: Math.max(0, webMetrics.scrollHeight - webMetrics.clientHeight - webMetrics.scrollTop),
                 fallbackObservedScrollTop: heldScrollIntentRef.current?.kind === 'end'
-                    ? Math.max(0, metrics.scrollHeight - metrics.clientHeight)
+                    ? Math.max(0, webMetrics.scrollHeight - webMetrics.clientHeight)
                     : null,
                 isTrusted: (event.nativeEvent as NativeScrollEvent & { isTrusted?: boolean }).isTrusted === true,
-                metrics,
+                metrics: webMetrics,
                 pinThresholdPx:
-                    metrics.clientHeight * props.frame.rendererOptions.continuousFollow.endThresholdRatio,
+                    webMetrics.clientHeight * props.frame.rendererOptions.continuousFollow.endThresholdRatio,
                 semanticContext: {
                     atEndNonUserCause: cause === 'command' ? 'command' : 'layout',
                     // Per-frame ATTRIBUTION takes the unrevocable physical fact only (an open
@@ -1011,6 +1066,7 @@ function LegendListTranscriptRendererInner<TItem>(
             && !isClassifiedUserMovement
             && !userScrollInputExplainsMovement
             && hasLiveKeyedHeldIntent();
+        let didRequestSettle = false;
         if (movedAwayFromTail && !webUserMovedAwayFromTail && userScrollInputExplainsMovement) {
             // Web could NEVER reach a release branch before this (`!isWebFrame &&` guarded the
             // only one), so every unattributed frame re-asserted the hold and re-opened the
@@ -1023,12 +1079,14 @@ function LegendListTranscriptRendererInner<TItem>(
             // below are all true, so "moved away from tail" cannot wake the still-live keyed
             // owner even though DOM truth reports a residual. Legend's own non-user scroll is
             // fresh displacement evidence: resume the existing bounded transaction from it.
+            didRequestSettle = true;
             requestHeldIntentSettle();
         } else if (!webUserMovedAwayFromTail && movedAwayFromTail && heldIntentSettleInFlight) {
             // Chromium can emit one final scroll-anchor correction after both the layout
             // notification and the scheduled frame retry. That correction is not a user
             // detach: the interaction wrappers below cancel the held intent first for a
             // real wheel/drag. Reassert from the same renderer-owned tail target.
+            didRequestSettle = true;
             requestHeldIntentSettle();
         } else if (
             !webUserMovedAwayFromTail
@@ -1048,6 +1106,7 @@ function LegendListTranscriptRendererInner<TItem>(
                 // This is an external offset rollback (Legend's internal maintain/adjust
                 // path replaying a stale basis), not a user detach. Releasing here is
                 // symptom 3's terminal mechanism - the held tail must be re-asserted.
+                didRequestSettle = true;
                 requestHeldIntentSettle();
             }
         } else if (
@@ -1069,7 +1128,12 @@ function LegendListTranscriptRendererInner<TItem>(
             // start and never latches. Mirrors the jump-to-bottom replacement (scrollToEnd).
             latchHeldEndIntent();
         }
-        emitRendererAtEndState({ offsetMoved, pendingCause: cause, webMovementFact });
+        emitRendererAtEndState({
+            offsetMoved,
+            pendingCause: cause,
+            webMetrics: isWebFrame && !didRequestSettle ? webMetrics : undefined,
+            webMovementFact,
+        });
         tryAcknowledgeInitialPresentationSettlement();
         // Web capture checks the physical row against the viewport; coalesce detached scroll
         // ticks to scroll-idle settlement (and capture synchronously on unmount/drag-end) so
@@ -1088,7 +1152,7 @@ function LegendListTranscriptRendererInner<TItem>(
             props.onScroll?.(event);
         }
         if (pendingViewportCauseRef.current === cause) pendingViewportCauseRef.current = 'layout';
-    }, [cancelWebRetainedViewportCapture, emitRendererAtEndState, hasLiveKeyedHeldIntent, hasPendingHeldIntentCorrection, heldIntentSettleUntilRef, heldScrollIntentRef, invalidateNativePhysicalViewportCapture, isWebFrame, latchHeldEndIntent, paneHeaderScrollSink, props.frame.rendererOptions.continuousFollow.endThresholdRatio, props.onScroll, props.onStartReachedThreshold, props.viewportRetention, props.webDomObservation, readRendererAtEndState, readWebScrollMetrics, releaseHeldScrollIntent, requestHeldIntentSettle, scheduleWebRetainedViewportCapture, scrollActivity, tryAcknowledgeInitialPresentationSettlement, userScrollIntent]);
+    }, [cancelWebRetainedViewportCapture, cancelWebSettledOffsetReport, emitRendererAtEndState, hasLiveKeyedHeldIntent, hasPendingHeldIntentCorrection, heldIntentSettleUntilRef, heldScrollIntentRef, invalidateNativePhysicalViewportCapture, isWebFrame, latchHeldEndIntent, paneHeaderScrollSink, props.frame.rendererOptions.continuousFollow.endThresholdRatio, props.onScroll, props.onStartReachedThreshold, props.viewportRetention, props.webDomObservation, readRendererAtEndObservation, readWebScrollMetrics, releaseHeldScrollIntent, requestHeldIntentSettle, scheduleWebRetainedViewportCapture, scrollActivity, tryAcknowledgeInitialPresentationSettlement, userScrollIntent]);
 
     const handleLegendWheel = React.useCallback((event: unknown) => {
         invalidateNativePhysicalViewportCapture();
@@ -1543,7 +1607,7 @@ function LegendListTranscriptRendererInner<TItem>(
     const handleLegendItemSizeChanged = React.useCallback(() => {
         invalidateNativePhysicalViewportCapture();
         advanceMovementEpoch();
-        emitSynthesizedContentSize();
+        emitSynthesizedContentSize({ forceOffsetSync: true });
         requestHeldIntentSettle({ deferFirstVerification: true });
     }, [advanceMovementEpoch, emitSynthesizedContentSize, invalidateNativePhysicalViewportCapture, requestHeldIntentSettle]);
     React.useLayoutEffect(() => {
@@ -1776,7 +1840,7 @@ function LegendListTranscriptRendererInner<TItem>(
         onEndReachedThreshold: props.onEndReachedThreshold,
         onItemSizeChanged: handleLegendItemSizeChanged,
         onLoad: (info) => {
-            emitSynthesizedContentSize();
+            emitSynthesizedContentSize({ forceOffsetSync: true });
             requestHeldIntentSettle();
             props.onLoad?.(info);
         },
@@ -1792,6 +1856,11 @@ function LegendListTranscriptRendererInner<TItem>(
         scrollEventThrottle: props.frame.rendererOptions.interaction.scrollEventThrottle,
         viewabilityConfig: props.viewabilityConfig,
     };
+    const handleLayoutCommit = React.useCallback(() => {
+        invalidateNativePhysicalViewportCapture();
+        emitSynthesizedContentSize();
+        onCommitLayoutEffectRef.current?.();
+    }, [emitSynthesizedContentSize, invalidateNativePhysicalViewportCapture]);
     return (
         <TranscriptRendererContentDemandProvider demand={contentDemand}>
             <PluginUiScrollActivityProvider tracker={scrollActivity}>
@@ -1812,11 +1881,7 @@ function LegendListTranscriptRendererInner<TItem>(
                     cellStore={cellStore}
                     legendProps={legendProps}
                     listRef={legendListRef}
-                    onCommit={() => {
-                        invalidateNativePhysicalViewportCapture();
-                        emitSynthesizedContentSize();
-                        props.onCommitLayoutEffect?.();
-                    }}
+                    onCommit={handleLayoutCommit}
                 />
             </View>
             </PluginUiScrollActivityProvider>

@@ -555,6 +555,10 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
             }));
             return;
         }
+        // `observeWebHostFacts` is a strict no-op unless this session holds an open restore
+        // transaction. Checking before `resolveWebScrollMetrics()` avoids synchronous forced DOM
+        // layout reads on every commit of bottom-following or already-settled sessions.
+        if (!deps.entryRestoreOwner.hasOpenTransaction(deps.sessionId)) return;
         const metrics = deps.resolveWebScrollMetrics();
         if (!metrics) return;
         const tolerancePx = Math.max(deps.pinThresholdPx, 2);
@@ -666,9 +670,21 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
         observeNativeEntryRestoreHostFacts,
     ]);
 
-    const runEntryRestoreAttempt = React.useCallback((): void => {
+    const executeEntryRestoreAttempt = React.useCallback((options?: Readonly<{ skipWebVerify?: boolean }>): void => {
         const entryViewport = deps.sessionEntryViewportRef.current;
         if (!entryViewport || entryViewport.sessionId !== deps.sessionId) return;
+        // Skip synchronous DOM metric reads and full-list anchor scans whenever the owner will
+        // return `[]` immediately (bottom-following entry, already-open, or already-closed).
+        const canAttemptEntryRestore =
+            entryViewport.shouldFollowBottom === false
+            && !deps.entryRestoreOwner.hasOpenTransaction(deps.sessionId)
+            && deps.entryRestoreOwner.telemetryState(deps.sessionId) !== 'closed';
+        if (!canAttemptEntryRestore) {
+            if (!options?.skipWebVerify && Platform.OS === 'web' && deps.sessionOpenLatch.initialFillStatus() === 'done') {
+                verifyWebEntryRestoreTransaction();
+            }
+            return;
+        }
         const { contentHeight, layoutHeight } = resolveEntryRestoreCanonicalMetrics();
         const renderedItems = deps.listDataRef.current;
         const items = Platform.OS === 'web' ? deps.decomposedItems : renderedItems;
@@ -742,7 +758,7 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
                 hasObservedScrollSinceSessionEntry(),
         });
         applyEntryRestoreOwnerEffects(effects);
-        if (Platform.OS === 'web' && deps.sessionOpenLatch.initialFillStatus() === 'done') {
+        if (!options?.skipWebVerify && Platform.OS === 'web' && deps.sessionOpenLatch.initialFillStatus() === 'done') {
             verifyWebEntryRestoreTransaction();
         }
     }, [
@@ -758,14 +774,18 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
         deps.resolveSeqForViewportAnchor,
         deps.sessionId,
         deps.sessionOpenLatch,
+        hasObservedScrollSinceSessionEntry,
         resolveEntryRestoreCanonicalMetrics,
         resolveEntryRestoreDeadlineMs,
         verifyWebEntryRestoreTransaction,
     ]);
+    const runEntryRestoreAttempt = React.useCallback((): void => {
+        executeEntryRestoreAttempt();
+    }, [executeEntryRestoreAttempt]);
     useCommittedTranscriptRef(deps.attemptEntryRestoreRef, runEntryRestoreAttempt);
 
     React.useLayoutEffect(() => {
-        runEntryRestoreAttempt();
+        executeEntryRestoreAttempt({ skipWebVerify: true });
         if (Platform.OS === 'web') {
             verifyWebEntryRestoreTransaction();
         }
@@ -775,7 +795,7 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
         deps.listDataLength,
         deps.listLayoutHeight,
         deps.sessionId,
-        runEntryRestoreAttempt,
+        executeEntryRestoreAttempt,
         verifyWebEntryRestoreTransaction,
     ]);
 
@@ -799,7 +819,7 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
                     requestSessionOpenInitialFillRef.current();
                     break;
                 case 'request-entry-restore-attempt':
-                    runEntryRestoreAttempt();
+                    executeEntryRestoreAttempt({ skipWebVerify: true });
                     verifyWebEntryRestoreTransaction();
                     break;
             }
@@ -810,7 +830,7 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
         deps.nativeMountSettleDeadlineReachedRef,
         deps.setNativeMountSettleDeadlineReached,
         deps.updateNativeInitialViewportPendingObservation,
-        runEntryRestoreAttempt,
+        executeEntryRestoreAttempt,
         verifyWebEntryRestoreTransaction,
     ]);
     useCommittedTranscriptRef(
