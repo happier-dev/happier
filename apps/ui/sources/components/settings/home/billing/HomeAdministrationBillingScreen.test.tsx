@@ -124,6 +124,21 @@ describe('HomeAdministrationBillingScreen', () => {
         expect(ids(screen)).not.toContain('home-billing-resync:gia');
     });
 
+    it('reads the queue once when the page opens again for the same Account', async () => {
+        const home = await addHome({ plans: true });
+        harness.answer(home, QUEUE_PATH, { body: { items: [queueRow('pia', 'Pia Lund', ['past_due'])], nextCursor: null } });
+        const screen = await renderBilling(home);
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-row:pia'));
+        expect(harness.requestsFor(QUEUE_PATH)).toHaveLength(1);
+        await act(async () => screen.tree.unmount());
+
+        // The return visit shows the Home's last answer under the Account's own lifetime before this reader binds.
+        const reopened = await renderScreen(<HomeAdministrationBillingScreen serverId={home} />);
+        await waitForHomeGovernance(() => expect(ids(reopened)).toContain('home-billing-row:pia'));
+        await act(async () => { await Promise.resolve(); });
+        expect(harness.requestsFor(QUEUE_PATH)).toHaveLength(2);
+    });
+
     it('resyncs one account and reads the queue again', async () => {
         const home = await addHome({ plans: true });
         harness.answer(home, QUEUE_PATH, { body: { items: [queueRow('pia', 'Pia Lund', ['past_due'])], nextCursor: null } });

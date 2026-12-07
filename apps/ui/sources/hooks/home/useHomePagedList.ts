@@ -3,7 +3,7 @@ import type { HomeAdministrationEventV1 } from '@happier-dev/protocol/home/gover
 
 import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
 import type { HomeGovernanceQueryOutcome } from '@/sync/ops/home/homeGovernanceActionExecution';
-import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readServerAccountScopeOwnerLifetime, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
 import { listHomeAudit } from '@/sync/ops/home/homeGovernanceOperations';
 import { applyHomeActivityObservation, getHomeActivityObservation, homeActivityQueryKey } from '@/sync/store/home/governance/homeGovernanceSnapshots';
@@ -47,8 +47,8 @@ const EMPTY: PagedState<never> = Object.freeze({
 /**
  * One keyset-paged Home read: the first page on open, Load more from the Home's cursor, Reload from the top.
  *
- * A new `key` starts over (null reads nothing). Answers for a superseded key, a superseded reload or a
- * lifetime that is no longer current are dropped. `retained` rows (an earlier visit's answer) show while the
+ * A new `key` or a new Account credential starts over (null reads nothing). Answers for a superseded key, a
+ * superseded reload or a credential that is no longer current are dropped. `retained` rows (an earlier visit's answer) show while the
  * first read runs; `observe` hears each answer and each withdrawal so their owner can keep them.
  */
 export function useHomePagedList<Row>(input: Readonly<{
@@ -58,7 +58,10 @@ export function useHomePagedList<Row>(input: Readonly<{
     retained?: readonly Row[];
     observe?: (rows: readonly Row[] | null) => void;
 }>): HomePagedList<Row> {
-    const { key, lifetime, retained } = input;
+    const { key, retained } = input;
+    // The rows follow the Account's credential, not the reader bound to it: a return visit shows them under the
+    // Account's own lifetime before its reader binds, and that hand-over is the same credential, so it reads once.
+    const lifetime = input.lifetime ? readServerAccountScopeOwnerLifetime(input.lifetime) : input.lifetime;
     // The latest read and observer; `key` alone decides when a read starts over.
     const readRef = React.useRef(input.read);
     readRef.current = input.read;
