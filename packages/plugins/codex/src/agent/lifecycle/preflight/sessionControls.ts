@@ -216,8 +216,10 @@ export const CODEX_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
   probeModes: async (context) => usesCodexAppServer(context)
     ? (await readCodexPreflightSessionControls(context))?.availableModes ?? null
     : (await readCodexAcpPreflightSessionControls(context))?.modes ?? null,
+  // Codex app-server controls always report an empty configOptions list (state/controls.ts);
+  // avoid spawning a dedicated app-server subprocess and executing model/mode RPCs only to return [].
   probeConfigOptions: async (context) => usesCodexAppServer(context)
-    ? (await readCodexPreflightSessionControls(context))?.configOptions ?? null
+    ? []
     : await readCodexAcpPreflightSessionControls(context),
   probeCatalogs: async (context) => {
     if (!usesCodexAppServer(context)) {

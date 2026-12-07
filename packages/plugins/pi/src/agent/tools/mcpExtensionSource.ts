@@ -180,10 +180,17 @@ function createMcpServers(pi, config, onRegistered) {
     async start() {
       const servers = Object.entries(config.mcpServers || {});
       if (strict) {
-        // Explicit strict selection retains its existing joined startup contract.
+        // Explicit strict selection retains its existing joined startup contract
+        // while initializing independent MCP servers concurrently.
         discovery = (async () => {
-          try { for (const server of servers) await discover(server); }
-          catch (error) { await closeConnections(); publishFailures(); throw error; }
+          const results = await Promise.allSettled(servers.map(discover));
+          const rejected = results.find((entry) => entry.status === "rejected");
+          if (rejected) {
+            stopped = true;
+            await closeConnections();
+            publishFailures();
+            throw rejected.reason;
+          }
         })();
         await discovery;
       } else {

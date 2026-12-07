@@ -188,16 +188,34 @@ function readPluginToolCatalog(params?: Readonly<{
     : [];
 }
 
+const cachedCatalogByPluginToolCatalog = new WeakMap<readonly ProjectedPluginToolCatalogEntry[], ActionToolCatalog>();
+
 export function createActionToolCatalog(params?: Readonly<{
   registry?: ResolvedContributionRegistry;
   pluginToolCatalog?: readonly ProjectedPluginToolCatalogEntry[];
 }>): ActionToolCatalog {
+  const explicitCatalog = params?.pluginToolCatalog;
+  if (explicitCatalog !== undefined) {
+    if (explicitCatalog.length === 0) return readBuiltInActionTools().catalog;
+    const cached = cachedCatalogByPluginToolCatalog.get(explicitCatalog);
+    if (cached) return cached;
+    const built = indexActionToolEntries([
+      ...readBuiltInActionTools().entries,
+      ...explicitCatalog.map(toPluginToolEntry),
+    ]);
+    cachedCatalogByPluginToolCatalog.set(explicitCatalog, built);
+    return built;
+  }
   const pluginToolCatalog = readPluginToolCatalog(params);
   if (pluginToolCatalog.length === 0) return readBuiltInActionTools().catalog;
-  return indexActionToolEntries([
+  const cached = cachedCatalogByPluginToolCatalog.get(pluginToolCatalog);
+  if (cached) return cached;
+  const built = indexActionToolEntries([
     ...readBuiltInActionTools().entries,
     ...pluginToolCatalog.map(toPluginToolEntry),
   ]);
+  cachedCatalogByPluginToolCatalog.set(pluginToolCatalog, built);
+  return built;
 }
 
 function getActionToolEntryById(actionId: string, params?: Readonly<{
@@ -410,9 +428,13 @@ export function getActionToolIdForToolName(
   catalog?: ActionToolCatalog,
 ): string | null {
   if (catalog) return catalog.byToolName.get(toolName)?.id ?? null;
-  return readBuiltInActionToolIds().get(toolName)
-    ?? readPluginToolCatalog(params).find((tool) => tool.name === toolName)?.actionId
-    ?? null;
+  const builtInId = readBuiltInActionToolIds().get(toolName);
+  if (builtInId) return builtInId;
+  const pluginToolCatalog = readPluginToolCatalog(params);
+  if (pluginToolCatalog.length === 0) return null;
+  const cached = cachedCatalogByPluginToolCatalog.get(pluginToolCatalog);
+  if (cached) return cached.byToolName.get(toolName)?.id ?? null;
+  return pluginToolCatalog.find((tool) => tool.name === toolName)?.actionId ?? null;
 }
 
 export function getEquivalentActionIdForBuiltInTool(

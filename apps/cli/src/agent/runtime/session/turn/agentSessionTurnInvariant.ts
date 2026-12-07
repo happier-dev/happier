@@ -1,6 +1,6 @@
 import { createProviderContinuationContexts } from './providerContinuations';
 import { isSessionScopedRuntimeTranscriptEvent } from '../events/runtimeTranscriptScope';
-import { AgentSessionRuntimeEventSchema } from '@happier-dev/protocol/runtime/agentSessionV1';
+import { parseAgentSessionRuntimeEventFast } from '../events/agentSessionRuntimeEventStream';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/protocol/runtime';
 import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { carryHolderReplayRange } from '@/subprocess/supervision/sessionHolderReplayPosition';
@@ -209,14 +209,14 @@ export function createAgentSessionTurnInvariant<TProviderContext extends object 
 
     return Object.freeze({
         observe(input): AgentSessionTurnInvariantObservation<TProviderContext> {
-            const parsed = AgentSessionRuntimeEventSchema.safeParse(input);
+            const parsed = parseAgentSessionRuntimeEventFast(input);
             if (!parsed.success) {
                 const candidate = input && typeof input === 'object'
                     ? input as Readonly<{ kind?: unknown; sequence?: unknown; turnId?: unknown }>
                     : null;
                 return { status: 'rejected', diagnostic: diagnostic('agent_runtime_event_invalid', candidate) };
             }
-            const event = carryHolderReplayRange(input as object, aliasAdoptedTurn(parsed.data as AgentSessionRuntimeEvent));
+            const event = carryHolderReplayRange(input as object, aliasAdoptedTurn(parsed.data));
             if (event.sessionId !== params.sessionId) {
                 return reject('agent_runtime_event_session_mismatch', event);
             }

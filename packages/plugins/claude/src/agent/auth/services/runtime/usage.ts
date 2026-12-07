@@ -335,6 +335,25 @@ function mapSyntheticClaudeApiErrorToUsageDetails(
     'statusCode',
     'status_code',
   ]));
+  const hasCompatibleStatus = status === null || status === 429 || status === 529;
+  if (!hasCompatibleStatus) return null;
+
+  const canBeAssistantApiError =
+    (record.type === 'assistant' || record.type === 'assistant_response')
+    && (record.isApiErrorMessage === true || readString(record.error) !== null);
+  const canBeResultApiError =
+    (record.type === 'result' || knownProviderFailure)
+    && (
+      status === 429
+      || status === 529
+      || record.is_error === true
+      || knownProviderFailure
+      || readString(record.subtype)?.includes('error') === true
+    );
+  const canBeStructuredCapacityError = status === 529;
+  // Short-circuit before recursive regex tree walks when no error precondition can succeed.
+  if (!canBeAssistantApiError && !canBeResultApiError && !canBeStructuredCapacityError) return null;
+
   const hasRateLimitEvidence = records.some(containsRateLimitEvidence);
   const organizationSpendLimit = hasOrganizationSpendLimitCode(records);
   const hasDeclaredUsageLimit = organizationSpendLimit || records.some((source) => source.apiError === 'usage_limit_reached');
@@ -343,24 +362,15 @@ function mapSyntheticClaudeApiErrorToUsageDetails(
   const providerLimitId = hasProviderCapacityEvidence ? 'server_overloaded' : readSyntheticProviderLimitId(records);
   const hasUsageLimitEvidence = hasDeclaredUsageLimit || records.some(containsUsageLimitEvidence)
     || (!hasProviderCapacityEvidence && !hasTransientThrottleEvidence && providerLimitId !== undefined);
-  const hasCompatibleStatus = status === null || status === 429 || status === 529;
-  const isAssistantApiError =
-    (record.type === 'assistant' || record.type === 'assistant_response')
-    && (record.isApiErrorMessage === true || readString(record.error) !== null)
-    && (hasRateLimitEvidence || hasUsageLimitEvidence || hasTransientThrottleEvidence || hasProviderCapacityEvidence || status === 429)
-    && hasCompatibleStatus;
-  const isResultApiError =
-    (record.type === 'result' || knownProviderFailure)
-    && hasCompatibleStatus
-    && (status === 429 || hasRateLimitEvidence || hasUsageLimitEvidence || hasTransientThrottleEvidence || hasProviderCapacityEvidence)
-    && (
-      status === 429
-      || status === 529
-      || record.is_error === true
-      || knownProviderFailure
-      || readString(record.subtype)?.includes('error') === true
-    );
-  const isStructuredCapacityError = hasProviderCapacityEvidence && status === 529;
+  const hasAnyLimitEvidence =
+    status === 429
+    || hasRateLimitEvidence
+    || hasUsageLimitEvidence
+    || hasTransientThrottleEvidence
+    || hasProviderCapacityEvidence;
+  const isAssistantApiError = canBeAssistantApiError && hasAnyLimitEvidence;
+  const isResultApiError = canBeResultApiError && hasAnyLimitEvidence;
+  const isStructuredCapacityError = canBeStructuredCapacityError && hasProviderCapacityEvidence;
   if (!isAssistantApiError && !isResultApiError && !isStructuredCapacityError) return null;
 
   const timing = parseClaudeUsageLimitReset({
@@ -400,17 +410,34 @@ function mapSyntheticClaudeApiErrorToUsageDetails(
   };
 }
 
+const NON_FAILURE_SDK_MESSAGE_TYPES = new Set([
+  'stream_event',
+  'user',
+  'system',
+  'progress',
+  'attachment',
+  'tool_progress',
+  'tool_use_summary',
+  'auth_status',
+]);
+
 // Known provider failures (including StopFailure) use the same evidence parser as
 // SDK API-error records, without inventing a quota-window ID from an error class.
 export function mapClaudeProviderFailureToUsageDetails(evidence: unknown): NormalizedClaudeUsageLimitDetails | null {
-  if (isRecord(evidence) && (
-    evidence.type === 'rate_limit_event'
-    || evidence.type === 'assistant'
-    || evidence.type === 'assistant_response'
-    || evidence.type === 'result'
-  )) {
-    const usage = mapClaudeRateLimitEventToUsageDetails(evidence);
-    return usage ? { ...usage, limitCategory: usage.limitCategory ?? 'rate_limit' } : null;
+  if (isRecord(evidence)) {
+    const type = evidence.type;
+    if (typeof type === 'string' && NON_FAILURE_SDK_MESSAGE_TYPES.has(type)) {
+      return null;
+    }
+    if (
+      type === 'rate_limit_event'
+      || type === 'assistant'
+      || type === 'assistant_response'
+      || type === 'result'
+    ) {
+      const usage = mapClaudeRateLimitEventToUsageDetails(evidence);
+      return usage ? { ...usage, limitCategory: usage.limitCategory ?? 'rate_limit' } : null;
+    }
   }
   const usage = mapSyntheticClaudeApiErrorToUsageDetails(isRecord(evidence) ? evidence : { error: evidence }, true)
     ?? mapClaudeHeadersToUsageDetails(evidence);

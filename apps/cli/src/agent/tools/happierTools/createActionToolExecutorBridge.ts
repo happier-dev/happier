@@ -259,21 +259,50 @@ async function buildActionExecutorContext(params: Readonly<{
   };
 }
 
+type PluginToolOccurrenceIndex = Readonly<{
+  byActionId: ReadonlyMap<string, string | null>;
+  byActionAndToolName: ReadonlyMap<string, string | null>;
+}>;
+
+const occurrenceIndexByPluginCatalog = new WeakMap<readonly ProjectedPluginToolCatalogEntry[], PluginToolOccurrenceIndex>();
+
+function getPluginToolOccurrenceIndex(
+  pluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[],
+): PluginToolOccurrenceIndex {
+  const cached = occurrenceIndexByPluginCatalog.get(pluginToolCatalog);
+  if (cached) return cached;
+  const byActionId = new Map<string, string | null>();
+  const byActionAndToolName = new Map<string, string | null>();
+  for (let i = 0; i < pluginToolCatalog.length; i += 1) {
+    const tool = pluginToolCatalog[i]!;
+    const occurrenceId = tool.expectedContributorOccurrenceId?.trim();
+    if (!occurrenceId) continue;
+    const prevByAction = byActionId.get(tool.actionId);
+    if (prevByAction === undefined) byActionId.set(tool.actionId, occurrenceId);
+    else if (prevByAction !== occurrenceId) byActionId.set(tool.actionId, null);
+
+    const compositeKey = `${tool.actionId}\0${tool.name}`;
+    const prevByTool = byActionAndToolName.get(compositeKey);
+    if (prevByTool === undefined) byActionAndToolName.set(compositeKey, occurrenceId);
+    else if (prevByTool !== occurrenceId) byActionAndToolName.set(compositeKey, null);
+  }
+  const index: PluginToolOccurrenceIndex = { byActionId, byActionAndToolName };
+  occurrenceIndexByPluginCatalog.set(pluginToolCatalog, index);
+  return index;
+}
+
 function resolveExpectedContributorOccurrenceId(params: Readonly<{
   actionId: string;
   toolName?: string;
   pluginToolCatalog?: readonly ProjectedPluginToolCatalogEntry[];
 }>): string | undefined {
-  const occurrences = new Set(
-    (params.pluginToolCatalog ?? [])
-      .filter((tool) => (
-        tool.actionId === params.actionId
-        && (params.toolName === undefined || tool.name === params.toolName)
-      ))
-      .map((tool) => tool.expectedContributorOccurrenceId?.trim())
-      .filter((value): value is string => Boolean(value)),
-  );
-  return occurrences.size === 1 ? [...occurrences][0] : undefined;
+  const catalog = params.pluginToolCatalog;
+  if (!catalog || catalog.length === 0) return undefined;
+  const index = getPluginToolOccurrenceIndex(catalog);
+  const resolved = params.toolName === undefined
+    ? index.byActionId.get(params.actionId)
+    : index.byActionAndToolName.get(`${params.actionId}\0${params.toolName}`);
+  return typeof resolved === 'string' ? resolved : undefined;
 }
 
 function isInputRecord(value: unknown): value is Record<string, unknown> {

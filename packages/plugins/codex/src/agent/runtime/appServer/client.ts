@@ -258,13 +258,49 @@ export async function probeCodexRealtimeConversationFeature(params: Readonly<{
 
 function createCircularSafeJsonClone(value: unknown): unknown {
     if (value === undefined) return {};
-    const seen = new WeakSet<object>();
-    return JSON.parse(JSON.stringify(value, (_key, child) => {
-        if (typeof child !== 'object' || child === null) return child;
-        if (seen.has(child)) return '[Circular]';
-        seen.add(child);
-        return child;
-    })) as unknown;
+    const ancestors = new Set<object>();
+    const clone = (current: unknown): unknown => {
+        if (current === null) return null;
+        const kind = typeof current;
+        if (kind === 'string' || kind === 'boolean') return current;
+        if (kind === 'number') return Number.isFinite(current) ? current : null;
+        if (kind === 'bigint') throw new TypeError('Do not know how to serialize a BigInt');
+        if (kind !== 'object') return undefined;
+
+        const obj = current as Record<string, unknown>;
+        if (ancestors.has(obj)) return '[Circular]';
+        if (typeof (obj as { toJSON?: unknown }).toJSON === 'function') {
+            ancestors.add(obj);
+            try {
+                return clone((obj as { toJSON: () => unknown }).toJSON());
+            } finally {
+                ancestors.delete(obj);
+            }
+        }
+        ancestors.add(obj);
+        try {
+            if (Array.isArray(obj)) {
+                const length = obj.length;
+                const out = new Array<unknown>(length);
+                for (let i = 0; i < length; i += 1) {
+                    const item = clone(obj[i]);
+                    out[i] = item === undefined ? null : item;
+                }
+                return out;
+            }
+            const out: Record<string, unknown> = {};
+            const keys = Object.keys(obj);
+            for (let i = 0; i < keys.length; i += 1) {
+                const key = keys[i]!;
+                const next = clone(obj[key]);
+                if (next !== undefined) out[key] = next;
+            }
+            return out;
+        } finally {
+            ancestors.delete(obj);
+        }
+    };
+    return clone(value);
 }
 
 function toJsonValue(value: unknown): JsonValue {
