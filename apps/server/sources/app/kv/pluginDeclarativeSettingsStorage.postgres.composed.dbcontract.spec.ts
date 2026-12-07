@@ -47,19 +47,38 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
         }, async app => {
             let writes = 0;
             const headers = { "x-test-user-id": account.id };
+            const settingsUrl = `/v1/account/plugin-settings/${pluginId}`;
             const inject = async (url: string, method: "GET" | "POST", payload?: unknown) => {
                 const response = await app.inject({ method, url: new URL(url).pathname, headers, payload });
                 return { status: response.statusCode, data: response.json() };
             };
+            const postWithRevisionZero = () => app.inject({
+                method: "POST",
+                url: settingsUrl,
+                headers,
+                payload: {
+                    expectedRevision: 0,
+                    content: { t: "plain", v: { v: 1, values: { [fieldId]: 5 } } },
+                },
+            });
+            const absentConflict = await postWithRevisionZero();
+            expect(absentConflict.statusCode, absentConflict.body).toBe(200);
+            expect(absentConflict.json()).toEqual({ status: "conflict", revision: "absent" });
+            const stillAbsent = await app.inject({ method: "GET", url: settingsUrl, headers });
+            expect(stillAbsent.statusCode, stillAbsent.body).toBe(200);
+            expect(stillAbsent.json()).toEqual({ status: "absent" });
+
             const storage = createAccountPluginSettingsRecordStorage({
                 readCredentials: async () => ({ token: "fixture", encryption: null }),
                 isCurrentAccount: () => true,
                 resolveBaseUrl: () => "https://fixture.invalid",
                 http: {
                     get: url => inject(url, "GET"),
-                    post: (url, body) => {
+                    post: async (url, body) => {
                         writes += 1;
-                        return inject(url, "POST", body);
+                        const response = await inject(url, "POST", body);
+                        expect(response).toEqual({ status: 200, data: { status: "updated", revision: 1 } });
+                        return response;
                     },
                 },
             });
@@ -87,6 +106,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
             await expect(service.set(fieldId, 5, { expectedRevision: baseline.revision }))
                 .rejects.toMatchObject({ code: "plugin_settings_revision_conflict" });
             expect(writes).toBe(1);
+            const staleConflict = await postWithRevisionZero();
+            expect(staleConflict.statusCode, staleConflict.body).toBe(200);
+            expect(staleConflict.json()).toEqual({ status: "conflict", revision: 1 });
             await expect(service.snapshot()).resolves.toMatchObject({ revision: "1", values: { [fieldId]: 4 } });
         });
     });

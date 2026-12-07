@@ -98,8 +98,16 @@ export function registerPluginAccountSettingsRoutes(app: Fastify): void {
                 expectedRevision: request.body.expectedRevision,
                 envelope: request.body.content,
             });
-            if (result.status === "updated" || result.status === "conflict") {
+            if (result.status === "updated") {
                 return reply.send({ status: result.status, revision: result.revision });
+            }
+            if (result.status === "conflict") {
+                // An absent UserKV row reports version -1 from the CAS layer;
+                // project it onto the public 'absent' sentinel matching expectedRevision.
+                return reply.send({
+                    status: result.status,
+                    revision: result.revision < 0 ? "absent" : result.revision,
+                });
             }
             return reply.code(503).send(unavailable());
         } catch (error) {

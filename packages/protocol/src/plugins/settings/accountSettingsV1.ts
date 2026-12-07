@@ -252,7 +252,10 @@ export const PluginAccountSettingsMutationResponseV1Schema = lazyZodSchema(() =>
   }),
   z.strictObject({
     status: z.literal('conflict'),
-    revision: PluginAccountSettingsRevisionV1Schema,
+    revision: z.union([
+      PluginAccountSettingsRevisionV1Schema,
+      z.literal('absent'),
+    ]),
   }),
 ]));
 export type PluginAccountSettingsMutationResponseV1 = z.infer<typeof PluginAccountSettingsMutationResponseV1Schema>;

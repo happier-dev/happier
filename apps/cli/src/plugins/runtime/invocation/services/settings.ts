@@ -288,7 +288,7 @@ export type PluginAccountSettingsRecordRead =
 
 export type PluginAccountSettingsRecordWriteResult =
     | Readonly<{ status: 'updated'; revision: number }>
-    | Readonly<{ status: 'conflict'; revision: number }>
+    | Readonly<{ status: 'conflict'; revision: number | 'absent' }>
     | Readonly<{ status: 'outcomeUnknown' }>
     | Readonly<{ status: 'unavailable'; error?: PluginError }>;
 
