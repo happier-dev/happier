@@ -44,6 +44,8 @@ export function ManagedOneOffMachineFlow(
   props: ManagedMachineConfigurationRequest &
     Readonly<{
       onClose: () => void;
+      /** An enclosing flow's previous step, before choosing a provider. */
+      onBack?: () => void;
       /** The modal's chrome; a host sheet that presents the flow in place passes none and keeps its own. */
       setChrome?: CustomModalInjectedProps['setChrome'];
     }>,
@@ -97,7 +99,10 @@ export function ManagedOneOffMachineFlow(
   const back = React.useMemo(() => selected && !props.preset ? {
     onPress: () => { setChosen(selected.provisioner); setSelected(null); },
     testID: 'managed-config.continuation-cancel',
-  } : undefined, [selected, props.preset]);
+  } : !props.preset && props.onBack ? {
+    onPress: props.onBack,
+    testID: 'managed-selection.back-to-ways',
+  } : undefined, [selected, props.preset, props.onBack]);
   // Step two's question names the kind it starts ("Start a Vercel sandbox"); the configurator knows the kind.
   const [heading, setHeading] = React.useState<string | null>(null);
   const { setChrome } = props;

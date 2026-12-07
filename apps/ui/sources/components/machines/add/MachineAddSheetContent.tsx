@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { ManagedOneOffMachineFlow } from '@/components/settings/machines/managed/ManagedOneOffMachineFlow';
+import type { ManagedMachineConfigurationRequest } from '@/components/sessions/new/components/machineSelection/ManagedMachineSelectionOffers';
 
 import { useManagedMachineCreationPreference } from '@/components/settings/machines/managed/useManagedMachineAccountSettings';
 import type { CustomModalInjectedProps } from '@/modal/types';
@@ -18,7 +20,7 @@ export type MachineAddSheetProps = CustomModalInjectedProps &
     onUseMachine: (
       machine: Readonly<{ machineId: string; serverId: string }>,
     ) => void;
-    onCreate?: () => void;
+    createConfiguration?: ManagedMachineConfigurationRequest;
   }>;
 
 /** The Connect a machine sheet's content: the one Add a machine flow, in its sheet presentation. */
@@ -34,7 +36,8 @@ export function MachineAddSheetContent(props: MachineAddSheetProps) {
     accountScope.binding,
     accountScope.resolution,
   );
-  const { onClose, onUseMachine, onCreate } = props;
+  const { onClose, onUseMachine, createConfiguration, setChrome } = props;
+  const [creating, setCreating] = React.useState(false);
   const useMachine = React.useCallback(
     (machine: Readonly<{ machineId: string; serverId: string }>) => {
       completeMachineAddWatch();
@@ -44,10 +47,17 @@ export function MachineAddSheetContent(props: MachineAddSheetProps) {
     [onClose, onUseMachine],
   );
   const create = React.useCallback(() => {
-    onClose();
-    onCreate?.();
-  }, [onClose, onCreate]);
-  if (!props.setChrome) return null;
+    setChrome?.(null);
+    setCreating(true);
+  }, [setChrome]);
+  const backToWays = React.useCallback(() => {
+    setChrome?.(null);
+    setCreating(false);
+  }, [setChrome]);
+  if (!setChrome) return null;
+  if (creating && createConfiguration) return <ManagedOneOffMachineFlow
+    {...createConfiguration} setChrome={setChrome} onClose={onClose} onBack={backToWays}
+  />;
   return (
     <MachineAddFlowSheet
       testID="machine-add-sheet"
@@ -57,7 +67,7 @@ export function MachineAddSheetContent(props: MachineAddSheetProps) {
       setChrome={props.setChrome}
       onClose={onClose}
       onUseMachine={useMachine}
-      onCreate={onCreate ? create : undefined}
+      onCreate={createConfiguration ? create : undefined}
     />
   );
 }

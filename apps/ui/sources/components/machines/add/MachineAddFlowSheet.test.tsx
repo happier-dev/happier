@@ -46,6 +46,7 @@ async function renderSheet(
     onUseMachine?: (
       machine: Readonly<{ machineId: string; serverId: string }>,
     ) => void;
+    create?: boolean;
   }> = {},
 ) {
   const serverId = await harness.addHome({
@@ -64,6 +65,7 @@ async function renderSheet(
   }
   const { MachineAddFlowSheet } = await import('./MachineAddFlowSheet');
   const { useMachineAddFlow } = await import('./useMachineAddFlow');
+  const { MachineAddSheetContent } = await import('./MachineAddSheetContent');
   const chromes: Card[] = [];
   function Sheet(
     props: Readonly<{
@@ -71,6 +73,9 @@ async function renderSheet(
     }>,
   ) {
     const flow = useMachineAddFlow({ startedFrom: 'picker' });
+    if (options.create) return <MachineAddSheetContent purpose="session" serverId={serverId}
+      setChrome={props.setChrome} onClose={vi.fn()} onUseMachine={vi.fn()}
+      createConfiguration={{ serverId, preset: null, accountId: 'owner', onUse: vi.fn(), startsSession: false }} />;
     return (
       <MachineAddFlowSheet
         testID="machine-add-sheet"
@@ -102,6 +107,19 @@ const primaryTitle = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
     .find((node) => typeof node.props.title === 'string')?.props.title;
 
 describe('Connect a machine, as a flow sheet', () => {
+  it('continues Create one into the shared provider flow in place, and Back returns to the ways', async () => {
+    const { screen, chrome } = await renderSheet({ create: true });
+    await screen.pressByTestIdAsync('machine-add-sheet.choice:create');
+    await screen.pressByTestIdAsync('machine-add-sheet.primary');
+    await waitForHomeGovernance(() => expect(chrome()).toMatchObject({
+      screenKey: 'where', title: t('managedOneOff.whereTitle'),
+    }));
+    expect(chrome().back).toBeDefined();
+    await act(async () => chrome().back?.onPress());
+    await waitForHomeGovernance(() => expect(chrome()).toMatchObject({ screenKey: 'which' }));
+    expect(screen.findAllByTestId('machine-add-sheet.choice:create').length).toBeGreaterThan(0);
+    await screen.unmount();
+  });
   it('asks which machine should join, and the chosen way opens its fields in place', async () => {
     const { screen, chrome } = await renderSheet();
     await waitForHomeGovernance(() =>

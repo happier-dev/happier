@@ -3066,15 +3066,18 @@ export function useNewSessionScreenModel(input?: Readonly<{
         router.push('/(app)/settings/machines');
     }, [router]);
     // "Connect a machine…" opens the Add a machine flow sheet over the composer; the machine that joins comes back
-    // through the one exact-target commit. Create one keeps its Settings route until the one-off flow takes it.
+    // through the one exact-target commit. Create one uses the picker's one-off owner in that same sheet.
     const onOpenAddMachine = React.useCallback(() => {
         presentMachineAddSheet({
             purpose: 'session',
             ...(targetServerId ? { serverId: targetServerId } : {}),
             onUseMachine: (machine) => commitExactMachineTarget({ serverId: machine.serverId, machineId: machine.machineId }),
-            onCreate: () => router.push({ pathname: '/settings/machines/add', params: { intent: 'connect', path: 'create', draftId, ...(dataId ? { dataId } : {}) } }),
+            createConfiguration: targetServerId && temporaryComputerTargetBinding?.isCurrent() ? {
+                serverId: targetServerId, accountId: temporaryComputerTargetBinding.accountId, preset: null,
+                onUse: useManagedMachine, startsSession: managedMachineStartsSession(),
+            } : undefined,
         });
-    }, [commitExactMachineTarget, router, draftId, dataId, targetServerId]);
+    }, [commitExactMachineTarget, targetServerId, temporaryComputerTargetBinding, useManagedMachine, managedMachineStartsSession]);
     const selectMachinePoolTarget = React.useCallback((target: Readonly<{
         serverId: string;
         poolId: string;

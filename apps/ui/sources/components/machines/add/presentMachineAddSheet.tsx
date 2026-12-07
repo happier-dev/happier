@@ -53,8 +53,8 @@ export type PresentMachineAddSheetInput = Readonly<{
   serverId?: string;
   /** A machine joined and the person chose Use: the sheet closes first, then this runs. */
   onUseMachine: MachineAddSheetProps['onUseMachine'];
-  /** Create one continues elsewhere (the one-off machine flow): the sheet closes first, then this runs. */
-  onCreate?: () => void;
+  /** Create one runs the shared one-off flow inside this sheet and returns its draft to the opener. */
+  createConfiguration?: MachineAddSheetProps['createConfiguration'];
 }>;
 
 /**
@@ -71,7 +71,7 @@ export function presentMachineAddSheet(
       purpose: input.purpose ?? 'machine',
       serverId: input.serverId,
       onUseMachine: input.onUseMachine,
-      onCreate: input.onCreate,
+      createConfiguration: input.createConfiguration,
     },
     chrome: createMachineAddSheetChrome(),
     closeOnBackdrop: true,
