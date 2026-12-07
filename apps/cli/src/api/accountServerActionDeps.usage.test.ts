@@ -57,9 +57,8 @@ import { createCliMcpServerActionExecuteV1 } from '@/session/actions/cliActionDe
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { QualifiedConnectedServiceUsageSourceV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import { ProviderAccountUsageDaySummaryBatchReadV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, QualifiedConnectedServiceUsageSourceV4Schema, QualifiedProviderAccountUsageRecordResponseV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { ProviderAccountUsageDaySummaryBatchReadV1Schema, type ProviderAccountUsageDaySummaryBatchFrameV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { ConnectedServiceQuotaGetResultV1Schema, QualifiedProviderAccountUsageHistoryRequestV4Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { createCliConnectedServiceAction } from '@/session/actions/connectedServiceActionDeps';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
@@ -1686,7 +1685,11 @@ describe('CLI and MCP personal usage Account transport', () => {
         ? reply.code(503).send({ error: 'provider_account_usage_read_failed' })
         : { source: requested, recordId: snapshot.recordId, providerAccountId: 'subject', fetchedAt: record.metadata.fetchedAt, staleAfterMs: 1000 };
     });
-    const record = { content: { t: 'plain', v: snapshot }, metadata: { fetchedAt: 150, staleAfterMs: 1000, status: 'ok' }, sources: [source, healthySource] };
+    const record: z.infer<typeof QualifiedProviderAccountUsageRecordResponseV4Schema> = {
+      content: { t: 'plain', v: snapshot },
+      metadata: { fetchedAt: 150, staleAfterMs: 1000, status: 'ok' },
+      sources: [source, healthySource],
+    };
     app.get('/v4/connect/qualified/provider-account-usage/record', async (_request, reply) => {
       quotaHeadReads.record++;
       return ownershipRefusal === 'record' ? reply.code(409).send({ error: 'ownership_unproven' }) : record;
@@ -1696,7 +1699,7 @@ describe('CLI and MCP personal usage Account transport', () => {
       quotaHeadReads.batch++;
       const { queries } = ProviderAccountUsageDaySummaryBatchReadV1Schema.parse(request.body);
       expect(queries).toEqual([source, healthySource].map(source => ({ source, includeCurrent: true })));
-      const frames = queries.flatMap((query, index) => {
+      const frames = queries.flatMap<ProviderAccountUsageDaySummaryBatchFrameV1>((query, index) => {
         if (!('source' in query)) throw new Error('Expected an exact quota source');
         return ownershipRefusal === 'resolve' && query.source.ref.accountId === source.ref.accountId
           ? [{ index, kind: 'source', value: { error: 'ownership_unproven' } }]
