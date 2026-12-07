@@ -400,6 +400,9 @@ importers:
       '@happier-dev/plugin-ui':
         specifier: 0.0.0
         version: link:../../packages/plugin-ui
+      '@happier-dev/plugins-analytics-views':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/analytics-views
       '@happier-dev/plugins-antigravity':
         specifier: 0.0.0
         version: link:../../packages/plugins/antigravity
@@ -2687,6 +2690,9 @@ importers:
         specifier: 0.0.0
         version: link:../../plugin-sdk
     devDependencies:
+      '@happier-dev/protocol':
+        specifier: 0.0.0
+        version: link:../../protocol
       typescript:
         specifier: ^5.9.2
         version: 5.9.3

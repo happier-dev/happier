@@ -10,7 +10,8 @@ export type {
     PluginDeclarativeDocumentV1,
 } from './publicContract.js';
 
-export { PLUGIN_DECLARATIVE_DOCUMENT_CONTENT_TYPE_V1 } from './declarativeDocumentContentType.js';
+export { MAX_PLUGIN_DECLARATIVE_DOCUMENT_PLAIN_VALUES_V1 } from '@happier-dev/protocol/plugins/contributions/ui/declarative-document-authoring';
+export { MAX_PLUGIN_DECLARATIVE_DOCUMENT_RESOURCE_BYTES_V1, PLUGIN_DECLARATIVE_DOCUMENT_CONTENT_TYPE_V1 } from './declarativeDocumentContentType.js';
 
 /**
  * Validates author data through the canonical Protocol grammar before it is

@@ -20,7 +20,7 @@ import { ApprovalArtifactStateV1Schema } from '../approvals/approvalArtifactKind
 import { StoredContentPublicShareReadResponseV1Schema } from '../sharing/storedContentPublicShareV1.js';
 import { SessionDataKeyRecipientContentKeyV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
 import { ResourceRecipientKeyEnvelopeInputV1Schema, ResourceTeamShareScopeV1Schema } from '../teams/resourceGrantAccessV1.js';
-import { ArtifactTeamResourceKindV1Schema, DESIGN_WORK_ARTIFACT_KIND_V1 } from './artifactKindV1.js';
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, ArtifactTeamResourceKindV1Schema, DESIGN_WORK_ARTIFACT_KIND_V1 } from './artifactKindV1.js';
 export { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from './artifactRevisionV1.js';
 
 export const ArtifactActionIdV1Schema = lazyZodSchema(() => z.enum(ARTIFACT_ACTION_IDS_V1));
@@ -110,9 +110,9 @@ export const ArtifactRestoreInputV1Schema = (<T extends z.ZodMiniObject>(schema:
   bodyVersion: z.number().check(z.int(), z.positive()), expectedRevision: ArtifactRevisionV1Schema,
 }));
 
-/** A Design work restore must assign new revisions to changed and reintroduced frames. */
+/** Structured content owners settle restores that change domain revisions. */
 export function artifactRestoreRequiresContentOwnerV1(kind: string | null | undefined): boolean {
-  return kind === DESIGN_WORK_ARTIFACT_KIND_V1;
+  return kind === DESIGN_WORK_ARTIFACT_KIND_V1 || kind === ANALYTICS_VIEW_ARTIFACT_KIND_V1;
 }
 export const ArtifactHeaderV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, {
   ownerAccountId: z.string().check(z.minLength(1)), access: ArtifactCallerAccessV1Schema,

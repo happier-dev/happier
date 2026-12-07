@@ -1,5 +1,8 @@
 export { openZipEntriesV1, writeZipEntriesV1 } from './zipEntries.js';
 export {
+    ANALYTICS_VIEW_ACTION_IDS,
+    ANALYTICS_VIEW_ARTIFACT_KIND_V1,
+    ANALYTICS_VIEWS_PLUGIN_ID,
     ArtifactAccessActionOutputSchemasV1,
     ArtifactActionInputSchemasV1,
     ArtifactActionOutputSchemasV1,

@@ -1,3 +1,4 @@
+export { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 export {
     ArtifactActionInputSchemasV1,
     ArtifactActionOutputSchemasV1,
@@ -17,6 +18,7 @@ export {
     DESIGN_LAYER_EDIT_BATCH_LIMIT_V1,
 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
 export {
+    ANALYTICS_VIEW_ARTIFACT_KIND_V1,
     DESIGN_PREVIEW_ARTIFACT_KIND_V1,
     DESIGN_SYSTEM_ARTIFACT_KIND_V1,
     DESIGN_WORK_ARTIFACT_KIND_V1,

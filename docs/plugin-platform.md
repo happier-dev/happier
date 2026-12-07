@@ -8995,6 +8995,21 @@ Resource store those bytes immediately. If the watch supplies only the digest,
 the Workbench uses the existing finite Resource read. Later changes continue
 through the same observation.
 
+In 0.3 development, an Analytics View stores its `DataViewRefV1`, presentation and saved
+parameter values in an Account Artifact. A Board widget binds the Artifact ID. The mounted
+view reads the exact saved-query revision's trust status from Database Workbench and uses
+`database.statement.run` for bounded rows. P3 admits that statement for the invoking Account
+or agent Session. The view and the Board keep the query reference, and the definition owner
+keeps the query and its trust status.
+
+`happier.analytics-views/actions/update` is the content owner for view edits. The Action
+returns the Artifact revision and `executableChanged` after the revision-guarded write. Pinning
+a different query revision or changing the ordered parameter values sets that fact.
+
+The hosted consent Action requires explicit approval and a Verified source revision.
+Until the hosted transport is registered, consent and executable edits to a linked view
+return a typed unavailable result before changing the Artifact.
+
 Database Workbench Activity starts its first sample while the Account refresh
 cadence loads. When the cadence arrives it schedules subsequent samples.
 Each sample uses the finite read Action's standalone connection.

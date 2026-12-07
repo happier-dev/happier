@@ -11,6 +11,9 @@ import { buildWorkBoardArtifactHeaderV1, readWorkBoardArtifactSummaryV1 } from '
 import { createWorkBoardV1 } from '../boards/workBoardV1.js';
 import { ArtifactActionInputSchemasV1, ArtifactHeaderMetadataV1Schema, type ArtifactDocumentV1Schema } from '../artifacts/artifactActionsV1.js';
 import { z } from 'zod/mini';
+import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '../artifacts/artifactActionIdsV1.js';
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
+import { withArtifactExcerptV1 } from '../artifacts/artifactExcerptV1.js';
 import { buildWidgetSurfaceArtifactIdV1, buildWidgetSurfaceArtifactHeaderV1 } from '../widgets/widgetSurfaceArtifactV1.js';
 import { buildProviderAccountUsageRecordId } from '../connect/providerAccountUsagePrimitives.js';
 import { AccountNoticeArtifactBodyV1Schema, AccountNoticeArtifactHeaderV1Schema } from '../activity/usageNoticeArtifactV1.js';
@@ -156,6 +159,65 @@ describe('ordinary Artifact Actions', () => {
       expectedRevision: setup.revision, header: setup.header, body: setup.body }, context))
       .toMatchObject({ ok: false, errorCode: 'artifact_kind_internal' });
     expect(existing.read()).toEqual(setup);
+  });
+
+  it('keeps Analytics View executable edits out of generic document update and restore', async () => {
+    const view = { ...usageNoticeArtifact(), header: ArtifactHeaderMetadataV1Schema.parse({
+      kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, title: 'Recent orders',
+    }), body: JSON.stringify({ v: 1, source: { kind: 'database-query', savedQuery: {
+      ownerAccountId: 'owner', rowId: 'query', revision: 1,
+    } }, presentation: { kind: 'table' } }) };
+    const boundary = openedArtifactBoundary(view);
+    const executor = createActionExecutor({ artifactAction: boundary.action, readActionsSettings: usageNoticeApprovalPolicy });
+    const context: ActionExecutorContext = {
+      surface: 'ui', authority: 'present_user', runtimeAccountId: 'owner',
+      expectedAccountId: 'owner', actionCaller: { kind: 'host' },
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
+        'artifact.update': ['ui'], 'artifact.revisions.restore': ['ui'],
+      } }),
+    };
+    const write = { artifactId: view.artifactId, expectedRevision: view.revision, body: view.body };
+    await expect(executor.execute('artifact.update', { ...write, header: view.header }, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'artifact_kind_internal' });
+    await expect(executor.execute('artifact.update', { ...write, header: { title: view.header.title } }, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'artifact_kind_internal' });
+    await expect(executor.execute('artifact.revisions.restore', {
+      artifactId: view.artifactId, expectedRevision: view.revision, bodyVersion: 1,
+    }, context)).resolves.toMatchObject({ ok: false, errorCode: 'artifact_kind_internal' });
+    await expect(executor.execute('artifact.get', { artifactId: view.artifactId }, context))
+      .resolves.toMatchObject({ ok: true, result: { artifact: { header: view.header, revision: view.revision } } });
+    expect(boundary.read()).toEqual(view);
+    expect(withArtifactExcerptV1(view.header, view.body)).toEqual(view.header);
+
+    const caller = {
+      kind: 'plugin', pluginId: ANALYTICS_VIEWS_PLUGIN_ID, contributionLocalId: ANALYTICS_VIEW_ACTION_IDS.update,
+      occurrenceId: 'view-install', sourceCustody: { kind: 'bundled_first_party',
+        packagedRuntime: { kind: 'source_declaration', packageName: '@happier-dev/plugins-analytics-views' } },
+    } as const;
+    const pluginContext = { ...context, surface: 'plugin', authority: 'account_automation', actionCaller: caller,
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'artifact.update': ['plugin'] } }) } as const;
+    await expect(executor.execute('artifact.update', { ...write, header: view.header }, {
+      ...pluginContext, actionCaller: { ...caller, contributionLocalId: ANALYTICS_VIEW_ACTION_IDS.read },
+    })).resolves.toMatchObject({ ok: false, errorCode: 'artifact_kind_internal' });
+    const approvalsCreate = vi.fn(async () => ({ artifactId: 'pending-update' }));
+    const approvalExecutor = createActionExecutor({ artifactAction: boundary.action, approvalsCreate });
+    const approvalResult = await approvalExecutor.execute('artifact.update', { ...write, header: view.header }, {
+      ...pluginContext, serverId: 'home', actionRequestId: 'view-edit',
+      actionsSettings: normalizeActionsSettingsV1({ v: 1,
+        actions: { 'artifact.update': { approvalRequiredSurfaces: ['plugin'] } } }),
+    });
+    expect(approvalResult, JSON.stringify(approvalResult)).toMatchObject({ ok: false, errorCode: 'approval_context_unavailable' });
+    expect(approvalsCreate).not.toHaveBeenCalled();
+    expect(boundary.read()).toEqual(view);
+    await expect(executor.execute('artifact.update', { ...write, header: view.header }, pluginContext))
+      .resolves.toMatchObject({ ok: true, result: { revision: { headerVersion: 2, bodyVersion: 2 } } });
+
+    const attachedBody = JSON.stringify({ ...JSON.parse(view.body), hostedDataViewId: 'hosted-copy' });
+    const attach = { ...write, expectedRevision: { headerVersion: 2, bodyVersion: 2 }, header: view.header, body: attachedBody };
+    await expect(executor.execute('artifact.update', attach, {
+      ...pluginContext, actionCaller: { ...caller, contributionLocalId: ANALYTICS_VIEW_ACTION_IDS.hostedConsent },
+    })).resolves.toMatchObject({ ok: true, result: { revision: { headerVersion: 3, bodyVersion: 3 } } });
+    expect(boundary.read()?.body).toBe(attachedBody);
   });
 
   it('saves a person’s reviewed document edit through the UI without a second approval', async () => {

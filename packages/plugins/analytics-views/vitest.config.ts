@@ -1,13 +1,9 @@
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
-import { createWorkspacePackageSourcesPlugin } from '../../../scripts/testing/vitestWorkspacePackageResolution.js';
-import { resolveVitestWorkers } from '../../../scripts/testing/vitestWorkers.js';
+import workbenchTestConfig from '../database-workbench/vitest.config.js';
 
+// The Workbench test owner compiles its native SQLite worker from current source.
 export default defineConfig({
+    ...workbenchTestConfig,
     root: fileURLToPath(new URL('.', import.meta.url)),
-    plugins: [createWorkspacePackageSourcesPlugin(['database-protocol', 'plugin-sdk', 'protocol'].map(name => ({
-        packageName: `@happier-dev/${name}`,
-        packageSourceRoot: fileURLToPath(new URL(`../../${name}/src`, import.meta.url)),
-    })))],
-    test: { ...resolveVitestWorkers(), environment: 'node', include: ['src/**/*.test.ts'] },
 });

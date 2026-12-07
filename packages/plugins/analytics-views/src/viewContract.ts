@@ -1,4 +1,4 @@
-import { SavedDatabaseQueryRefV1Schema } from '@happier-dev/database-protocol/v1';
+import { SavedDatabaseQueryRefV1Schema, type SavedDatabaseQueryTrustStatusV1 } from '@happier-dev/database-protocol/v1';
 import { DatabaseValueV1Schema } from '@happier-dev/plugin-sdk/database';
 import {
     defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion,
@@ -19,7 +19,9 @@ export const DataViewRefV1Schema = defineProtocolObject({
 }, closed);
 export type DataViewRefV1 = ProtocolSchemaOutput<typeof DataViewRefV1Schema>;
 
-export const AnalyticsViewPresentationV1Schema = defineProtocolObject({ kind: defineProtocolLiteral('table') }, closed);
+export const AnalyticsViewPresentationV1Schema = defineProtocolObject({
+    kind: defineProtocolLiteral('table'),
+}, closed);
 export const AnalyticsViewParametersV1Schema = defineProtocolArray(DatabaseValueV1Schema);
 export const AnalyticsViewTitleV1Schema = defineProtocolString({ minLength: 1 });
 
@@ -55,12 +57,20 @@ export const AnalyticsViewUpdateResultV1Schema = defineProtocolObject({
 }, closed);
 export type AnalyticsViewUpdateResultV1 = ProtocolSchemaOutput<typeof AnalyticsViewUpdateResultV1Schema>;
 
+const viewRef = defineProtocolObject({ artifactId: id, revision: artifactRevision }, closed);
+
 /** Content-owner assertion supplied under explicit hosted opt-in or renewed consent. */
 export const AnalyticsViewHostedConsentInputV1Schema = defineProtocolObject({
-    viewRef: defineProtocolObject({ artifactId: id, revision: artifactRevision }, closed),
+    viewRef,
     sourceRef: SavedDatabaseQueryRefV1Schema,
     contentDigest: id,
     artifactAccess: defineProtocolObject({ ownerAccountId: id, teamId: id.optional() }, closed),
     hostedDataViewId: id.optional(),
 }, closed);
 export type AnalyticsViewHostedConsentInputV1 = ProtocolSchemaOutput<typeof AnalyticsViewHostedConsentInputV1Schema>;
+
+export const ANALYTICS_VIEW_HOSTED_REQUIRES_VERIFIED_REVISION_V1 = 'hosted_requires_verified_revision';
+export type AnalyticsViewHostedTrustRefusalV1 = Readonly<{
+    code: typeof ANALYTICS_VIEW_HOSTED_REQUIRES_VERIFIED_REVISION_V1;
+    details: Readonly<{ status: Exclude<SavedDatabaseQueryTrustStatusV1, 'verified'> }>;
+}>;

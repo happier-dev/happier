@@ -3177,6 +3177,9 @@
 | `./providers` | `resolveProviderBindingCompatibilityWithFingerprintV1` | value | any |
 | `./providers` | `resolveProviderCatalogFormatParser` | value | any |
 | `./providers` | `resolveSessionModelSelectionIntentV1` | value | any |
+| `./resources` | `ANALYTICS_VIEWS_PLUGIN_ID` | value | any |
+| `./resources` | `ANALYTICS_VIEW_ACTION_IDS` | value | any |
+| `./resources` | `ANALYTICS_VIEW_ARTIFACT_KIND_V1` | value | any |
 | `./resources` | `ArtifactAccessActionOutputSchemasV1` | value | any |
 | `./resources` | `ArtifactActionInputSchemasV1` | value | any |
 | `./resources` | `ArtifactActionOutputSchemasV1` | value | any |
@@ -4389,6 +4392,8 @@
 | `./ui` | `MAX_COMPOSER_ATTACHMENT_LABEL_CODE_POINTS_V1` | value | any |
 | `./ui` | `MAX_COMPOSER_CONTENT_INSPECT_BYTES_V1` | value | any |
 | `./ui` | `MAX_COMPOSER_CONTROL_STATE_RESOURCE_BYTES_V1` | value | any |
+| `./ui` | `MAX_PLUGIN_DECLARATIVE_DOCUMENT_PLAIN_VALUES_V1` | value | any |
+| `./ui` | `MAX_PLUGIN_DECLARATIVE_DOCUMENT_RESOURCE_BYTES_V1` | value | any |
 | `./ui` | `OpenAutomationEventRequest` | type | any |
 | `./ui` | `OpenConnectedAccountsRequest` | type | any |
 | `./ui` | `OpenConnectedAccountsResult` | type | any |

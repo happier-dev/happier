@@ -15,3 +15,14 @@ export const ARTIFACT_ACTION_IDS_V1 = [
   'artifact.publish_from_file', 'artifact.revisions.list', 'artifact.revisions.restore', ARTIFACT_REVISIONS_TRIM_ACTION_ID_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1,
   ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1, 'artifact.public_link.list', 'artifact.public_link.revoke', 'artifact.public_link.audit', 'artifact.public_link.join',
 ] as const;
+
+/** The Analytics Views Action owns each structured definition write. */
+export const ANALYTICS_VIEWS_PLUGIN_ID = 'happier.analytics-views';
+export const ANALYTICS_VIEW_ACTION_IDS = {
+  create: 'create',
+  list: 'list',
+  read: 'read',
+  update: 'update',
+  hostedConsent: 'hosted-consent',
+  place: 'board-place',
+} as const;

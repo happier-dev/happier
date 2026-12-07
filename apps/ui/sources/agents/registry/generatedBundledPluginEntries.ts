@@ -1271,6 +1271,10 @@ export const BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES: readonly string[] = Objec
 
 /** First-party manifest presentation only; no installation or execution authority. */
 export const BUNDLED_FIRST_PARTY_PLUGIN_PRESENTATION: Readonly<Record<string, Readonly<{ displayName: PluginLocalizedStringV2; description?: PluginLocalizedStringV2 }>>> = Object.freeze({
+  "happier.analytics-views": Object.freeze({
+  "description": "Read saved queries and place results on existing work boards.",
+  "displayName": "Analytics Views"
+}),
   "happier.agent.antigravity": Object.freeze({
   "displayName": "Antigravity"
 }),

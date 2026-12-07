@@ -133,6 +133,7 @@
     "@happier-dev/sdk",
     "@happier-dev/session-core",
     "@happier-dev/triage-sources",
+    "@happier-dev/plugins-analytics-views",
     "@happier-dev/plugins-antigravity",
     "@happier-dev/plugins-app-context",
     "@happier-dev/plugins-auggie",
@@ -483,7 +484,8 @@
     "@happier-dev/plugins-document-previews": "0.0.0",
     "@happier-dev/plugins-seo": "0.0.0",
     "@happier-dev/plugins-seo-dataforseo": "0.0.0",
-    "@happier-dev/plugins-social": "0.0.0"
+    "@happier-dev/plugins-social": "0.0.0",
+    "@happier-dev/plugins-analytics-views": "0.0.0"
   },
   "devDependencies": {
     "@huggingface/transformers": "^3.8.1",

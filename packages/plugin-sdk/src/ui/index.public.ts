@@ -134,6 +134,8 @@ export type {
 } from './hostApi.js';
 export {
     definePluginDeclarativeDocumentV1,
+    MAX_PLUGIN_DECLARATIVE_DOCUMENT_PLAIN_VALUES_V1,
+    MAX_PLUGIN_DECLARATIVE_DOCUMENT_RESOURCE_BYTES_V1,
     PLUGIN_DECLARATIVE_DOCUMENT_CONTENT_TYPE_V1,
 } from './declarativeDocument.js';
 export type {
