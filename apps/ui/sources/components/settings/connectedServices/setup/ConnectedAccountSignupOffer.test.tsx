@@ -7,6 +7,8 @@ import type { PluginConnectedAccountAuthenticationV2 } from '@happier-dev/protoc
 import type { PublicProviderOfferV1 } from '@happier-dev/protocol/plans/providerOffersV1';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { Modal } from '@/modal';
 import { darkTheme } from '@/theme';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { resetProviderOffersResourceForTests } from '@/hooks/server/useProviderOffers';
@@ -19,6 +21,7 @@ import { HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
+import { t } from '@/text';
 
 import { ConnectedAccountSignupOffer } from './ConnectedAccountSignupOffer';
 
@@ -27,6 +30,7 @@ const openBrowser = vi.hoisted(() => vi.fn(async (_url: string) => true));
 vi.mock('@/utils/url/openExternalUrl', () => ({
   openExternalUrl: openBrowser,
 }));
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 vi.mock('react-native-unistyles', async () => {
   const { darkTheme } = await import('@/theme');
   const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
@@ -87,11 +91,13 @@ const flush = () =>
   });
 
 describe('ConnectedAccountSignupOffer', () => {
+  const homes = createHomeGovernanceHarness();
   let offers: () => Response;
   let offerReads: string[];
   let dispose: (() => void) | null = null;
 
   async function onHome(serverUrl: string, plans: boolean) {
+    await homes.addHome({ name: 'Signup', serverUrl, accountId: 'signup-account', currentAccount: true });
     const server = await upsertAndActivateServer({ serverUrl });
     const binding = await activateStorageAccountScope({
       serverId: server.id,
@@ -105,6 +111,7 @@ describe('ConnectedAccountSignupOffer', () => {
         features: { capabilities: {}, features: { plans: { enabled: plans } } },
       },
     });
+    return server.id;
   }
   const render = () =>
     renderScreen(
@@ -125,25 +132,43 @@ describe('ConnectedAccountSignupOffer', () => {
     resetAccountPlanResourceForTests();
     offerReads = [];
     offers = () => Response.json({ offers: [] });
-    setRuntimeFetch(async (input) => {
+    setRuntimeFetch(async (input, init) => {
       const url = String(input);
       if (url.includes('/v1/provider-offers')) {
         offerReads.push(url);
         return offers();
       }
-      return new Response('{}', { status: 200 });
+      return homes.request(input, init);
     });
   });
 
   afterEach(async () => {
     await act(async () => {
       dispose?.();
+      await homes.reset();
     });
     dispose = null;
     openBrowser.mockClear();
+    vi.mocked(Modal.alert).mockClear();
     resetRuntimeFetch();
     resetServerFeaturesClientForTests();
     await standardCleanup();
+  });
+
+  it('uses the external-link Action policy for both referral and plain-page links', async () => {
+    const serverId = await onHome(HAPPIER_CLOUD_SERVER_URL, true);
+    offers = () => Response.json({ offers: [railwayOffer('referral_credit')] });
+    await homes.setActionPolicy(serverId, 'links.openExternal', 'ui', 'off');
+    const screen = await render();
+    await flush();
+
+    await screen.pressByTestIdAsync('connect-sheet:signup:create');
+    await screen.pressByTestIdAsync('connect-sheet:signup:plain');
+
+    expect(openBrowser).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith(
+      expect.any(String), t('actionConfirmations.turnedOffMessage'), expect.any(Array),
+    ));
   });
 
   it('discloses a referral credit with its benefit and opens the plain page without the referral', async () => {
@@ -164,10 +189,10 @@ describe('ConnectedAccountSignupOffer', () => {
       screen.findAllHostsByTestId('connect-sheet:signup:disclosure'),
     ).not.toHaveLength(0);
     await act(async () => {
-      screen.findByTestId('connect-sheet:signup:create').props.onPress();
+      await screen.findByTestId('connect-sheet:signup:create').props.onPress();
     });
     await act(async () => {
-      screen.findByTestId('connect-sheet:signup:plain').props.onPress();
+      await screen.findByTestId('connect-sheet:signup:plain').props.onPress();
     });
     expect(openBrowser.mock.calls.map(([url]) => url)).toEqual([
       'https://railway.com/?referralCode=hcloud',
@@ -195,7 +220,7 @@ describe('ConnectedAccountSignupOffer', () => {
       screen.findAllHostsByTestId('connect-sheet:signup:benefit'),
     ).toHaveLength(0);
     await act(async () => {
-      screen.findByTestId('connect-sheet:signup:create').props.onPress();
+      await screen.findByTestId('connect-sheet:signup:create').props.onPress();
     });
     expect(openBrowser.mock.calls.map(([url]) => url)).toEqual([
       'https://railway.com/',

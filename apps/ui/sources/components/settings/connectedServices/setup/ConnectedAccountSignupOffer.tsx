@@ -12,6 +12,7 @@ import {
   readProviderOfferPlatformMode,
   useProviderOffers,
 } from '@/hooks/server/useProviderOffers';
+import { openExternalUrlWithFeedback } from '@/hooks/ui/useOpenExternalUrl';
 import { useSetting } from '@/sync/store/settingsReadHooks';
 import {
   findServiceOffer,
@@ -19,7 +20,6 @@ import {
   resolveSignupLink,
 } from '@/sync/domains/providerOffers/signupLink';
 import { t } from '@/text';
-import { openExternalUrl } from '@/utils/url/openExternalUrl';
 
 /**
  * The Connect sheet's last body block (lab arConnect, C3): "No account yet?" and the service's sign-up
@@ -53,6 +53,7 @@ export const ConnectedAccountSignupOffer = React.memo(
       platformMode: readProviderOfferPlatformMode(),
     });
     if (!link) return null;
+    const plainUrl = link.kind === 'referral' ? link.plainUrl : null;
     const testID = 'connect-sheet:signup';
     return (
       <View style={styles.block} testID={testID}>
@@ -73,7 +74,7 @@ export const ConnectedAccountSignupOffer = React.memo(
                 color={theme.colors.text.secondary}
               />
             }
-            onPress={() => void openExternalUrl(link.url)}
+            onPress={() => openExternalUrlWithFeedback(link.url)}
             testID={`${testID}:create`}
           />
           {link.kind !== 'plain' && link.benefit ? (
@@ -90,7 +91,7 @@ export const ConnectedAccountSignupOffer = React.memo(
           // One sentence: the plain-page link runs on after the disclosure and wraps with it.
           <Text variant="meta" style={styles.disclosure} testID={`${testID}:disclosure`}>
             {t('connectedServicesSetup.signupDisclosure')}
-            {link.plainUrl ? (
+            {plainUrl ? (
               <>
                 {' '}
                 <Text
@@ -98,7 +99,7 @@ export const ConnectedAccountSignupOffer = React.memo(
                   emphasis="medium"
                   style={styles.plainLink}
                   accessibilityRole="link"
-                  onPress={() => void openExternalUrl(link.plainUrl!)}
+                  onPress={() => openExternalUrlWithFeedback(plainUrl)}
                   testID={`${testID}:plain`}
                 >
                   {t('connectedServicesSetup.signupWithoutReferral')}
