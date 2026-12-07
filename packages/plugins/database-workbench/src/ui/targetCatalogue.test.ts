@@ -19,7 +19,7 @@ vi.mock('@happier-dev/plugin-sdk/protocol', async (importOriginal) => {
     return { ...actual, projectNativeJsonValueForTransport: wrapped };
 });
 
-import { equivalentTargetCatalogue } from './targetCatalogue.js';
+import { equivalentTargetCatalogue, readTargetCatalogue } from './targetCatalogue.js';
 
 function makeWorktreeTarget(overrides: Readonly<{
     serviceId?: string;
@@ -136,5 +136,24 @@ describe('targetCatalogue', () => {
         expect(equivalentTargetCatalogue(incompleteA, incompleteB)).toBe(true);
         expect(equivalentTargetCatalogue(incompleteA, incompleteC)).toBe(false);
         expect(equivalentTargetCatalogue(incompleteA, incompleteD)).toBe(false);
+    });
+});
+
+describe('readTargetCatalogue', () => {
+    it('says who connected a database only when its name does not already say it (lab dbFind-devservers)', async () => {
+        const base = makeWorktreeTarget() as unknown as Record<string, unknown>;
+        const descriptor = (source: Record<string, unknown>, label: string, origin: string) => ({
+            target: { ...base, source }, label, engine: 'postgresql', endpointLabel: '127.0.0.1:5432',
+            origin: { label: origin }, capabilities: [],
+            placement: { serverId: 'server-1', accountId: 'acct-1', machineId: 'machine-1', installationId: 'inst-1' },
+        });
+        const targets = [
+            descriptor({ kind: 'env_file', path: '.env', variable: 'DATABASE_URL' }, '.env · DATABASE_URL', '.env'),
+            descriptor({ kind: 'service', serviceId: 'web', variable: 'DATABASE_URL' }, 'web · DATABASE_URL', 'web'),
+            descriptor({ kind: 'sqlite_file', path: 'dev.sqlite' }, 'dev.sqlite', 'Alex'),
+        ];
+        const read = await readTargetCatalogue({ targets: async () => ({ targets, completeness: { complete: true } }) } as never,
+            { kind: 'worktree' } as never, new AbortController().signal, new Map());
+        expect(read.targets.map(target => target.connectedBy)).toEqual([null, null, 'Alex']);
     });
 });

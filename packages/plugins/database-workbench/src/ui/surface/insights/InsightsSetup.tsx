@@ -251,6 +251,8 @@ function InsightsSetupContent(props: InsightsSetupProps & { canWrite: boolean })
   const askForStatistics = target && setup && !canEnable && props.observation.engineId === 'postgresql';
   const sourceScope = descriptor && { serverId: descriptor.placement.serverId, machineId: descriptor.placement.machineId };
   const remediation = props.observation.remediation;
+  // An engine that keeps no statement statistics answers the same on every read, so it offers no Try again.
+  const onRetry = props.observation.reason === 'unsupported_group' ? undefined : props.onRetry;
   return (
     <SurfaceState
       testID="database-insights-unavailable"
@@ -271,12 +273,12 @@ function InsightsSetupContent(props: InsightsSetupProps & { canWrite: boolean })
             )
       }
       description={describeReason(translate, props.observation.reason, descriptor?.target.kind)}
-      {...(remediation || canEnable || askForStatistics || props.onRetry
+      {...(remediation || canEnable || askForStatistics || onRetry
         ? {
             body: (
                 /* One row: the way to turn it on, then the setting itself, then a recheck (lab dbInsights/notEnabled). */
                 <Row gap="small" wrap justify="center">
-                  {canEnable ? <EnableStatistics target={descriptor.target} onRetry={props.onRetry} /> : null}
+                  {canEnable ? <EnableStatistics target={descriptor.target} onRetry={onRetry} /> : null}
                   {askForStatistics && sourceScope ? <SetupTaskControl
                     task={{ kind: 'enable_pg_stat_statements', engineId: 'postgresql', target, sourceScope,
                       stats: { request: STATEMENTS_BY_TOTAL_TIME, reason: props.observation.reason } }}
@@ -286,7 +288,7 @@ function InsightsSetupContent(props: InsightsSetupProps & { canWrite: boolean })
                     accessibilityLabel={translate('plugins.database.insights.setup.askAgentLabel', 'Ask an agent to enable pg_stat_statements')}
                     title={translate('plugins.database.insights.setup.askAgent', 'Ask an agent…')} /> : null}
                   {remediation ? <CopySetting setting={remediation} /> : null}
-                  {props.onRetry ? <Button variant="plain" size="small" icon={<Icon name="refresh" size="small" />} onPress={props.onRetry}
+                  {onRetry ? <Button variant="plain" size="small" icon={<Icon name="refresh" size="small" />} onPress={onRetry}
                     title={translate('plugins.database.retry', 'Try again')} /> : null}
                 </Row>
             ),

@@ -88,14 +88,17 @@ const ResultRows = React.memo(function ResultRows(
       minDetailWidth={320}
       preferredListRatio={1}
       empty={
-        <Text
-          tone="secondary"
-          value={props.translate('plugins.database.console.noRows', 'No rows')}
-        />
+        <ContentInset>
+          <Text
+            tone="secondary"
+            value={props.translate('plugins.database.console.noRows', 'No rows')}
+          />
+        </ContentInset>
       }
       footer={
-        // The run's outcome in one quiet line: how many rows came back, or that only the first ones did.
-        <Text
+        // The run's outcome in one quiet line on the page's text edge: how many rows came back, or that only the first
+        // ones did.
+        <ContentInset><Text
           tone="secondary"
           variant="meta"
           value={props.result.completeness.complete
@@ -107,7 +110,7 @@ const ResultRows = React.memo(function ResultRows(
               'Showing the first {count} rows',
               { count: String(rows.length) },
             )}
-        />
+        /></ContentInset>
       }
     />
   );
@@ -439,7 +442,11 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; onFlow(flow: '
           <ErrorState
             layout="line"
             kind="error"
-            title={sql.error.message}
+            // A positioned engine error leads with the line it points at, as the editor marks it (lab dbConsole/error).
+            title={sql.error.range && sql.error.positionedIn !== undefined
+              ? translate('plugins.database.console.errorAtLine', 'Line {line}: {message}', {
+                line: String(editorPosition(sql.error.positionedIn, sql.error.range.start).line), message: sql.error.message })
+              : sql.error.message}
             details={[nativeErrorCode ?? sql.error.code, sql.error.phase, sql.error.requestId].filter(Boolean).join(' · ') || undefined}
             {...(sql.error.outcomeUnknown || (sql.mode === 'write' && engineIsMysql) ? {} : {
               description: translate('plugins.database.console.nothingChanged', 'Nothing was changed.'),

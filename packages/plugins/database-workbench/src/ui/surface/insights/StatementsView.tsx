@@ -313,13 +313,15 @@ export function StatementsView(
         collapsedGroups={EMPTY_SET}
         loading={props.loading && props.views.length === 0}
         empty={
-          <Text
-            tone="secondary"
-            value={translate(
-              'plugins.database.insights.noStatements',
-              'No statements yet. They appear here as your apps run them.',
-            )}
-          />
+          <ContentInset>
+            <Text
+              tone="secondary"
+              value={translate(
+                'plugins.database.insights.noStatements',
+                'No statements yet. They appear here as your apps run them.',
+              )}
+            />
+          </ContentInset>
         }
         minListWidth={420}
         minDetailWidth={340}

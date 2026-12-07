@@ -1,28 +1,23 @@
-import { useState } from 'react';
-import { Item, ItemGroup, Popover, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { Item, ItemGroup, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { CountedDisclosureItem } from '@happier-dev/plugin-ui/components';
 
 import type { DatabaseTargets } from '../models.js';
 
+/** Where discovery looked: a folded row in the section's sheet that opens in place (lab dbFind-notFound, notFoundOpen). */
 export function TargetDiscoveryDisclosure({ looked }: Readonly<{ looked: DatabaseTargets['looked'] }>) {
   const translate = usePluginTranslation();
-  const [open, setOpen] = useState(false);
   if (looked.length === 0) return null;
 
-  const label = translate('plugins.database.find.looked', 'Where Happier looked');
   const outcome = translate('plugins.database.find.noAddress', 'No database address');
   return (
-    <Popover
-      open={open}
-      onOpenChange={setOpen}
-      triggerAppearance="text"
-      triggerSize="small"
-      triggerDisclosure
-      trigger={label}
-      triggerAccessibilityLabel={label}
+    <CountedDisclosureItem
+      testID="database-find-looked"
+      title={translate('plugins.database.find.looked', 'Where Happier looked')}
+      showDivider
     >
       <ItemGroup surface="none">
-        {looked.map(file => <Item key={file} title={file} subtitle={outcome} />)}
+        {looked.map(file => <Item key={file} title={file} detail={outcome} />)}
       </ItemGroup>
-    </Popover>
+    </CountedDisclosureItem>
   );
 }

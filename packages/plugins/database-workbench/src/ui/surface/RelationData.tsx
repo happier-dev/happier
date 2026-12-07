@@ -13,6 +13,7 @@ import {
   Action,
   Button,
   CodeBlock,
+  ContentInset,
   EmptyState,
   ErrorState,
   Heading,
@@ -799,7 +800,8 @@ export function RelationData(
       footer={
         <Stack gap="small">
           <RowsExportSelectionBar controller={exportController} page={page} />
-          {footer}
+          {/* The page count and pager stand on the page's text edge with the toolbar above the rows. */}
+          <ContentInset>{footer}</ContentInset>
         </Stack>
       }
       // Below a phone's widest page (430 px less its gutters) and in a narrow Session details pane, a row reads as a

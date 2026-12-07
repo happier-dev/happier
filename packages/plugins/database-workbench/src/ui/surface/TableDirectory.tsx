@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Icon, Row, Stack, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { ContentInset, Icon, Row, Stack, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
 import {
   Collection,
   useHappierCollection,
@@ -174,21 +174,23 @@ function SchemaDirectory(
       titleKind="section"
       // The section leads with its name and count, then what the order means (lab p7AddNow/directory).
       header={(slots) => (
-        <Stack gap="xsmall">
-          <Row gap="small" align="center">
-            {slots.title}
-            {rows.length > 0 ? <Text tone="secondary" variant="heading" value={String(rows.length)} /> : null}
-          </Row>
-          <Text
-            tone="secondary"
-            value={measured || rows.length === 0
-              ? translate(
-                'plugins.database.directory.description',
-                'Biggest first. Row counts are the database’s own estimates, so they can be a little behind.',
-              )
-              : translate('plugins.database.directory.unmeasured', 'This database doesn’t estimate row counts or table sizes.')}
-          />
-        </Stack>
+        <ContentInset>
+          <Stack gap="xsmall">
+            <Row gap="small" align="center">
+              {slots.title}
+              {rows.length > 0 ? <Text tone="secondary" variant="heading" value={String(rows.length)} /> : null}
+            </Row>
+            <Text
+              tone="secondary"
+              value={measured || rows.length === 0
+                ? translate(
+                  'plugins.database.directory.description',
+                  'Biggest first. Row counts are the database’s own estimates, so they can be a little behind.',
+                )
+                : translate('plugins.database.directory.unmeasured', 'This database doesn’t estimate row counts or table sizes.')}
+            />
+          </Stack>
+        </ContentInset>
       )}
       model={model}
       footer={<CataloguePagination kind="tables" nextPage={page.nextPage} previousPage={page.previousPage} />}
@@ -197,14 +199,16 @@ function SchemaDirectory(
       collapsedGroups={EMPTY_SET}
       loading={page.status === 'loading' && rows.length === 0}
       empty={
-        <Text
-          tone="secondary"
-          value={translate(
-            'plugins.database.directory.empty',
-            'No tables in {schema}',
-            { schema: props.schema },
-          )}
-        />
+        <ContentInset>
+          <Text
+            tone="secondary"
+            value={translate(
+              'plugins.database.directory.empty',
+              'No tables in {schema}',
+              { schema: props.schema },
+            )}
+          />
+        </ContentInset>
       }
       scroll="page"
       minListWidth={420}

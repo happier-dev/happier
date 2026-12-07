@@ -9,6 +9,7 @@ import {
   type CollectionField,
 } from '@happier-dev/plugin-ui/components';
 import {
+  ContentInset,
   ErrorState,
   Item,
   ItemGroup,
@@ -180,16 +181,18 @@ function TablesCollection(
       titleKind="section"
       // The section leads with its name, then what its order and its Dead rows mean (lab dbInsights-health).
       header={(slots) => (
-        <Stack gap="xsmall">
-          {slots.title}
-          <Text
-            tone="secondary"
-            value={translate(
-              'plugins.database.insights.tablesDescription',
-              'Biggest first. Dead rows are space a vacuum hasn’t reclaimed yet.',
-            )}
-          />
-        </Stack>
+        <ContentInset>
+          <Stack gap="xsmall">
+            {slots.title}
+            <Text
+              tone="secondary"
+              value={translate(
+                'plugins.database.insights.tablesDescription',
+                'Biggest first. Dead rows are space a vacuum hasn’t reclaimed yet.',
+              )}
+            />
+          </Stack>
+        </ContentInset>
       )}
       footer={props.footer}
       model={model}
@@ -198,13 +201,15 @@ function TablesCollection(
       collapsedGroups={EMPTY_SET}
       loading={props.loading && props.rows.length === 0}
       empty={
-        <Text
-          tone="secondary"
-          value={translate(
-            'plugins.database.insights.noTables',
-            'No tables in this schema',
-          )}
-        />
+        <ContentInset>
+          <Text
+            tone="secondary"
+            value={translate(
+              'plugins.database.insights.noTables',
+              'No tables in this schema',
+            )}
+          />
+        </ContentInset>
       }
       minListWidth={420}
       minDetailWidth={320}
@@ -268,17 +273,20 @@ export function InsightsSchemaSelection(props: Readonly<{
   return (
     <Stack gap="large" grow>
       {relations.schemas.length > 1 ? (
-        // A schema count is open-ended, so the choice is one bordered field select (ui-craft control table).
-        <Select
-          label={translate('plugins.database.insights.schema', 'Schema')}
-          presentation="field"
-          options={relations.schemas.map((item) => ({
-            value: item.name,
-            label: item.name,
-          }))}
-          value={schema ?? ''}
-          onChange={(value) => { if (typeof value === 'string') setChosen(value); }}
-        />
+        // A schema count is open-ended, so the choice is one bordered field select (ui-craft control table), on the
+        // page's text edge with the section titles.
+        <ContentInset>
+          <Select
+            label={translate('plugins.database.insights.schema', 'Schema')}
+            presentation="field"
+            options={relations.schemas.map((item) => ({
+              value: item.name,
+              label: item.name,
+            }))}
+            value={schema ?? ''}
+            onChange={(value) => { if (typeof value === 'string') setChosen(value); }}
+          />
+        </ContentInset>
       ) : null}
       <CataloguePagination kind="schemas" previousPage={relations.previousPage} nextPage={relations.nextPage} />
       {schema ? props.children(schema) : null}

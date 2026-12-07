@@ -461,7 +461,7 @@ export function ActivityView(props: Readonly<{
         title={translate('plugins.database.activity.runningNow', 'Running now')}
         titleKind="section"
         // The sessions stand under their section's name, as Tables does (lab dbInsights-activity "Running now").
-        header={(slots) => slots.title}
+        header={(slots) => <ContentInset>{slots.title}</ContentInset>}
         model={model}
         anatomy={anatomy}
         presentation="table"
@@ -469,13 +469,15 @@ export function ActivityView(props: Readonly<{
         collapsedGroups={EMPTY_SET}
         loading={!available}
         empty={
-          <Text
-            tone="secondary"
-            value={translate(
-              'plugins.database.activity.none',
-              'Nothing is running right now',
-            )}
-          />
+          <ContentInset>
+            <Text
+              tone="secondary"
+              value={translate(
+                'plugins.database.activity.none',
+                'Nothing is running right now',
+              )}
+            />
+          </ContentInset>
         }
         minListWidth={420}
         minDetailWidth={320}

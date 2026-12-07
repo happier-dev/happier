@@ -1261,6 +1261,30 @@ describe('Database Insights surfaces', () => {
     }
   });
 
+  it('offers no Try again when the engine keeps no statement statistics (ui-craft: no control that cannot succeed)', async () => {
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'setup-engine', mountNonce: 'setup-engine' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'insights',
+      surfaceContext: pageContext(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...resourceHandlers(),
+        executeAction: daemon(() => ({ ...extensionMissing, reason: 'unsupported_group', remediation: undefined })),
+        replacePageLocation: async ({ subPath }) => subPath,
+      },
+    });
+    try {
+      await settle();
+      expect(await page.queryByText('This database doesn’t keep statement statistics.')).toBeTruthy();
+      expect(await page.queryByRole('button', { name: 'Try again' })).toBeFalsy();
+    } finally {
+      await page.dispose();
+    }
+  });
+
   it.each(['deployment_service', 'managed_deployment', 'connection'] as const)('enables statistics on the reviewed %s and rereads once', async kind => {
     const environment = { serverId: 'home', environmentId: 'prod', projectSourceId: 'billing' };
     const selected: DatabaseDescriptorV1 = {

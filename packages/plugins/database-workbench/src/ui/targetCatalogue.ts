@@ -19,7 +19,10 @@ export async function readTargetCatalogue(
         descriptors.set(targetKey, descriptor);
         const source = descriptor.target.kind === 'worktree' ? descriptor.target.source : undefined;
         return { targetKey, target: descriptor.target, name: descriptor.label, engineLabel: databaseEngineName(descriptor.engine),
-            facts: databaseFacts(descriptor), connectedBy: source?.kind === 'service' ? null : descriptor.origin.label,
+            // A service's or an env file's database is already named by its service or file and variable, so its origin
+            // would repeat the title (".env · DATABASE_URL · connected by .env").
+            facts: databaseFacts(descriptor),
+            connectedBy: source?.kind === 'service' || source?.kind === 'env_file' ? null : descriptor.origin.label,
             endpointLabel: descriptor.endpointLabel ?? null, relationCount: null };
     });
     return { targets, looked: result.dotenvFilesRead ?? [], completeness: result.completeness };

@@ -1,11 +1,14 @@
 import * as React from 'react';
 import {
+  Button,
+  ContentInset,
   IconButton,
   Icon,
   PageHeader,
   Row,
   Select,
   Stack,
+  Text,
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import { CollectionConditionTokens, useHappierCollectionLayout } from '@happier-dev/plugin-ui/components';
@@ -134,31 +137,57 @@ export function RelationHeader(
           />
         }
       />
-      <Row gap="small" align="center" wrap>
-        <Select
-          label={translate('plugins.database.mode.label', 'View')}
-          presentation="segmented"
-          options={modes}
-          value={location.mode}
-          onChange={(value) =>
-            void location.navigate({
-              mode: value === 'structure' ? 'structure' : 'data',
-            })
-          }
-        />
-        {props.filters}
-        {sortTokens.length > 0 ? (
-          <CollectionConditionTokens
-            testIDPrefix="database-sort"
-            tokens={sortTokens}
-            onRemove={() => void location.navigate({ sort: [] })}
-            removeLabel={(column) =>
-              translate('plugins.database.sort.clear', 'Clear sort by {column}', { column })}
-          />
-        ) : null}
-        <Stack grow />
-        {props.trailing}
-      </Row>
+      {/* The toolbar stands on the page's text edge with the title and section titles (DESIGN "one set of measures"). */}
+      <ContentInset>
+        <Stack gap="small">
+          <Row gap="small" align="center" wrap>
+            <Select
+              label={translate('plugins.database.mode.label', 'View')}
+              presentation="segmented"
+              options={modes}
+              value={location.mode}
+              onChange={(value) =>
+                void location.navigate({
+                  mode: value === 'structure' ? 'structure' : 'data',
+                })
+              }
+            />
+            {props.filters}
+            {sortTokens.length > 0 ? (
+              <CollectionConditionTokens
+                testIDPrefix="database-sort"
+                tokens={sortTokens}
+                onRemove={() => void location.navigate({ sort: [] })}
+                removeLabel={(column) =>
+                  translate('plugins.database.sort.clear', 'Clear sort by {column}', { column })}
+              />
+            ) : null}
+            <Stack grow />
+            {props.trailing}
+          </Row>
+          {isView && location.mode === 'data' ? (
+            // A view's rows are a query's answer: say why they cannot be edited, with the way to its query
+            // (lab dbBrowse/view).
+            <Row gap="small" align="center" wrap>
+              <Icon name="view" size="small" tone="secondary" />
+              <Text
+                variant="meta"
+                tone="secondary"
+                value={translate(
+                  'plugins.database.relation.viewNote',
+                  'A view shows the result of a query, so its rows can’t be edited here. Change the tables it reads instead.',
+                )}
+              />
+              <Button
+                variant="plain"
+                size="small"
+                title={translate('plugins.database.relation.showDefinition', 'Show definition')}
+                onPress={() => void location.navigate({ mode: 'structure' })}
+              />
+            </Row>
+          ) : null}
+        </Stack>
+      </ContentInset>
     </Stack>
   );
 }

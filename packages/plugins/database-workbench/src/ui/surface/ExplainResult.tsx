@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
 import {
   CodeBlock,
+  ContentInset,
   Metric,
   Row,
   ScrollArea,
@@ -194,7 +195,9 @@ function PlanSteps(
       columnTitles: { title: translate('plugins.database.console.explainStep', 'Step') },
     };
   }, [lead, plan, share, theme, translate]);
+  // The headline and its share bar stand on the page's text edge, with the steps' column titles below them.
   const header = (
+    <ContentInset>
       <Stack gap="small">
         <Row gap="medium" align="flex-start">
           <Stack grow>
@@ -246,6 +249,7 @@ function PlanSteps(
           </Stack>
         ) : null}
       </Stack>
+    </ContentInset>
   );
   return (
     <Collection
@@ -312,7 +316,7 @@ export function ExplainResult(
   ) : (
     <ScrollArea>
       <Stack gap="medium">
-        <Row justify="flex-end">{choice}</Row>
+        <ContentInset><Row justify="flex-end">{choice}</Row></ContentInset>
         {raw}
       </Stack>
     </ScrollArea>

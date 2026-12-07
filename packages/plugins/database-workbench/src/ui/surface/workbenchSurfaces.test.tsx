@@ -3256,7 +3256,8 @@ describe('Database workbench surfaces', () => {
 
       await act(async () => { run?.publish({ kind: 'prepare', requestId: 'run-invalid-console' }); });
       await settle();
-      expect(await fixture.queryByText('syntax error at or near "WHERE"')).toBeTruthy();
+      // A positioned engine error leads with the line it points at (lab dbConsole/error "Line 6: …").
+      expect(await fixture.queryByText('Line 1: syntax error at or near "WHERE"')).toBeTruthy();
       await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
       expect(await fixture.queryByText('42601')).toBeTruthy();
 
@@ -3923,6 +3924,30 @@ describe('Database workbench surfaces', () => {
           text: expect.stringContaining('"kind":"migration"'),
         })] } },
       } });
+    } finally { await fixture.dispose(); }
+  });
+  it('says above a view\u2019s rows why they cannot be edited and leads to its definition (lab dbBrowse/view)', async () => {
+    const response = daemonAnswers([descriptor]);
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'view-data', mountNonce: 'view-data' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }), subPath: 'data/public/invoices',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...connectionResourceHandlers(),
+        replacePageLocation: async ({ subPath }) => subPath,
+        async executeAction(request) {
+          const result = await response(request);
+          if (request.action !== databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1)) return result;
+          return JSON.parse(JSON.stringify(result).replaceAll('"kind":"table"', '"kind":"view"')) as JsonValue;
+        },
+      },
+    });
+    try {
+      await settle(20);
+      expect(await fixture.getByText('A view shows the result of a query, so its rows can\u2019t be edited here. Change the tables it reads instead.')).toBeTruthy();
+      expect(await fixture.findByRole('button', { name: 'Show definition' })).toBeTruthy();
     } finally { await fixture.dispose(); }
   });
   it('mounts the database\u2019s Automations on the Overview, on the subject its admitted read projected', async () => {

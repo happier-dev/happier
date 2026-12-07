@@ -56,6 +56,8 @@ function ColumnsTable(
     const text = (value: string, tone?: 'secondary') => (
       <Text variant="body" {...(tone ? { tone } : {})} value={value} numberOfLines={1} />
     );
+    // A type and a default are code, so they read in the code face beside the name (lab dbBrowse/structure, structurep).
+    const code = (value: string) => <Text variant="code" tone="secondary" value={value} numberOfLines={1} />;
     const typeLine = (column: StructureColumn) => {
       const key = props.primaryKey.has(column.name)
         ? translate('plugins.database.structure.primaryKey', 'Primary key')
@@ -69,18 +71,18 @@ function ColumnsTable(
       titleIdentifier: true,
       // Narrow (phone), the Type, Null and Default columns drop: the row says its type and key under the name, then
       // whether it may be empty and its default, so nothing the table shows is lost (lab structurep).
-      byline: (column, layout) => (layout?.fieldColumns ? null : [
+      byline: (column, layout) => (layout?.fieldColumns ? null : code([
         typeLine(column),
         column.nullable ? translate('plugins.database.structure.nullable', 'nullable') : null,
         column.default ? translate('plugins.database.structure.defaultValue', 'default {value}', { value: column.default }) : null,
-      ].filter(Boolean).join(' · ')),
+      ].filter(Boolean).join(' · '))),
       fields: [
         {
           key: 'type',
           title: translate('plugins.database.structure.type', 'Type'),
           minWidth: 200,
           priority: 4,
-          render: (column) => text(typeLine(column), 'secondary'),
+          render: (column) => code(typeLine(column)),
         },
         {
           key: 'null',
@@ -97,7 +99,7 @@ function ColumnsTable(
           title: translate('plugins.database.structure.defaultTitle', 'Default'),
           minWidth: 160,
           priority: 1,
-          render: (column) => text(column.default ?? '—', 'secondary'),
+          render: (column) => (column.default ? code(column.default) : text('—', 'secondary')),
         },
       ],
       accessibilityLabel: (column) => column.name,
@@ -110,10 +112,12 @@ function ColumnsTable(
       title={translate('plugins.database.structure.columns', 'Columns')}
       titleKind="section"
       header={(slots) => (
-        <Row gap="small" align="center">
-          {slots.title}
-          <Text tone="secondary" variant="heading" value={String(props.columns.length)} />
-        </Row>
+        <ContentInset>
+          <Row gap="small" align="center">
+            {slots.title}
+            <Text tone="secondary" variant="heading" value={String(props.columns.length)} />
+          </Row>
+        </ContentInset>
       )}
       model={model}
       anatomy={anatomy}
