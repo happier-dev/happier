@@ -1,5 +1,5 @@
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { measureApprovalPostLength } from '@happier-dev/protocol/actions';
+import { measureApprovalPostLength } from '@happier-dev/plugin-sdk/actions';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { plugin } from './manifest.js';
 import type { ProviderDescriptor } from './providerProtocol.js';

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { editLayers } from '../../artifacts/designWorkV1.js';
 import { createPricingWork, layerIdByName } from '../../testkit/pricingWork.js';
+import { addDesignGrading, DESIGN_NEUTRAL_LEVELS } from './designGrading.js';
 import {
   designAddViewportSlots,
   designFramePlacements,
@@ -67,6 +68,22 @@ describe('Design work projection', () => {
     // The Add viewport slot sits between the linked group and the next scene, overlapping neither.
     expect(designAddViewportSlots(placements)).toEqual([
       { frameId: 'pricing-page', x: 1910, y: 0, width: 300, height: 340 },
+    ]);
+  });
+
+  it('leaves a hidden effect-definitions holder (Color grading) out of the Layers rows', () => {
+    const work = createPricingWork();
+    const frame = work.frames['pricing-page']!;
+    const hero = layerIdByName(work, 'pricing-page', 'Hero');
+    const graded = editLayers(
+      frame,
+      addDesignGrading(frame.layerTree, hero, DESIGN_NEUTRAL_LEVELS, (() => { let n = 0; return () => `g${++n}`; })())!,
+      frame.frameRevision + 1,
+    ).frame;
+    expect(designLayerRows(graded, new Set()).map((row) => row.name)).toEqual([
+      'Nav',
+      'Hero',
+      'Tiers',
     ]);
   });
 

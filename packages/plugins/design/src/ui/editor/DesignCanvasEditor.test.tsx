@@ -1,6 +1,7 @@
 import { act, Profiler } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { openZipEntriesV1 } from '@happier-dev/plugin-sdk/resources';
 
 import {
   createCheckoutFlowResult,
@@ -11,7 +12,8 @@ import {
   DesignCanvasEditor,
   type DesignCanvasEditorProps,
 } from './DesignCanvasEditor.js';
-import { editDesignWorkLayers, type DesignLayerEditV1, type DesignLayerTreeV1 } from '../../artifacts/designWorkV1.js';
+import { DesignWorkV1Schema, editDesignWorkLayers, type DesignLayerEditV1, type DesignLayerTreeV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
+import { addDesignProgressiveBlur, designMaskFadeOf, designProgressiveBlurOf } from './designEffects.js';
 import { parseDesignCssLines } from './designEditorParts.js';
 
 beforeAll(() => {
@@ -282,6 +284,40 @@ describe('DesignCanvasEditor', () => {
     expect(editor.onEdit).toHaveBeenCalledTimes(0);
   });
 
+  it('Phone: with no viewport chosen, Save as image targets the Mobile frame the phone fit centers', async () => {
+    const work = createPricingWork();
+    const saveImage = vi.fn(async () => undefined);
+    const editor = await mount({
+      work, chrome: 'touch', initialSelection: null,
+      renderExports: { pdf: async () => new Blob(), preflight: async () => [], saveImage },
+    });
+    await act(async () => editor.container.querySelector<HTMLButtonElement>('button[aria-label="More"]')!.click());
+    await act(async () => editor.button('Export / Code')!.click());
+    await act(async () => editor.button('Save as image')!.click());
+    expect(saveImage).toHaveBeenCalledWith(expect.objectContaining({ frameId: 'pricing-page', viewportId: 'mobile' }));
+    await editor.unmount();
+  });
+
+  it('opens inline text editing when pointer capture retargets the double-click to the canvas', async () => {
+    const work = createPricingWork();
+    const editor = await mount({ work, chrome: 'studio' });
+    const viewport = editor.container.querySelector('[aria-label="Design canvas"]')!;
+    const layerId = layerIdByName(work, 'pricing-page', 'Start a Team');
+    const node = [...viewport.querySelectorAll('[data-dce-placement]')]
+      .map(host => host.shadowRoot?.querySelector(`[data-sc-layer="${layerId}"]`)).find(Boolean)!;
+    // A trusted double-click: each press lands on the layer, the gesture captures the pointer, and the browser then
+    // dispatches the dblclick at the capture target (the canvas), so the layer is no longer in its event path.
+    await act(async () => {
+      for (let press = 0; press < 2; press += 1) {
+        node.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, composed: true, cancelable: true, button: 0, buttons: 1, clientX: 40, clientY: 40 }));
+        viewport.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, composed: true, cancelable: true, button: 0, clientX: 40, clientY: 40 }));
+      }
+      viewport.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true, clientX: 40, clientY: 40 }));
+    });
+    expect(node.getAttribute('contenteditable')).toBe('plaintext-only');
+    await editor.unmount();
+  });
+
   it('releases the active panel drag when the editor closes', async () => {
     const add = vi.spyOn(window, 'addEventListener');
     const remove = vi.spyOn(window, 'removeEventListener');
@@ -369,28 +405,26 @@ describe('DesignCanvasEditor', () => {
       // Sizing reads as a mode: the card grows along its row, and its height hugs its content.
       expect(body().querySelector('button[aria-label="Width sizing"]')!.closest('.dce-size')!.classList.contains('fill')).toBe(true);
       expect(body().querySelector('button[aria-label="Height sizing"]')!.closest('.dce-size')!.classList.contains('hug')).toBe(true);
-      // A bound fill reads by its token name beside its swatch, and a typed token name writes the binding.
-      const fill = body().querySelector<HTMLInputElement>('.dce-f input[aria-label="Background"]')!;
-      expect(fill.value).toBe('--card');
-      expect(fill.closest('.dce-f')!.querySelector('.sw')).not.toBeNull();
-      await act(async () => {
-        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
-        setter.call(fill, '--muted');
-        fill.dispatchEvent(new Event('input', { bubbles: true }));
-        fill.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
-      });
-      expect(editor.onEdit).toHaveBeenLastCalledWith('pricing-page', [{ op: 'set_styles', nodeId: layerId, styles: { background: 'var(--sc-muted)' } }]);
+      // A bound fill reads by its token name beside its swatch on the Fill row.
+      const fill = body().querySelector<HTMLButtonElement>('button[aria-label^="Fill"]')!;
+      expect(fill.textContent).toBe('--card');
+      expect(fill.querySelector<HTMLElement>('.sw')!.style.background).not.toBe('');
       // Choosing Hug pins the width to its content and stops the row from growing it.
       await act(async () => body().querySelector<HTMLButtonElement>('button[aria-label="Width sizing"]')!.click());
       await act(async () => [...body().querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Width sizing options"] [role="menuitemradio"]')]
         .find(option => option.textContent === 'Hug')!.click());
       expect(editor.onEdit).toHaveBeenLastCalledWith('pricing-page', [{ op: 'set_styles', nodeId: layerId, styles: { width: 'fit-content', 'flex-grow': '0' } }]);
+      // Effects are controls, not CSS text: rotation is a slider and every effect comes from one Add effect menu.
+      expect(body().querySelector('input[type="range"][aria-label="Angle"]')).not.toBeNull();
+      expect(editor.button('Add effect')).toBeDefined();
+      for (const replaced of ['Rotate', 'Filter', 'Backdrop', 'Shadow']) expect(field(replaced)).toBeUndefined();
       // The section's + reveals every property it can still take, so the full Inspector stays one press away.
-      await act(async () => editor.button('Add effects property')!.click());
-      for (const revealed of ['Rotate', 'Filter', 'Backdrop']) expect(field(revealed)).toBeDefined();
+      // Blend is an effect (Effects owns it); Fill's + reveals its Opacity.
       expect(field('Blend')).toBeUndefined();
+      expect(field('Opacity')).toBeUndefined();
       await act(async () => editor.button('Add fill property')!.click());
-      expect(field('Blend')).toBeDefined();
+      expect(field('Opacity')).toBeDefined();
+      expect(field('Blend')).toBeUndefined();
     } finally {
       await editor.unmount();
     }
@@ -565,8 +599,9 @@ describe('DesignCanvasEditor', () => {
     }
   });
 
-  it('Download saves the frame in view as design.html, design.svg, tokens.css, DESIGN.md or frame.png from Export / Code', async () => {
+  it('downloads code and the 2× raster export matrix from Studio without a Machine', async () => {
     const work = createPricingWork();
+    work.frames['pricing-page']!.styles['background-color'] = '#102030';
     const readCode = vi.fn(async (_frameId: string, format: string) => `code:${format}`);
     const editor = await mount({ work, chrome: 'studio', readCode,
       initialSelection: { frameId: 'pricing-page', layerId: layerIdByName(work, 'pricing-page', 'Start a Team') } });
@@ -601,23 +636,45 @@ describe('DesignCanvasEditor', () => {
       })).toBe('code:css-tokens');
       expect(editor.container.querySelectorAll('select, dialog')).toHaveLength(0);
 
-      // frame.png draws the frame's SVG export on a canvas; jsdom has no image decoder or 2D canvas, so both stand in.
-      const drawn = vi.fn<(image: HTMLImageElement) => void>();
+      // jsdom supplies neither a browser image decoder nor a 2D canvas.
+      const drawn = vi.fn<(image: HTMLImageElement, x: number, y: number, width: number, height: number) => void>();
       const image = HTMLImageElement.prototype as { decode?: () => Promise<void> };
       const hadDecode = 'decode' in image;
       if (!hadDecode) image.decode = async () => undefined;
       const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext')
-        .mockReturnValue({ drawImage: drawn } as unknown as CanvasRenderingContext2D);
+        .mockReturnValue({ drawImage: drawn, fillRect: vi.fn() } as unknown as CanvasRenderingContext2D);
       const toBlob = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob')
-        .mockImplementation((done) => done(new Blob(['png'], { type: 'image/png' })));
+        .mockImplementation(function (this: HTMLCanvasElement, done, type) {
+          const bytes = new TextEncoder().encode(`${this.width}×${this.height}`);
+          done(Object.assign(new Blob([bytes], { type }), { arrayBuffer: async () => bytes.buffer }));
+        });
       try {
-        await choose('frame.png');
-        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-        expect(readCode.mock.calls.at(-1)?.[1]).toBe('svg');
-        expect(drawn).toHaveBeenCalledTimes(1);
-        expect(drawn.mock.calls[0]?.[0].src).toBe('data:image/svg+xml;base64,Y29kZTpzdmc=');
-        expect(saved.at(-1)?.name).toBe('frame.png');
-        expect(saved.at(-1)?.blob.type).toBe('image/png');
+        const codeReads = readCode.mock.calls.length;
+        for (const [name, mime] of [['frame.png', 'image/png'], ['frame.jpg', 'image/jpeg'],
+          ['frame-transparent.png', 'image/png'], ['frame.zip', 'application/zip']] as const) {
+          await choose(name);
+          await vi.waitFor(() => expect(saved.at(-1)).toMatchObject({ name, blob: { type: mime } }));
+        }
+        expect(readCode.mock.calls).toHaveLength(codeReads);
+        const [normal, jpeg, transparent] = drawn.mock.calls;
+        expect(decodeURIComponent(normal![0].src)).toContain('foreignObject');
+        expect(decodeURIComponent(normal![0].src)).toContain('#102030');
+        expect(decodeURIComponent(transparent![0].src)).not.toContain('#102030');
+        expect(jpeg!.slice(3)).toEqual(normal!.slice(3));
+        expect(work.viewports.some(view => view.width * 2 === normal![3] && view.height * 2 === normal![4])).toBe(true);
+        const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result as ArrayBuffer);
+          reader.onerror = reject;
+          reader.readAsArrayBuffer(saved.at(-1)!.blob);
+        });
+        const archive = await openZipEntriesV1(new Uint8Array(bytes));
+        try {
+          expect(archive.entries.map(entry => entry.path)).toEqual(work.viewports.map(view => `${view.id}.png`));
+          for (const view of work.viewports) {
+            expect(new TextDecoder().decode(await archive.read(`${view.id}.png`))).toBe(`${view.width * 2}×${view.height * 2}`);
+          }
+        } finally { await archive.close(); }
       } finally {
         if (!hadDecode) delete image.decode;
         context.mockRestore();
@@ -1046,6 +1103,101 @@ it.each([true, false])('accumulates authored position and anchors NW/SE releases
   } finally { await act(async () => root.unmount()); }
 });
 
+it('draws gradient vector handles on the selected layer and a handle drag lands as one set_styles edit', async () => {
+  const element = document.createElement('div');
+  document.body.append(element);
+  containers.push(element);
+  const root = createRoot(element);
+  const frameId = 'pricing-page';
+  let work = createPricingWork();
+  const layerId = layerIdByName(work, frameId, 'Start a Team');
+  const layer = work.frames[frameId]!.layerTree.nodes[layerId]!;
+  if (layer.kind !== 'element') throw new Error('Expected element');
+  layer.styles = { position: 'absolute', left: '100px', top: '100px', width: '200px', height: '120px',
+    'background-image': 'linear-gradient(90deg, #000 0%, #fff 100%)' };
+  let version = 1;
+  const onEdit = vi.fn((id: string, operations: DesignLayerEditV1[]) => {
+    work = editDesignWorkLayers(work, id, operations, ++version).work;
+    render();
+  });
+  const render = () => root.render(<DesignCanvasEditor work={work} title="Studio" chrome="studio" canEdit
+    initialCamera={{ x: 0, y: 0, zoom: 1 }} initialSelection={{ frameId, layerId }} onEdit={onEdit} readCode={async () => ''} />);
+  try {
+    await act(async () => render());
+    const node = element.querySelector<HTMLElement>('[data-dce-placement]')!.shadowRoot!.querySelector<HTMLElement>(`[data-sc-layer="${layerId}"]`)!;
+    node.getBoundingClientRect = () => new DOMRect(100, 100, 200, 120);
+    // A camera nudge repaints the overlay against the mocked layout.
+    await act(async () => element.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')?.click());
+    await act(async () => element.querySelector<HTMLButtonElement>('button[aria-label="Zoom out"]')?.click());
+    const handles = () => [...element.querySelectorAll<HTMLElement>('[data-design-gradient-handle]')];
+    expect(handles().map(handle => handle.getAttribute('data-design-gradient-handle'))).toEqual(['start', 'end', 'stop:0', 'stop:1']);
+    const end = handles().find(handle => handle.dataset.designGradientHandle === 'end')!;
+    await act(async () => {
+      studioPointer(end, 'pointerdown', 300, 160);
+      for (let step = 1; step <= 20; step += 1) studioPointer(end, 'pointermove', 300 - step * 5, 160 - step * 3);
+      expect(onEdit).not.toHaveBeenCalled();
+      studioPointer(end, 'pointerup', 200, 100);
+    });
+    expect(onEdit).toHaveBeenCalledExactlyOnceWith(frameId, [
+      { op: 'set_styles', nodeId: layerId, styles: { 'background-image': expect.stringMatching(/^linear-gradient\(59deg, /u) } },
+    ]);
+  } finally { await act(async () => root.unmount()); }
+});
+
+it.each(['mask', 'progressive'] as const)('focuses a %s fade on the canvas alongside a gradient fill and reopens its committed stops', async kind => {
+  const frameId = 'pricing-page';
+  let work = createPricingWork();
+  const layerId = layerIdByName(work, frameId, 'Team card');
+  const layer = work.frames[frameId]!.layerTree.nodes[layerId]!;
+  if (layer.kind !== 'element') throw new Error('Expected element');
+  const mask = 'linear-gradient(180deg, #000 0%, transparent 100%)';
+  layer.styles = {
+    ...layer.styles,
+    'background-image': 'linear-gradient(90deg, #000 0%, #fff 100%)',
+    ...(kind === 'mask' ? { 'mask-image': mask, '-webkit-mask-image': mask } : {}),
+  };
+  const targetId = kind === 'progressive' ? 'test-band' : layerId;
+  if (kind === 'progressive') {
+    work = editDesignWorkLayers(work, frameId, addDesignProgressiveBlur(work.frames[frameId]!.layerTree, layerId,
+      layer.styles, { mode: 'glass', amount: 24, fade: { angle: 180, from: 0, to: 100 } }, () => targetId)!, 2).work;
+  }
+  const editor = await mount({ work, chrome: 'studio', canEdit: true, initialCamera: { x: 0, y: 0, zoom: 1 },
+    initialSelection: { frameId, layerId } });
+  try {
+    const shadow = editor.container.querySelector('[data-dce-placement]')!.shadowRoot!;
+    for (const id of new Set([layerId, targetId])) {
+      shadow.querySelector(`[data-sc-layer="${id}"]`)!.getBoundingClientRect = () => new DOMRect(100, 100, 200, 120);
+    }
+    const caption = kind === 'mask' ? 'Gradient mask canvas handles' : 'Progressive blur canvas handles';
+    await act(async () => editor.button(caption)!.click());
+    const handle = editor.container.querySelector<HTMLElement>('[data-design-gradient-handle=end]')!;
+    expect(handle.dataset.designGradientKind).toBe(kind);
+    expect(handle.dataset.designGradientLayer).toBe(targetId);
+    // Click the vector at its midpoint, drag the new stop, then lift. The editor stays out of the preview loop.
+    const line = editor.container.querySelector('[data-design-gradient-line].hit')!;
+    const before = editor.commits.mock.calls.length;
+    await act(async () => {
+      studioPointer(line, 'pointerdown', 200, 160);
+      studioPointer(line, 'pointermove', 200, 176);
+      expect(editor.commits).toHaveBeenCalledTimes(before);
+      expect(editor.onEdit).not.toHaveBeenCalled();
+      studioPointer(line, 'pointerup', 200, 176);
+    });
+    expect(editor.onEdit).toHaveBeenCalledTimes(1);
+    const operations = editor.onEdit.mock.calls[0]![1] as DesignLayerEditV1[];
+    expect(operations).toEqual([{ op: 'set_styles', nodeId: targetId,
+      styles: { 'mask-image': expect.any(String), '-webkit-mask-image': expect.any(String) } }]);
+    const updated = editDesignWorkLayers(work, frameId, operations, 3).work;
+    const reopened = DesignWorkV1Schema.parse(JSON.parse(JSON.stringify(updated)));
+    const tree = reopened.frames[frameId]!.layerTree;
+    const target = tree.nodes[targetId]!;
+    if (target.kind !== 'element') throw new Error('Expected effect target');
+    expect(target.styles['mask-image']).toBe(target.styles['-webkit-mask-image']);
+    const fade = kind === 'mask' ? designMaskFadeOf(target.styles) : designProgressiveBlurOf(tree, layerId)?.fade;
+    expect(fade?.between).toMatchObject([{ at: 63.33 }]);
+  } finally { await editor.unmount(); }
+});
+
 it('reorders and reparents against the unfiltered tree and leaves cycle rejection to the layer reducer', async () => {
   const work = createPricingWork();
   const frameId = 'pricing-page';
@@ -1172,7 +1324,7 @@ describe('Studio visible controls', () => {
     try {
       const chooser = studio.element.querySelector<HTMLInputElement>('input[type="file"][aria-label="Insert image"]')!;
       expect(chooser.hidden).toBe(true);
-      expect(chooser.accept).toBe('image/png,image/jpeg,image/webp,image/svg+xml');
+      expect(chooser.accept).toBe('image/png,image/jpeg,image/webp,image/gif,image/svg+xml');
       const opened = vi.spyOn(chooser, 'click').mockImplementation(() => undefined);
       await studio.choose('Image');
       expect(opened).toHaveBeenCalledTimes(1);
@@ -1205,26 +1357,125 @@ describe('Studio visible controls', () => {
     } finally { await studio.unmount(); }
   });
 
-  it('the Fill token picker lists the mode’s colour tokens with swatches and binds the chosen one through set_styles', async () => {
+  it('the Fill editor lists the mode’s colour tokens with swatches and binds the chosen one through set_styles', async () => {
     const work = createPricingWork();
     const layerId = layerIdByName(work, frameId, 'Team card');
     const editor = await mount({ work, chrome: 'studio', canEdit: true, initialSelection: { frameId, layerId } });
     try {
-      const trigger = editor.container.querySelector<HTMLButtonElement>('button[aria-label="Background token"]')!;
-      await act(async () => trigger.click());
-      const rows = [...menu(editor.container, 'Background tokens')!.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
+      const row = editor.container.querySelector<HTMLButtonElement>('button[aria-label^="Fill"]')!;
+      expect(row.textContent).toContain('--card');
+      await act(async () => row.click());
+      const fill = editor.container.querySelector<HTMLElement>('[role="dialog"][aria-label="Fill"]')!;
+      const kinds = [...fill.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+      expect(kinds.map(kind => kind.textContent)).toEqual(['Token', 'Solid', 'Linear', 'Radial', 'Conic']);
+      expect(kinds[0]!.getAttribute('aria-checked')).toBe('true');
+      const rows = [...fill.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
       const names = rows.map(row => row.textContent);
       expect(names).toEqual(expect.arrayContaining([expect.stringContaining('--primary'), expect.stringContaining('--card')]));
       expect(names.some(name => name?.includes('--radius'))).toBe(false);
       expect(rows.every(row => row.querySelector<HTMLElement>('.sw')?.style.background)).toBe(true);
       expect(rows.find(row => row.textContent?.includes('--card'))?.getAttribute('aria-checked')).toBe('true');
       await act(async () => rows.find(row => row.textContent?.includes('--primary'))!.click());
+      expect(editor.onEdit).toHaveBeenCalledTimes(1);
       expect(editor.onEdit).toHaveBeenLastCalledWith(frameId, [{ op: 'set_styles', nodeId: layerId, styles: { background: 'var(--sc-primary)' } }]);
-      expect(menu(editor.container, 'Background tokens')).toBeNull();
+      // Solid takes the token's current colour, as one more edit.
+      await act(async () => kinds[1]!.click());
+      expect(editor.onEdit).toHaveBeenCalledTimes(2);
+      expect(editor.onEdit.mock.calls[1]![1][0].styles.background).toMatch(/^#|^rgb|^hsl|^oklch/u);
     } finally { await editor.unmount(); }
     const viewer = await mount({ work, chrome: 'studio', canEdit: false, initialSelection: { frameId, layerId } });
     try {
-      expect(viewer.container.querySelector('button[aria-label="Background token"]')).toBeNull();
+      expect(viewer.container.querySelector<HTMLButtonElement>('button[aria-label^="Fill"]')!.disabled).toBe(true);
+    } finally { await viewer.unmount(); }
+  });
+
+  it('a Fill dial drag in the Inspector previews on the canvas layer live with no write, and writes once on release', async () => {
+    const work = createPricingWork();
+    const layerId = layerIdByName(work, frameId, 'Team card');
+    const layer = work.frames[frameId]!.layerTree.nodes[layerId]!;
+    if (layer.kind !== 'element') throw new Error('Expected element');
+    layer.styles = { ...layer.styles, 'background-image': 'linear-gradient(90deg, #000000 0%, #ffffff 100%)' };
+    const editor = await mount({ work, chrome: 'studio', canEdit: true, initialSelection: { frameId, layerId } });
+    try {
+      const drawn = () => [...editor.container.querySelectorAll<HTMLElement>('[data-dce-placement]')]
+        .map(host => host.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${layerId}"]`)).filter(Boolean) as HTMLElement[];
+      expect(drawn().length).toBeGreaterThan(0);
+      const row = editor.container.querySelector<HTMLButtonElement>('button.dce-fillrow')!;
+      expect(row.textContent).toContain('Linear · 90°');
+      await act(async () => row.click());
+      const dial = editor.container.querySelector<HTMLElement>('[role="slider"][aria-label="Angle dial"]')!;
+      dial.getBoundingClientRect = () => ({ left: 0, top: 0, width: 40, height: 40, right: 40, bottom: 40, x: 0, y: 0, toJSON: () => ({}) });
+      const fire = (type: string, target: EventTarget, x: number, y: number) => {
+        const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, buttons: type === 'pointerup' ? 0 : 1 });
+        Object.defineProperty(event, 'pointerId', { value: 7 });
+        target.dispatchEvent(event);
+      };
+      const committed = editor.commits.mock.calls.length;
+      await act(async () => { fire('pointerdown', dial, 40, 20); fire('pointermove', window, 20, 40); });
+      for (const node of drawn()) {
+        expect(node.style.getPropertyValue('background-image')).toBe('linear-gradient(180deg, #000000 0%, #ffffff 100%)');
+        expect(node.style.getPropertyPriority('background-image')).toBe('important');
+      }
+      expect(editor.onEdit).not.toHaveBeenCalled();
+      expect(editor.commits.mock.calls.length).toBe(committed);
+      await act(async () => fire('pointerup', window, 20, 40));
+      for (const node of drawn()) expect(node.style.getPropertyPriority('background-image')).toBe('');
+      expect(editor.onEdit).toHaveBeenCalledExactlyOnceWith(frameId, [
+        { op: 'set_styles', nodeId: layerId, styles: { 'background-image': 'linear-gradient(180deg, #000000 0%, #ffffff 100%)' } },
+      ]);
+    } finally { await editor.unmount(); }
+  });
+
+  it('the Typography text colour keeps its raw colour well beside its tokens', async () => {
+    const work = createPricingWork();
+    // The tier's Name sets its text colour through a class rule; Typography shows it as a colour row.
+    const name = layerIdByName(work, frameId, 'Name');
+    const text = await mount({ work, chrome: 'studio', canEdit: true, initialSelection: { frameId, layerId: name } });
+    try {
+      const typography = [...text.container.querySelectorAll<HTMLElement>('.dce-sec')].find(section => section.textContent?.includes('Typography'))!;
+      expect(typography.querySelector('input[aria-label="Text"]')).not.toBeNull();
+      await act(async () => typography.querySelector<HTMLButtonElement>('button[aria-label="Text token"]')!.click());
+      const rows = [...menu(text.container, 'Text tokens')!.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
+      expect(rows.find(row => row.textContent?.includes('--foreground'))?.getAttribute('aria-checked')).toBe('true');
+      await act(async () => rows.find(row => row.textContent?.includes('--primary'))!.click());
+      expect(text.onEdit).toHaveBeenLastCalledWith(frameId, [{ op: 'set_styles', nodeId: name, styles: { color: 'var(--sc-primary)' } }]);
+      const well = typography.querySelector<HTMLInputElement>('input[type="color"][aria-label="Text colour"]')!;
+      well.value = '#112233';
+      await act(async () => well.dispatchEvent(new Event('change', { bubbles: true })));
+      expect(text.onEdit).toHaveBeenLastCalledWith(frameId, [{ op: 'set_styles', nodeId: name, styles: { color: '#112233' } }]);
+    } finally { await text.unmount(); }
+  });
+
+  it('a Layers row eye hides and shows its layer through set_styles without selecting it; a hidden row dims and keeps its eye', async () => {
+    const work = createPricingWork();
+    work.frames[frameId]!.layerTree = { roots: ['a', 'b'], nodes: Object.fromEntries(['a', 'b'].map(id => [id, {
+      kind: 'element', namespace: 'html', tag: 'div', styles: {}, attributes: { 'data-name': `Layer ${id}` }, children: [],
+    }])) };
+    const studio = await live({ work });
+    const row = (name: string) => [...studio.element.querySelectorAll<HTMLElement>('[role=treeitem]')]
+      .find(element => element.querySelector('.t')?.textContent === name)!;
+    const eye = (name: string) => row(name).querySelector<HTMLButtonElement>('button.eye')!;
+    try {
+      expect(eye('Layer a').getAttribute('aria-label')).toBe('Hide layer');
+      expect(eye('Layer a').getAttribute('aria-pressed')).toBe('false');
+      await act(async () => eye('Layer a').click());
+      expect(studio.onEdit).toHaveBeenLastCalledWith(frameId, [{ op: 'set_styles', nodeId: 'a', styles: { visibility: 'hidden' } }]);
+      // The eye is not a press on the row: the selection stays where it was.
+      expect(row('Layer a').getAttribute('aria-selected')).toBe('false');
+      expect(row('Layer a').classList.contains('hid')).toBe(true);
+      expect(row('Layer b').classList.contains('hid')).toBe(false);
+      expect(eye('Layer a').getAttribute('aria-label')).toBe('Show layer');
+      expect(eye('Layer a').getAttribute('aria-pressed')).toBe('true');
+      await act(async () => eye('Layer a').click());
+      expect(studio.onEdit).toHaveBeenLastCalledWith(frameId, [{ op: 'set_styles', nodeId: 'a', styles: { visibility: null } }]);
+      const layer = studio.work().frames[frameId]!.layerTree.nodes.a!;
+      expect(layer.kind === 'element' && layer.styles.visibility).toBeUndefined();
+      expect(row('Layer a').classList.contains('hid')).toBe(false);
+      expect(studio.onEdit).toHaveBeenCalledTimes(2);
+    } finally { await studio.unmount(); }
+    const viewer = await mount({ work, chrome: 'studio', canEdit: false });
+    try {
+      expect(viewer.container.querySelector('[role=treeitem] button.eye')).toBeNull();
     } finally { await viewer.unmount(); }
   });
 
@@ -1271,11 +1522,15 @@ describe('Studio visible controls', () => {
     const editor = await mount({ work, chrome: 'studio', canEdit: true, initialSelection: { frameId, layerId } });
     try {
       await act(async () => editor.button('Style')!.click());
-      expect(editor.container.querySelector('button[aria-label="Background token"]')).toBeNull();
-      const well = editor.container.querySelector<HTMLInputElement>('input[type="color"][aria-label="Background colour"]')!;
-      expect(well).not.toBeNull();
-      expect(editor.container.querySelector('input[aria-label="Background"]')).not.toBeNull();
+      const row = editor.container.querySelector<HTMLButtonElement>('button[aria-label^="Fill"]')!;
+      expect(row.disabled).toBe(false);
       expect(editor.container.querySelector('.dce-ins')!.textContent).toContain('Link a design system');
+      await act(async () => row.click());
+      const fill = editor.container.querySelector<HTMLElement>('[role="dialog"][aria-label="Fill"]')!;
+      const token = [...fill.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(kind => kind.textContent === 'Token')!;
+      expect(token.disabled).toBe(true);
+      expect(fill.querySelector('input[aria-label="Colour"]')).not.toBeNull();
+      const well = fill.querySelector<HTMLInputElement>('input[type="color"][aria-label="Fill colour"]')!;
       well.value = '#1f6feb';
       // Dragging inside the native picker fires input events; only the closing change commits.
       await act(async () => well.dispatchEvent(new Event('input', { bubbles: true })));
@@ -1342,6 +1597,77 @@ describe('Studio visible controls', () => {
     } finally { await studio.unmount(); }
   });
 
+  it('a Layers row menu leads with Use as mask / Release mask, each one layers/edit batch, and marks the mask row', async () => {
+    const work = createPricingWork();
+    const svg = (tag: string, name: string, children: string[] = []) => ({
+      kind: 'element' as const, namespace: 'svg' as const, tag, styles: {}, attributes: { 'data-name': name }, children });
+    work.frames[frameId]!.layerTree = { roots: ['art'], nodes: {
+      art: svg('svg', 'Hero art', ['blob', 'shapes']), blob: svg('circle', 'Blob'), shapes: svg('g', 'Brand shapes'),
+    } };
+    const studio = await live({ work });
+    const row = (name: string) => [...studio.element.querySelectorAll<HTMLElement>('[role=treeitem]')]
+      .find(element => element.querySelector('.t')?.textContent === name);
+    const choose = async (name: string, action: string) => {
+      await act(async () => row(name)!.querySelector<HTMLButtonElement>(`button[aria-label="Actions for ${name}"]`)!.click());
+      const choice = item(studio.element, `${name} actions`, action)!;
+      if (!choice.disabled) await act(async () => choice.click());
+      return choice;
+    };
+    try {
+      if (!row('Blob')) await act(async () => row('Hero art')!.querySelector<HTMLElement>('.car')!.click());
+      // The last sibling has nothing under it to mask.
+      const last = await choose('Brand shapes', 'Use as mask');
+      expect(last.disabled).toBe(true);
+      await act(async () => row('Brand shapes')!.querySelector<HTMLButtonElement>('button[aria-label="Actions for Brand shapes"]')!.click());
+      await choose('Blob', 'Use as mask');
+      expect(studio.onEdit).toHaveBeenCalledTimes(1);
+      const tree = () => studio.work().frames[frameId]!.layerTree;
+      expect(tree().nodes.shapes).toMatchObject({ attributes: { mask: expect.stringMatching(/^url\(#mask-/u) } });
+      if (!row('Blob')) {
+        for (const name of ['Hero art', 'Mask']) {
+          const caret = row(name)?.querySelector<HTMLElement>('.car');
+          if (caret && row(name)!.getAttribute('aria-expanded') === 'false') await act(async () => caret.click());
+        }
+      }
+      expect(row('Blob')!.querySelector('[aria-label="Mask"]')).not.toBeNull();
+      await act(async () => row('Blob')!.querySelector<HTMLButtonElement>('button[aria-label="Actions for Blob"]')!.click());
+      expect(item(studio.element, 'Blob actions', 'Use as mask')!.getAttribute('aria-checked')).toBe('true');
+      await act(async () => row('Blob')!.querySelector<HTMLButtonElement>('button[aria-label="Actions for Blob"]')!.click());
+      await choose('Blob', 'Release mask');
+      expect(studio.onEdit).toHaveBeenCalledTimes(2);
+      expect(tree().nodes.art).toMatchObject({ children: ['blob', 'shapes'] });
+      expect(tree().nodes.shapes).toMatchObject({ attributes: { 'data-name': 'Brand shapes' } });
+      expect(Object.keys(tree().nodes).sort()).toEqual(['art', 'blob', 'shapes']);
+    } finally { await studio.unmount(); }
+  });
+
+  it('uses a rectangle as a mask from Inspector Effects, switches the mode, and releases it there', async () => {
+    const work = createPricingWork();
+    const frame = work.frames[frameId]!;
+    frame.layerTree = { roots: ['source', 'target'], nodes: {
+      source: { kind: 'element', namespace: 'html', tag: 'div', children: [], attributes: { 'data-name': 'Rectangle' },
+        styles: { width: '100px', height: '100px', background: '#000' } },
+      target: { kind: 'element', namespace: 'html', tag: 'div', children: [], attributes: { 'data-name': 'Artwork' }, styles: {} },
+    } };
+    const studio = await live({ work, initialSelection: { frameId, layerId: 'source' } });
+    const choose = async (label: string) => {
+      await act(async () => studio.element.querySelector<HTMLButtonElement>('[aria-label="Add effect"]')!.click());
+      await act(async () => item(studio.element, 'Add effect', label)!.click());
+    };
+    try {
+      await choose('Use as mask');
+      expect(studio.onEdit).toHaveBeenCalledTimes(1);
+      const current = () => studio.work().frames[frameId]!.layerTree;
+      expect(current().nodes.target).toMatchObject({ styles: { 'mask-image': expect.stringMatching(/^url\(#mask-/u) } });
+      await act(async () => [...studio.element.querySelectorAll<HTMLButtonElement>('[role=radio]')]
+        .find(node => node.textContent === 'Luminance')!.click());
+      expect(Object.values(current().nodes)).toContainEqual(expect.objectContaining({ tag: 'mask', styles: { 'mask-type': 'luminance' } }));
+      await choose('Release mask');
+      expect(current()).toEqual(frame.layerTree);
+      expect(studio.onEdit).toHaveBeenCalledTimes(3);
+    } finally { await studio.unmount(); }
+  });
+
   it('leaves no native select, dialog or visible file input anywhere in the editable Studio', async () => {
     const work = createPricingWork();
     const layerId = layerIdByName(work, frameId, 'Team card');
@@ -1392,5 +1718,158 @@ describe('Studio visible controls', () => {
       }
       await act(async () => press(host, 'pointerup', 43, 40));
     } finally { await editor.unmount(); }
+  });
+});
+
+describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', () => {
+  const frameId = 'pricing-page';
+  /** A Studio whose edits land in its Work (with the confirmed unlock the host passes on), as the mounted owner does. */
+  async function studio(props: Partial<DesignCanvasEditorProps> & { work?: DesignWorkV1 } = {}) {
+    const element = document.createElement('div');
+    document.body.append(element);
+    containers.push(element);
+    const root = createRoot(element);
+    let work = props.work ?? createPricingWork();
+    let version = 1;
+    const onEdit = vi.fn((id: string, operations: DesignLayerEditV1[], options?: { allowLocked?: boolean }) => {
+      work = editDesignWorkLayers(work, id, operations, ++version, options).work;
+      render();
+    });
+    const render = () => root.render(<DesignCanvasEditor title="Studio" chrome="studio" canEdit readCode={async () => ''}
+      {...props} work={work} onEdit={onEdit} />);
+    await act(async () => render());
+    const scope = element.querySelector('.dce')!;
+    const key = (init: KeyboardEventInit) => act(async () => {
+      scope.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, composed: true, cancelable: true, ...init }));
+    });
+    const row = (name: string) => [...element.querySelectorAll<HTMLElement>('[role=treeitem]')].find(item => item.textContent?.trim().startsWith(name))!;
+    const shiftClick = (name: string) => act(async () => { row(name).dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })); });
+    const button = (name: string) => element.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)
+      ?? [...element.querySelectorAll<HTMLButtonElement>('button')].find(candidate => candidate.textContent?.trim() === name)!;
+    const lastOps = () => onEdit.mock.calls.at(-1)?.[1] ?? [];
+    const layerNode = (layerId: string) => element.querySelector('[data-dce-placement]')!.shadowRoot!.querySelector<HTMLElement>(`[data-sc-layer="${layerId}"]`)!;
+    return { element, onEdit, key, shiftClick, button, lastOps, layerNode, work: () => work, header: () => element.querySelector('.dce-ih b')?.textContent,
+      unmount: () => act(async () => root.unmount()) };
+  }
+  const name = (work: DesignWorkV1, layer: string) => layerIdByName(work, frameId, layer);
+
+  it('aligns and distributes a multi-selection through one layers/edit batch, from the align bar', async () => {
+    const work = createPricingWork();
+    const view = await studio({ work, initialSelection: { frameId, layerId: name(work, 'Headline') } });
+    try {
+      await view.shiftClick('Subhead');
+      await view.shiftClick('Billing toggle');
+      expect(view.header()).toBe('3 layers');
+      // At 100% a drawn pixel is a design pixel.
+      await view.key({ key: '1', metaKey: true });
+      const boxes: Record<string, DOMRect> = {
+        Headline: new DOMRect(40, 100, 300, 40), Subhead: new DOMRect(90, 160, 200, 20), 'Billing toggle': new DOMRect(70, 260, 120, 30),
+      };
+      for (const [layer, box] of Object.entries(boxes)) view.layerNode(name(work, layer)).getBoundingClientRect = () => box;
+      const before = view.onEdit.mock.calls.length;
+      await act(async () => view.button('Align left').click());
+      expect(view.onEdit.mock.calls.length).toBe(before + 1);
+      expect(view.lastOps()).toEqual([
+        { op: 'set_styles', nodeId: name(work, 'Subhead'), styles: { translate: '-50px 0px' } },
+        { op: 'set_styles', nodeId: name(work, 'Billing toggle'), styles: { translate: '-30px 0px' } },
+      ]);
+      await act(async () => view.button('Distribute vertically').click());
+      // Equal 50px gaps between 100–140, 160–180 and 260–290 move Subhead down 30px, on top of its aligned offset.
+      expect(view.lastOps()).toEqual([{ op: 'set_styles', nodeId: name(work, 'Subhead'), styles: { translate: '-50px 30px' } }]);
+    } finally { await view.unmount(); }
+  });
+
+  it('runs ⌘G, ⇧⌘G, ], [, ⇧⌘H, ⇧⌘L and the arrow keys as one batch each', async () => {
+    const work = createPricingWork();
+    const headline = name(work, 'Headline');
+    const subhead = name(work, 'Subhead');
+    const view = await studio({ work, initialSelection: { frameId, layerId: headline } });
+    try {
+      await view.shiftClick('Subhead');
+      let calls = view.onEdit.mock.calls.length;
+      const one = () => { expect(view.onEdit.mock.calls.length).toBe(++calls); return view.lastOps(); };
+      await view.key({ key: 'g', metaKey: true });
+      const grouped = one();
+      expect(grouped.map(operation => operation.op)).toEqual(['insert_layers', 'move', 'move']);
+      expect(view.header()).toBe('Group');
+      await view.key({ key: 'G', metaKey: true, shiftKey: true });
+      expect(one().map(operation => operation.op)).toEqual(['move', 'move', 'delete']);
+      await act(async () => view.element.querySelectorAll<HTMLElement>('[role=treeitem]').forEach(item => {
+        if (item.textContent?.trim().startsWith('Headline')) item.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      }));
+      await view.key({ key: ']' });
+      expect(one()).toEqual([expect.objectContaining({ op: 'move', nodeId: headline })]);
+      await view.key({ key: '[' });
+      expect(one()).toEqual([expect.objectContaining({ op: 'move', nodeId: headline })]);
+      await view.key({ key: 'ArrowRight', shiftKey: true });
+      expect(one()).toEqual([{ op: 'set_styles', nodeId: headline, styles: { translate: '10px 0px' } }]);
+      await view.key({ key: 'ArrowUp' });
+      expect(one()).toEqual([{ op: 'set_styles', nodeId: headline, styles: expect.objectContaining({ translate: expect.stringMatching(/-1px$/u) }) }]);
+      await view.key({ key: 'H', metaKey: true, shiftKey: true });
+      expect(one()).toEqual([{ op: 'set_styles', nodeId: headline, styles: { visibility: 'hidden' } }]);
+      await view.key({ key: 'L', metaKey: true, shiftKey: true });
+      expect(one()).toEqual([{ op: 'set_attributes', nodeId: headline, attributes: { 'data-design-lock': 'full' } }]);
+      expect(view.element.querySelector('.dce-lockpill')?.textContent).toContain('Full lock');
+      // A locked layer unlocks only through the confirmed path.
+      await view.key({ key: 'L', metaKey: true, shiftKey: true });
+      expect(view.onEdit).toHaveBeenLastCalledWith(frameId, [{ op: 'set_attributes', nodeId: headline, attributes: { 'data-design-lock': null } }], { allowLocked: true });
+      expect(subhead).toBeTruthy();
+    } finally { await view.unmount(); }
+  });
+
+  it('inserts Line, Arrow, Star and Badge from Insert and edits a dashed stroke on the vector', async () => {
+    const view = await studio();
+    try {
+      for (const shape of ['Line', 'Star', 'Badge', 'Arrow']) {
+        await act(async () => view.element.querySelector<HTMLButtonElement>('.dce-tools button[aria-label="Insert"]')!.click());
+        const item = [...view.element.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Insert"] button')].find(candidate => candidate.textContent?.includes(shape))!;
+        await act(async () => item.click());
+        const [insert] = view.lastOps();
+        expect(insert).toMatchObject({ op: 'insert_layers' });
+        expect(view.header()).toBe(shape);
+      }
+      const arrow = (view.lastOps()[0] as Extract<DesignLayerEditV1, { op: 'insert_layers' }>).layerTree.roots[0]!;
+      await act(async () => view.element.querySelector<HTMLButtonElement>('[role="radiogroup"][aria-label="Stroke style"] button:last-child')!.click());
+      expect(view.lastOps()).toEqual([{ op: 'set_styles', nodeId: arrow, styles: { 'stroke-dasharray': '14 10', 'stroke-dashoffset': null } }]);
+      await act(async () => view.button('Thicker').click());
+      expect(view.lastOps()).toEqual([{ op: 'set_styles', nodeId: arrow, styles: { 'stroke-width': '5px' } }]);
+    } finally { await view.unmount(); }
+  });
+
+  it('frames an image (fit and focal point) and replaces it through the host image path', async () => {
+    const base = createPricingWork();
+    const assetId = 'asset-dunes';
+    const work = editDesignWorkLayers({ ...base, assets: [assetId] }, frameId, [{ op: 'insert_layers', parentId: null, layerTree: { roots: ['hero-image'], nodes: {
+      'hero-image': { kind: 'element', namespace: 'html', tag: 'img', attributes: { alt: 'Dunes', 'data-name': 'Hero image' }, styles: { width: '296px', height: '296px' }, children: [], assetId },
+    } } }], 2).work;
+    const onInsertImage = vi.fn<NonNullable<DesignCanvasEditorProps['onInsertImage']>>(async () => ['hero-image']);
+    const view = await studio({ work, onInsertImage, initialSelection: { frameId, layerId: 'hero-image' }, resolveAsset: () => null });
+    try {
+      await act(async () => [...view.element.querySelectorAll<HTMLButtonElement>('.dce-itabs button')].find(tab => tab.textContent === 'Style')!.click());
+      await act(async () => view.button('Contain').click());
+      expect(view.lastOps()).toEqual([{ op: 'set_styles', nodeId: 'hero-image', styles: { 'object-fit': 'contain' } }]);
+      await act(async () => view.button('Middle right').click());
+      expect(view.lastOps()).toEqual([{ op: 'set_styles', nodeId: 'hero-image', styles: { 'object-position': '100% 50%' } }]);
+      const chooser = view.element.querySelector<HTMLInputElement>('input[type="file"][aria-label="Replace image file"]')!;
+      const opened = vi.spyOn(chooser, 'click').mockImplementation(() => undefined);
+      await act(async () => view.button('Replace image').click());
+      expect(opened).toHaveBeenCalledTimes(1);
+      const file = new File([new Uint8Array([137, 80, 78, 71])], 'dunes.png', { type: 'image/png' });
+      Object.defineProperty(chooser, 'files', { configurable: true, value: [file] });
+      await act(async () => chooser.dispatchEvent(new Event('change', { bubbles: true })));
+      expect(onInsertImage).toHaveBeenCalledWith(file, { frameId, replace: 'hero-image' });
+    } finally { await view.unmount(); }
+  });
+
+  it('aligns an auto-layout container from the 3×3 pad', async () => {
+    const work = createPricingWork();
+    const hero = name(work, 'Hero');
+    const view = await studio({ work, initialSelection: { frameId, layerId: hero } });
+    try {
+      await act(async () => [...view.element.querySelectorAll<HTMLButtonElement>('.dce-itabs button')].find(tab => tab.textContent === 'Style')!.click());
+      expect(view.button('Top center').getAttribute('aria-checked')).toBe('true');
+      await act(async () => view.button('Top right').click());
+      expect(view.lastOps()).toEqual([{ op: 'set_styles', nodeId: hero, styles: { 'justify-content': 'flex-start', 'align-items': 'flex-end' } }]);
+    } finally { await view.unmount(); }
   });
 });

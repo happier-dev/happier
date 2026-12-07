@@ -4,7 +4,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { computeSha256HexDigest, PluginError } from '@happier-dev/plugin-sdk';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import type { ActionExecutionOptions, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { ArtifactActionInputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ArtifactActionInputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginHostedWebArtifactBinaryOperationV1 } from '@happier-dev/plugin-sdk/ui';
 import { PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } from '@happier-dev/plugin-sdk/ui/client';
@@ -46,8 +46,9 @@ function studioFixture(width: number) {
         retry: root.querySelector<HTMLButtonElement>('#retry')! };
 }
 
-it.each([false, true])('mounts a full-height phone canvas at 390px (frozen: %s)', async frozen => {
+it.each(['work', 'preview', 'signed-in link'] as const)('mounts a full-height phone canvas at 390px for %s', async origin => {
     const { root, artifact, context, discussions } = studioFixture(390);
+    const frozen = origin === 'preview';
     const executeAction = vi.fn(async (id: string, _input: unknown, _options: unknown) => {
         if (id === 'artifact.get') return { artifact: frozen
             ? { ...artifact, access: 'view', header: { ...artifact.header, kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1 } }
@@ -55,9 +56,12 @@ it.each([false, true])('mounts a full-height phone canvas at 390px (frozen: %s)'
         if (id === DESIGN_ACTION_IDS.commentsList) return discussions;
         throw new PluginError({ code: 'internal_error' });
     });
-    await act(() => mountDesignPageFixture({ ...context, hostApi: { executeAction } }));
+    await act(() => mountDesignPageFixture({ ...context,
+        launchInput: origin === 'signed-in link' ? { signedInLink: true } : context.launchInput,
+        hostApi: { executeAction },
+    }));
     const work = root.querySelector<HTMLElement>('#work')!;
-    expect(work.querySelector('.dce-touch [aria-label="Design canvas"]')?.hasAttribute('data-readonly')).toBe(frozen);
+    expect(work.querySelector('.dce-touch [aria-label="Design canvas"]')?.hasAttribute('data-readonly')).toBe(origin !== 'work');
     expect(work.style.position).toBe('fixed');
     expect(work.style.inset).toBe('0');
     expect(work.style.height).toBe('100%');

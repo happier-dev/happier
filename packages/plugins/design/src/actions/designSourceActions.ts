@@ -19,8 +19,8 @@ import { DESIGN_ACTION_IDS } from './designActionIds.js';
 
 const checkoutAccessId = 'design-checkout';
 export const designCheckoutAccess = {
-    id: checkoutAccessId, capability: 'filesystem', reason: 'Read Design files from the admitted checkout.',
-    scope: { locations: [{ root: 'workspace' }], access: ['read'] },
+    id: checkoutAccessId, capability: 'filesystem', reason: 'Read and save Design files in the admitted checkout.',
+    scope: { locations: [{ root: 'workspace' }], access: ['read', 'write'] },
 } as const;
 export const designSessionImageAccess = {
     id: 'design-session-image', capability: 'sessions', reason: 'Read pixels from an admitted Session image.',

@@ -17,8 +17,8 @@ export const artifactRevision = defineProtocolObject({ bodyVersion: timestamp, h
 /** A project on a Machine: where a scheduled post's Automation runs and where an app page reads attached files. */
 export const scheduledProject = defineProtocolObject({ machineId: text, directory: text, workspaceRefId: text.optional() }, closed);
 export const cloudCredential = defineProtocolObject({ resourceId: text, revision: defineProtocolNumber({ integer: true, minimum: 1 }) }, closed);
-const mimeType = defineProtocolUnion([defineProtocolLiteral('image/png'), defineProtocolLiteral('image/jpeg'), defineProtocolLiteral('video/mp4')]);
-const attachment = defineProtocolObject({
+export const mimeType = defineProtocolUnion([defineProtocolLiteral('image/png'), defineProtocolLiteral('image/jpeg'), defineProtocolLiteral('video/mp4')]);
+export const attachment = defineProtocolObject({
     path: text, altText: text.optional(), sha256: sha256.optional(), artifactId: text.optional(),
     artifactRevision: artifactRevision.optional(), size: timestamp.optional(), mimeType: mimeType.optional(), mediaDeliveryUrl: text.optional(),
 }, closed);
@@ -35,6 +35,10 @@ const partFields = {
 };
 export const part = defineProtocolObject({ text: postText, ...partFields }, closed);
 export const parts = defineProtocolArray(part, { minItems: 1 });
+export const scheduledCopyUpdateReceipt = defineProtocolObject({
+    scheduledPostId: text, scheduledAt: timestamp, contentHash: defineProtocolUnion([sha256, defineProtocolLiteral(null)]),
+    revision: timestamp, inverseParts: parts,
+}, closed);
 export const partOverride = defineProtocolObject({ text: postText.optional(), ...partFields }, closed);
 export const selection = ConnectedAccountActionFormSelectionV1Schema;
 

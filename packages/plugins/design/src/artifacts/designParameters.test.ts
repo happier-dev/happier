@@ -1,0 +1,146 @@
+import { describe, expect, it } from 'vitest';
+import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
+import { importDesignHtml } from './designMarkup.js';
+import { createDesignPackageAssetV1 } from './designPackageV1.js';
+import { applyDesignParameters } from './designParameters.js';
+import { DesignWorkV1Schema } from './designWorkV1.js';
+
+const png = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0]);
+const original = createDesignPackageAssetV1('image/png', png);
+const media = { assets: new Map([[original.assetId, original]]), fontFaces: [] };
+
+function template() {
+    const makeFrame = (frameId: string) => ({
+        frameId, frameRevision: 7, viewportId: frameId, styles: {}, stylesheet: '',
+        layerTree: importDesignHtml(
+            '<h1 data-design-param="headline" data-design-lock="content">Template <em>emphasis</em></h1>'
+            + '<div data-design-lock="full"><p data-design-param="headline">Legal</p></div>'
+            + '<p data-design-target="portrait">Open portrait</p>'
+            + '<img data-design-param="hero" data-design-lock="content" alt="Original image">'
+            + '<p data-design-param="visible" style="display:grid">Badge</p>'
+            + '<span data-design-param="density">Default density</span>',
+        ),
+    });
+    return DesignWorkV1Schema.parse({
+        v: 1, kind: 'design_work.v1', roots: ['og', 'portrait'],
+        nodes: { og: { kind: 'frame', title: 'OG', children: [] }, portrait: { kind: 'frame', title: 'Portrait', children: [] } },
+        frames: { og: makeFrame('og'), portrait: makeFrame('portrait') },
+        viewports: [{ id: 'og', name: 'OG', width: 1200, height: 630 },
+            { id: 'portrait', name: 'Portrait', width: 1080, height: 1350 }],
+        themeModes: [{ id: 'dark', name: 'Dark', kind: 'dark', tokens: { '--sc-accent': 'blue' } },
+            { id: 'light', name: 'Light', kind: 'light', tokens: {} }],
+        assets: [original.assetId],
+        parameters: [
+            { key: 'headline', kind: 'text', label: 'Headline', required: true },
+            { key: 'hero', kind: 'image', label: 'Hero', defaultAssetId: original.assetId },
+            { key: 'visible', kind: 'boolean', label: 'Badge', defaultValue: true },
+            { key: 'accent', kind: 'color', token: '--sc-accent', label: 'Accent', defaultValue: 'red' },
+            { key: 'spacing', kind: 'range', token: '--sc-spacing', label: 'Spacing', min: 0, max: 20, step: 0.1, unit: 'px', defaultValue: 4 },
+            { key: 'density', kind: 'enum', label: 'Density', options: ['compact', 'comfortable'], defaultValue: 'compact' },
+            { key: 'mode', kind: 'mode', label: 'Mode', defaultModeId: 'dark' },
+        ],
+    });
+}
+
+describe('applyDesignParameters', () => {
+    it('creates one variant per row across every viewport and preserves locked content and Play links', () => {
+        const source = template();
+        const before = structuredClone(source);
+        const [{ work, frames }] = applyDesignParameters(source, media, { rows: [
+            { title: 'Launch', values: { headline: 'Launch <now>', visible: false, spacing: 0.3 } },
+            { values: { headline: 'Follow up', accent: 'green', mode: 'light' } },
+        ] });
+        expect(source).toEqual(before);
+        expect(DesignWorkV1Schema.safeParse(work).success).toBe(true);
+        expect(work.roots.map(id => work.nodes[id])).toEqual([
+            { kind: 'variant', title: 'Launch', children: frames.slice(0, 2).map(frame => frame.frameId) },
+            { kind: 'variant', title: 'Item 2', children: frames.slice(2).map(frame => frame.frameId) },
+        ]);
+        expect(new Set(frames.map(frame => frame.frameId)).size).toBe(4);
+        for (const [index, frame] of frames.entries()) {
+            const row = index < 2 ? 0 : 1;
+            const viewportId = index % 2 === 0 ? 'og' : 'portrait';
+            expect(frame).toMatchObject({ rowIndex: row, sourceFrameId: viewportId, viewportId, frameRevision: 1, modeId: row ? 'light' : 'dark' });
+            expect(frame.frameId).toMatch(/^[a-f0-9-]{36}$/u);
+            const output = work.frames[frame.frameId]!;
+            expect(output.styles).toMatchObject({ '--sc-accent': row ? 'green' : 'red', '--sc-spacing': row ? '4px' : '0.3px' });
+            const layers = Object.values(output.layerTree.nodes);
+            expect(layers).toEqual(expect.arrayContaining([
+                expect.objectContaining({ text: row ? 'Follow up' : 'Launch <now>' }),
+                expect.objectContaining({ text: 'emphasis' }),
+                expect.objectContaining({ text: 'Legal' }),
+                expect.objectContaining({ text: 'compact' }),
+                expect.objectContaining({ attributes: { 'data-design-target': frames[row * 2 + 1]!.frameId } }),
+                expect.objectContaining({ attributes: { 'data-design-param': 'visible' }, styles: { display: row ? 'grid' : 'none' } }),
+                expect.objectContaining({ assetId: original.assetId, attributes: expect.objectContaining({ alt: 'Original image' }) }),
+            ]));
+        }
+    });
+
+    it('uses packaged image bytes and alt text on explicitly selected frames', () => {
+        const results = applyDesignParameters(template(), media, { output: 'per-row', frameIds: ['portrait'], rows: [
+            { modeId: 'light', values: { headline: 'First', hero: { kind: 'asset', assetId: original.assetId, alt: 'New artwork' } } },
+            { values: { headline: 'Second' } },
+        ] });
+        expect(results).toHaveLength(2);
+        for (const [index, result] of results.entries()) {
+            expect(result.frames).toEqual([expect.objectContaining({ rowIndex: index, viewportId: 'portrait',
+                modeId: index === 0 ? 'light' : 'dark' })]);
+            expect(result.media?.assets.get(original.assetId)?.bytes).toEqual(png);
+            expect(Object.values(Object.values(result.work.frames)[0]!.layerTree.nodes)).toContainEqual(
+                expect.objectContaining({ assetId: original.assetId,
+                    attributes: expect.objectContaining({ alt: index === 0 ? 'New artwork' : 'Original image' }) }),
+            );
+        }
+    });
+
+    it('keeps new inline raster media local to its row', () => {
+        const data = encodeBase64(Uint8Array.from([...png, 1]));
+        const results = applyDesignParameters(template(), media, { output: 'per-row', frameIds: ['portrait'], rows: [
+            { modeId: 'light', values: { headline: 'With upload', hero: { kind: 'base64', mime: 'image/png', data, alt: 'New artwork' } } },
+            { values: { headline: 'With existing', hero: { kind: 'asset', assetId: original.assetId } } },
+        ] });
+        expect(results).toHaveLength(2);
+        const [uploaded, existing] = results;
+        expect(uploaded!.frames).toEqual([expect.objectContaining({ viewportId: 'portrait', modeId: 'light' })]);
+        const addedId = uploaded!.work.assets.find(id => id !== original.assetId)!;
+        expect(uploaded!.media?.assets.get(addedId)?.bytes).toEqual(Uint8Array.from([...png, 1]));
+        expect(Object.values(Object.values(uploaded!.work.frames)[0]!.layerTree.nodes)).toContainEqual(
+            expect.objectContaining({ assetId: addedId, attributes: expect.objectContaining({ alt: 'New artwork' }) }),
+        );
+        expect(existing!.work.assets).toEqual([original.assetId]);
+    });
+
+    it('preserves implicit parameter custom properties and their authored references', () => {
+        const source = template();
+        source.parameters = [{ key: 'accent', kind: 'color', label: 'Accent' }];
+        const parsed = DesignWorkV1Schema.parse({ ...source, frames: { ...source.frames, og: {
+            ...source.frames.og, stylesheet: 'h1 {color: var(--param-accent)}',
+        } } });
+        const [result] = applyDesignParameters(parsed, media, { frameIds: ['og'], rows: [{ values: { accent: 'red' } }] });
+        const frame = Object.values(result.work.frames)[0]!;
+        expect(frame.styles).toMatchObject({ '--param-accent': 'red' });
+        expect(frame.stylesheet).toContain('var(--param-accent)');
+    });
+
+    it.each([
+        ['headline', {}],
+        ['headline', { headline: 14 }],
+        // Required means Fill and Bulk refuse an empty value, not only an absent one.
+        ['headline', { headline: '  ' }],
+        ['visible', { headline: 'Valid', visible: 'false' }],
+        ['accent', { headline: 'Valid', accent: 'url(https://example.test/)' }],
+        ['spacing', { headline: 'Valid', spacing: 5.05 }],
+        ['density', { headline: 'Valid', density: 'huge' }],
+        ['mode', { headline: 'Valid', mode: 'unknown' }],
+        ['hero', { headline: 'Valid', hero: { kind: 'asset', assetId: 'missing' } }],
+        ['hero', { headline: 'Valid', hero: { kind: 'base64', mime: 'image/png', data: 'dGV4dA==' } }],
+        ['typo', { headline: 'Valid', typo: true }],
+    ] as const)('reports row index and key %s for invalid inputs', (key, values) => {
+        expect(() => applyDesignParameters(template(), media, {
+            rows: [{ values: { headline: 'First row' } }, { values }],
+        })).toThrow(expect.objectContaining({ code: 'design_template_invalid_values',
+            // The reason travels typed beside the row and key, so Fill and Bulk present it without reading the message.
+            details: { rowIndex: 1, key, reason: expect.any(String) } }));
+    });
+});

@@ -52,23 +52,18 @@ export type CreatedDesignWork =
   | Readonly<{ kind: 'opened' }>
   | Readonly<{ kind: 'approval' }>;
 
-/** New design: one press creates an Untitled Work (linked when a Project is given) and opens it in the Studio. */
+/** New design: one press creates an Untitled Work (linked when the launch names a Project) and opens it in the Studio with that launch. */
 export async function createAndOpenDesignWork(
   hostApi: PluginUiHostApi,
-  link?: Readonly<{
-    projectKey: string;
-    projectSourceId?: string;
-    launch: DesignStudioLaunch;
-  }>,
+  launch?: DesignStudioLaunch,
 ): Promise<CreatedDesignWork> {
+  const project = launch?.project;
   const created = await hostApi.executeAction(DESIGN_ACTION_IDS.create, {
     title: UNTITLED_DESIGN,
-    ...(link
+    ...(project
       ? {
-          projectKey: link.projectKey,
-          ...(link.projectSourceId
-            ? { projectSourceId: link.projectSourceId }
-            : {}),
+          projectKey: project.projectKey,
+          ...(project.sourceId ? { projectSourceId: project.sourceId } : {}),
         }
       : {}),
   });
@@ -79,7 +74,7 @@ export async function createAndOpenDesignWork(
   await openDesignStudio(
     hostApi,
     designStudioWorkPath(created.artifactId),
-    link?.launch,
+    launch,
   );
   return { kind: 'opened' };
 }

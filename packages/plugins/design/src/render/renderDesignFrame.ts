@@ -16,8 +16,9 @@
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import { designStylesheetDataUri } from '../ui/DesignStylesheet.js';
 import type { DesignLayerV1 } from '../artifacts/designMarkup.js';
-import { DESIGN_TARGET_ATTRIBUTE } from '../artifacts/designMarkup.js';
+import { DESIGN_BLOCK_BASE_ATTRIBUTE, DESIGN_TARGET_ATTRIBUTE } from '../artifacts/designMarkup.js';
 import type { DesignFrameV1 } from '../artifacts/designWorkV1.js';
+import { projectDesignFrameReferences } from '../artifacts/designCode.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 export const DESIGN_LAYER_ATTRIBUTE = 'data-sc-layer';
@@ -74,6 +75,7 @@ export type DesignFrameRenderer = Readonly<{
   prototypeTargetAt: (event: Event, frames: Readonly<Record<string, DesignFrameV1>>) => string | null;
   /** The frame root inside the shadow root: the coordinate space of every layer. */
   frameRoot: () => HTMLElement;
+  whenStylesReady: (signal: AbortSignal) => Promise<void>;
   dispose: () => void;
 }>;
 
@@ -183,6 +185,7 @@ export function attachDesignFrameRenderer(
   const drawn = new Map<string, Drawn>();
   let fontKeys = new Set<string>();
   let previous: DesignRenderInput | null = null;
+  let drawnTree: DesignFrameV1['layerTree'] | null = null;
   let rootStyles: Readonly<Record<string, string>> = {};
   let skip: string | null = null;
   // The element skipped in the last render: its subtree is redrawn from the tree once the inline edit ends.
@@ -201,9 +204,18 @@ export function attachDesignFrameRenderer(
   }
 
   function setAssetSource(node: Element, assetId: string | undefined) {
+    const attribute = node.namespaceURI === SVG_NS && node.localName === 'image' ? 'href' : 'src';
     const url = assetId === undefined ? null : resolveAsset(assetId);
-    if (url === null) node.removeAttribute('src');
-    else if (node.getAttribute('src') !== url) node.setAttribute('src', url);
+    if (url === null) node.removeAttribute(attribute);
+    else {
+      if (node.getAttribute(attribute) !== url) node.setAttribute(attribute, url);
+      if (assetId !== undefined && attribute === 'src' && node.localName === 'img') {
+        (resolveAsset as { registerImage?: (id: string, image: HTMLImageElement) => void }).registerImage?.(
+          assetId,
+          node as HTMLImageElement,
+        );
+      }
+    }
   }
 
   function create(id: string, layer: DesignLayerV1, parent: Node): Drawn {
@@ -221,8 +233,9 @@ export function attachDesignFrameRenderer(
       layer.namespace === 'svg'
         ? (doc.createElementNS(SVG_NS, layer.tag) as SVGElement)
         : doc.createElement(layer.tag);
-    for (const [name, value] of Object.entries(layer.attributes))
-      node.setAttribute(name, value);
+    for (const [name, value] of Object.entries(layer.attributes)) {
+      if (name !== DESIGN_BLOCK_BASE_ATTRIBUTE) node.setAttribute(name, value);
+    }
     node.setAttribute(DESIGN_LAYER_ATTRIBUTE, id);
     for (const [property, value] of Object.entries(layer.styles))
       node.style.setProperty(property, value);
@@ -260,8 +273,8 @@ export function attachDesignFrameRenderer(
       patchRecord(
         before.attributes,
         next.attributes,
-        (name) => { if (name !== DESIGN_LAYER_ATTRIBUTE) node.removeAttribute(name); },
-        (name, value) => { if (name !== DESIGN_LAYER_ATTRIBUTE) node.setAttribute(name, value); },
+        (name) => { if (name !== DESIGN_LAYER_ATTRIBUTE && name !== DESIGN_BLOCK_BASE_ATTRIBUTE) node.removeAttribute(name); },
+        (name, value) => { if (name !== DESIGN_LAYER_ATTRIBUTE && name !== DESIGN_BLOCK_BASE_ATTRIBUTE) node.setAttribute(name, value); },
       );
     }
     if (!sameRecord(before.styles, next.styles)) {
@@ -282,19 +295,21 @@ export function attachDesignFrameRenderer(
     childIds: readonly string[],
     nodes: Readonly<Record<string, DesignLayerV1>>,
   ) {
-    let cursor: ChildNode | null = parent.firstChild;
+    // Each child goes right after the one placed before it, read from the live DOM: a nested reconcile can move a later
+    // sibling into an earlier child's subtree (Use as mask, a drop "inside"), so a saved cursor could be detached.
+    let placed: ChildNode | null = null;
+    const slot = () => (placed ? placed.nextSibling : parent.firstChild);
     for (const id of childIds) {
       const next = nodes[id];
       if (!next) continue;
       let entry = drawn.get(id);
       if (entry && id === skip && entry.parent === parent) {
         // The person is typing into this element: keep it exactly as it is, in its place.
-        if (entry.node === cursor) cursor = cursor.nextSibling;
-        else parent.insertBefore(entry.node, cursor);
+        if (entry.node !== slot()) parent.insertBefore(entry.node, slot());
+        placed = entry.node;
         continue;
       }
       if (entry && (entry.parent !== parent || !patch(entry, next))) {
-        if (entry.node === cursor) cursor = cursor.nextSibling;
         entry.node.remove();
         forget(id);
         entry = undefined;
@@ -303,23 +318,17 @@ export function attachDesignFrameRenderer(
         for (const child of entry.layer.children) forget(child);
         entry.node.replaceChildren();
       }
-      if (!entry) {
-        if (cursor && cursor.parentNode === parent)
-          parent.insertBefore((entry = create(id, next, parent)).node, cursor);
-        else parent.appendChild((entry = create(id, next, parent)).node);
-      } else if (entry.node === cursor) {
-        cursor = cursor.nextSibling;
-      } else {
-        parent.insertBefore(entry.node, cursor);
-      }
+      if (!entry) entry = create(id, next, parent);
+      if (entry.node !== slot()) parent.insertBefore(entry.node, slot());
+      placed = entry.node;
       if (entry.kind === 'element' && next.kind === 'element')
         reconcile(entry.node, next.children, nodes);
     }
-    // Anything left after the cursor is no longer a child here.
-    while (cursor) {
-      const stale: ChildNode = cursor;
-      cursor = cursor.nextSibling;
+    // Anything after the last placed child is no longer a child here.
+    for (let stale = slot(); stale; ) {
+      const following: ChildNode | null = stale.nextSibling;
       stale.remove();
+      stale = following;
     }
   }
 
@@ -387,13 +396,18 @@ export function attachDesignFrameRenderer(
         patchRecord(rootStyles, next, name => root.style.removeProperty(name), (name, value) => root.style.setProperty(name, value));
         rootStyles = next;
       }
-      if (before?.frame.stylesheet !== input.frame.stylesheet)
-        frameCss.href = designStylesheetDataUri(designFrameQueryCss(input.frame.stylesheet));
       if (before?.fonts !== input.fonts) updateFonts(input.fonts);
-      const tree = input.frame.layerTree;
-      if (before?.frame.layerTree !== tree || skippedLast !== skip) {
-        if (before) dropRemoved(before.frame.layerTree.nodes, tree.nodes);
-        reconcile(root, tree.roots, tree.nodes);
+      if (before?.frame.layerTree !== input.frame.layerTree || before?.frame.stylesheet !== input.frame.stylesheet
+        || before?.frame.frameId !== input.frame.frameId) {
+        // Same-document mask/filter/gradient references resolve inside this shadow root; one projection names them.
+        const projected = projectDesignFrameReferences(input.frame);
+        const css = designStylesheetDataUri(designFrameQueryCss(projected.stylesheet));
+        if (frameCss.href !== css) frameCss.href = css;
+        if (drawnTree) dropRemoved(drawnTree.nodes, projected.layerTree.nodes);
+        drawnTree = projected.layerTree;
+        reconcile(root, drawnTree.roots, drawnTree.nodes);
+      } else if (drawnTree && skippedLast !== skip) {
+        reconcile(root, drawnTree.roots, drawnTree.nodes);
       }
       skippedLast = skip;
       previous = input;
@@ -410,6 +424,22 @@ export function attachDesignFrameRenderer(
       return destination !== null && Object.hasOwn(frames, destination) ? destination : null;
     },
     frameRoot: () => root,
+    async whenStylesReady(signal) {
+      signal.throwIfAborted();
+      await Promise.all([isolation, frameCss].map(link => link.sheet ? undefined : new Promise<void>((resolve, reject) => {
+        const listening = new AbortController();
+        const finish = (error?: unknown) => {
+          listening.abort();
+          signal.removeEventListener('abort', abort);
+          if (error === undefined) resolve();
+          else reject(error);
+        };
+        const abort = () => finish(signal.reason);
+        signal.addEventListener('abort', abort, { once: true });
+        link.addEventListener('load', () => finish(), { signal: listening.signal });
+        link.addEventListener('error', () => finish(new Error('The Design stylesheet could not be loaded.')), { signal: listening.signal });
+      })));
+    },
     dispose() {
       updateFonts();
       drawn.clear();

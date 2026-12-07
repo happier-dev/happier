@@ -1,7 +1,7 @@
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { designLayerEditUsesMode, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 
-export type DesignLayerHistoryEntry = Readonly<{ frameId: string; inverse: DesignLayerEditV1[] }>;
+export type DesignLayerHistoryEntry = Readonly<{ frameId: string; inverse: DesignLayerEditV1[]; allowLocked?: boolean }>;
 export type DesignHistoryDirection = 'undo' | 'redo';
 
 export function createDesignLayerHistory() {

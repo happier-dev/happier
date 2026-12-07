@@ -4,8 +4,8 @@ import {
     DESIGN_CODE_EXPORT_FORMATS, DESIGN_TOKEN_EXPORT_FORMATS, exportDesignTokens,
 } from '../artifacts/designExport.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
-import { defineDesignAccountAction, designArtifactRef, designArtifactRevision, designCodeFrameAddress,
-    openDesignExportSource, openDesignWorkRevision, readDesignFrameCode } from './designActions.js';
+import { defineDesignAccountAction, designArtifactRevision, designCodeFrameAddress, designWorkRef,
+    openDesignExportSource, readDesignFrameCode } from './designActions.js';
 
 const codeInput = z.strictObject({
     ...designCodeFrameAddress,
@@ -13,7 +13,7 @@ const codeInput = z.strictObject({
 });
 
 const tokenInput = z.strictObject({
-    ref: designArtifactRef,
+    ref: designWorkRef,
     revision: z.optional(designArtifactRevision),
     format: z.enum(DESIGN_TOKEN_EXPORT_FORMATS),
 });
@@ -21,13 +21,9 @@ const tokenInput = z.strictObject({
 export const designExportActions = {
     [ids.exportCode]: defineDesignAccountAction(ids.exportCode, 'Export Design code', codeInput, false, readDesignFrameCode, { settings: true }),
     [ids.exportTokens]: defineDesignAccountAction(ids.exportTokens, 'Export Design tokens', tokenInput, false, async (input, context) => {
-        if (input.revision) {
-            const { work } = await openDesignWorkRevision(context, input.ref, input.revision, { includeAssets: false });
-            return exportDesignTokens(input.format, work.themeModes);
-        }
-        const source = await openDesignExportSource(context, input.ref);
+        const source = await openDesignExportSource(context, input.ref, input.revision);
         return source.kind === 'system'
             ? exportDesignTokens(input.format, source.system.tokenModes, source.system)
-            : exportDesignTokens(input.format, source.work.themeModes);
+            : exportDesignTokens(input.format, source.tokenModes);
     }),
 };

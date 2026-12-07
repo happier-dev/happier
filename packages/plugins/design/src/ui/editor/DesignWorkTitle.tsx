@@ -2,14 +2,28 @@ import { useId, useRef, useState } from 'react';
 
 import { DesignForm } from '../DesignForm.js';
 import type { DesignProjectChoice, listDesignProjects } from '../designProjects.js';
+import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DesignIcon } from './designIcons.js';
 import { DesignMenu } from './DesignMenu.js';
+import {
+  DESIGN_WORK_CONTROLS_CSS, DesignPanelStartSheet, DesignViewportsPage, type DesignWorkPanel, type DesignWorkViewports,
+} from './DesignWorkControls.js';
 
 export type DesignWorkPlacement = Readonly<{
   projectKey?: string;
   listProjects(signal: AbortSignal): ReturnType<typeof listDesignProjects>;
   onRename(title: string): void;
   onPlace(project: DesignProjectChoice | null): void;
+  /** Duplicate Work (`work/duplicate`): a new Work with every page, frame and token. */
+  onDuplicate?(): void;
+  /** Add Dark mode (`modes/update`); absent once the Work has one. */
+  onAddDarkMode?(): void;
+  /** Viewports: the social presets and the Work's own sizes, each change one `viewports/update`. */
+  formats?: DesignWorkViewports;
+  /** Start a Design panel (`panel/start`); absent outside a Session. */
+  panel?: DesignWorkPanel;
+  /** Add a Google Fonts family to this Work (`fonts/add`) from the Typography font field; absent when it cannot write. */
+  addFont?(family: string): void;
 }>;
 
 /**
@@ -32,6 +46,8 @@ export function DesignWorkTitle({
   >({ state: 'idle', rows: [] });
   const request = useRef<AbortController>(undefined);
   const nameId = useId();
+  const [page, setPage] = useState<'work' | 'viewports'>('work');
+  const [panelOpen, setPanelOpen] = useState(false);
   if (!place)
     return (
       <span className="dce-title">
@@ -75,13 +91,15 @@ export function DesignWorkTitle({
   const linked = place.projectKey;
   const current = projects.rows.find((row) => row.projectKey === linked);
   return (
+    <>
+    <DesignStylesheet css={DESIGN_WORK_CONTROLS_CSS} />
     <DesignMenu
       label="Name and Project"
       triggerLabel={`${title}: rename or link to a Project`}
       role="dialog"
       triggerClassName="dce-title"
       menuClassName="dce-workmenu"
-      onOpen={load}
+      onOpen={() => { setPage('work'); load(); }}
       trigger={
         <>
           <span>{title}</span>
@@ -89,7 +107,9 @@ export function DesignWorkTitle({
         </>
       }
     >
-      {(close) => (
+      {(close) => page === 'viewports' && place.formats ? (
+        <DesignViewportsPage viewports={place.formats} onBack={() => setPage('work')} />
+      ) : (
         <>
           <DesignForm
             className="dce-workname"
@@ -162,6 +182,40 @@ export function DesignWorkTitle({
               </button>
             ))}
           </div>
+          {place.onDuplicate || place.onAddDarkMode || place.formats || place.panel ? (
+            <>
+              <div className="h">Work</div>
+              <div role="menu" aria-label="Work" className="dce-workprojects">
+                {place.onDuplicate ? (
+                  <button type="button" role="menuitem" className="dce-mi2"
+                    onClick={() => { close(); place.onDuplicate?.(); }}>
+                    <DesignIcon name="copy" size={14} />
+                    <span className="t">Duplicate Work</span>
+                  </button>
+                ) : null}
+                {place.onAddDarkMode ? (
+                  <button type="button" role="menuitem" className="dce-mi2"
+                    onClick={() => { close(); place.onAddDarkMode?.(); }}>
+                    <DesignIcon name="moon" size={14} />
+                    <span className="t">Add Dark mode</span>
+                  </button>
+                ) : null}
+                {place.formats ? (
+                  <button type="button" role="menuitem" className="dce-mi2" onClick={() => setPage('viewports')}>
+                    <DesignIcon name="viewport" size={14} />
+                    <span className="t">Viewports…</span>
+                  </button>
+                ) : null}
+                {place.panel ? (
+                  <button type="button" role="menuitem" className="dce-mi2"
+                    onClick={() => { close(); setPanelOpen(true); }}>
+                    <DesignIcon name="sparkle" size={14} />
+                    <span className="t">Start a Design panel…</span>
+                  </button>
+                ) : null}
+              </div>
+            </>
+          ) : null}
           {projects.state === 'loading' ? (
             <div className="dce-worknote" role="status">
               <i className="dce-spin" />
@@ -179,5 +233,7 @@ export function DesignWorkTitle({
         </>
       )}
     </DesignMenu>
+    {panelOpen && place.panel ? <DesignPanelStartSheet panel={place.panel} onClose={() => setPanelOpen(false)} /> : null}
+    </>
   );
 }

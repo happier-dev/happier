@@ -1,14 +1,18 @@
-import { DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1 } from '@happier-dev/plugin-sdk/resources';
+import { DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1, DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contributions';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
+import { DESIGN_FRAME_PRESETS } from './artifacts/designFramePresets.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './actions/designActionIds.js';
+import { DESIGN_REPO_MANIFEST_PATH_PATTERN } from './actions/designRepoContracts.js';
 import { designAccountStorageAccess, designActions } from './actions/designActions.js';
+import { designBlockActions } from './actions/designBlockActions.js';
 import { designCommentActions } from './actions/designCommentActions.js';
 import { designPanelStartAction } from './actions/designPanelActions.js';
 import { designPanelResultActions } from './actions/designPanelResultActions.js';
-import { designPreviewActions } from './actions/designPreviewActions.js';
+import { designPreviewActions, designPreviewSources } from './actions/designPreviewActions.js';
 import { designProposalActions } from './actions/designProposalActions.js';
+import { designRepoActions } from './actions/designRepoActions.js';
 import { designMediaActions } from './actions/designMediaActions.js';
 import { designExportActions } from './actions/designExportActions.js';
 import { designFigmaImportActions } from './actions/designFigmaImportActions.js';
@@ -19,6 +23,7 @@ import { DesignEvidenceV1Schema } from './sources/designEvidenceV1.js';
 import { DESIGN_PANEL_WORKFLOW } from './workflows/designPanel.js';
 import {
     DESIGN_HOME_ARTIFACT, DESIGN_HOME_RENDERER, DESIGN_PAGE_RENDERER, DESIGN_PROJECT_ARTIFACT, DESIGN_PROJECT_RENDERER,
+    DESIGN_PROJECT_REPO_FILE_VIEWER_ID, DESIGN_SESSION_REPO_FILE_VIEWER_ID,
     DESIGN_SETTINGS_ARTIFACT, DESIGN_SETTINGS_RENDERER, designPlacements,
 } from './ui/designPage.js';
 
@@ -56,8 +61,10 @@ export const plugin = definePlugin({
     hostAccess: { required: [designAccountStorageAccess, designCheckoutAccess], optional: [designSessionImageAccess] },
     contributionPoints: { 'evidence-extract': evidenceExtractionProtocol.point() },
     registrySources: DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1,
+    accountCollections: { [designPreviewSources.id]: designPreviewSources },
     actions: {
         ...designActions,
+        ...designRepoActions,
         ...designMediaActions,
         ...designExportActions,
         ...designFigmaImportActions,
@@ -68,18 +75,41 @@ export const plugin = definePlugin({
         ...designPanelResultActions,
         ...designMixActions,
         ...designRenderActions,
+        ...designBlockActions,
         [DESIGN_ACTION_IDS.panelStart]: designPanelStartAction,
         [DESIGN_ACTION_IDS.guide]: {
             title: 'Read the Design guide',
+            description: 'Find social and Open Graph frame presets and learn how to create, edit, and capture Design work.',
             surfaces: ['cli', 'mcp', 'agent', 'plugin'],
             cli: { path: ['design', 'guide'] },
             dangerLevel: 'safe',
             inputSchema: { type: 'object', additionalProperties: false },
-            run: () => ({ guide: 'Open or create a Design work. Read a frame before editing, then send the Artifact and frame revisions with the layer edits. After a conflict, reopen the work. Use the export Actions to get frame code or design tokens.' }),
+            run: () => ({
+                guide: 'Open or create a Design work. Read a frame before editing. Send its frame revision with the Artifact revision or repository save basis. '
+                    + 'After a conflict, reopen the work. Use the export Actions to get frame code or design tokens. '
+                    + 'For branded social and Open Graph visuals, follow the project\'s DESIGN.md. '
+                    + `Use the preset's id, name, width and height in work.viewports in ${DESIGN_ACTION_IDS.create} or ${DESIGN_ACTION_IDS.viewports}. `
+                    + `Set the frame's viewportId to the preset id in work.frames or in ${DESIGN_ACTION_IDS.frame}. `
+                    + `Call ${DESIGN_ACTION_IDS.screenshot} or ${DESIGN_ACTION_IDS.lint} with the Work reference, frame revision, preset viewportId, and selected modeId (default if the work has no modes). `
+                    + 'For an Artifact, also supply its saved revision. For repository Work, select the exact Machine with the checkout. '
+                    + 'Use a global screenshot invocation to save the PNG as a Happier Artifact.',
+                framePresets: DESIGN_FRAME_PRESETS,
+            }),
         },
     },
     workflows: {
         [DESIGN_PANEL_WORKFLOW.id]: { title: DESIGN_PANEL_WORKFLOW.title, definition: DESIGN_PANEL_WORKFLOW.definition },
+    },
+    openableContentViewers: {
+        'design-preview': { artifactKinds: [DESIGN_PREVIEW_ARTIFACT_KIND_V1], browserEntry: './src/render/designPreviewBrowser.ts' },
+        'project-design-manifest': {
+            destination: DESIGN_PROJECT_REPO_FILE_VIEWER_ID,
+            contentClasses: ['text'], relativePathPattern: DESIGN_REPO_MANIFEST_PATH_PATTERN,
+        },
+        'session-design-manifest': {
+            destination: DESIGN_SESSION_REPO_FILE_VIEWER_ID,
+            contentClasses: ['text'], relativePathPattern: DESIGN_REPO_MANIFEST_PATH_PATTERN,
+        },
     },
     composer: { attachments: { [DESIGN_MIX_ATTACHMENT_ID]: DESIGN_MIX_ATTACHMENT } },
     ui: {
@@ -89,7 +119,7 @@ export const plugin = definePlugin({
             renderer: DESIGN_SETTINGS_RENDERER, keywords: ['Design', 'breakpoints', 'responsive'] }],
         renderers: [{
             id: DESIGN_PAGE_RENDERER, kind: 'hostedWeb', source: { kind: 'artifact', artifact: DESIGN_PAGE_RENDERER },
-            requiredHostMethods: ['context', 'executeAction'], mountedRender: true,
+            requiredHostMethods: ['context', 'executeAction', 'openSideChat', 'publishCurrentUiContext', 'watchCurrentUiAction'], mountedRender: true,
         }, {
             id: DESIGN_HOME_RENDERER, kind: 'reactNative', artifact: DESIGN_HOME_ARTIFACT,
             requiredHostMethods: ['executeAction', 'openSurface'],
@@ -105,6 +135,6 @@ export const plugin = definePlugin({
 
 export const PLUGIN_MANIFEST = plugin.manifest;
 export const manifest = PLUGIN_MANIFEST;
-export const activate = plugin.activate;
+export const { activate, collectionMigrations } = plugin;
 export const activateAccount = (api: Parameters<typeof plugin.activateAccount>[0]) =>
     plugin.activateAccount(api, { artifactId: 'account-runtime', exportName: 'activateAccount' });

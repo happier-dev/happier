@@ -1,5 +1,5 @@
 import { linkedinConstraints } from '../providerRegistry.js';
-import { measureApprovalPostLength } from '@happier-dev/protocol/actions';
+import { measureApprovalPostLength } from '@happier-dev/plugin-sdk/actions';
 import { publication, asObject, field, header, json, jsonBody, list, refusal, request, type Adapter, type Grant, type Media, type Part, type Transport } from './contract.js';
 
 export const LINKEDIN_API = 'https://api.linkedin.com';

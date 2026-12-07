@@ -3,7 +3,7 @@ import { DesignFrameV1Schema, DesignWorkV1Schema, editLayers, restoreDesignWork 
 import { resolveDesignBreakpoints } from '../artifacts/designSystemV1.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { generateDesignCode } from '../artifacts/designCode.js';
-import { executeCanvasEditDecisionV1 } from '@happier-dev/protocol/actions';
+import { executeCanvasEditDecisionV1 } from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
 import { decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { prepareCanvasEditCandidate } from './designProposalActions.js';
 
@@ -40,8 +40,10 @@ describe('inline Design scene', () => {
         };
         const person = { surface: 'ui', authority: 'present_user', serverId: 'home-profile', serverIdentityId: 'srv_design_home' } as const;
         const accept = { decision: 'accept', proposalRef, expectedRevision: revision } as const;
-        expect(await executeCanvasEditDecisionV1(accept, { ...person, authority: 'account_automation' }, ports))
+        expect(await executeCanvasEditDecisionV1(accept, { ...person, surface: 'agent', authority: 'account_automation',
+            actionCaller: { kind: 'session', sessionId: 'design-side-chat', starterDepth: 0, turnDepth: 0 } }, ports))
             .toMatchObject({ ok: false, errorCode: 'doc_edit_proposal_present_person_required' });
+        expect(current).toEqual(stored);
         expect(await executeCanvasEditDecisionV1({ ...accept, proposalRef: {
             ...proposalRef, discussion: { ...proposalRef.discussion, serverId: 'srv_other_home' },
         } }, person, ports)).toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });

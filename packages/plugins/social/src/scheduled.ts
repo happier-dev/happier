@@ -1,8 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { SOCIAL_SCHEDULED_POST_ACTION_V1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
 import type { JsonValue, PluginInvocationContext, PluginWorkflowContributionV1 } from '@happier-dev/plugin-sdk';
-import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import type { ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
+import { isPluginActionApprovalRequestCreated, SOCIAL_SCHEDULED_POST_ACTION_V1, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import { input } from '@happier-dev/plugin-sdk/automations';
 import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -32,6 +30,7 @@ export const scheduleInput = defineProtocolObject({
 export const fireInput = defineProtocolObject({ scheduledPostId: text, ...providerOperand }, closed);
 export const updateInput = defineProtocolObject({
     scheduledPostId: text, ...providerOperand, parts: parts.optional(), ...draftOverrideFields,
+    expectedRevision: timestamp.optional(),
     ...campaignFields, scheduledAt: timestamp.optional(), contentHash: sha256.optional(), cloudCredential: cloudCredential.optional(),
 }, closed);
 export const publishInput = defineProtocolObject({
@@ -482,8 +481,8 @@ export async function listScheduled({ cursor, campaign }: { cursor?: string; cam
         ? await services.actions.execute('workflow.trigger.list', { scope: 'account_inline' }, { signal }) : { sets: [] };
     if (!('sets' in projection)) return projection;
     const automations = new Map(projection.sets.map(set => [set.automationId, set]));
-    const items = rows.map(({ value }) => ({
-        ...value, parts: draftInput(value.parts), automation: value.automationId === null ? null : automations.get(value.automationId) ?? null,
+    const items = rows.map(({ value, revision }) => ({
+        ...value, revision, parts: draftInput(value.parts), automation: value.automationId === null ? null : automations.get(value.automationId) ?? null,
     }));
     return jsonValue.parse({ items, nextCursor: nextCursor ?? null });
 }
@@ -508,6 +507,9 @@ export async function updateScheduled(request: ReturnType<typeof updateInput.par
         (scheduledAt !== undefined && scheduledAt <= invokedAtMs)) throw refusal('invalid_input');
     const saved = await savedPost(scheduledPostId, context);
     const row = saved.value;
+    if (request.expectedRevision !== undefined && request.expectedRevision !== saved.revision) {
+        throw refusal('scheduled_post_revision_conflict');
+    }
     if (selectedCredential !== undefined && row.siteId === undefined) throw refusal('invalid_input');
     const failure = asObject(row.outcome);
     if (failure.code === scheduledPublicationClaim.code) throw refusal('publish_in_progress');
@@ -578,7 +580,11 @@ export async function updateScheduled(request: ReturnType<typeof updateInput.par
             throw error;
         }
     }
-    return { scheduledPostId, scheduledAt: updated.value.scheduledAt, contentHash: updatedHash ?? null };
+    return {
+        scheduledPostId, scheduledAt: updated.value.scheduledAt, contentHash: updatedHash ?? null,
+        ...(request.expectedRevision !== undefined && request.parts !== undefined
+            ? { revision: updated.revision, inverseParts: draftInput(row.parts) } : {}),
+    };
 }
 
 export async function cancelScheduled({ scheduledPostId }: { scheduledPostId: string }, context: PluginInvocationContext) {

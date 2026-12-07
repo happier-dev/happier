@@ -1,4 +1,4 @@
-import { measureApprovalPostLength } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { measureApprovalPostLength } from '@happier-dev/plugin-sdk/actions';
 import type { Article } from '../providers/contract.js';
 import { missingPostRequirement } from '../providers/partRequirements.js';
 import { SOCIAL_PLUGIN_ID } from '../actionIds.js';
@@ -806,10 +806,16 @@ export function socialDraftTargets(input: Readonly<{
   media?: readonly StoredAttachment[];
   /** Per network (service local id), the copy that replaces the shared text or adds an article. */
   overrides?: Readonly<Record<string, SocialNetworkOverride>>;
+  /**
+   * Home publishes this post at its scheduled time, and Growth's scheduled media delivery gives each Artifact image the
+   * public link these networks fetch. Posting now has no such link.
+   */
+  homeDelivery?: boolean;
 }>): readonly SocialDraftTarget[] {
   const chosen = new Set(input.selected);
   const media = input.media ?? [];
-  const unlinked = media.some((attachment) => attachment.mediaDeliveryUrl === undefined);
+  const unlinked = media.some((attachment) => attachment.mediaDeliveryUrl === undefined
+    && !(input.homeDelivery && attachment.artifactId && attachment.artifactRevision));
   return input.accounts.filter((account) => chosen.has(account.id)).map((account) => {
     const override = input.overrides && Object.hasOwn(input.overrides, account.network) ? input.overrides[account.network] : undefined;
     const text = override?.text ?? input.text;

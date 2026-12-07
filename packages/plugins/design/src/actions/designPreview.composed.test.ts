@@ -1,66 +1,335 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import type { ActionsService, ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
+import { definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
+import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
+import { PROJECT_SOURCE_READ_ACTION_ID_V1, type ActionsService, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { ArtifactActionInputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ArtifactActionInputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 
-import { createDesignPackageAssetV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
+import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
+import { openLocalWorktreeCheckout } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/worktreeCheckout';
+import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
-import { manifest, activate, activateAccount } from '../manifest.js';
-import { DESIGN_ACTION_IDS } from './designActionIds.js';
+import * as design from '../manifest.js';
+import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './designActionIds.js';
+import { designAccountStorageAccess, designActions } from './designActions.js';
+import { designPreviewActions, designPreviewSources } from './designPreviewActions.js';
+import { DesignRepoWorkReadResultSchema, encodeDesignRepoActionMedia } from './designRepoContracts.js';
+
+const plugin = definePlugin({ id: DESIGN_PLUGIN_ID, version: '0.0.0',
+    hostAccess: { required: [designAccountStorageAccess] }, actions: { ...designActions, ...designPreviewActions },
+    accountCollections: { [designPreviewSources.id]: designPreviewSources },
+});
 
 const accountScope = { serverId: 'home', accountId: 'requester' };
 const ref = { serverId: accountScope.serverId, artifactId: 'draft' };
 const expectedRevision = { headerVersion: 2, bodyVersion: 4 };
 const previewRevision = { headerVersion: 1, bodyVersion: 1 };
+const repoRef = { kind: 'repo' as const, workspaceId: 'private-checkout', machineId: 'private-machine',
+    path: '.happier/designs/private-work/work.json' };
+const repoSaveBasis = { manifestHash: 'a'.repeat(64), files: {} };
 const sourceHeader = { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Checkout', projectKey: 'private-project', projectSourceId: 'private-source' };
 const image = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71));
+const unusedImage = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 72));
+const font = createDesignPackageAssetV1('font/woff2', Uint8Array.of(119, 79, 70, 50, 1));
+const unusedFont = createDesignPackageAssetV1('font/woff2', Uint8Array.of(119, 79, 70, 50, 2));
+const fontFaces = [{ family: 'Review Sans', assetId: font.assetId }, { family: 'Sans', assetId: unusedFont.assetId }];
 
-async function setup({ packaged = false, denied = false, access = 'owner' } = {}) {
+type RepoTransport = (id: string, value: JsonValue) => Promise<JsonValue>;
+async function setup({ packaged = false, denied = false, access = 'owner', repo = false, repoTransport }: {
+    packaged?: boolean; denied?: boolean; access?: string; repo?: boolean; repoTransport?: RepoTransport;
+} = {}) {
     const snapshot = JSON.stringify(DesignWorkV1Schema.parse({
-        v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: [], nodes: {}, frames: {}, viewports: [], themeModes: [],
-        assets: packaged ? [image.assetId] : [],
-    }), null, 2);
-    const bytes = packaged ? encodeDesignPackageV1({ snapshot, assets: [image] }) : undefined;
-    const created = new Map<string, { header: Record<string, unknown>; body: string | Uint8Array }>();
+        v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['frame'], nodes: { frame: { kind: 'frame', title: 'Review', children: [] } },
+        frames: { frame: { frameId: 'frame', frameRevision: 1, stylesheet: '', styles: { 'font-family': 'var(--sc-review-font)' },
+            layerTree: packaged ? { roots: ['image'], nodes: { image: {
+                kind: 'element', namespace: 'html', tag: 'img', children: [], attributes: { alt: 'Product' }, styles: {}, assetId: image.assetId,
+            } } } : { roots: [], nodes: {} } } },
+        viewports: [], themeModes: [{ id: 'light', name: 'Light', kind: 'light', tokens: {
+            '--sc-review-font': 'var(--sc-body-font)', '--sc-body-font': 'Review Sans, sans-serif', '--sc-unused-font': 'Sans',
+        } }],
+        designSystem: { serverId: 'private-home', artifactId: 'private-system', bodyVersion: 1 },
+        assets: packaged ? [image.assetId, unusedImage.assetId, font.assetId, unusedFont.assetId] : [],
+    }));
+    const bytes = packaged ? encodeDesignPackageV1({ snapshot, assets: [image, unusedImage, font, unusedFont], fontFaces }) : undefined;
+    let workRevision = expectedRevision;
+    let workTitle = 'Review';
+    const associations = new Map<string, import('@happier-dev/plugin-sdk').JsonValue>();
+    const created = new Map<string, { header: Record<string, unknown>; body: string | Uint8Array; revision: typeof previewRevision }>();
     // Artifact persistence and binary transfer are the system boundary. The manifest and account Action are real.
+    let remoteState = repoSaveBasis;
+    let currentFrameRevision = 1;
+    let offline = false;
     const actions = {
-        async execute(id: string, value: unknown, options?: ActionExecutionOptions) {
+        async execute(id: string | { localId: string }, value: JsonValue, options?: ActionExecutionOptions) {
+            if (typeof id !== 'string') {
+                if (!repo) throw new Error('Unexpected contributed Action');
+                expect(options).toMatchObject({ machineId: repoRef.machineId, machineAvailability: 'current' });
+                if (offline) throw new PluginError({ code: 'source_unavailable' });
+                expect(value).toMatchObject({ ref: repoRef });
+                if (repoTransport) return repoTransport(id.localId, value);
+                if (id.localId === DESIGN_ACTION_IDS.repoSave) {
+                    if (JSON.stringify(value).includes(repoSaveBasis.manifestHash)) throw new PluginError({ code: 'version_mismatch' });
+                    currentFrameRevision += 100;
+                    return { repoSaveBasis: remoteState, frameRevisions: { frame: currentFrameRevision } };
+                }
+                if (id.localId !== DESIGN_ACTION_IDS.repoRead) throw new Error('Unexpected contributed Action');
+                const { designSystem: _designSystem, ...scene } = DesignWorkV1Schema.parse(JSON.parse(snapshot));
+                return { ref: repoRef, title: workTitle, diagnostics: [], repoSaveBasis: remoteState,
+                    work: { ...scene, frames: { frame: { ...scene.frames.frame!, frameRevision: currentFrameRevision } } } };
+            }
+            if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) return { ok: true, source: { designBreakpoints: [1200, 360] } };
+            if (id === 'registries.items.read') {
+                expect(value).toEqual({ kind: 'designTemplate', sourceId: 'community', itemId: 'review', version: '4' });
+                const preview = [...created.values()].find(item => item.header.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1);
+                if (!preview || typeof preview.body === 'string') throw new Error('Missing published package');
+                return { item: { summary: { sourceId: 'community', itemId: 'review', kind: 'designTemplate',
+                    title: 'Review', version: '4' }, payload: { kind: 'designTemplate', version: '4', contentBase64: encodeBase64(preview.body) },
+                    fetchedAt: 1 } };
+            }
             if (id === 'artifact.get') {
                 const { artifactId } = ArtifactActionInputSchemasV1[id].parse(value);
+                const preview = created.get(artifactId);
+                if (preview) {
+                    if (typeof preview.body !== 'string') options?.artifactBinaryTransfer?.opened?.(artifactId, preview.body);
+                    return { artifact: { ...preview, artifactId, access: 'owner',
+                        body: typeof preview.body === 'string' ? preview.body : { mime: DESIGN_PACKAGE_MIME_V1 } } };
+                }
                 if (artifactId !== ref.artifactId || denied) throw new PluginError({ code: 'artifact_not_found' });
-                if (bytes) options?.artifactBinaryTransfer?.opened?.(artifactId, bytes);
-                return { artifact: { artifactId, access, header: sourceHeader, revision: expectedRevision,
-                    body: bytes ? { mime: DESIGN_PACKAGE_MIME_V1 } : snapshot } };
+                const nextSnapshot = JSON.stringify({ ...JSON.parse(snapshot), nodes: { frame: { kind: 'frame', title: workTitle, children: [] } } });
+                if (bytes) options?.artifactBinaryTransfer?.opened?.(artifactId, encodeDesignPackageV1({
+                    snapshot: nextSnapshot, assets: [image, unusedImage, font, unusedFont], fontFaces,
+                }));
+                return { artifact: { artifactId, access, header: sourceHeader, revision: workRevision,
+                    body: bytes ? { mime: DESIGN_PACKAGE_MIME_V1 } : nextSnapshot } };
             }
-            if (id === 'artifact.create') {
-                const input = ArtifactActionInputSchemasV1[id].parse(value);
+            if (id === 'artifact.create' || id === 'artifact.update') {
+                const input = id === 'artifact.create'
+                    ? ArtifactActionInputSchemasV1['artifact.create'].parse(value) : ArtifactActionInputSchemasV1['artifact.update'].parse(value);
                 const artifactId = input.artifactId ?? 'preview';
+                const current = created.get(artifactId);
+                const expected = 'expectedRevision' in input ? input.expectedRevision : undefined;
+                if (id === 'artifact.update') expect(expected).toEqual(current?.revision);
                 const transfer = 'uploadHandle' in input
-                    ? options?.artifactBinaryTransfer?.consume?.({ artifactId, uploadHandle: input.uploadHandle })
+                    ? options?.artifactBinaryTransfer?.consume?.({ artifactId, uploadHandle: input.uploadHandle, expectedRevision: expected })
                     : undefined;
                 const body = 'body' in input ? input.body : transfer?.bytes;
                 if (body === undefined || (transfer && transfer.mime !== DESIGN_PACKAGE_MIME_V1)) throw new Error('Artifact content unavailable');
-                created.set(artifactId, { header: input.header, body });
-                return { artifactId, revision: previewRevision };
+                const revision = current ? { headerVersion: current.revision.headerVersion + 1, bodyVersion: current.revision.bodyVersion + 1 } : previewRevision;
+                created.set(artifactId, { header: input.header, body, revision });
+                return { artifactId, revision };
             }
             throw new Error(`Unexpected Artifact Action ${id}`);
         },
     } as ActionsService;
-    const kit = await createPluginTestkit({ manifest, module: { activate, activateAccount }, services: { actions } });
-    return { kit, created, body: bytes ?? snapshot };
+    const storage = { account: { kv: { async get() { return null; } }, collection: () => ({
+        async get(id: string) { return associations.has(id) ? { revision: 1, value: associations.get(id) } : null; },
+        async put(value: { id: string; workArtifactId: string }) { associations.set(value.id, value); return { revision: 1 }; },
+    }) } } as unknown as import('@happier-dev/plugin-sdk/storage').StorageService;
+    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { actions, storage } });
+    return { kit, created, associations, snapshot, goOffline() { offline = true; }, allowRepoSave() {
+        remoteState = { manifestHash: 'b'.repeat(64), files: {} };
+    }, nextVersion() {
+        workTitle = 'Latest review';
+        workRevision = { ...expectedRevision, bodyVersion: expectedRevision.bodyVersion + 1 };
+    } };
 }
 
+it('adopts an exact published Design package as editable Work with private lineage', async () => {
+    const { kit, created } = await setup({ packaged: true });
+    const caller = { accountScope, surface: 'ui' } as const;
+    await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision }, caller);
+    const source = { sourceId: 'community', itemId: 'review', version: '4' };
+    const result = await kit.invokeAction(DESIGN_ACTION_IDS.storeAdopt, { kind: 'designTemplate', source }, caller);
+    const copy = [...created.values()].find(item => item.header.kind === DESIGN_WORK_ARTIFACT_KIND_V1);
+    expect(result).toHaveProperty('artifactId');
+    expect(copy?.header).toMatchObject({ title: 'Review', storeLineage: { source } });
+    expect(copy?.body).toBeInstanceOf(Uint8Array);
+    expect(decodeDesignPackageV1(copy!.body as Uint8Array).assets.has(image.assetId)).toBe(true);
+});
+
+it('preserves repo conflicts and routes an edit from its own admitted read', async () => {
+    const { kit, allowRepoSave, goOffline } = await setup({ repo: true, denied: true });
+    const invoke = (id: string, input: import('@happier-dev/plugin-sdk').JsonValue) =>
+        kit.invokeAction(id, input, { accountScope, surface: 'agent' });
+    const edit = { ref: repoRef, mutationId: 'edit-1', frameId: 'frame', expectedFrameRevision: 1,
+        operations: [{ op: 'set_frame_styles', styles: { width: '320px' } }] };
+    try {
+        await expect(invoke(DESIGN_ACTION_IDS.read, { ref: repoRef })).resolves.toMatchObject({ ref: repoRef, repoSaveBasis });
+        await expect(invoke(DESIGN_ACTION_IDS.edit, { ...edit, repoSaveBasis })).rejects.toMatchObject({ code: 'version_mismatch' });
+        allowRepoSave();
+        const read = await invoke(DESIGN_ACTION_IDS.read, { ref: repoRef }) as { repoSaveBasis: typeof repoSaveBasis };
+        await expect(invoke(DESIGN_ACTION_IDS.edit, { ...edit, repoSaveBasis: read.repoSaveBasis })).resolves.toMatchObject({
+            repoSaveBasis: read.repoSaveBasis, frameRevision: 101, result: { inverse: expect.any(Array) },
+        });
+        goOffline();
+        await expect(invoke(DESIGN_ACTION_IDS.read, { ref: repoRef })).rejects.toMatchObject({ code: 'source_unavailable' });
+    } finally { await kit.dispose(); }
+});
+
+it('publishes the admitted checkout into the requester’s Preview and keeps its provenance private', async () => {
+    const { kit, created, associations } = await setup({ repo: true, denied: true });
+    try {
+        const result = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref: repoRef, repoSaveBasis }, { accountScope, surface: 'ui' });
+        const [[previewId, opened]] = [...created.entries()];
+        expect(result).toMatchObject({ ref: { serverId: accountScope.serverId, artifactId: previewId } });
+        expect(associations.get(previewId)).toEqual({ id: previewId, repo: repoRef });
+        expect(opened.header).toEqual({ kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title: 'Review' });
+        for (const value of [repoRef.path, repoRef.workspaceId, repoRef.machineId]) {
+            expect(JSON.stringify(opened)).not.toContain(value);
+        }
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, {
+            existingPreviewRef: { serverId: accountScope.serverId, artifactId: previewId },
+        }, { accountScope, surface: 'ui' })).resolves.toEqual(result);
+    } finally { await kit.dispose(); }
+});
+
+it('preserves the caller’s draft as an independent Account copy when the checkout disappears', async () => {
+    const { kit, created, goOffline } = await setup({ repo: true, denied: true });
+    const context = { accountScope, surface: 'ui' } as const;
+    try {
+        const opened = await kit.invokeAction(DESIGN_ACTION_IDS.read, { ref: repoRef }, context) as { work: unknown };
+        const draft = DesignWorkV1Schema.parse(opened.work);
+        draft.nodes.frame!.title = 'Unsaved headline';
+        goOffline();
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.copyToAccount, { ref: repoRef }, context))
+            .rejects.toMatchObject({ code: 'source_unavailable' });
+        const copied = await kit.invokeAction(DESIGN_ACTION_IDS.copyToAccount, { ref: repoRef, draft, title: 'Recovered copy' }, context);
+        const [[artifactId, artifact]] = [...created.entries()];
+        expect(copied).toMatchObject({ ref: { serverId: accountScope.serverId, artifactId } });
+        expect(artifact.header).toEqual({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Recovered copy' });
+        expect(JSON.parse(String(artifact.body))).toMatchObject({ roots: ['frame'], nodes: { frame: { title: 'Unsaved headline' } } });
+    } finally { await kit.dispose(); }
+});
+
+it('recovers available draft media after checkout loss and refuses a missing bound asset', async () => {
+    const { kit, created, goOffline } = await setup({ repo: true, packaged: true, denied: true });
+    const context = { accountScope, surface: 'ui' } as const;
+    try {
+        const opened = DesignRepoWorkReadResultSchema.parse(await kit.invokeAction(DESIGN_ACTION_IDS.read, { ref: repoRef }, context));
+        const draft = opened.work;
+        goOffline();
+        const input = { ref: repoRef, draft, title: 'Recovered copy' };
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.copyToAccount, { ...input,
+            media: encodeDesignRepoActionMedia({ assets: [font, unusedFont], fontFaces }),
+        }, context)).rejects.toMatchObject({ code: 'design_invalid_snapshot' });
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.copyToAccount, { ...input,
+            media: encodeDesignRepoActionMedia({ assets: [image, unusedFont], fontFaces }),
+        }, context)).rejects.toMatchObject({ code: 'design_invalid_snapshot' });
+        expect(created.size).toBe(0);
+        await kit.invokeAction(DESIGN_ACTION_IDS.copyToAccount, { ...input,
+            media: encodeDesignRepoActionMedia({ assets: [image, font, unusedFont], fontFaces }),
+        }, context);
+        const [saved] = [...created.values()];
+        if (!saved || typeof saved.body === 'string') throw new Error('Expected the recovered Design package');
+        const contents = decodeDesignPackageV1(saved.body);
+        expect(Array.from(contents.assets.keys())).toEqual([image.assetId, font.assetId, unusedFont.assetId]);
+        expect(JSON.parse(contents.snapshot).assets).toEqual([image.assetId, font.assetId, unusedFont.assetId]);
+        expect(contents.fontFaces).toEqual(fontFaces);
+    } finally { await kit.dispose(); }
+});
+
+it('round-trips an independent Account Work with its media and saves an agent edit from its own checkout read', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-design-copy-'));
+    try {
+        const checkout = await openLocalWorktreeCheckout({ rootPath: root, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
+        if (!checkout) throw new Error('Temporary checkout unavailable');
+        const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+            worktreeEnvironment: {
+                readDotenv: async () => undefined, listDotenv: async () => undefined,
+                async admitCheckout({ workspaceId, machineId }) {
+                    if (workspaceId === repoRef.workspaceId && machineId === repoRef.machineId) return checkout;
+                    throw new Error('Copy request targeted another checkout');
+                },
+            },
+        } });
+        try {
+            const { kit, created, snapshot } = await setup({ packaged: true, repo: true,
+                repoTransport: (id, value) => daemon.invokeAction(id, value, { surface: 'plugin', requesterAccount: { accountId: accountScope.accountId } }),
+            });
+            try {
+                const context = { accountScope, surface: 'cli' } as const;
+                await expect(kit.invokeAction(DESIGN_ACTION_IDS.copyToRepo, { ref, target: repoRef }, context))
+                    .resolves.toMatchObject({ ref: repoRef, repoSaveBasis: { manifestHash: expect.any(String) } });
+                await expect(kit.invokeAction(DESIGN_ACTION_IDS.copyToRepo, { ref, target: repoRef }, context))
+                    .rejects.toMatchObject({ code: 'version_mismatch' });
+                const result = await kit.invokeAction(DESIGN_ACTION_IDS.copyToAccount, { ref: repoRef }, context);
+                const [[artifactId, artifact]] = [...created.entries()];
+                expect(result).toMatchObject({ ref: { artifactId, serverId: accountScope.serverId } });
+                expect(artifact.header).toEqual({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: sourceHeader.title });
+                const content = decodeDesignPackageV1(artifact.body as Uint8Array);
+                const original = DesignWorkV1Schema.parse(JSON.parse(snapshot));
+                const restored = DesignWorkV1Schema.parse(JSON.parse(content.snapshot));
+                expect(restored).toMatchObject({ roots: original.roots, nodes: original.nodes,
+                    frames: { frame: { layerTree: original.frames.frame!.layerTree, styles: original.frames.frame!.styles } } });
+                expect(restored.designSystem).toBeUndefined();
+                expect(content.assets.get(image.assetId)?.bytes).toEqual(image.bytes);
+                expect(content.fontFaces).toEqual(fontFaces);
+
+                const agent = { accountScope, surface: 'agent', agentCaller: true } as const;
+                const read = async () => DesignRepoWorkReadResultSchema.parse(await kit.invokeAction(
+                    DESIGN_ACTION_IDS.read, { ref: repoRef }, agent));
+                const opened = await read();
+                const width = '320px';
+                const saved = await kit.invokeAction(DESIGN_ACTION_IDS.edit, {
+                    ref: repoRef, mutationId: 'agent-width', frameId: 'frame',
+                    expectedFrameRevision: opened.work.frames.frame!.frameRevision, repoSaveBasis: opened.repoSaveBasis,
+                    operations: [{ op: 'set_frame_styles', styles: { width } }],
+                }, agent);
+                const reopened = await read();
+                expect(saved).toMatchObject({ repoSaveBasis: reopened.repoSaveBasis, frameRevision: reopened.work.frames.frame!.frameRevision });
+                expect(reopened.repoSaveBasis.manifestHash).toBe(opened.repoSaveBasis.manifestHash);
+                expect(reopened.work.frames.frame!.styles.width).toBe(width);
+            } finally { await kit.dispose(); }
+        } finally { await daemon.dispose(); }
+    } finally { await rm(root, { force: true, recursive: true }); }
+});
+
 it.each([false, true])('publishes the selected Work as a distinct Preview with packaged media %s', async packaged => {
-    const { kit, created, body } = await setup({ packaged });
+    const { kit, created } = await setup({ packaged });
     try {
         const result = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision }, { accountScope, surface: 'ui' });
         expect(result).toEqual({ ref: { serverId: ref.serverId, artifactId: expect.any(String) }, revision: previewRevision });
         const [[previewId, opened]] = [...created.entries()];
         expect(previewId).not.toBe(ref.artifactId);
         expect(result).toMatchObject({ ref: { artifactId: previewId } });
-        expect(opened).toEqual({ header: { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title: sourceHeader.title }, body });
+        expect(opened.header).toEqual({ kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title: sourceHeader.title });
+        const bundle = opened.body instanceof Uint8Array ? decodeDesignPackageV1(opened.body) : undefined;
+        const frozen = JSON.parse(typeof opened.body === 'string' ? opened.body : bundle!.snapshot);
+        expect(frozen).not.toHaveProperty('designSystem');
+        expect(frozen.viewports.map((viewport: { width: number }) => viewport.width)).toEqual([1200, 360]);
+        expect(frozen.assets).toEqual(packaged ? [image.assetId, font.assetId] : []);
+        if (packaged) {
+            expect([...bundle!.assets.keys()]).toEqual([image.assetId, font.assetId]);
+            expect(bundle!.fontFaces).toEqual([fontFaces[0]]);
+        }
+    } finally { await kit.dispose(); }
+});
+
+it.each([false, true])('republishes the associated Work into the same Preview with packaged media %s', async packaged => {
+    const { kit, created, nextVersion } = await setup({ packaged });
+    const invoke = (input: import('@happier-dev/plugin-sdk').JsonValue) =>
+        kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, input, { accountScope, surface: 'ui' });
+    try {
+        const published = await invoke({ ref, expectedRevision });
+        const existingPreviewRef = (published as { ref: typeof ref }).ref;
+        const [{ header: originalHeader }] = created.values();
+        await expect(invoke({ existingPreviewRef })).resolves.toEqual(published);
+        nextVersion();
+        await expect(invoke({ existingPreviewRef })).resolves.toEqual({
+            ref: existingPreviewRef, revision: { headerVersion: 2, bodyVersion: 2 },
+        });
+        expect(created.size).toBe(1);
+        const updated = created.get(existingPreviewRef.artifactId)!;
+        expect(updated.header).toEqual(originalHeader);
+        expect(JSON.parse(typeof updated.body === 'string' ? updated.body : decodeDesignPackageV1(updated.body).snapshot))
+            .toMatchObject({ nodes: { frame: { title: 'Latest review' } } });
+        await expect(invoke({ existingPreviewRef: { ...ref, artifactId: 'unassociated' } }))
+            .rejects.toMatchObject({ code: 'design_preview_source_unavailable' });
     } finally { await kit.dispose(); }
 });
 

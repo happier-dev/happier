@@ -20,7 +20,7 @@ type AssetEntry = Readonly<{
     sha256: string;
 }>;
 
-const fontFacesSchema = z.array(z.strictObject({
+export const DesignPackageFontFacesV1Schema = z.array(z.strictObject({
     assetId: z.string(),
     family: z.string().min(1),
     style: z.string().optional(),
@@ -28,7 +28,7 @@ const fontFacesSchema = z.array(z.strictObject({
     unicodeRange: z.string().optional(),
 }));
 
-export type DesignPackageFontFaceV1 = Readonly<z.infer<typeof fontFacesSchema>[number]>;
+export type DesignPackageFontFaceV1 = Readonly<z.infer<typeof DesignPackageFontFacesV1Schema>[number]>;
 
 type Manifest = Readonly<{
     v: 1;
@@ -67,6 +67,10 @@ export function createDesignPackageAssetV1(mime: string, bytes: Uint8Array): Des
     return { assetId, mime, bytes };
 }
 
+export function includeDesignWorkAssetIds(work: DesignWorkV1, assetIds: Iterable<string>): DesignWorkV1 {
+    return { ...work, assets: [...new Set([...work.assets, ...assetIds])] };
+}
+
 /** Add content-addressed media while preserving the Work snapshot and existing package members. */
 export function mergeDesignWorkMedia(
     work: DesignWorkV1,
@@ -83,7 +87,7 @@ export function mergeDesignWorkMedia(
         if (!fontFaces.some(existing => pluginJsonValuesEqual(existing, face))) fontFaces.push(face);
     }
     const assetIds = [...new Set(added.assets.map(asset => asset.assetId))];
-    const snapshot = { ...work, assets: [...new Set([...work.assets, ...assetIds])] };
+    const snapshot = includeDesignWorkAssetIds(work, assetIds);
     return {
         snapshot, assetIds, assets, fontFaces,
         bytes: encodeDesignPackageV1({ snapshot: JSON.stringify(snapshot), assets: [...assets.values()], fontFaces }),
@@ -96,7 +100,7 @@ function hasKeys<K extends string>(value: unknown, keys: readonly K[]): value is
 }
 
 function parseFontFaces(value: unknown, mimeByAssetId: ReadonlyMap<string, string>): readonly DesignPackageFontFaceV1[] {
-    const parsed = fontFacesSchema.safeParse(value);
+    const parsed = DesignPackageFontFacesV1Schema.safeParse(value);
     if (!parsed.success || parsed.data.some(face => mimeByAssetId.get(face.assetId) !== 'font/woff2')) {
         invalidPackage('Design package font faces must reference bundled WOFF2 assets.');
     }

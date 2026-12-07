@@ -117,20 +117,25 @@ function readTailwindConfigTokens(config?: string): Record<string, string> {
     return tokens;
 }
 
-export function extractDesignEvidence(input: Readonly<{
-    source: DesignEvidenceV1['source']; locator: string; revision: string; license?: string;
-    designMarkdown?: string; tokensCss?: string; tailwindConfig?: string; observedTokens?: Record<string, string | undefined>;
-    palette?: readonly string[]; observedRoles?: readonly string[];
-}>): DesignEvidenceV1 {
-    const { source, locator, revision, license, designMarkdown } = input;
+export function readDeclaredDesignTokens(input: Readonly<{ designMarkdown?: string; tokensCss?: string; tailwindConfig?: string }>) {
     const modes = input.tokensCss ? readCssTokens(input.tokensCss) : [];
-    const document = readDesignMdDocumentV1(designMarkdown ?? '');
+    const document = readDesignMdDocumentV1(input.designMarkdown ?? '');
     const declaredTokens = { ...readTailwindConfigTokens(input.tailwindConfig), ...readDocumentTokens(document.frontmatter) };
     if (Object.keys(declaredTokens).length) {
         const lightIndex = modes.findIndex(mode => mode.kind === 'light');
         if (lightIndex === -1) modes.unshift({ id: 'light', name: 'Light', kind: 'light', tokens: declaredTokens });
         else modes[lightIndex] = { ...modes[lightIndex]!, tokens: { ...declaredTokens, ...modes[lightIndex]!.tokens } };
     }
+    return { document, modes };
+}
+
+export function extractDesignEvidence(input: Readonly<{
+    source: DesignEvidenceV1['source']; locator: string; revision: string; license?: string;
+    designMarkdown?: string; tokensCss?: string; tailwindConfig?: string; observedTokens?: Record<string, string | undefined>;
+    palette?: readonly string[]; observedRoles?: readonly string[];
+}>): DesignEvidenceV1 {
+    const { source, locator, revision, license } = input;
+    const { document, modes } = readDeclaredDesignTokens(input);
     const observed = Object.fromEntries(Object.entries(input.observedTokens ?? {})
         .filter((entry): entry is [string, string] => typeof entry[1] === 'string' && isDesignCssValue(entry[1]))
         .map(([name, value]) => [safeTokenName(name), value]));

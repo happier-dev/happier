@@ -1,0 +1,131 @@
+import { describe, expect, it } from 'vitest';
+import { DesignLayerEditV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from './designWorkV1.js';
+
+function workWithImages() {
+    const image = {
+        kind: 'element', namespace: 'html', tag: 'img', children: [],
+        attributes: { alt: 'Launch artwork', 'data-design-target': 'hero', 'data-design-binding': 'campaign.artwork' },
+        styles: { width: '100%', 'object-fit': 'cover' },
+    };
+    return DesignWorkV1Schema.parse({
+        v: 1, kind: 'design_work.v1', roots: ['card'],
+        nodes: { card: { kind: 'frame', title: 'Card', children: [] } },
+        frames: { card: { frameId: 'card', frameRevision: 1, stylesheet: '', styles: {}, layerTree: {
+            roots: ['hero', 'placeholder', 'box', 'caption', 'vector'],
+            nodes: {
+                hero: { ...image, assetId: 'original' },
+                placeholder: image,
+                box: { ...image, tag: 'div' },
+                caption: { kind: 'text', text: 'Launch artwork' },
+                vector: { ...image, namespace: 'svg', tag: 'svg', attributes: {} },
+            },
+        } } },
+        viewports: [], themeModes: [], assets: ['original', 'replacement'],
+    });
+}
+
+describe('set_asset layer edit', () => {
+    it('changes only the image asset and replays its exact inverse', () => {
+        const work = workWithImages();
+        const originalTree = work.frames.card!.layerTree;
+        const operation = DesignLayerEditV1Schema.parse({ op: 'set_asset', nodeId: 'hero', assetId: 'replacement' });
+        const edited = editDesignWorkLayers(work, 'card', [operation], 2);
+
+        expect(edited.work.frames.card!.layerTree).toEqual({ ...originalTree, nodes: {
+            ...originalTree.nodes, hero: { ...originalTree.nodes.hero, assetId: 'replacement' },
+        } });
+        expect(edited.work.assets).toEqual(work.assets);
+        expect(originalTree.nodes.hero).toMatchObject({ assetId: 'original' });
+        expect(edited.inverse).toEqual([{ op: 'set_asset', nodeId: 'hero', assetId: 'original' }]);
+        const undone = editDesignWorkLayers(edited.work, 'card', edited.inverse, 3);
+        expect(undone.work.frames.card).toEqual({ ...work.frames.card, frameRevision: 3 });
+        expect(undone.inverse).toEqual([operation]);
+    });
+
+    it.each([
+        ['missing layer', 'missing', 'replacement'],
+        ['text layer', 'caption', 'replacement'],
+        ['HTML non-image layer', 'box', 'replacement'],
+        ['SVG layer', 'vector', 'replacement'],
+        ['unbound image', 'placeholder', 'replacement'],
+        ['unknown asset', 'hero', 'missing'],
+    ])('rejects an invalid swap (%s)', (_case, nodeId, assetId) => {
+        const operation = DesignLayerEditV1Schema.parse({ op: 'set_asset', nodeId, assetId });
+        expect(() => editDesignWorkLayers(workWithImages(), 'card', [operation], 2))
+            .toThrow(expect.objectContaining({ code: 'design_invalid_edit' }));
+    });
+});
+
+
+describe('Work parameters and brand locks', () => {
+    it('reads legacy Works and rejects duplicate parameter keys and dangling defaults', () => {
+        const work = workWithImages();
+        const image = { kind: 'image', key: 'hero', label: 'Hero', defaultAssetId: 'original' };
+        const mode = { kind: 'mode', key: 'appearance', label: 'Appearance', defaultModeId: 'dark' };
+        const template = { ...work, themeModes: [{ id: 'dark', kind: 'dark', name: 'Dark', tokens: {} }] };
+        expect(DesignWorkV1Schema.parse(work).parameters).toBeUndefined();
+        expect(DesignWorkV1Schema.parse({ ...template, parameters: [image, mode] }).parameters).toEqual([image, mode]);
+        for (const parameters of [[image, { ...mode, key: 'hero' }], [{ ...image, defaultAssetId: 'missing' }],
+            [{ ...mode, defaultModeId: 'missing' }]]) {
+            expect(DesignWorkV1Schema.safeParse({ ...template, parameters }).success).toBe(false);
+        }
+    });
+
+    function lockedWork(lock: 'full' | 'content') {
+        const work = workWithImages();
+        const tree = work.frames.card!.layerTree;
+        const box = tree.nodes.box!;
+        if (box.kind !== 'element') throw new Error('Expected a box');
+        box.attributes['data-design-lock'] = lock;
+        box.children = ['hero', 'caption'];
+        tree.roots = tree.roots.filter(id => !box.children.includes(id));
+        return work;
+    }
+
+    it.each([
+        { op: 'set_text', nodeId: 'caption', text: 'Changed' },
+        { op: 'set_asset', nodeId: 'hero', assetId: 'replacement' },
+        { op: 'set_attributes', nodeId: 'hero', attributes: { alt: 'Updated alt' } },
+        { op: 'set_styles', nodeId: 'box', styles: { width: '10px' } },
+        { op: 'move', nodeId: 'box', parentId: null, index: 0 },
+        { op: 'delete', nodeId: 'box' },
+        { op: 'replace_html', nodeId: 'box', html: '<div>Replacement</div>' },
+    ])('refuses $op on a fully locked subtree', edit => {
+        expect(() => editDesignWorkLayers(lockedWork('full'), 'card', [DesignLayerEditV1Schema.parse(edit)], 2))
+            .toThrow(expect.objectContaining({ code: 'design_layer_locked' }));
+    });
+
+    it('allows content changes and blocks changes to layout, metadata and structure', () => {
+        const work = lockedWork('content');
+        const result = editDesignWorkLayers(work, 'card', [
+            { op: 'set_text', nodeId: 'caption', text: 'Changed' },
+            { op: 'set_asset', nodeId: 'hero', assetId: 'replacement' },
+            { op: 'set_attributes', nodeId: 'hero', attributes: { alt: 'Changed' } },
+        ], 2);
+        expect(result.work.frames.card!.layerTree.nodes).toMatchObject({
+            caption: { text: 'Changed' }, hero: { assetId: 'replacement', attributes: { alt: 'Changed' } },
+        });
+        for (const edit of [
+            { op: 'set_styles', nodeId: 'hero', styles: { width: '10px' } },
+            { op: 'set_attributes', nodeId: 'box', attributes: { 'data-design-lock': null } },
+            { op: 'move', nodeId: 'placeholder', parentId: 'box' },
+            { op: 'delete', nodeId: 'hero' },
+            { op: 'replace_html', nodeId: 'box', html: '<div>Replacement</div>' },
+        ]) {
+            expect(() => editDesignWorkLayers(work, 'card', [DesignLayerEditV1Schema.parse(edit)], 2))
+                .toThrow(expect.objectContaining({ code: 'design_layer_locked' }));
+        }
+    });
+
+    it('protects a locked descendant when removing its parent and supports an explicit override', () => {
+        const work = lockedWork('full');
+        const tree = work.frames.card!.layerTree;
+        tree.nodes.wrapper = { kind: 'element', namespace: 'html', tag: 'section', attributes: {}, styles: {}, children: ['box'] };
+        tree.roots = tree.roots.map(id => id === 'box' ? 'wrapper' : id);
+        const edits = [{ op: 'delete', nodeId: 'wrapper' }] as const;
+        expect(() => editDesignWorkLayers(work, 'card', edits, 2))
+            .toThrow(expect.objectContaining({ code: 'design_layer_locked' }));
+        const edited = editDesignWorkLayers(work, 'card', edits, 2, { allowLocked: true });
+        expect(edited.work.frames.card!.layerTree.nodes.box).toBeUndefined();
+    });
+});

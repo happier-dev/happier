@@ -14,6 +14,26 @@ const FIT = Object.freeze({ side: 48, labels: 56, bottom: 96 });
 const CLEAR_MARGIN = 24;
 
 /** Fit the frames (never the Add viewport slot after them) into the visible rect, centred vertically under their labels. */
+/** A viewport the phone fit centers: one no wider than a phone screen. */
+export function isPhoneDesignViewport(viewport: Readonly<{ width: number }>): boolean {
+  return viewport.width <= 480;
+}
+
+/**
+ * The viewport of one frame the editor acts on (gestures, selection, export): the one the person chose,
+ * else the phone-width one the phone fit centers, else the first.
+ */
+export function preferDesignViewport<T>(
+  items: readonly T[],
+  viewportOf: (item: T) => Readonly<{ id: string; width: number }>,
+  chosenViewportId: string | undefined,
+  phoneFit: boolean,
+): T | undefined {
+  return (chosenViewportId === undefined ? undefined : items.find(item => viewportOf(item).id === chosenViewportId))
+    ?? (phoneFit ? items.find(item => isPhoneDesignViewport(viewportOf(item))) : undefined)
+    ?? items[0];
+}
+
 export function designFitCamera(input: Readonly<{
   box: Readonly<{ width: number; height: number }>;
   insets: DesignCanvasInsets;

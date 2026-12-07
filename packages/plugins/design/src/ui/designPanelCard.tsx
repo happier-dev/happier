@@ -20,6 +20,7 @@ import {
 } from '../render/renderDesignFrame.js';
 import { DESIGN_EDITOR_CSS } from './editor/designEditorCss.js';
 import { DESIGN_EDITOR_PARTS_CSS } from './editor/designEditorParts.js';
+import { readDesignImageHistogram } from './editor/designHistogram.js';
 import { DesignIcon } from './editor/designIcons.js';
 import {
   designMixCounts,
@@ -67,14 +68,25 @@ export type DesignPanelCardProps = Readonly<{
   appearance?: 'light' | 'dark';
 }>;
 
+export type DesignImageResolver = ((assetId: string) => string | null) & Readonly<{
+  clear: () => void;
+  /** Registers a mounted canvas `<img>` so histogram sampling reuses its decoded bitmap without a second decode. */
+  registerImage: (assetId: string, image: HTMLImageElement) => void;
+  /** Samples (and memoizes for this mounted Work's lifetime) the luminance histogram for an image asset. */
+  readHistogram: (assetId: string, doc: Document) => Promise<readonly number[] | null>;
+}>;
+
 /**
  * A packaged Work's images as `data:` URLs, which the hosted frame's CSP admits (`img-src data:`), each encoded once.
- * Every surface that draws a packaged Work (Studio, Home covers) resolves its images here.
+ * Every surface that draws a packaged Work (Studio, Home covers) resolves its images here, and the Levels histogram
+ * samples from the same mounted media owner rather than running a second image decode pipeline.
  */
 export function designImageResolver(
   assets: () => ReadonlyMap<string, Readonly<{ mime: string; bytes: Uint8Array }>> | undefined,
-): ((assetId: string) => string | null) & Readonly<{ clear: () => void }> {
+): DesignImageResolver {
   const urls = new Map<string, string>();
+  const mountedImages = new Map<string, HTMLImageElement>();
+  const histograms = new Map<string, Promise<readonly number[] | null>>();
   const resolve = (assetId: string) => {
     const existing = urls.get(assetId);
     if (existing) return existing;
@@ -84,7 +96,24 @@ export function designImageResolver(
     urls.set(assetId, url);
     return url;
   };
-  return Object.assign(resolve, { clear: () => urls.clear() });
+  const registerImage = (assetId: string, image: HTMLImageElement) => {
+    mountedImages.set(assetId, image);
+  };
+  const readHistogram = (assetId: string, doc: Document) => {
+    const existing = histograms.get(assetId);
+    if (existing) return existing;
+    const url = resolve(assetId);
+    if (!url) return Promise.resolve(null);
+    const pending = readDesignImageHistogram(url, doc, undefined, mountedImages.get(assetId) ?? null);
+    histograms.set(assetId, pending);
+    return pending;
+  };
+  const clear = () => {
+    urls.clear();
+    mountedImages.clear();
+    histograms.clear();
+  };
+  return Object.assign(resolve, { clear, registerImage, readHistogram });
 }
 
 /** The live preview height of the B card: fixed, so nothing in the transcript moves. */

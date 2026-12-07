@@ -3,7 +3,7 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { DesignSystemV1Schema } from '../artifacts/designSystemV1.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './designActionIds.js';

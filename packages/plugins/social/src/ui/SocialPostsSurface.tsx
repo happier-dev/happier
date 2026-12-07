@@ -1,8 +1,9 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import type { PluginUiContextEnrichmentV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import {
-  defineUiSurface, ErrorState, LoadingState, Text,
-  useExecutePluginAction, usePluginTranslation, useSurfaceContext,
+  Button, defineUiSurface, ErrorState, LoadingState, Text,
+  useExecutePluginAction, usePluginTranslation, usePublishCurrentUiContext, useSurfaceContext,
 } from '@happier-dev/plugin-ui';
 import { SOCIAL_ACTIONS, SOCIAL_SETTINGS_PAGE } from '../actionIds.js';
 import { draftInput, findUnboundMedia } from '../postDraft.js';
@@ -14,10 +15,10 @@ import {
 } from './posts/SocialComposer.js';
 import { PublishedReplies } from './posts/PublishedReplies.js';
 import { SocialPostsPage } from './posts/SocialPostsPage.js';
-import type { StoredAttachment } from '../postRecords.js';
+import { scheduledCopyUpdateReceipt, type StoredAttachment } from '../postRecords.js';
 import {
-  providerOperand, readHostedCredentials, readRepliesInbox, readSeoSites, rowProject, scheduleProjects, socialRef, useOptionalPlugins, useSocialData, useSocialRead,
-  type HostedCredentialChoice, type SocialSeoSite,
+  DESIGN_HOME_SURFACE, providerOperand, readHostedCredentials, readRepliesInbox, readSeoSites, rowProject, scheduleProjects, socialRef, useComposeHandoff, useOptionalPlugins, useSocialData, useSocialRead,
+  type HistoryRow, type HostedCredentialChoice, type SocialSeoSite,
 } from './surfaceData.js';
 
 /** Stand-ins while there is nothing to read: no published post for the inbox, or no SEO site to name an environment. */
@@ -25,11 +26,70 @@ const NO_REPLIES = async (): Promise<readonly SocialInboxEntry[]> => [];
 const NO_SITES = async (): Promise<readonly SocialSeoSite[]> => [];
 const NO_CREDENTIALS = async (): Promise<Readonly<Record<string, readonly HostedCredentialChoice[]>>> => ({});
 
-export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostApi }) {
+type ScheduledCopyReceipt = ReturnType<typeof scheduledCopyUpdateReceipt.parse>;
+
+function ScheduledPostContext({ hostApi, row, reload, undo }: Readonly<{
+  hostApi: PluginUiHostApi;
+  row: HistoryRow;
+  reload: () => void;
+  undo: (receipt: ScheduledCopyReceipt) => Promise<boolean>;
+}>) {
+  const t = usePluginTranslation();
+  const { id, account, revision, outcome } = row;
+  const label = t('plugins.social.detail.scheduledPost', 'Scheduled post');
+  const editLabel = t('plugins.social.action.edit', 'Edit post…');
+  const [receipt, setReceipt] = useState<ScheduledCopyReceipt | null>(null);
+  const [undoing, setUndoing] = useState(false);
+  const [watchedHost, setWatchedHost] = useState<PluginUiHostApi | null>(null);
+  const enrichment = useMemo<PluginUiContextEnrichmentV1>(() => ({
+    recordRef: { kind: 'scheduled-post', id },
+    entity: { kind: 'scheduled-post', label, reference: { scheduledPostId: id } },
+    ...(revision !== undefined && outcome === null && watchedHost === hostApi ? { commands: [{
+      title: editLabel,
+      actionInputKeys: ['parts'],
+      command: { kind: 'executeAction', action: SOCIAL_ACTIONS.scheduledUpdate,
+        input: { ...providerOperand(account), scheduledPostId: id, expectedRevision: revision } },
+    }] } : {}),
+  }), [account, editLabel, hostApi, id, label, outcome, revision, watchedHost]);
+  usePublishCurrentUiContext(hostApi, enrichment);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    let subscription: { dispose(): void } | undefined;
+    void hostApi.watchCurrentUiAction?.(event => {
+      if (signal.aborted || event.action !== SOCIAL_ACTIONS.scheduledUpdate || !event.input
+        || typeof event.input !== 'object' || !('scheduledPostId' in event.input) || event.input.scheduledPostId !== id) return;
+      const parsed = scheduledCopyUpdateReceipt.safeParse(event.result);
+      if (!parsed.success || parsed.data.scheduledPostId !== id) return;
+      setReceipt(previous => previous && previous.revision >= parsed.data.revision ? previous : parsed.data);
+      reload();
+    }, { signal }).then(active => {
+      if (signal.aborted) active.dispose();
+      else {
+        subscription = active;
+        setWatchedHost(hostApi);
+      }
+    }).catch(() => { /* The mounted watch can retire when its host closes. */ });
+    return () => { controller.abort(); subscription?.dispose(); };
+  }, [hostApi, id, reload]);
+  if (receipt === null || receipt.revision !== revision || outcome !== null) return null;
+  return <Button title={t('plugins.social.edit.undoAgentEdit', 'Undo agent edit')}
+    testID="social.detail.undoAgentEdit" variant="secondary" disabled={undoing}
+    onPress={async () => {
+      setUndoing(true);
+      try {
+        if (await undo(receipt)) setReceipt(current => current === receipt ? null : current);
+      } finally { setUndoing(false); }
+    }} />;
+}
+
+export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostApi, launchInput }) {
   const t = usePluginTranslation();
   const { locale, accountScope } = useSurfaceContext();
   const { accounts, rows, queue, now, timeZone, accountsRead, historyRead, retryFailedReads, reloadAccounts, reloadHistory } = useSocialData(hostApi, true);
   const plugins = useOptionalPlugins(hostApi);
+  // Happier Design's Send to Social: the Composer opens with the handed-over images.
+  const handoff = useComposeHandoff(hostApi, launchInput);
   const analytics = plugins?.analytics ?? 'unavailable';
   const hasPublished = rows.some(row => row.outcome && 'posts' in row.outcome && row.outcome.posts?.length);
   const [inboxRead, reloadInbox] = useSocialRead(hostApi, hasPublished ? readRepliesInbox : NO_REPLIES);
@@ -57,12 +117,12 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
   // Session placed at the post's saved project when there is one.
   const openAgent = (task: string, post?: Readonly<{ id: string }>) => {
     const project = (post ? rows.find(row => row.id === post.id) : rows.find(row => row.automation?.project))?.automation?.project;
-    return hostApi.openNewSession({
+    return hostApi.openSideChat({ kind: 'seed', seed: {
       prompt: `Use the social-posting skill. ${task}${post ? ` Scheduled post ID: ${post.id}.` : ''}`,
       ...(project && accountScope ? { placement: {
         kind: 'exactTarget', serverId: accountScope.serverId, machineId: project.machineId, directory: project.directory,
       } } : {}),
-    });
+    } });
   };
 
   const publishParts = async (post: SocialQueuedPost, start: number) => {
@@ -156,7 +216,7 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
   const telemetryFor = useCallback((post: Readonly<{ parts: readonly Readonly<{ text: string }>[] }>) =>
     socialTelemetrySource(post.parts, sites), [sites]);
 
-  if (!historyRead || !accountsRead) return <LoadingState title={t('plugins.social.loading', 'Reading Social posts')} />;
+  if (!historyRead || !accountsRead || handoff === 'preparing') return <LoadingState title={t('plugins.social.loading', 'Reading Social posts')} />;
   if (historyRead.status === 'rejected' || accountsRead.status === 'rejected') {
     return <ErrorState title={t('plugins.social.readFailed', 'Social posts could not be loaded')} onRetry={retryFailedReads} />;
   }
@@ -170,15 +230,30 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
     published={published}
     clock={{ now, timeZone, locale }}
     networkMark={renderNetworkMark}
+    renderScheduledContext={post => {
+      const row = rows.find(row => row.id === post.id);
+      if (!row) return null;
+      return <ScheduledPostContext key={row.id} hostApi={hostApi} row={row} reload={reloadHistory}
+        undo={async receipt => {
+          const result = await update.execute({
+            ...providerOperand(row.account), scheduledPostId: row.id,
+            expectedRevision: receipt.revision, parts: receipt.inverseParts,
+          });
+          if (result.status !== 'success') return false;
+          reloadHistory();
+          return !isPluginActionApprovalRequestCreated(result.result);
+        }} />;
+    }}
     scheduleProjects={projects}
     cloudSites={sites.flatMap(site => site.id && site.displayName ? [{ id: site.id, displayName: site.displayName }] : [])}
     cloudCredentials={credentialsRead?.status === 'fulfilled' ? credentialsRead.value : {}}
     {...(plugins ? { plugins } : {})}
+    {...(handoff ? { initialCompose: true, initialComposeMedia: handoff.attached, ...(handoff.text ? { initialComposeText: handoff.text } : {}) } : {})}
     composer={{
       submit: submitDraft,
       requestCloudCredentials: () => setCloudCredentialsRequested(true),
       prepareMedia,
-      designVisual: draft => openAgent(`Render a branded social visual for this draft with Happier Design (social frame presets from the Design guide), capture it as a Happier Artifact, and attach it to the post for my review: ${draftFacts(draft)}`),
+      designVisual: draft => hostApi.openSurface(DESIGN_HOME_SURFACE, draft.text.trim() ? { socialDraft: { text: draft.text } } : undefined),
     }}
     campaignIntents={{
       draftForCampaign: campaign => openAgent(`Draft a social post for my review in campaign ${JSON.stringify(campaign.tag)}${campaign.keywordListIds.length ? `, using Keyword Lists ${JSON.stringify(campaign.keywordListIds)} from Happier SEO` : ''}.`),
@@ -190,6 +265,9 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
           ? <ErrorState key={index} layout="line" title={execution.message} details={execution.code} /> : null)}
       {[composerPublish.execution, prepare.execution].map((execution, index) => execution.status === 'error'
         ? <ErrorState key={`composer:${index}`} layout="line" title={execution.message} details={execution.code} /> : null)}
+      {handoff && handoff.refused > 0
+        ? <Text tone="warning" testID="social.compose.handoffRefused" value={t('plugins.social.compose.handoffRefused',
+          '{count} images from Design could not be attached. Send them again from Design.', { count: handoff.refused })} /> : null}
       {inboxRead?.status === 'rejected'
         ? <ErrorState layout="line" title={t('plugins.social.replies.inboxFailed', 'Replies could not be loaded')} onRetry={reloadInbox} /> : null}
       {unconfirmed ? <Text tone="warning" value={t('plugins.social.publish.unconfirmed', 'The network did not confirm the post. Check the profile before trying again.')} /> : null}

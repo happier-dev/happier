@@ -1,23 +1,29 @@
 import { expect, it } from 'vitest';
-import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
-import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
-import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
-import { SESSION_BOARD_ACTION_IDS_V1 } from '@happier-dev/plugin-sdk/actions';
-import { createSessionBoardFailureV1, SessionBoardItemUpsertInputV1Schema } from '@happier-dev/protocol/sessions/board/actions';
-import { applySessionBoardItemPlacementV1, resolveSessionBoardItemPlacementDestinationV1 } from '@happier-dev/protocol/sessions/board/layoutOperations';
-import { resolveConfiguredWidgetInputs } from '@happier-dev/protocol/widgets/widgetInputAdmissionV1';
-import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { decodeExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
-import { ArtifactActionInputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { validateActionSessionAddressV1 } from '@happier-dev/protocol/actions/executor/sessionTargets';
-import { normalizePluginWorkflowContributionV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceV1';
+import {
+    createActionExecutor,
+    type ActionExecutorContext,
+    type ActionExecutorDeps,
+    actionSpecToActionDefinitionV1,
+    freezeWorkflowActionContractV1,
+    ACTION_INVOKE_ACTION_ID_V1,
+    ActionIdSchema,
+    getActionSpec,
+    StrictJsonValueSchema,
+    PluginPortableReleaseManifestV1Schema,
+    createSessionBoardFailureV1,
+    SessionBoardItemUpsertInputV1Schema,
+    applySessionBoardItemPlacementV1,
+    resolveSessionBoardItemPlacementDestinationV1,
+    resolveConfiguredWidgetInputs,
+    WorkflowRunStartRequestV1Schema,
+    decodeExecutionRunProfileResult,
+    validateActionSessionAddressV1,
+    normalizePluginWorkflowContributionV1,
+    materializeWorkflowAcceptedSnapshotV1,
+} from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
+import { SESSION_BOARD_ACTION_IDS_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { ArtifactActionInputSchemasV1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { formatWorkflowDefinitionRefV1 } from '@happier-dev/plugin-sdk/automations';
-import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from '../../../../../apps/cli/src/daemon/workflows/workflowCoordinator.testkit';
 import { createCommittedContributedActionSchemaReader, projectDaemonContributedActionDefinition } from '../../../../../apps/cli/src/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';

@@ -31,6 +31,7 @@ export type DesignSoulPreviewProps = Readonly<{
     initialMenu?: DesignAspectV1;
     saveLabel: string;
     onBack(): void;
+    onShare?(): Promise<unknown>;
     /** Absent for a saved system, which the preview only shows. */
     onSave?(outcome: DesignBlendOutcome): Promise<void>;
     /**
@@ -221,6 +222,9 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
                     ))}
                 </div>
                 {props.onRefine && !phone ? <button type="button" className="dce-btn secondary" onClick={() => setTab('soul')}><DesignIcon name="sparkle" />Refine with agent</button> : null}
+                {props.onShare ? <button type="button" className="dce-btn secondary" onClick={() => {
+                    void props.onShare?.().catch(error => setMessage(errorMessage(error, 'Sharing could not be opened.')));
+                }}>Share</button> : null}
                 {props.onSave ? <button type="button" className="dce-btn primary" disabled={busy} onClick={save}><DesignIcon name="check" />{phone ? 'Save' : props.saveLabel}</button> : null}
             </header>
             {phone ? <div className="dss-phhd">{badge}</div> : null}

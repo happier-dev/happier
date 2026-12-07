@@ -1,11 +1,16 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+
+/** The gap a fixed menu keeps from its trigger, the inspector rail and the window edge. */
+const GAP = 8;
 
 /**
  * A trigger button and the floating menu it opens: the Design chrome's one custom popover (no native `<select>`).
  * The menu is fixed to its trigger's edge, so a clipping toolbar (the Studio band) never cuts it; `side: 'above'` opens it
  * over its trigger inside the trigger's own box, for a transformed floating bar (the canvas tool pill) where a fixed
- * menu would be placed against the bar instead of the window. Escape, a press outside and a scroll close it; focus
- * returns to the trigger on Escape.
+ * menu would be placed against the bar instead of the window. `side: 'beside'` opens an inspector editor to the left of
+ * the rail, level with its row, so the rows it edits stay visible; with no room there (a phone) it opens below. A fixed
+ * menu that would run off the bottom of the window opens above its trigger, or slides up when beside the rail.
+ * Escape, a press outside and a scroll close it; focus returns to the trigger on Escape.
  */
 export function DesignMenu({
   label,
@@ -28,8 +33,8 @@ export function DesignMenu({
   menuClassName?: string;
   /** Which trigger edge the menu lines up with. */
   align?: 'start' | 'end';
-  /** Below the trigger (fixed to the window), or above it inside a floating bar. */
-  side?: 'below' | 'above';
+  /** Below the trigger (fixed to the window), above it inside a floating bar, or beside the inspector rail. */
+  side?: 'below' | 'above' | 'beside';
   role?: 'menu' | 'dialog';
   disabled?: boolean;
   onOpen?(): void;
@@ -38,6 +43,20 @@ export function DesignMenu({
   const [open, setOpen] = useState<CSSProperties | null>(null);
   const anchor = useRef<HTMLSpanElement>(null);
   const button = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  // The open fixed menu's planned top, its trigger's top and whether it sits beside the rail.
+  const placed = useRef<{ top: number; trigger: number; beside: boolean } | null>(null);
+  useLayoutEffect(() => {
+    const from = placed.current;
+    if (!open || !from || !menu.current) return;
+    placed.current = null;
+    const { height } = menu.current.getBoundingClientRect();
+    const bottom = menu.current.ownerDocument.documentElement.clientHeight - GAP;
+    if (from.top + height <= bottom) return;
+    const above = from.trigger - 4 - height;
+    const top = !from.beside && above >= GAP ? above : Math.max(GAP, bottom - height);
+    setOpen((style) => (style ? { ...style, top } : style));
+  }, [open]);
   useEffect(() => {
     if (!open) return;
     const document = anchor.current?.ownerDocument;
@@ -87,15 +106,24 @@ export function DesignMenu({
               ...(align === 'end' ? { left: 'auto', right: 0 } : { left: 0, right: 'auto' }) });
             return;
           }
+          const rail = side === 'beside' ? button.current!.closest('.dce-rail')?.getBoundingClientRect() : undefined;
+          // Beside needs room for a menu on the rail's left; the widest inspector editor is under 300px.
+          if (rail && rail.left >= 300 + 2 * GAP) {
+            placed.current = { top: edge.top, trigger: edge.top, beside: true };
+            setOpen({ position: 'fixed', top: edge.top, left: 'auto', right: width - rail.left + GAP });
+            return;
+          }
+          placed.current = { top: edge.bottom + 4, trigger: edge.top, beside: false };
           setOpen(align === 'end'
-            ? { position: 'fixed', top: edge.bottom + 4, left: 'auto', right: Math.max(8, width - edge.right) }
-            : { position: 'fixed', top: edge.bottom + 4, left: Math.max(8, edge.left), right: 'auto' });
+            ? { position: 'fixed', top: edge.bottom + 4, left: 'auto', right: Math.max(GAP, width - edge.right) }
+            : { position: 'fixed', top: edge.bottom + 4, left: Math.max(GAP, edge.left), right: 'auto' });
         }}
       >
         {trigger}
       </button>
       {open ? (
         <div
+          ref={menu}
           className={`dce-flt dce-lmenu ${menuClassName}`}
           role={role}
           aria-label={label}

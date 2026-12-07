@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { isPluginActionApprovalRequestCreated, parseQualifiedPluginActionId } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1, TELEMETRY_EVENTS_TREND_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/database';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
-import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
 import { SOCIAL_GRANT_KEY } from './accounts.js';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, SOCIAL_PURPOSE } from './actionIds.js';
 import { draftInput, resolveDraft, type DraftOverrides } from './postDraft.js';

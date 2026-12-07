@@ -1,6 +1,7 @@
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { presentActionFailure, readHostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
+import type { DesignRepoRef } from '../actions/designRepoContracts.js';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { isPluginError, isRecord, PluginError, readPluginErrorRequestIdV1, type JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
@@ -12,9 +13,10 @@ import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { connectMountedDesignRender } from '../render/mountedDesignRender.js';
 import { watchDesignAppearance } from './designAppearance.js';
 import { listDesignArtifacts, readDesignWorkDocument } from './designArtifactReads.js';
-import { designEditorChrome, mountDesignEditor, type DesignEditorMountInput } from './mountDesignEditor.js';
-import { DESIGN_DETAILS_ID, DESIGN_HOME_ID } from './designPage.js';
-import { designStudioSystemPath, readDesignStudioProject, readDesignStudioRoute } from './designStudioRoutes.js';
+import { designEditorChrome, mountDesignEditor, type DesignArtifactEditorOpened, type DesignEditorMountInput } from './mountDesignEditor.js';
+import { DESIGN_DETAILS_ID, DESIGN_HOME_ID, DESIGN_PROJECT_REPO_FILE_VIEWER_ID, DESIGN_SESSION_REPO_FILE_VIEWER_ID } from './designPage.js';
+import { designStudioRepoWorkPath, designStudioSystemPath, designStudioWorkPath, readDesignSocialDraft, readDesignStudioProject, readDesignStudioRoute, readDesignStudioWorkspaceFile } from './designStudioRoutes.js';
+import { readRepoDesignEditor } from './repoDesignEditor.js';
 import { designMixApplyInput, designMixPart, type DesignMixPart, type DesignMixPinned } from './editor/designNavigation.js';
 import type { DesignPanelCandidateSelection } from './mountDesignPanelWidget.js';
 import { readableDesignMessage } from './designMessages.js';
@@ -39,6 +41,7 @@ export async function mountDesignPage(context: RenderContext) {
     const list = document.querySelector<HTMLUListElement>('#works')!;
     const selected = document.querySelector<HTMLElement>('#work')!;
     const { hostApi, surface: { target, accountScope, mount: surfaceMount }, launchInput, signal, subPath } = context;
+    const signedInLink = isRecord(launchInput) && launchInput.signedInLink === true;
     const binary = readHostedWebArtifactBinaryClient(context);
     const project = target.kind === 'session' ? target.project : undefined;
     if (!accountScope) throw new Error('Sign in to a Home to use Design.');
@@ -110,7 +113,8 @@ export async function mountDesignPage(context: RenderContext) {
             if (event.kind === 'invalidated') onInvalidated();
         }, watchOptions);
     const baseEditor = {
-        executeAction, watchDiscussion, signal, serverId, chrome: editorChrome, sessionId,
+        executeAction, watchDiscussion, signal, serverId, chrome: editorChrome, sessionId, hostApi,
+        socialDraftText: readDesignSocialDraft(launchInput)?.text,
         ...(binary ? { binary } : {}),
         selfAccountId: accountId, onStatus: (message: string) => {
             if (signal.aborted) return;
@@ -122,9 +126,14 @@ export async function mountDesignPage(context: RenderContext) {
         },
     };
     function mountWorkEditor(input: Omit<DesignEditorMountInput, keyof typeof baseEditor>) {
-        const mountedRender = connectMountedDesignRender({ context, document, requesterAccountId: accountId, signal });
+        const isArtifact = 'artifactId' in input.opened;
+        const mountedRender = isArtifact
+            ? connectMountedDesignRender({ context, document, requesterAccountId: accountId, signal }) : undefined;
         try {
-            const unmount = mountDesignEditor({ ...baseEditor, ...input, ...(mountedRender ? { mountedRender } : {}) });
+            const unmount = mountDesignEditor({ ...baseEditor, ...input,
+                ...(!isArtifact ? { chrome: designEditorChrome(window.innerWidth, 'app') } : {}),
+                ...(mountedRender ? { mountedRender } : {}),
+            });
             return () => {
                 try { unmount(); }
                 finally { mountedRender?.dispose(); }
@@ -177,11 +186,12 @@ export async function mountDesignPage(context: RenderContext) {
         breakpoints = breakpointReads(readOptions)) {
         // A frozen public preview opens here too (read-only below); writers keep the Work-only default.
         return untilReadRetires(readDesignWorkDocument(executeAction, binary, artifactId, {
-            ...projectSource, ...(requested ? { revision: requested } : {}), admitPreview: true, breakpoints,
+            ...projectSource, ...(requested ? { revision: requested } : {}), admitPreview: true,
+            ...(signedInLink ? {} : { breakpoints }),
         }, readOptions), readOptions.signal);
     }
 
-    function openedWork(basis: Awaited<ReturnType<typeof readWork>>): DesignEditorMountInput['opened'] {
+    function openedWork(basis: Awaited<ReturnType<typeof readWork>>): DesignArtifactEditorOpened {
         return {
             artifactId: basis.artifact.artifactId, revision: basis.artifact.revision,
             title: typeof basis.artifact.header.title === 'string' ? basis.artifact.header.title : '',
@@ -191,7 +201,7 @@ export async function mountDesignPage(context: RenderContext) {
         };
     }
 
-    async function sendToAgent(opened: DesignEditorMountInput['opened'], frameId: string) {
+    async function sendToAgent(opened: DesignArtifactEditorOpened, frameId: string) {
         const frame = opened.work.frames[frameId];
         if (!sessionId || !frame) throw new Error('This Design frame could not be sent to the Session.');
         await executeAction(DESIGN_ACTION_IDS.mixHandoff, {
@@ -200,7 +210,7 @@ export async function mountDesignPage(context: RenderContext) {
         }, options);
     }
 
-    function focusFrame(opened: DesignEditorMountInput['opened'], frameId: string): NonNullable<DesignEditorMountInput['editorOptions']> {
+    function focusFrame(opened: DesignArtifactEditorOpened, frameId: string): NonNullable<DesignEditorMountInput['editorOptions']> {
         const frame = opened.work.frames[frameId];
         if (!frame) throw new Error('The saved Design frame is unavailable.');
         const layerId = frame.layerTree.roots[0];
@@ -211,9 +221,10 @@ export async function mountDesignPage(context: RenderContext) {
         };
     }
 
-    /** Design Home is the native rail page; the Studio returns to it through the host. */
+    /** Design Home is the native rail page; the Studio returns to it through the host, still carrying Social's post text. */
     function goHome() {
-        void hostApi.openSurface(DESIGN_HOME_ID, undefined, options).catch(unavailable);
+        const socialDraft = readDesignSocialDraft(launchInput);
+        void hostApi.openSurface(DESIGN_HOME_ID, socialDraft ? { socialDraft } : undefined, options).catch(unavailable);
     }
 
     /** One Studio view at a time beside the canvas host: the saved Soul preview, the import, or a Project flow. */
@@ -227,11 +238,60 @@ export async function mountDesignPage(context: RenderContext) {
         showStatus('');
     }
 
+    function showSavedSystem(artifactId: string) {
+        showStudioView({ kind: 'system', artifactId, ...(binary ? { binary } : {}), onBack: goHome,
+            onShare: () => hostApi.openResource({ kind: 'artifact', artifactId, presentation: 'share' }, options) });
+    }
+
     async function openSavedSystem(artifactId: string) {
         const path = designStudioSystemPath(artifactId);
         const location = await hostApi.replacePageLocation(path, { signal });
         if (signal.aborted || location.subPath !== path) return;
-        showStudioView({ kind: 'system', artifactId, ...(binary ? { binary } : {}), onBack: goHome });
+        showSavedSystem(artifactId);
+    }
+
+    const checkoutUnavailable = 'Open this Project on the Machine with this checkout.';
+    async function openRepo(ref: DesignRepoRef) {
+        openRequest?.abort();
+        const request = new AbortController();
+        openRequest = request;
+        const readSignal = AbortSignal.any([signal, request.signal]);
+        const recover = () => { void openRepo(ref); };
+        showStatus('Opening repository design…', undefined, true);
+        try {
+            const opened = await untilReadRetires(readRepoDesignEditor(executeAction, ref, readSignal), readSignal);
+            if (readSignal.aborted) return;
+            detachView?.();
+            detachEditor?.();
+            detachEditor = null;
+            importDiagnostics?.remove();
+            importDiagnostics = undefined;
+            selected.replaceChildren();
+            retryOpen = recover;
+            detachEditor = mountWorkEditor({
+                element: selected,
+                opened,
+                openShare: artifactId => hostApi.openResource({ kind: 'artifact', artifactId, presentation: 'share' }, options),
+                openSourceControl: () => hostApi.openResource({
+                    kind: 'workspace_source_control', workspaceId: ref.workspaceId, machineId: ref.machineId,
+                }, options),
+            });
+            selected.setAttribute('data-design-open', '');
+            selected.style.cssText = 'position:fixed;inset:0;height:100%';
+            showStatus('');
+        } catch (error) {
+            if (readSignal.aborted) return;
+            unavailable(error, recover, isPluginError(error) && error.code === 'source_unavailable'
+                ? checkoutUnavailable : 'The repository design could not be opened.');
+        } finally {
+            if (openRequest === request) openRequest = undefined;
+        }
+    }
+
+    async function openRepoCopy(ref: DesignRepoRef, sourceArtifactId: string) {
+        const subPath = designStudioRepoWorkPath(ref);
+        const location = await hostApi.replacePageLocation(subPath, { signal, backLocation: designStudioWorkPath(sourceArtifactId) });
+        if (!signal.aborted && location.subPath === subPath) await openRepo(ref);
     }
 
     async function open(artifactId: string, input: Readonly<{
@@ -321,22 +381,27 @@ export async function mountDesignPage(context: RenderContext) {
                     projectKey: studioProject.projectKey, ...projectSource,
                     onImported: (id, issues) => open(id, { followLocation: true, diagnostics: issues }),
                 } } : {}),
-                ...(frozen ? { readOnly: true, frozenPreview: true } : revision ? { readOnly: true } : {
+                ...(frozen ? { readOnly: true, frozenPreview: true } : revision || signedInLink ? { readOnly: true } : {
                     reopen,
+                    openWork: (id: string) => open(id, { followLocation: true }),
+                    onCreatedWork: (id: string) => open(id, { followLocation: true }),
                     ...(basis.artifact.access === 'owner' ? {
                         openShare: (id: string) => hostApi.openResource({ kind: 'artifact', artifactId: id, presentation: 'share' }, options),
                     } : {}),
                     ...(['owner', 'admin'].includes(basis.artifact.access) ? {
                         openWorkShare: () => hostApi.openResource({ kind: 'artifact', artifactId, presentation: 'share', ...projectSource }, options),
                     } : {}),
+                    ...(studioProject?.checkout?.serverId === serverId ? {
+                        copyToRepo: { checkout: studioProject.checkout, onCopied: (ref: DesignRepoRef) => openRepoCopy(ref, artifactId) },
+                    } : {}),
                 }),
                 editorOptions: {
                     ...(frameId ? focusFrame(opened(), frameId) : {}),
                     ...(panelRunId && sessionId ? { onRegenerate: () => { void regenerate(panelRunId, sessionId); } } : {}),
-                    ...(target.kind === 'app' && !studioProject ? { onBack: goHome } : {}),
+                    ...(target.kind === 'app' && !studioProject && !signedInLink ? { onBack: goHome } : {}),
                 },
                 // The pushed room for this work; a host without presence simply shows nobody.
-                ...(!frozen && hostApi.version?.().methods.includes('watchPresence') && typeof hostApi.watchPresence === 'function' ? {
+                ...(!frozen && !signedInLink && hostApi.version?.().methods.includes('watchPresence') && typeof hostApi.watchPresence === 'function' ? {
                     watchPresence: (location: { kind: 'artifact'; artifactId: string }, listener: Parameters<typeof hostApi.watchPresence>[1], watchOptions: { signal: AbortSignal }) =>
                         hostApi.watchPresence(location, listener, watchOptions),
                 } : {}),
@@ -503,17 +568,27 @@ export async function mountDesignPage(context: RenderContext) {
     const widget = surfaceMount.kind === 'embedded' && surfaceMount.role === 'widget';
     const launch = isRecord(launchInput) ? launchInput : undefined;
     const artifactId = typeof launch?.artifactId === 'string' ? launch.artifactId : undefined;
-    if (widget && sessionId && (launch?.panelRunId !== undefined || !artifactId)) {
+    const fromRepoFile = surfaceMount.kind === 'destination' && (
+        surfaceMount.destination.localId === DESIGN_PROJECT_REPO_FILE_VIEWER_ID
+        || surfaceMount.destination.localId === DESIGN_SESSION_REPO_FILE_VIEWER_ID
+    );
+    if (fromRepoFile) {
+        const file = readDesignStudioWorkspaceFile(launch?.workspaceFile);
+        if (file) await openRepo(file.ref);
+        else showStatus(checkoutUnavailable);
+    } else if (widget && sessionId && (launch?.panelRunId !== undefined || !artifactId)) {
         await openPanel(sessionId);
     } else if (route?.kind === 'work') {
         await open(route.artifactId);
+    } else if (route?.kind === 'repo-work') {
+        await openRepo(route.ref);
     } else if (artifactId) {
         const revision = launch?.revision === undefined ? undefined : ArtifactRevisionV1Schema.parse(launch.revision);
         const frameId = typeof launch?.frameId === 'string' ? launch.frameId : undefined;
         const panelRunId = typeof launch?.panelRunId === 'string' ? launch.panelRunId : undefined;
         await open(artifactId, { followLocation: true, revision, frameId, panelRunId });
     } else if (route?.kind === 'system') {
-        showStudioView({ kind: 'system', artifactId: route.artifactId, ...(binary ? { binary } : {}), onBack: goHome });
+        showSavedSystem(route.artifactId);
     } else if (route?.kind === 'import') {
         showStudioView({ kind: 'import', onBack: goHome, onSaved: id => { void openSavedSystem(id).catch(unavailable); } });
     } else if (route?.kind === 'project') {

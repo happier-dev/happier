@@ -109,44 +109,61 @@ async function readCover(
   }
 }
 
-/** The covers of the listed records, read once each as they are first listed. */
+/** The covers of the currently visible records, read once each as they are shown; superseded in-flight reads abort. */
 export function useDesignCovers(
   hostApi: PluginUiHostApi,
   rows: readonly DesignCatalogRow[],
 ): ReadonlyMap<string, DesignCover> {
   const [covers, setCovers] = useState(NO_COVERS);
   const requested = useRef(new Set<string>());
-  const lifetime = useRef<AbortController | null>(null);
+  const inFlight = useRef(new Map<string, AbortController>());
+  const mounted = useRef(true);
   useEffect(() => {
-    const request = new AbortController();
-    lifetime.current = request;
+    mounted.current = true;
     return () => {
-      request.abort();
-      lifetime.current = null;
+      mounted.current = false;
+      for (const controller of inFlight.current.values()) controller.abort();
+      inFlight.current.clear();
       requested.current.clear();
     };
   }, []);
   useEffect(() => {
-    const signal = lifetime.current?.signal;
-    if (!signal) return;
+    const visibleKeys = new Set(rows.map(designCoverKey));
+    for (const [key, controller] of inFlight.current) {
+      if (!visibleKeys.has(key)) {
+        controller.abort();
+        inFlight.current.delete(key);
+        requested.current.delete(key);
+      }
+    }
     const wanted = rows.filter(
       (row) => !requested.current.has(designCoverKey(row)),
     );
     if (!wanted.length) return;
-    for (const row of wanted) requested.current.add(designCoverKey(row));
+    const batch = wanted.map((row) => {
+      const key = designCoverKey(row);
+      const controller = new AbortController();
+      requested.current.add(key);
+      inFlight.current.set(key, controller);
+      return { row, key, controller };
+    });
     const execute = designExecute(hostApi);
-    void Promise.all(wanted.map((row) => readCover(execute, row, signal))).then(
-      (read) => {
-        if (signal.aborted) return;
-        setCovers((current) => {
-          const next = new Map(current);
-          read.forEach((cover, index) =>
-            next.set(designCoverKey(wanted[index]!), cover),
-          );
-          return next;
-        });
-      },
-    );
+    void Promise.all(
+      batch.map(async ({ row, key, controller }) => {
+        const cover = await readCover(execute, row, controller.signal);
+        if (inFlight.current.get(key) === controller) inFlight.current.delete(key);
+        return controller.signal.aborted ? null : ([key, cover] as const);
+      }),
+    ).then((read) => {
+      if (!mounted.current) return;
+      const settled = read.filter((entry): entry is readonly [string, DesignCover] => entry !== null);
+      if (!settled.length) return;
+      setCovers((current) => {
+        const next = new Map(current);
+        for (const [key, cover] of settled) next.set(key, cover);
+        return next;
+      });
+    });
   }, [hostApi, rows]);
   return covers;
 }

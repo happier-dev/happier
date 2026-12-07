@@ -3679,6 +3679,8 @@
 | `./scm/hosting` | `resolveScmHostingProviderFollowupAllowedBaseUrl` | value | any |
 | `./scm/hosting/runtime` | `readCurrentHostingProviderRuntimeServices` | value | daemon |
 | `./scm/hosting/runtime` | `runWithHostingProviderRuntimeServices` | value | daemon |
+| `./secrets` | `HostedWorkerSecretPurposeV1` | type | any |
+| `./secrets` | `HostedWorkerSecretPurposeV1Schema` | value | any |
 | `./secrets` | `MachineConnectorSecretsService` | type | cli |
 | `./secrets` | `SecretMutationResult` | type | daemon |
 | `./secrets` | `SecretStatus` | type | daemon |

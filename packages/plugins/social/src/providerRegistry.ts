@@ -1,5 +1,5 @@
 import type { Constraints } from './providers/contract.js';
-import type { HostedWorkerSecretPurposeV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentSchemaV1';
+import type { HostedWorkerSecretPurposeV1 } from '@happier-dev/plugin-sdk/secrets';
 import { SOCIAL_PURPOSE } from './actionIds.js';
 
 export const xConstraints = { maxLength: 280, lengthUnit: 'weighted', threadSupported: true,

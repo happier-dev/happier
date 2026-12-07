@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
+import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
 import type { Constraints } from '../providers/contract.js';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '../actionIds.js';
+import { socialComposeLaunchInput } from '../composeLaunch.js';
+import { attachment } from '../postRecords.js';
 import { hostedSecretPurpose } from '../providerRegistry.js';
 import {
   accountKey, projectSocialQueue, type SocialAccountFacts, type SocialInboxEntry, type SocialOptionalPlugin, type SocialOutcome, type SocialPartFacts,
@@ -40,6 +41,7 @@ export type HistoryRow = Readonly<{
   parts: readonly SocialPartFacts[];
   outcome: SocialOutcome | null;
   automation: Automation | null;
+  revision?: number;
   contentHash?: string;
   campaign?: string;
   keywordListIds?: readonly string[];
@@ -144,6 +146,34 @@ export function useSocialRead<T>(host: PluginUiHostApi, read: (host: PluginUiHos
   }, [host, read, revision]);
   return [result, reload] as const;
 }
+
+/** Happier Design's home, where Design visual makes the image a post's Send to Social brings back. */
+export const DESIGN_HOME_SURFACE = { pluginId: 'happier.design', localId: 'design-home' } as const;
+
+/**
+ * Attach the images another plugin handed the Posts page (`socialComposeLaunchInput`) through `media/prepare`, one call
+ * per image; captured digests are kept, so no image is read here. `null` when the launch is not a hand-over.
+ */
+export function useComposeHandoff(host: PluginUiHostApi, launchInput: unknown) {
+  const parsed = socialComposeLaunchInput.safeParse(launchInput);
+  const key = parsed.success ? JSON.stringify(parsed.data) : null;
+  const read = useMemo(() => {
+    const media = key === null ? [] : socialComposeLaunchInput.parse(JSON.parse(key)).compose.media;
+    return async (target: PluginUiHostApi, signal: AbortSignal) => {
+      const settled = await Promise.allSettled(media.map(entry =>
+        target.executeAction(socialRef(SOCIAL_ACTIONS.mediaPrepare), entry, { signal })));
+      const attached = settled.flatMap(result => result.status === 'fulfilled' && attachment.safeParse(result.value).success
+        ? [attachment.parse(result.value)] : []);
+      return { attached, refused: media.length - attached.length };
+    };
+  }, [key]);
+  const [result] = useSocialRead(host, key === null ? NO_HANDOFF : read);
+  if (!parsed.success) return null;
+  if (result?.status !== 'fulfilled') return 'preparing';
+  return { ...result.value, text: parsed.data.compose.text };
+}
+
+const NO_HANDOFF = async () => ({ attached: [], refused: 0 });
 
 /** Undefined while discovery runs; the page treats that as not installed so nothing offers what may be absent. */
 export function useOptionalPlugins(host: PluginUiHostApi) {

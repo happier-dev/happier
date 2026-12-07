@@ -1,12 +1,20 @@
 export const DESIGN_PLUGIN_ID = 'happier.design';
+export const DESIGN_BLOCK_ACTION_IDS = {
+    list: 'system/blocks/list', put: 'system/blocks/put', delete: 'system/blocks/delete',
+    insert: 'work/insert-block', refresh: 'work/refresh-block', insertImage: 'work/insert-image',
+} as const;
 export const DESIGN_ACTION_IDS = {
     guide: 'guide',
     list: 'work/list', create: 'work/create', read: 'work/read', update: 'work/update', duplicate: 'work/duplicate',
+    listRepo: 'work/list-repo', copyToRepo: 'work/copy-to-repo', copyToAccount: 'work/copy-to-account',
+    repoRead: 'repo/read', repoSave: 'repo/save', repoCreate: 'repo/create', repoList: 'repo/list',
+    templateApply: 'template/apply',
+    storeAdopt: 'store/adopt',
     pages: 'pages/update', frame: 'frame/put', layout: 'layout/update', viewports: 'viewports/update', modes: 'modes/update',
     layers: 'layers/read', find: 'layers/find', edit: 'layers/edit', selection: 'selection/read',
     tokens: 'tokens/read', setTokens: 'tokens/set', code: 'code/read',
     settings: 'settings/read', updateSettings: 'settings/update', restore: 'turn/restore',
-    screenshot: 'screenshot', stylesRead: 'styles/read',
+    screenshot: 'screenshot', stylesRead: 'styles/read', lint: 'lint',
     panelStart: 'panel/start', panelSaveVariant: 'panel/save-variant',
     panelJudgeCandidates: 'panel/judge-candidates', panelSummary: 'panel/summary',
     mixApply: 'mix/apply', mixHandoff: 'mix/handoff',
@@ -16,4 +24,7 @@ export const DESIGN_ACTION_IDS = {
     assetsImport: 'assets/import', assetsAdd: 'assets/add', fontsAdd: 'fonts/add',
     exportCode: 'export/code', exportTokens: 'export/tokens', importFigma: 'import/figma',
     extract: 'sources/extract', systemList: 'system/list', blend: 'system/blend', attach: 'system/attach',
+    blockList: DESIGN_BLOCK_ACTION_IDS.list, blockPut: DESIGN_BLOCK_ACTION_IDS.put, blockDelete: DESIGN_BLOCK_ACTION_IDS.delete,
+    blockInsert: DESIGN_BLOCK_ACTION_IDS.insert, blockRefresh: DESIGN_BLOCK_ACTION_IDS.refresh,
+    libraryImageInsert: DESIGN_BLOCK_ACTION_IDS.insertImage,
 } as const;

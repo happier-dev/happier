@@ -265,6 +265,43 @@ describe('attachDesignFrameRenderer', () => {
     expect(layer(host, 'team').textContent).toBe('Team');
   });
 
+  it('moves a layer inside a new container drawn before it while later siblings keep their place', () => {
+    const host = mountHost();
+    const renderer = attachDesignFrameRenderer(host);
+    const tree = pricingTree();
+    renderer.render(input(frame(tree)));
+    const team = layer(host, 'team');
+
+    // Use as mask's shape: a new wrapper takes `free`'s place and `free` moves inside it; `pro` and `team` follow.
+    renderer.render(input(frame(edited(tree, (nodes) => {
+      (nodes.tiers as Element_).children = ['wrap', 'pro', 'team'];
+      nodes.wrap = el('div', ['free']);
+    }))));
+
+    const order = (id: string) => [...layer(host, id).children].map((child) => child.getAttribute('data-sc-layer'));
+    expect(order('tiers')).toEqual(['wrap', 'pro', 'team']);
+    expect(order('wrap')).toEqual(['free']);
+    expect(layer(host, 'team')).toBe(team);
+  });
+
+  it('draws one namespaced id per referenced definition so two copies of a block keep their own masks', () => {
+    const host = mountHost();
+    const renderer = attachDesignFrameRenderer(host);
+    const svg = (tag: string, children: string[] = [], attributes: Record<string, string> = {}): Element_ =>
+      el(tag, children, { namespace: 'svg', attributes });
+    const copy = (n: string) => ({
+      [`art${n}`]: svg('svg', [`defs${n}`, `shape${n}`]),
+      [`defs${n}`]: svg('defs', [`mask${n}`]),
+      [`mask${n}`]: svg('mask', [], { id: 'm' }),
+      [`shape${n}`]: svg('rect', [], { mask: 'url(#m)' }),
+    });
+    renderer.render(input(frame(DesignLayerTreeV1Schema.parse({ roots: ['art1', 'art2'], nodes: { ...copy('1'), ...copy('2') } }))));
+    const ids = ['mask1', 'mask2'].map((id) => layer(host, id).getAttribute('id'));
+    expect(new Set(ids).size).toBe(2);
+    expect(layer(host, 'shape1').getAttribute('mask')).toBe(`url(#${ids[0]})`);
+    expect(layer(host, 'shape2').getAttribute('mask')).toBe(`url(#${ids[1]})`);
+  });
+
   it('draws SVG layers in the SVG namespace and removes attributes and styles an edit took away', () => {
     const host = mountHost();
     const renderer = attachDesignFrameRenderer(host);

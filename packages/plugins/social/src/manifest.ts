@@ -40,6 +40,10 @@ const overrideFields = [
 ];
 // The SDK requires a confirmationWhen predicate to waive confirmation on valid input.
 const needsScheduledPost = { op: 'not', predicate: { op: 'truthy', path: 'scheduledPostId' } } as const;
+const importsProjectFile = { op: 'and', all: [
+    { op: 'truthy', path: 'project' },
+    { op: 'not', predicate: { op: 'truthy', path: 'artifactId' } },
+] } as const;
 const closed = { policy: 'closed' } as const;
 
 export const actions = {
@@ -89,7 +93,10 @@ export const actions = {
         inputSchema: defineProtocolObject({ ...providerOperand, parts, ...draftOverrideFields }, closed), run: prepareContentHash,
     },
     [ids.mediaPrepare]: {
-        ...safe, hostAccess: [workspace], title: 'Prepare a social media attachment',
+        ...global, hostAccess: [workspace], title: 'Prepare a social media attachment', dangerLevel: 'writesRemote',
+        readOnly: { op: 'not', predicate: importsProjectFile },
+        confirmationWhen: { presentUserUi: false, default: importsProjectFile, cli: importsProjectFile },
+        confirmation: { title: 'Save a Project file as an attachment?', inputFields: [{ path: 'path', title: 'File' }] },
         inputSchema: prepareMediaInput, run: prepareMedia,
     },
     [ids.publish]: {
@@ -180,7 +187,7 @@ export const plugin = definePlugin({
             { id: 'social-settings', kind: 'reactNative', artifact: 'social-settings-native',
                 requiredHostMethods: ['executeAction', 'openConnectedAccounts', 'openSurface', 'writeClipboard'] },
             { id: 'social-posts', kind: 'reactNative', artifact: 'social-posts-native',
-                requiredHostMethods: ['executeAction', 'openNewSession', 'openExternalLink', 'openConnectedAccounts', 'openSurface'] },
+                requiredHostMethods: ['executeAction', 'openSideChat', 'publishCurrentUiContext', 'watchCurrentUiAction', 'openExternalLink', 'openConnectedAccounts', 'openSurface'] },
         ],
         settingsGroups: [{ id: 'social-settings-group', title: 'Social' }],
         settingsPages: [{ id: SOCIAL_SETTINGS_PAGE, group: { kind: 'plugin', localId: 'social-settings-group' }, title: 'Social', renderer: 'social-settings' }],

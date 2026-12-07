@@ -1,6 +1,6 @@
 import valueParser from 'postcss-value-parser';
 import {
-    escapeDesignXmlText, generateDesignCode, serializeDesignAttributes, serializeDesignFontFaces,
+    escapeDesignXmlText, generateDesignCode, projectDesignFrameReferences, serializeDesignAttributes, serializeDesignFontFaces,
     serializeDesignInlineStyles, serializeDesignMarkup, serializeDesignStyleBlock,
 } from './designCode.js';
 import { designSvgPresentationAttributes, parseDesignStylesheet, type DesignStylesV1 } from './designMarkup.js';
@@ -109,17 +109,17 @@ export function serializeDesignSvgDocument(input: FrameExport, css: string, styl
 }
 
 export function exportDesignCode(format: DesignCodeExportFormat, input: FrameExport) {
-    const { frame, viewport, tokens } = input;
     if (format === 'react-inline' || format === 'react-tailwind') {
-        return { format, ...codeInfo[format], code: generateDesignCode(frame, format, tokens, input) };
+        return { format, ...codeInfo[format], code: generateDesignCode(input.frame, format, input.tokens, input) };
     }
-
+    const { viewport, tokens } = input;
+    const frame = projectDesignFrameReferences(input.frame);
     const css = serializeDesignFontFaces(input) + frame.stylesheet;
     const style = serializeDesignInlineStyles({
         width: `${viewport.width}px`, height: `${viewport.height}px`, position: 'relative', 'container-type': 'size',
         ...tokens, ...frame.styles,
     });
-    if (format === 'svg') return { format, ...codeInfo[format], code: serializeDesignSvgDocument(input, css, style) };
+    if (format === 'svg') return { format, ...codeInfo[format], code: serializeDesignSvgDocument({ ...input, frame }, css, style) };
 
     const layers = serializeDesignMarkup(frame.layerTree, {
         ...(format === 'html-css' ? {} : { syntax: 'template' }),

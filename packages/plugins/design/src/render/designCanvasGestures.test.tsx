@@ -91,7 +91,7 @@ function LayerRow({
 }
 
 /** A minimal editor: the React tree mounts the canvas once; every gesture runs on refs and the store. */
-async function mountEditor(siblings: HTMLElement[] = []): Promise<Fixture> {
+async function mountEditor(siblings: HTMLElement[] = [], layerStyles?: (id: string) => Readonly<Record<string, string>>): Promise<Fixture> {
   const container = document.createElement('div');
   document.body.append(container);
   containers.push(container);
@@ -139,8 +139,9 @@ async function mountEditor(siblings: HTMLElement[] = []): Promise<Fixture> {
           (event.target as Element)
             .closest('[data-layer]')
             ?.getAttribute('data-layer') ?? null,
-        layerElement: (id) => (id === 'card' ? c : null),
+        layerElement: (id) => id === 'card' ? c : siblings.find(node => node.dataset.layer === id) ?? null,
         snapSiblings: () => siblings,
+        ...(layerStyles ? { layerStyles } : {}),
         layersInRect: (rect) =>
           rect.width > 50 && rect.height > 50 ? ['card'] : [],
         onSelect: (ids) => {
@@ -397,6 +398,169 @@ describe('design canvas gestures', () => {
     ]);
     expect(f.card.style.width).toBe('200px');
     expect(f.card.style.height).toBe('');
+    await act(async () => f.root.unmount());
+  });
+
+  it('drags a gradient handle through any angle with zero React commits and commits one property on pointerup', async () => {
+    const f = await mountEditor([], () => ({ 'background-image': 'linear-gradient(90deg, #000 0%, #fff 100%)' }));
+    f.store.setSelection(['card']);
+    const end = document.createElement('i');
+    end.setAttribute('data-design-gradient-handle', 'end');
+    end.setAttribute('data-design-gradient-property', 'background-image');
+    end.setAttribute('data-design-gradient-kind', 'fill');
+    end.setAttribute('data-design-gradient-layer', 'card');
+    const start = document.createElement('i');
+    start.setAttribute('data-design-gradient-handle', 'start');
+    f.viewport.append(start, end);
+    const committed = f.renders.count;
+    const rowsBefore = new Map(f.rowRenders);
+    // The card is 200 × 120 at (100, 100); the 90° vector runs from its left-middle to its right-middle.
+    await act(async () => {
+      pointer('pointerdown', { x: 300, y: 160, target: end });
+      for (let i = 1; i <= 40; i += 1)
+        pointer('pointermove', { x: 300 - i * 2.5, y: 160 - i * 1.5, target: end });
+    });
+    // End now sits at the card's top centre: the angle is atan2(100, 60) ≈ 59°, any degree, no snapping to 45°.
+    expect(f.card.style.getPropertyValue('background-image')).toMatch(/^linear-gradient\(59deg, #000 13\.\d+%, #fff 63\.\d+%\)$/u);
+    expect(end.style.left).toBe('200px');
+    expect(end.style.top).toBe('100px');
+    expect(start.style.left).toBe('100px');
+    expect(f.renders.count).toBe(committed);
+    expect(f.rowRenders).toEqual(rowsBefore);
+    expect(f.commits).toEqual([]);
+    const previewed = f.card.style.getPropertyValue('background-image');
+    await act(async () => {
+      pointer('pointerup', { x: 200, y: 100, target: end });
+    });
+    expect(f.commits).toEqual([{ changes: [{ layerId: 'card', styles: { 'background-image': previewed } }] }]);
+    expect(f.card.style.getPropertyValue('background-image')).toBe('');
+    await act(async () => f.root.unmount());
+  });
+
+  it.each([
+    ['radial', 'card', 'background-image', 'radius', 'radial-gradient(circle 40px at 50% 50%, #000 0%, #fff 100%)'],
+    ['conic', 'card', 'background-image', 'angle', 'conic-gradient(from 0deg at 50% 50%, #000 0%, #fff 100%)'],
+    ['mask', 'card', 'mask-image', 'end', 'linear-gradient(180deg, #000 0%, transparent 100%)'],
+    ['progressive', 'band', 'mask-image', 'end', 'linear-gradient(180deg, transparent 0%, #000 100%)'],
+  ] as const)('drags the %s target with zero React commits and restores the preview until one write', async (kind, layerId, property, handle, css) => {
+    const band = document.createElement('div');
+    band.dataset.layer = 'band';
+    band.getBoundingClientRect = () => new DOMRect(100, 100, 200, 120);
+    const f = await mountEditor([band], id => id === layerId ? {
+      [property]: css, ...(property === 'mask-image' ? { '-webkit-mask-image': css } : {}),
+    } : { 'background-image': 'linear-gradient(90deg, red, blue)' });
+    const node = layerId === 'band' ? band : f.card;
+    if (layerId === 'band') f.card.append(band);
+    node.style.setProperty(property, css);
+    if (property === 'mask-image') node.style.setProperty('-webkit-mask-image', css);
+    f.store.setSelection(['card']);
+    const end = document.createElement('i');
+    end.setAttribute('data-design-gradient-handle', handle);
+    end.setAttribute('data-design-gradient-property', property);
+    end.setAttribute('data-design-gradient-kind', kind === 'radial' || kind === 'conic' ? 'fill' : kind);
+    end.setAttribute('data-design-gradient-layer', layerId);
+    f.viewport.append(end);
+    const rendered = f.renders.count;
+    function drag() {
+      pointer('pointerdown', { x: 200, y: 180, target: end });
+      for (let i = 1; i <= 20; i++) pointer('pointermove', { x: 200 + i, y: 180 + i, target: end });
+    }
+    await act(async () => { drag(); });
+    const preview = node.style.getPropertyValue(property);
+    expect(preview).not.toBe(css);
+    expect(f.renders.count).toBe(rendered);
+    expect(f.commits).toEqual([]);
+    await act(async () => { pointer('pointercancel', { x: 220, y: 200, target: end }); });
+    expect(node.style.getPropertyValue(property)).toBe(css);
+    expect(f.commits).toEqual([]);
+    await act(async () => {
+      drag();
+      pointer('pointerup', { x: 220, y: 200, target: end });
+    });
+    expect(f.commits).toEqual([{ changes: [{ layerId, styles: {
+      [property]: preview, ...(property === 'mask-image' ? { '-webkit-mask-image': preview } : {}),
+    } }] }]);
+    expect(f.renders.count).toBe(rendered);
+    await act(async () => f.root.unmount());
+  });
+
+  it('keeps the Inspector angle field, dial and Fill row following a live drag without React commits', async () => {
+    const f = await mountEditor([], () => ({ 'background-image': 'linear-gradient(90deg, #000 0%, #fff 100%)' }));
+    f.store.setSelection(['card']);
+    const end = document.createElement('i');
+    end.setAttribute('data-design-gradient-handle', 'end');
+    end.setAttribute('data-design-gradient-property', 'background-image');
+    end.setAttribute('data-design-gradient-kind', 'fill');
+    end.setAttribute('data-design-gradient-layer', 'card');
+    f.viewport.append(end);
+    // The Inspector's followers for this property (they live outside the viewport, in the same editor).
+    const host = document.createElement('div');
+    host.innerHTML = '<input data-design-gradient-follow="background-image" data-follow="angle" value="90">'
+      + '<span data-design-gradient-follow="background-image" data-follow="label">Linear · 90°</span>'
+      + '<i data-design-gradient-follow="background-image" data-follow="dial" style="--a:90deg"></i>'
+      + '<input data-design-gradient-follow="mask-image" data-follow="angle" value="7">';
+    f.viewport.parentElement!.append(host);
+    const [angle, label, dial, other] = [...host.children] as HTMLElement[];
+    const committed = f.renders.count;
+    await act(async () => {
+      pointer('pointerdown', { x: 300, y: 160, target: end });
+      pointer('pointermove', { x: 200, y: 100, target: end });
+    });
+    expect((angle as HTMLInputElement).value).toBe('59');
+    expect(label!.textContent).toBe('Linear · 59°');
+    expect(dial!.style.getPropertyValue('--a')).toBe('59deg');
+    expect((other as HTMLInputElement).value).toBe('7');
+    expect(f.renders.count).toBe(committed);
+    // A cancelled drag puts the followers back with the handles.
+    await act(async () => { pointer('pointercancel', { x: 200, y: 100, target: end }); });
+    expect((angle as HTMLInputElement).value).toBe('90');
+    expect(label!.textContent).toBe('Linear · 90°');
+    expect(f.commits).toEqual([]);
+    host.remove();
+    await act(async () => f.root.unmount());
+  });
+
+  it('a press on the gradient line adds a stop there and drags it, as one commit on pointerup', async () => {
+    const f = await mountEditor([], () => ({ 'background-image': 'linear-gradient(90deg, #000000 0%, #ffffff 100%)' }));
+    f.store.setSelection(['card']);
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    line.setAttribute('data-design-gradient-line', '');
+    line.setAttribute('data-design-gradient-property', 'background-image');
+    line.setAttribute('data-design-gradient-kind', 'fill');
+    line.setAttribute('data-design-gradient-layer', 'card');
+    f.viewport.append(line);
+    // The card is 200 × 120 at (100, 100): x = 150 is a quarter along the 90° vector.
+    await act(async () => { pointer('pointerdown', { x: 150, y: 160, target: line }); });
+    expect(f.card.style.getPropertyValue('background-image'))
+      .toBe('linear-gradient(90deg, #000000 0%, color-mix(in srgb, #000000, #ffffff 25%) 25%, #ffffff 100%)');
+    await act(async () => { pointer('pointermove', { x: 160, y: 150, target: line }); });
+    await act(async () => { pointer('pointerup', { x: 160, y: 150, target: line }); });
+    expect(f.commits).toEqual([{ changes: [{ layerId: 'card', styles: {
+      'background-image': 'linear-gradient(90deg, #000000 0%, color-mix(in srgb, #000000, #ffffff 25%) 30%, #ffffff 100%)',
+    } }] }]);
+    // A plain click (no move) still adds the stop.
+    f.commits.length = 0;
+    await act(async () => { pointer('pointerdown', { x: 250, y: 160, target: line }); });
+    await act(async () => { pointer('pointerup', { x: 250, y: 160, target: line }); });
+    expect(f.commits).toHaveLength(1);
+    expect(f.commits[0]!.changes[0]!.styles['background-image']).toContain('75%, #ffffff 100%)');
+    await act(async () => f.root.unmount());
+  });
+
+  it('a gradient handle press without a parsable gradient, or by a viewer, starts nothing and commits nothing', async () => {
+    const f = await mountEditor([], () => ({ background: '#fff' }));
+    f.store.setSelection(['card']);
+    const end = document.createElement('i');
+    end.setAttribute('data-design-gradient-handle', 'end');
+    end.setAttribute('data-design-gradient-property', 'background');
+    end.setAttribute('data-design-gradient-kind', 'fill');
+    end.setAttribute('data-design-gradient-layer', 'card');
+    f.viewport.append(end);
+    pointer('pointerdown', { x: 300, y: 160, target: end });
+    pointer('pointermove', { x: 200, y: 100, target: end });
+    pointer('pointerup', { x: 200, y: 100, target: end });
+    expect(f.commits).toEqual([]);
+    expect(f.selections).toEqual([]);
     await act(async () => f.root.unmount());
   });
 

@@ -3,26 +3,36 @@
  * listing. A press opens the hosted Studio (`work/<id>`) or Soul preview (`system/<id>`) through `openSurface`; New
  * design creates an Untitled Work and opens it; Import DESIGN.md opens the Studio's import view, which can read a file.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Badge,
   Banner,
   Button,
+  Card,
   Collection,
   CollectionToolbar,
+  Column,
+  Columns,
   EmptyState,
+  HappierBreadcrumb,
   Icon,
   Item,
   ItemGroup,
+  ListDetailLayout,
+  LoadingState,
+  NavigationList,
+  Row,
   ScrollArea,
   Select,
   Stack,
   Text,
   TextField,
+  Tree,
   defineUiSurface,
   useHappierCollection,
   useSurfaceContext,
   type CollectionAnatomy,
+  type TreeItem,
 } from '@happier-dev/plugin-ui';
 import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import {
@@ -38,6 +48,7 @@ import {
   DESIGN_STUDIO_IMPORT_PATH,
   designStudioSystemPath,
   designStudioWorkPath,
+  readDesignSocialDraft,
 } from '../designStudioRoutes.js';
 import { readWebsiteUrl } from '../systems/designSystemsModel.js';
 import {
@@ -56,6 +67,12 @@ import {
   type DesignCatalogScope,
   type DesignCatalogSort,
 } from './designCatalog.js';
+import {
+  designFolderTree,
+  readDesignFolderList,
+  type DesignFolder,
+  type DesignFolderTree,
+} from './designHomeFolders.js';
 import {
   DesignSystemSpecimen,
   DesignWorkCoverView,
@@ -191,6 +208,214 @@ function useProjectLabels(
   return labels;
 }
 
+const FOLDERS_FAILURE = 'Your folders could not be read.';
+const NO_PLACEMENTS: ReadonlyMap<string, string | null> = new Map();
+/** The folder rail beside the catalog; a phone shows the catalog alone and reaches folders through their cards. */
+const FOLDER_SPLIT = { minListWidth: 220, minDetailWidth: 480, preferredListRatio: 0.2 } as const;
+
+type FolderIndex = Readonly<{
+  folders?: readonly DesignFolder[];
+  /** Every design asked about so far: its folder, or null when it is unfiled. */
+  placements: ReadonlyMap<string, string | null>;
+  error?: string;
+}>;
+
+/**
+ * The person's folders and where each listed design is filed: one `artifact.folders.list` for the designs Home has
+ * listed, once both listings have answered, then one more for only the designs each "Show more" adds. Never one read
+ * per card, and moving between folders reads nothing.
+ */
+function useDesignFolders(
+  hostApi: PluginUiHostApi,
+  rows: readonly DesignCatalogRow[],
+  settled: boolean,
+) {
+  const [index, setIndex] = useState<FolderIndex>({ placements: NO_PLACEMENTS });
+  const asked = useRef(new Set<string>());
+  const read = useCallback(
+    async (ids: readonly string[]) => {
+      for (const id of ids) asked.current.add(id);
+      setIndex((current) => (current.error ? { ...current, error: undefined } : current));
+      try {
+        const answer = readDesignFolderList(
+          await hostApi.executeAction('artifact.folders.list', { artifactIds: [...ids] }),
+          FOLDERS_FAILURE,
+        );
+        setIndex((current) => {
+          const placements = new Map(current.placements);
+          // A design the answer leaves out is one this person can no longer file: it stays under All designs.
+          for (const id of ids) placements.set(id, null);
+          for (const [artifactId, folderId] of answer.placements) placements.set(artifactId, folderId);
+          return { folders: answer.folders, placements };
+        });
+      } catch (error) {
+        // Asked again on Try again, or with the next page's designs.
+        for (const id of ids) asked.current.delete(id);
+        setIndex((current) => ({ ...current, error: errorText(error, FOLDERS_FAILURE) }));
+      }
+    },
+    [hostApi],
+  );
+  const unasked = useCallback(
+    () => rows.map((row) => row.id).filter((id) => !asked.current.has(id)),
+    [rows],
+  );
+  useEffect(() => {
+    if (!settled) return;
+    const ids = unasked();
+    if (ids.length > 0) void read(ids);
+  }, [read, settled, unasked]);
+  return {
+    index,
+    retry: () => {
+      const ids = unasked();
+      if (ids.length > 0 || index.folders === undefined) void read(ids);
+    },
+  };
+}
+
+/** The rail (lab Home): All designs, then the person's folders as a tree with what each holds, then whose filing it is. */
+function HomeFolderRail(props: Readonly<{
+  total: number;
+  index: FolderIndex;
+  tree: DesignFolderTree;
+  open: string | null;
+  onOpen(folderId: string | null): void;
+  onRetry(): void;
+}>) {
+  const { tree, index } = props;
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  const items = useMemo(() => {
+    const flattened: TreeItem[] = [];
+    const visit = (parentKey: string | null, depth: number) => {
+      for (const folder of tree.childrenOf(parentKey)) {
+        const branch = tree.childrenOf(folder.id).length > 0;
+        const expanded = branch && !collapsed.has(folder.id);
+        flattened.push({
+          key: folder.id,
+          parentKey,
+          depth,
+          kind: branch ? 'branch' : 'leaf',
+          expanded,
+          title: folder.name,
+          mark: <Icon name="folder" />,
+          meta: String(tree.count(folder.id)),
+        });
+        if (expanded) visit(folder.id, depth + 1);
+      }
+    };
+    visit(null, 0);
+    return flattened;
+  }, [collapsed, tree]);
+  const errorNotice = index.error ? (
+    <Stack gap="small">
+      <Text variant="meta" tone="secondary" value={index.error} />
+      <Button title="Try again" variant="secondary" size="small" onPress={props.onRetry} />
+    </Stack>
+  ) : null;
+  return (
+    <NavigationList testID="design.home.folders">
+      <NavigationList.Group first>
+        <NavigationList.Row
+          title="All designs"
+          icon="grid"
+          detail={String(props.total)}
+          selected={props.open === null}
+          onPress={() => props.onOpen(null)}
+          accessibilityLabel={`All designs, ${props.total}`}
+          testID="design.home.folders.all"
+        />
+      </NavigationList.Group>
+      <NavigationList.Group title="Your folders">
+        {index.folders === undefined && errorNotice ? (
+          errorNotice
+        ) : index.folders === undefined ? (
+          <LoadingState layout="line" rows={3} rowShape="compact" />
+        ) : (
+          <>
+            {errorNotice}
+            {items.length === 0 ? (
+              <Text variant="meta" tone="secondary" value="No folders yet." />
+            ) : (
+              <Tree
+                items={items}
+                selectedKey={props.open}
+                onActivate={(key) => props.onOpen(key)}
+                onExpandedChange={(key, expanded) =>
+                  setCollapsed((current) => {
+                    const next = new Set(current);
+                    if (expanded) next.delete(key);
+                    else next.add(key);
+                    return next;
+                  })
+                }
+                expandLabel={(item) => `Expand ${item.title}`}
+                collapseLabel={(item) => `Collapse ${item.title}`}
+                accessibilityLabel="Your folders"
+                testID="design.home.folders.tree"
+              />
+            )}
+          </>
+        )}
+      </NavigationList.Group>
+      <Row gap="small">
+        <Icon name="locked" />
+        <Text
+          variant="meta"
+          tone="secondary"
+          value="Only you see how you file. Sharing a design never shares your folders."
+        />
+      </Row>
+    </NavigationList>
+  );
+}
+
+/** The narrowest design card before the Works grid gives up a column. */
+const HOME_CARD_MIN_WIDTH = 220;
+/** The narrowest folder card (a mark, a name and a count): two still share a phone's row (lab home-home-390). */
+const HOME_FOLDER_MIN_WIDTH = 150;
+
+/** The folders inside the open place, before its designs (lab Home "Folders N"): one press opens a folder. */
+function HomeFolderCards(props: Readonly<{
+  folders: readonly DesignFolder[];
+  tree: DesignFolderTree;
+  onOpen(folderId: string): void;
+}>) {
+  if (props.folders.length === 0) return null;
+  return (
+    <Stack gap="small" testID="design.home.folders.cards">
+      <Row gap="small">
+        <Text variant="heading" value="Folders" />
+        <Text variant="heading" tone="secondary" value={String(props.folders.length)} />
+      </Row>
+      {/* Compact folder cards, four to a desktop row and two to a phone's, above the designs. */}
+      <Columns columns={4} minColumnWidth={HOME_FOLDER_MIN_WIDTH} gap="small" rowGap="small" testID="design.home.folders.grid">
+        {props.folders.map((folder) => {
+          const count = designCount(props.tree.count(folder.id), 'item');
+          return (
+            <Column key={folder.id} testID="design.home.folders.cell">
+              <Card
+                padding="small"
+                onPress={() => props.onOpen(folder.id)}
+                accessibilityLabel={`Open folder ${folder.name}, ${count}`}
+                testID={`design.home.folder.${folder.id}`}
+              >
+                <Row gap="small">
+                  <Icon name="folder" />
+                  <Stack gap="none">
+                    <Text emphasis="semiBold" value={folder.name} numberOfLines={1} />
+                    <Text variant="meta" tone="secondary" value={count} />
+                  </Stack>
+                </Row>
+              </Card>
+            </Column>
+          );
+        })}
+      </Columns>
+    </Stack>
+  );
+}
+
 type Notice = Readonly<{
   tone: 'danger' | 'info';
   text: string;
@@ -294,7 +519,12 @@ function HomeStarters({
 
 export function DesignHomePage({
   hostApi,
-}: Readonly<{ hostApi: PluginUiHostApi }>) {
+  socialDraftText,
+}: Readonly<{
+  hostApi: PluginUiHostApi;
+  /** The post text Social's Design visual opened Home with; every design opened from here carries it to the Studio. */
+  socialDraftText?: string;
+}>) {
   const serverId = useSurfaceContext().accountScope?.serverId;
   const works = useCatalog(hostApi, 'work');
   const systems = useCatalog(hostApi, 'system');
@@ -308,7 +538,6 @@ export function DesignHomePage({
     () => [...works.catalog.page.rows, ...systems.catalog.page.rows],
     [works.catalog.page.rows, systems.catalog.page.rows],
   );
-  const covers = useDesignCovers(hostApi, rows);
   const labels = useProjectLabels(
     hostApi,
     serverId,
@@ -321,9 +550,45 @@ export function DesignHomePage({
         : (labels?.get(row.projectKey) ?? LINKED_PROJECT),
     [labels],
   );
-  const searched = rows.filter((row) =>
-    matchesDesignCatalogSearch(row, query, projectLabel(row)),
+  const searched = useMemo(
+    () =>
+      rows.filter((row) =>
+        matchesDesignCatalogSearch(row, query, projectLabel(row)),
+      ),
+    [projectLabel, query, rows],
   );
+  const folders = useDesignFolders(
+    hostApi,
+    rows,
+    !works.catalog.pending && !systems.catalog.pending,
+  );
+  const tree = useMemo(
+    () =>
+      designFolderTree(
+        folders.index.folders ?? [],
+        rows.map((row) => row.id),
+        folders.index.placements,
+      ),
+    [folders.index.folders, folders.index.placements, rows],
+  );
+  const [chosenFolder, setChosenFolder] = useState<string | null>(null);
+  // A folder deleted elsewhere closes back to All designs.
+  const openFolder =
+    chosenFolder !== null && tree.byId.has(chosenFolder) ? chosenFolder : null;
+  // Inside a folder: the designs filed directly in it (its folders hold the rest). All designs lists every design.
+  const inOpenFolder = useCallback(
+    (row: DesignCatalogRow) =>
+      openFolder === null || folders.index.placements.get(row.id) === openFolder,
+    [folders.index.placements, openFolder],
+  );
+  const visibleRows = useMemo(
+    () =>
+      searched.filter(
+        (row) => inOpenFolder(row) && inDesignCatalogScope(row, scope),
+      ),
+    [inOpenFolder, scope, searched],
+  );
+  const covers = useDesignCovers(hostApi, visibleRows);
 
   const run = async (
     task: () => Promise<void>,
@@ -345,10 +610,12 @@ export function DesignHomePage({
       setBusy(false);
     }
   };
+  const studioLaunch = () =>
+    socialDraftText ? { socialDraft: { text: socialDraftText } } : undefined;
   const create = () =>
     void run(
       async () => {
-        const created = await createAndOpenDesignWork(hostApi);
+        const created = await createAndOpenDesignWork(hostApi, studioLaunch());
         if (created.kind === 'approval')
           setNotice({
             tone: 'info',
@@ -360,7 +627,7 @@ export function DesignHomePage({
     );
   const openImport = () =>
     void run(
-      () => openDesignStudio(hostApi, DESIGN_STUDIO_IMPORT_PATH),
+      () => openDesignStudio(hostApi, DESIGN_STUDIO_IMPORT_PATH, studioLaunch()),
       'Design could not be opened.',
     );
   const openRow = (row: DesignCatalogRow) =>
@@ -371,6 +638,7 @@ export function DesignHomePage({
           row.kind === 'work'
             ? designStudioWorkPath(row.id)
             : designStudioSystemPath(row.id),
+          studioLaunch(),
         ),
       'Design could not be opened.',
     );
@@ -386,19 +654,16 @@ export function DesignHomePage({
     );
 
   const model = useHappierCollection({
-    items: rows,
+    items: visibleRows,
     keyOf,
     groups: GROUPS,
     order: compareDesignCatalogRows(sort),
-    filter: (row) =>
-      inDesignCatalogScope(row, scope) &&
-      matchesDesignCatalogSearch(row, query, projectLabel(row)),
     openKey: null,
     onOpenChange: (key) => {
       const row =
         key === null
           ? undefined
-          : rows.find((candidate) => keyOf(candidate) === key);
+          : visibleRows.find((candidate) => keyOf(candidate) === key);
       if (row) openRow(row);
     },
   });
@@ -531,7 +796,33 @@ export function DesignHomePage({
   }
 
   const count = (id: DesignCatalogScope) =>
-    searched.filter((row) => inDesignCatalogScope(row, id)).length;
+    searched.filter((row) => inOpenFolder(row) && inDesignCatalogScope(row, id))
+      .length;
+  // The open place's own folders come first, as cards; a search narrows them by name, a narrower scope hides them.
+  const search = query.trim().toLowerCase();
+  const folderCards =
+    scope === 'all'
+      ? tree
+          .childrenOf(openFolder)
+          .filter((folder) => !search || folder.name.toLowerCase().includes(search))
+      : [];
+  const folderPath =
+    openFolder === null ? null : (
+      <HappierBreadcrumb
+        testID="design.home.folders.path"
+        accessibilityLabel="Folder"
+        items={[
+          { key: 'all', label: 'All designs', onPress: () => setChosenFolder(null) },
+          ...tree.path(openFolder).map((folder) => ({
+            key: folder.id,
+            label: folder.name,
+            ...(folder.id === openFolder
+              ? {}
+              : { onPress: () => setChosenFolder(folder.id) }),
+          })),
+        ]}
+      />
+    );
   const scopeControl = (
     <Select
       presentation="segmented"
@@ -546,7 +837,7 @@ export function DesignHomePage({
   );
   const catalogFor = (kind: DesignCatalogKind) =>
     kind === 'work' ? works : systems;
-  return (
+  const catalog = (
     <Collection
       title="Design"
       testID="design.home"
@@ -558,7 +849,7 @@ export function DesignHomePage({
       minListWidth={320}
       minDetailWidth={320}
       preferredListRatio={1}
-      minCardWidth={220}
+      minCardWidth={HOME_CARD_MIN_WIDTH}
       loading={
         rows.length === 0 && (works.catalog.pending || systems.catalog.pending)
       }
@@ -578,7 +869,16 @@ export function DesignHomePage({
             }
           : null;
       }}
-      empty={<EmptyState layout="line" title="No matching designs." />}
+      empty={
+        <EmptyState
+          layout="line"
+          title={
+            openFolder !== null && !search && scope === 'all'
+              ? 'No designs in this folder.'
+              : 'No matching designs.'
+          }
+        />
+      }
       header={(slots) => (
         <>
           {noticeBanner}
@@ -623,16 +923,42 @@ export function DesignHomePage({
               },
             }}
           />
+          {folderPath}
+          <HomeFolderCards folders={folderCards} tree={tree} onOpen={setChosenFolder} />
         </>
       )}
+    />
+  );
+  return (
+    <ListDetailLayout
+      {...FOLDER_SPLIT}
+      testID="design.home.layout"
+      list={
+        <HomeFolderRail
+          total={rows.length}
+          index={folders.index}
+          tree={tree}
+          open={openFolder}
+          onOpen={setChosenFolder}
+          onRetry={folders.retry}
+        />
+      }
+      detail={catalog}
     />
   );
 }
 
 export const renderSurface = defineUiSurface(function DesignHomeSurface({
   hostApi,
+  launchInput,
 }) {
-  return <DesignHomePage hostApi={hostApi} />;
+  const socialDraftText = readDesignSocialDraft(launchInput)?.text;
+  return (
+    <DesignHomePage
+      hostApi={hostApi}
+      {...(socialDraftText ? { socialDraftText } : {})}
+    />
+  );
 });
 
 export default renderSurface;

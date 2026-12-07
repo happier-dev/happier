@@ -300,6 +300,8 @@ export function DesignMixBar(props: {
 export function DesignTouchTopBar(props: {
   title: string;
   subtitle?: string;
+  /** A control in place of the title (Fill | Design on a parameterised Work). */
+  center?: ReactNode;
   onBack?: () => void;
   onShare?: () => void;
   onMore?: () => void;
@@ -314,10 +316,14 @@ export function DesignTouchTopBar(props: {
       >
         <DesignIcon name="back" size={20} />
       </button>
-      <div className="dce-flt dce-ttitle">
-        <b>{props.title}</b>
-        {props.subtitle ? <span>{props.subtitle}</span> : null}
-      </div>
+      {props.center ? (
+        <div className="dce-flt dce-tcenter">{props.center}</div>
+      ) : (
+        <div className="dce-flt dce-ttitle">
+          <b>{props.title}</b>
+          {props.subtitle ? <span>{props.subtitle}</span> : null}
+        </div>
+      )}
       {props.onMore || props.onShare ? (
         <button type="button" className="dce-flt dce-tcirc" aria-label={props.onMore ? 'More' : 'Share'} onClick={props.onMore ?? props.onShare}>
           <DesignIcon name={props.onMore ? 'more' : 'share'} size={20} />
@@ -332,7 +338,7 @@ export function DesignTouchQuickBar(props: {
   onAsk?: () => void;
   onMore?: () => void;
   onStyle: () => void;
-  onComment: () => void;
+  onComment?: () => void;
 }) {
   return (
     <div className="dce-flt dce-tquick" role="toolbar" aria-label="Selection">
@@ -344,10 +350,10 @@ export function DesignTouchQuickBar(props: {
         <DesignIcon name="sliders" size={16} />
         Style
       </button>
-      <button type="button" onClick={props.onComment}>
+      {props.onComment ? <button type="button" onClick={props.onComment}>
         <DesignIcon name="comment" size={16} />
         Comment
-      </button>
+      </button> : null}
       {props.onMore ? <button type="button" className="more" aria-label="More" onClick={props.onMore}>
         <DesignIcon name="more" size={18} />
       </button> : null}
@@ -394,22 +400,27 @@ export function DesignSheet(props: {
   /** fit: the sheet hugs its content up to the large height (a comment thread); medium and large are fixed. */
   detent: 'fit' | 'medium' | 'large';
   children: ReactNode;
-  onClose: () => void;
+  /** Absent for a sheet that is the surface itself (the Fill form): its grabber only marks the edge. */
+  onClose?: () => void;
 }) {
   return (
     <div
       className={`dce-sheet ${props.detent}`}
-      role="dialog"
+      role={props.onClose ? 'dialog' : 'region'}
       aria-label={props.label}
     >
-      <button
-        type="button"
-        className="grab"
-        aria-label="Close"
-        onClick={props.onClose}
-      >
-        <i />
-      </button>
+      {props.onClose ? (
+        <button
+          type="button"
+          className="grab"
+          aria-label="Close"
+          onClick={props.onClose}
+        >
+          <i />
+        </button>
+      ) : (
+        <span className="grab" aria-hidden="true"><i /></span>
+      )}
       <div className="sbody">{props.children}</div>
     </div>
   );
@@ -422,6 +433,7 @@ export const isColor = (value: string) =>
 
 export function DesignTokensBody(props: {
   work: DesignWorkV1;
+  tokens: Readonly<Record<string, string>>;
   modeId: string | null;
   onMode: (id: string) => void;
   view: 'list' | 'grid';
@@ -440,14 +452,14 @@ export function DesignTokensBody(props: {
   const mode =
     props.work.themeModes.find((candidate) => candidate.id === props.modeId) ??
     props.work.themeModes[0];
-  if (!mode)
+  const entries = Object.entries(props.tokens);
+  if (!mode && entries.length === 0)
     return (
       <p className="dce-none">
         This work has no tokens yet. Ask the agent to add them, or link a design
         system.
       </p>
     );
-  const entries = Object.entries(mode.tokens);
   const colors = entries.filter(([, value]) => isColor(value));
   const other = entries.filter(([, value]) => !isColor(value));
   const name = (token: string) =>
@@ -459,8 +471,8 @@ export function DesignTokensBody(props: {
   const dark = props.work.themeModes.find(
     (candidate) => candidate.kind === 'dark',
   );
-  const write = props.onSetTokens;
-  const commit = (token: string, next: string) => write?.({ ...mode.tokens, [token]: next });
+  const write = mode && props.onSetTokens;
+  const commit = (token: string, next: string) => write?.({ ...mode?.tokens, [token]: next });
   const preview = (token: string) => (next: string) => props.onPreviewToken?.(token, next);
   const caption = selected ? (
     <DesignColorTokenEditor
@@ -499,7 +511,7 @@ export function DesignTokensBody(props: {
             <DesignIcon name="grid" />
           </button>
         </div>
-        {light && dark ? (
+        {mode && light && dark ? (
           <div className="dce-dir" role="radiogroup" aria-label="Mode">
             <button
               type="button"
@@ -592,11 +604,8 @@ export function DesignTokensBody(props: {
               return (
                 <div key={token} className="dce-tokrow other">
                   {label}
-                  <span className="dce-step" role="group" aria-label={`${designTokenLabel(token)} value`}>
-                    <button type="button" aria-label="Less" disabled={current <= 0} onClick={() => commit(token, `${Math.max(0, current - 1)}${unit}`)}><DesignIcon name="minus" size={14} /></button>
-                    <b>{current}</b>
-                    <button type="button" aria-label="More" onClick={() => commit(token, `${current + 1}${unit}`)}><DesignIcon name="plus" size={14} /></button>
-                  </span>
+                  <DesignStepper name={`${designTokenLabel(token)} value`} value={current} min={0}
+                    onStep={(next) => commit(token, `${next}${unit}`)} />
                 </div>
               );
             }
@@ -613,7 +622,28 @@ export function DesignTokensBody(props: {
   );
 }
 
-type DesignTokenRange = Readonly<{ value: number; min: number; max: number; step: number; unit: string }>;
+/** A whole-number stepper (− value +): each press is one write. */
+export function DesignStepper({ name, value, min, max, less = 'Less', more = 'More', onStep }: {
+  name: string;
+  value: number;
+  min?: number;
+  max?: number;
+  less?: string;
+  more?: string;
+  onStep: ((next: number) => void) | undefined;
+}) {
+  return (
+    <span className="dce-step" role="group" aria-label={name}>
+      <button type="button" aria-label={less} disabled={!onStep || (min !== undefined && value <= min)}
+        onClick={() => onStep?.(min === undefined ? value - 1 : Math.max(min, value - 1))}><DesignIcon name="minus" size={14} /></button>
+      <b>{value}</b>
+      <button type="button" aria-label={more} disabled={!onStep || (max !== undefined && value >= max)}
+        onClick={() => onStep?.(max === undefined ? value + 1 : Math.min(max, value + 1))}><DesignIcon name="plus" size={14} /></button>
+    </span>
+  );
+}
+
+export type DesignTokenRange = Readonly<{ value: number; min: number; max: number; step: number; unit: string }>;
 
 /** The slider a length or type token gets, inferred from its value and name; `null` keeps it as read-only text. */
 export function designTokenRange(token: string, value: string): DesignTokenRange | null {
@@ -638,8 +668,10 @@ const tokenNumber = (value: number) => String(Number(value.toFixed(4)));
  * A slider that never re-renders while it moves: the readout and fill are painted on the element, each step goes to
  * `onPreview`, and the native `change` (once, when the drag or key press ends) goes to `onCommit`.
  */
-function DesignLiveRange(props: DesignTokenRange & {
+export function DesignLiveRange(props: DesignTokenRange & {
   label: string;
+  /** Shown after the readout's number (`%`, `°`) when the committed value carries no unit of its own. */
+  suffix?: string;
   onPreview: (value: string) => void;
   onCommit: (value: string) => void;
 }) {
@@ -650,7 +682,7 @@ function DesignLiveRange(props: DesignTokenRange & {
   const paint = (value: number) => {
     const { min, max } = latest.current;
     input.current?.style.setProperty('--fill', `${((value - min) / (max - min || 1)) * 100}%`);
-    if (readout.current) readout.current.textContent = tokenNumber(value);
+    if (readout.current) readout.current.textContent = `${tokenNumber(value)}${latest.current.suffix ?? ''}`;
   };
   useLayoutEffect(() => {
     if (input.current) input.current.value = String(props.value);
@@ -693,7 +725,7 @@ function DesignLiveRange(props: DesignTokenRange & {
         step={props.step}
         defaultValue={props.value}
       />
-      <span ref={readout} className="v mono">{tokenNumber(props.value)}</span>
+      <span ref={readout} className="v mono">{`${tokenNumber(props.value)}${props.suffix ?? ''}`}</span>
     </>
   );
 }
@@ -1254,12 +1286,18 @@ export const DESIGN_EDITOR_PARTS_CSS = `
 .dce-dfoot{display:flex;align-items:center;gap:4px;height:56px;padding:0 12px;border-top:1px solid var(--dce-divider);flex:none;background:var(--dce-base)}
 .dce-dfoot .sp{flex:1}
 .dce-lr .eye{display:none;margin-left:auto;width:20px;place-items:center;color:var(--dce-text3)}
-.dce-lr:hover .eye{display:grid}
+.dce-lr:hover .eye,.dce-lr.on .eye,.dce-lr:focus-within .eye,.dce-lr.hid .eye{display:grid}
+.dce-lr button.eye{height:20px;border-radius:6px}
+.dce-lr button.eye:hover{color:var(--dce-text)}
+/* A hidden layer's row dims its glyph and name; its eye stays at full ink so it can be shown again. */
+.dce-lr.hid .g,.dce-lr.hid .t{opacity:.55}
 /* phone */
 .dce-touch .dce-canvas{position:absolute;inset:0}
 .dce-ttop{position:absolute;left:12px;right:12px;top:12px;display:flex;align-items:center;gap:8px;z-index:25;pointer-events:none}
 .dce-ttop > *{pointer-events:auto;position:relative}
 .dce-tcirc{width:44px;height:44px;border-radius:22px;display:grid;place-items:center;color:var(--dce-text);flex:none}
+.dce-ttop > .dce-tcenter{position:absolute;left:50%;top:0;transform:translateX(-50%);height:44px;padding:0 4px;border-radius:22px;display:flex;align-items:center}
+.dce-tcenter .dce-seg{background:none;padding:0}
 .dce-ttitle{flex:1;min-width:0;height:44px;border-radius:22px;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:0 14px}
 .dce-ttitle b{font-size:var(--dce-label-size);line-height:18px;font-weight:var(--dce-semi);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .dce-ttitle span{font-size:var(--dce-micro-size);line-height:14px;color:var(--dce-text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}

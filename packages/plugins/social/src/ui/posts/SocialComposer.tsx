@@ -85,7 +85,7 @@ export type SocialComposerIntents = Readonly<{
   /** Publish or schedule through the Social Actions, one per account, under the person's Approval settings. */
   submit: (draft: SocialComposerDraft) => Promise<SocialComposerSubmission>;
   requestCloudCredentials?: () => void;
-  /** Start a Session that renders a branded graphic or carousel through Happier Design for this draft. */
+  /** Open Happier Design to make this post's image; its Send to Social opens a new post with the image attached. */
   designVisual: (draft: SocialComposerDraft) => void;
   /** Choose already-rendered image Artifacts to attach; absent, the Composer offers no attach control. */
   attachArtifact?: () => Promise<readonly StoredAttachment[] | undefined>;
@@ -106,6 +106,8 @@ export type SocialComposerProps = Readonly<{
   intents: SocialComposerIntents;
   /** Images handed over with the new post (Happier Design's Send to Social). */
   initialMedia?: readonly StoredAttachment[];
+  /** The post text carried through Design visual and back. */
+  initialText?: string;
   /** Projects a scheduled post can be sent from; empty, scheduling is handed to a Session. */
   projects?: readonly SocialScheduleProject[];
   sites?: readonly Readonly<{ id: string; displayName: string }>[];
@@ -152,7 +154,7 @@ function targetKey(account: SocialAccountFacts) {
   return accountKey(accountId, service.localId, service.pluginId);
 }
 
-function targetLine(t: SocialTranslate, target: SocialDraftTarget, settlement?: TargetSettlement): string {
+function targetLine(t: SocialTranslate, target: SocialDraftTarget, images: number, settlement?: TargetSettlement): string {
   if (settlement === 'published') return t('plugins.social.compose.published', 'Published');
   if (settlement === 'scheduled') return t('plugins.social.compose.scheduled', 'Scheduled');
   if (settlement === 'approvalRequested') return t('plugins.social.compose.approvalRequested', 'Awaiting approval');
@@ -168,18 +170,25 @@ function targetLine(t: SocialTranslate, target: SocialDraftTarget, settlement?: 
   if (target.requirement === 'article_title_required')
     return t('plugins.social.compose.articleTitleRequired', 'DEV requires an article title. Add one under Per-network copy.');
   if (target.needsPublicMediaLink)
-    return t('plugins.social.compose.publicLink', '{network} needs a public image link to publish this image.', {
-      network: networkName(target.account.network),
-    });
+    return images > 1
+      ? t('plugins.social.compose.publicLinks', '{network} needs a public image link to publish these images.', {
+          network: networkName(target.account.network),
+        })
+      : t('plugins.social.compose.publicLink', '{network} needs a public image link to publish this image.', {
+          network: networkName(target.account.network),
+        });
+  const attached = images === 0 ? '' : images === 1
+    ? ` · ${t('plugins.social.compose.oneImage', '1 image')}`
+    : ` · ${t('plugins.social.compose.images', '{count} images', { count: images })}`;
   if (target.count === null || target.max === null)
-    return networkName(target.account.network);
+    return `${networkName(target.account.network)}${attached}`;
   const count = `${target.count.toLocaleString()}/${target.max.toLocaleString()}`;
   return target.state === 'over'
     ? t('plugins.social.compose.over', '{network} · {count}, over the limit', {
         network: networkName(target.account.network),
         count,
       })
-    : `${networkName(target.account.network)} · ${count}`;
+    : `${networkName(target.account.network)} · ${count}${attached}`;
 }
 
 /**
@@ -190,7 +199,7 @@ function targetLine(t: SocialTranslate, target: SocialDraftTarget, settlement?: 
 export function SocialComposer(props: SocialComposerProps): ReactElement {
   const t = usePluginTranslation();
   const { clock } = props;
-  const [text, setText] = useState('');
+  const [text, setText] = useState(props.initialText ?? '');
   const [selected, setSelected] = useState<readonly string[]>(() =>
     props.accounts
       .filter((account) => !account.reconnectRequired)
@@ -225,6 +234,8 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
     () => networkOverrides(overrideDrafts, Object.keys(overrideDrafts)),
     [overrideDrafts],
   );
+  const cloudAvailable = Boolean(props.sites?.length);
+  const homeDelivery = when === 'schedule' && sendFrom === 'cloud' && cloudAvailable;
   const all = useMemo(
     () =>
       socialDraftTargets({
@@ -233,8 +244,9 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
         selected: props.accounts.map((account) => account.id),
         media,
         overrides,
+        homeDelivery,
       }),
-    [props.accounts, text, media, overrides],
+    [props.accounts, text, media, overrides, homeDelivery],
   );
   const chosen = all.filter(
     (target) =>
@@ -406,7 +418,6 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                 title={t('plugins.social.compose.designVisual', 'Design visual')}
                 variant="secondary"
                 size="small"
-                disabled={draft.text === ''}
                 onPress={() => props.intents.designVisual(draft)}
                 testID="social.compose.designVisual"
               />
@@ -503,7 +514,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
             tone="secondary"
             value={t(
               'plugins.social.compose.designVisual.description',
-              'An agent renders a branded graphic or carousel from your project\u2019s DESIGN.md in a Session.',
+              'Make the image in Happier Design. Send to Social there opens a new post with it attached.',
             )}
           />
         ) : (
@@ -575,7 +586,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
               key={key}
               icon={props.networkMark(target.account.network)}
               title={accountTitle(target.account)}
-              subtitle={targetLine(t, target, settlement)}
+              subtitle={targetLine(t, target, media.length, settlement)}
               {...((target.state === 'over' || target.requirement !== null) && on
                 ? { tone: 'danger' as const }
                 : settlement === 'unconfirmed' || (target.state === 'near' || target.needsPublicMediaLink) && on
@@ -606,6 +617,32 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
           );
         })}
       </ItemGroup>
+      {unlinked.length > 0 && cloudAvailable && !homeDelivery &&
+        media.every((attachment) => attachment.artifactId && attachment.artifactRevision) ? (
+        <Row gap="small" align="center" testID="social.compose.homeDelivery">
+          <Stack grow style={{ flexBasis: 0, minWidth: 0 }}>
+            <Text
+              variant="meta"
+              tone="secondary"
+              value={t(
+                'plugins.social.compose.homeDelivery.description',
+                'Scheduled from Home, these images get a short-lived public link only while the post goes out.',
+              )}
+            />
+          </Stack>
+          <Button
+            title={t('plugins.social.compose.homeDelivery', 'Schedule from Home')}
+            variant="secondary"
+            size="small"
+            disabled={busy}
+            onPress={() => {
+              setWhen('schedule');
+              setSendFrom('cloud');
+              props.intents.requestCloudCredentials?.();
+            }}
+          />
+        </Row>
+      ) : null}
       {networks.length > 0 ? (
         <Stack gap="small" testID="social.compose.overrides">
           <Heading level={3}>{t('plugins.social.compose.overrides', 'Per-network copy')}</Heading>

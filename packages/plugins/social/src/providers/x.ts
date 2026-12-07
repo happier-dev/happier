@@ -1,6 +1,6 @@
 import { xConstraints } from '../providerRegistry.js';
 import { setTimeout as delay } from 'node:timers/promises';
-import { measureApprovalPostLength } from '@happier-dev/protocol/actions';
+import { measureApprovalPostLength } from '@happier-dev/plugin-sdk/actions';
 import { publication, asObject, field, json, jsonBody, list, refusal, request, type Adapter, type Grant, type Media, type Part, type ReplyTarget, type Transport } from './contract.js';
 
 export const X_API = 'https://api.x.com';

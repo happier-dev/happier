@@ -27,6 +27,14 @@ export function designPanelPublication(runId: string, session: { serverId: strin
 
 const judgeCandidates = result('prepareJudge', ['judgeCandidates']);
 
+const styleDirections = [
+    'Editorial Typographic. Let an oversized headline and small marginal notes drive an asymmetric reading sequence.',
+    'Tactile Warm Utility. Group related controls into sturdy, softly colored surfaces with tactile outlines and compact labels.',
+    'High-Contrast Bold. Use big silhouettes, hard edges, and opposing light and dark fields to make the primary action unmistakable.',
+    'Minimal Swiss Grid. Align every edge to a strict modular grid. Use restrained sans-serif type and deliberate negative space.',
+    'Atmospheric Glass. Separate a quiet background, a translucent focal panel, and crisp foreground controls by depth and light.',
+];
+
 export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
     id: 'panel',
     title: 'Design panel',
@@ -73,11 +81,14 @@ export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
                         kind: 'step', id: 'draft', name: 'Design an independent variant',
                         document: document([
                             'Draft one independent Design Work variant using the brief, the supplied pinned Work and target frames, design system and evidence.',
+                            'The last two supplied values are your zero-based candidate index and total candidate count. With multiple candidates, use the numbered direction at index modulo the number of directions. With one candidate, follow the brief directly.',
+                            'Express your assigned direction through composition, typography and visual hierarchy. Keep the brief and brand constraints.',
+                            ...styleDirections.map((direction, index) => `${index}. ${direction}`),
                             'Return only a JSON object with title and html. Use a self-contained HTML fragment with inline styles for one editable frame.',
                             'The Workflow saves the draft. Do not call tools or return Artifact references.',
                         ].join('\n')),
                         input: [input('brief'), input('target'), result('seed', ['work'], { kind: 'outer', levels: 1 }),
-                            input('system'), input('evidence')],
+                            input('system'), input('evidence'), { kind: 'item', field: 'index' }, { kind: 'item', field: 'count' }],
                         execution: { engine: { kind: 'item', field: 'value' }, executionTarget: { kind: 'detached_run' },
                             conversation: { kind: 'fresh' }, permissionMode: 'read-only' },
                         result: { kind: 'json', schema: designPanelJsonSchema(DesignPanelVariantDraftSchema) },

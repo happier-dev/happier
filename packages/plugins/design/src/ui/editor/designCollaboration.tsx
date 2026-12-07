@@ -9,6 +9,7 @@
  */
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
+import type { readDiscussionMessageExpressionV1 } from '@happier-dev/plugin-sdk/protocol';
 
 import { editDesignWorkLayers, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { DesignFramePreview } from '../designPanelCard.js';
@@ -79,7 +80,8 @@ export function DesignPresenceStack(props: { viewers: readonly DesignPresenceVie
 /* ───────── comments ───────── */
 
 export type DesignCommentAuthor = Readonly<{ name: string; initials: string; color: string; agent: boolean; relation?: string }>;
-export type DesignCommentMessage = Readonly<{ id: string; author: DesignCommentAuthor; text: string; at: string }>;
+type DesignCommentPart = Readonly<{ text: string; expression?: NonNullable<ReturnType<typeof readDiscussionMessageExpressionV1>> }>;
+export type DesignCommentMessage = Readonly<{ id: string; author: DesignCommentAuthor; text: string; parts?: readonly DesignCommentPart[]; at: string }>;
 /** One thread on one layer of one frame, opened from its Discussion. `parent` is the reply target the Actions take. */
 export type DesignCommentThread = Readonly<{
     id: string;
@@ -163,7 +165,9 @@ export function DesignCommentPopover(props: {
                         </span>
                         <div className="body">
                             <div className="who"><b>{message.author.name}</b>{message.author.relation ? <span className="rel">{message.author.relation}</span> : null}<span className="tm">{message.at}</span></div>
-                            <p>{message.text}</p>
+                            <p>{message.parts ? message.parts.map((part, index) => (
+                                <span key={index}>{part.text}{part.expression?.kind === 'linked_gif' ? ' · GIF unavailable' : ''}</span>
+                            )) : message.text}</p>
                         </div>
                     </div>
                 ))}

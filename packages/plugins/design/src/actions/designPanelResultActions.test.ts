@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { ArtifactActionInputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ArtifactActionInputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 
 import { createPricingWork } from '../testkit/pricingWork.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';

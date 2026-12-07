@@ -4,7 +4,8 @@ import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collect
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { pluginActionDeclarationIsReadOnlyForInput } from '@happier-dev/plugin-sdk/actions';
+import { getActionSpec } from '@happier-dev/plugin-sdk/actions';
 import * as social from './manifest.js';
 import { part, scheduledPosts } from './postRecords.js';
 import { socialProviderProtocol } from './providerProtocol.js';
@@ -19,6 +20,16 @@ const cloudCredential = { resourceId: 'social-secret', revision: 1 };
 const photo = { path: 'media/photo.png', sha256: '039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81' };
 const scheduledCause = { kind: 'trigger', triggerKind: 'schedule', triggerId: 'schedule-trigger', triggerRevision: 1,
     occurredAt: 2000, occurrenceKey: 'A'.repeat(43), evidence: { scheduledFor: 2000 } } as const;
+
+it('treats a project file import as an effect while exact Artifact attachment remains a read', () => {
+    const prepare = social.actions[SOCIAL_ACTIONS.mediaPrepare];
+    expect(prepare.dangerLevel).toBe('writesRemote');
+    expect(pluginActionDeclarationIsReadOnlyForInput(prepare, { path: photo.path, project })).toBe(false);
+    expect(pluginActionDeclarationIsReadOnlyForInput(prepare, { path: photo.path })).toBe(true);
+    expect(pluginActionDeclarationIsReadOnlyForInput(prepare, { artifactId: 'capture', artifactRevision: {
+        headerVersion: 1, bodyVersion: 1,
+    }, sha256: photo.sha256, mimeType: 'image/png', size: 3 })).toBe(true);
+});
 
 function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { id: '1' } })) {
     const { collection: store } = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id });
@@ -401,6 +412,40 @@ describe('Social scheduled publication', () => {
         } finally { await host.dispose(); }
     });
 
+    it('attaches a captured Artifact from its trusted digest without reading it, and the publish read still verifies it', async () => {
+        const fixture = harness();
+        const host = await fixture.actionHost();
+        const artifactId = 'design-capture';
+        const artifactRevision = { bodyVersion: 4, headerVersion: 1 };
+        const png = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
+        const sha256 = '4c4b6a3be1314ab86138bef4314dde022e600960d8689a2c8f8631802d20dab6';
+        const execute = fixture.trigger.getMockImplementation()!;
+        let reads = 0;
+        fixture.removeFile();
+        fixture.trigger.mockImplementation(async (id, raw, options) => {
+            if (id !== 'artifact.get') return execute(id, raw, options);
+            reads++;
+            options?.artifactBinaryTransfer?.opened?.(artifactId, png);
+            return { artifact: { artifactId, revision: artifactRevision } };
+        });
+        try {
+            const captured = { artifactId, artifactRevision, sha256, mimeType: 'image/png', size: png.length, altText: 'Launch card' };
+            const attachment = await host.invokeAction('media/prepare', captured, fixture.context(1000));
+            expect(attachment).toEqual({ path: 'attachment.png', ...captured });
+            expect(reads).toBe(0);
+
+            const { scheduledPostId } = await social.actions['post-schedule'].run({ account, project, scheduledAt: 2000,
+                parts: [part.parse({ text: 'Launch', media: [attachment] })] }, fixture.context(1000));
+            expect(reads).toBeGreaterThan(0);
+            await expect(social.actions['post-scheduled-publish'].run({ scheduledPostId, account }, fixture.context(2000, true)))
+                .resolves.toMatchObject({ status: 'published' });
+
+            const wrong = await host.invokeAction('media/prepare', { ...captured, sha256: 'f'.repeat(64) }, fixture.context(1000));
+            await expect(social.actions['post-schedule'].run({ account, project, scheduledAt: 2000,
+                parts: [part.parse({ text: 'Launch', media: [wrong] })] }, fixture.context(1000))).rejects.toMatchObject({ code: 'media_changed' });
+        } finally { await host.dispose(); }
+    });
+
     it('reads campaign pageviews and lists replies scoped to recorded publications', async () => {
         const fixture = harness(() => ({ data: [{ id: '2', author_id: 'reader', text: 'Nice post' }] }));
         const host = await fixture.actionHost();
@@ -488,6 +533,23 @@ describe('Social scheduled publication', () => {
             await expect(social.actions['post-scheduled-publish'].run({ scheduledPostId, account }, fixture.context(scheduledAt + 1, true)))
                 .rejects.toMatchObject({ code: 'scheduled_occurrence_mismatch' });
             expect(fixture.calls).toHaveLength(0);
+        } finally { await host.dispose(); }
+    });
+
+    it('acknowledges the exact inverse of a mounted copy edit and refuses a stale Undo', async () => {
+        const fixture = harness();
+        const { scheduledPostId } = await schedulePost(fixture);
+        const host = await fixture.actionHost();
+        const basis = (await fixture.store.get(scheduledPostId))!;
+        const input = { scheduledPostId, account, expectedRevision: basis.revision, parts: [{ text: 'Mounted edit' }] };
+        try {
+            const result = await host.invokeAction('scheduled-update', input, fixture.context(3000));
+            const edited = (await fixture.store.get(scheduledPostId))!;
+            expect(result).toMatchObject({ scheduledPostId, revision: edited.revision, inverseParts: basis.value.parts });
+            await host.invokeAction('scheduled-update', { ...input, expectedRevision: edited.revision, parts: basis.value.parts }, fixture.context(3001));
+            expect((await fixture.store.get(scheduledPostId))?.value.parts).toEqual(basis.value.parts);
+            await expect(host.invokeAction('scheduled-update', input, fixture.context(3002)))
+                .rejects.toMatchObject({ code: 'scheduled_post_revision_conflict' });
         } finally { await host.dispose(); }
     });
 

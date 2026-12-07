@@ -7,7 +7,7 @@ import { WORKFLOW_RUN_GET_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { WorkflowRunGetResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { formatWorkflowDefinitionRefV1 } from '@happier-dev/plugin-sdk/automations';
 import { WorkflowRunIdV1Schema } from '@happier-dev/plugin-sdk/automations';
-import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
+import { designBrowserMedia } from '../render/designBrowserMedia.js';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/plugin-sdk/automations';
 import type { z } from 'zod/v4';
 
@@ -21,14 +21,14 @@ import { DesignJudgeBoard, designJudgeView } from './designJudgeBoard.js';
 import { DesignPanelCard, type DesignPanelPreview, type DesignPanelVariant } from './designPanelCard.js';
 import { designPanelCardDensity } from './editor/designNavigation.js';
 import { designWorkWithEffectiveViewports } from './editor/designWorkProjection.js';
-import type { DesignEditorMountInput } from './mountDesignEditor.js';
+import type { DesignArtifactEditorOpened } from './mountDesignEditor.js';
 
 export type { DesignPanelVariantRef } from '../workflows/designPanelResults.js';
 export type DesignPanelCandidateSelection = Readonly<{
     index: number;
     ref: DesignPanelVariantRef;
     frameId: string;
-    opened: DesignEditorMountInput['opened'];
+    opened: DesignArtifactEditorOpened;
 }>;
 
 type OpenCandidates = (candidate: DesignPanelCandidateSelection, candidates: readonly DesignPanelCandidateSelection[]) => void | Promise<void>;
@@ -38,7 +38,7 @@ type MountInput = Readonly<{
     session: Readonly<{ serverId: string; sessionId: string }>;
     launchInput: unknown;
     executeAction: (actionId: string, input: JsonValue, options: { signal: AbortSignal }) => Promise<unknown>;
-    readCandidate: (ref: DesignPanelVariantRef, options: { signal: AbortSignal }) => Promise<DesignEditorMountInput['opened']>;
+    readCandidate: (ref: DesignPanelVariantRef, options: { signal: AbortSignal }) => Promise<DesignArtifactEditorOpened>;
     onOpenInDetails: OpenCandidates;
     onImplement: (candidate: DesignPanelCandidateSelection) => void | Promise<void>;
     onSelectToMix?: (candidate: DesignPanelCandidateSelection, candidates: readonly DesignPanelCandidateSelection[], onClose: () => void) => void;
@@ -80,24 +80,7 @@ function errorMessage(error: unknown, fallback: string) {
 function candidatePreview(opened: DesignPanelCandidateSelection['opened']): DesignPanelPreview {
     const { media } = opened;
     const work = designWorkWithEffectiveViewports(opened.work, opened.breakpointProjection);
-    if (!media) return { work };
-    const byAsset = new Map<string, string>();
-    return {
-        work,
-        resolveAsset: assetId => {
-            const asset = media.assets.get(assetId);
-            if (!asset?.mime.startsWith('image/')) return null;
-            const cached = byAsset.get(assetId);
-            if (cached) return cached;
-            const url = `data:${asset.mime};base64,${encodeBase64(asset.bytes)}`;
-            byAsset.set(assetId, url);
-            return url;
-        },
-        fonts: media.fontFaces.flatMap(face => {
-            const asset = media.assets.get(face.assetId);
-            return asset ? [{ ...face, bytes: asset.bytes }] : [];
-        }),
-    };
+    return { work, ...(media ? designBrowserMedia(media) : {}) };
 }
 
 type PanelRow = Readonly<{ index: number; variant: DesignPanelVariant; selection?: DesignPanelCandidateSelection }>;

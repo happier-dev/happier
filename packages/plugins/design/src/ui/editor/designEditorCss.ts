@@ -10,15 +10,13 @@ import {
   HAPPIER_BUTTON_METRICS,
   HAPPIER_FIELD_BOX_GEOMETRY,
   HAPPIER_FOCUS_RING_V1,
+  HAPPIER_PAGE_METRICS,
   HAPPIER_SEGMENTED_GEOMETRY,
   HAPPIER_SLIDER_METRICS,
   HAPPIER_SWITCH_METRICS,
-} from '@happier-dev/plugin-ui/presentation/controlMetrics';
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
-import {
   HAPPIER_TYPE_SCALE,
   HAPPIER_TYPE_WEIGHT,
-} from '@happier-dev/plugin-ui/presentation/typeScale';
+} from '@happier-dev/plugin-ui';
 
 const type = (role: keyof typeof HAPPIER_TYPE_SCALE) =>
   `--dce-${role}-size:${HAPPIER_TYPE_SCALE[role].fontSize}px;--dce-${role}-line:${HAPPIER_TYPE_SCALE[role].lineHeight}px;`;
@@ -86,6 +84,12 @@ font-family:var(--dce-font);font-size:var(--dce-body-size);line-height:var(--dce
 .dce-sh .dce-ib{width:24px;height:24px}
 .dce-sh .dce-ib svg{width:14px;height:14px}
 .dce-hr{height:1px;background:var(--dce-divider);margin:8px 4px}
+.dce-repo-notice{display:flex;align-items:start;justify-content:space-between;flex:none;flex-wrap:wrap;gap:8px 16px;padding:8px 12px;border-bottom:1px solid var(--dce-divider);background:var(--dce-base);color:var(--dce-text)}
+.dce-repo-notice p,.dce-repo-notice ul{margin:2px 0;color:var(--dce-text2)}
+.dce-repo-notice ul{max-height:120px;overflow:auto;padding-inline-start:20px;overflow-wrap:anywhere;user-select:text}
+.dce-repo-notice input{display:block;width:100%;margin-top:4px;padding:5px 8px;color:inherit;background:var(--dce-field);border:1px solid var(--dce-border);border-radius:var(--dce-control-r);font:inherit}
+.dce-repo-notice-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dce-touch .dce-repo-notice{position:absolute;inset:calc(env(safe-area-inset-top,0px) + 72px) 12px auto;z-index:3;max-height:45%;overflow:auto;border:1px solid var(--dce-divider);border-radius:var(--dce-control-r)}
 
 /* header band (Studio): title, linked Session, presence, Share, Export / Code */
 .dce-studio{container-type:inline-size}
@@ -147,6 +151,13 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-lr .car.open svg{transform:rotate(90deg)}
 .dce-lr .g{margin-right:2px}
 .dce-lr .ag{display:grid;place-items:center;width:16px;height:16px}
+.dce-gv{position:absolute;inset:0;pointer-events:none}
+.dce-gv .line{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.dce-gv line{stroke:var(--dce-base);stroke-width:3}
+.dce-gv line.hit{stroke:transparent;stroke-width:14;pointer-events:stroke;cursor:copy}
+.dce-gv .h{position:absolute;width:12px;height:12px;margin:-6px 0 0 -6px;border-radius:6px;background:var(--dce-base);box-shadow:0 0 0 1.5px var(--dce-sel),0 1px 3px rgba(0,0,0,.25);pointer-events:auto;cursor:grab;touch-action:none}
+.dce-gv .h.stop{width:10px;height:10px;margin:-5px 0 0 -5px;background:var(--dce-sel)}
+.dce-lr .mk{display:grid;place-items:center;width:16px;height:16px;color:var(--dce-text2)}
 .dce-lr .ag i{width:6px;height:6px;border-radius:3px;background:var(--dce-text);animation:dce-dot 1.2s ease-in-out infinite alternate}
 .dce-layers{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding-bottom:12px;scrollbar-width:thin}
 .dce-layers .win{position:relative}
@@ -362,6 +373,31 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-mi2 .sw{width:14px;height:14px;border-radius:4px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 20%,transparent);flex:none}
 .dce-rowmenu{width:192px}
 .dce-tokmenu{width:240px;max-height:320px;overflow-y:auto;scrollbar-width:thin}
+.dce-sec .dce-crumbw:has(> .dce-fillrow){display:flex}
+.dce-fillrow{flex:1;display:flex;align-items:center;gap:8px;min-width:0;height:var(--dce-field-h);padding:0 var(--dce-field-pr) 0 var(--dce-field-pl);border-radius:var(--dce-seg-c-r);background:var(--dce-field);color:var(--dce-text);text-align:left}
+.dce-fillrow:hover:not(:disabled){background:var(--dce-row-sel)}
+.dce-fillrow[aria-expanded=true]{box-shadow:inset 0 0 0 1.5px var(--dce-sel);background:var(--dce-base)}
+.dce-fillrow .sw{width:16px;height:16px;border-radius:4px;flex:none;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 20%,transparent)}
+.dce-fillrow .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dce-fillpop{width:248px;padding:10px;gap:8px}
+.dce-fill{display:flex;flex-direction:column;gap:10px}
+.dce-fillkinds button{padding:0 6px;font-size:var(--dce-meta-size)}
+.dce-filltok{display:flex;flex-direction:column;gap:1px;max-height:240px;overflow-y:auto;scrollbar-width:thin}
+.dce-gbar{position:relative;height:16px;margin:4px 8px;border-radius:8px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 12%,transparent);cursor:copy;touch-action:none}
+.dce-gbar .st{position:absolute;top:50%;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:9px;box-shadow:0 0 0 2px var(--dce-base),0 0 0 3px color-mix(in srgb,var(--dce-text) 25%,transparent),0 1px 3px rgba(0,0,0,.25);cursor:grab;touch-action:none}
+.dce-gbar .st:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);outline-offset:var(--dce-focus-gap)}
+.dce-gangle{display:flex;align-items:center;gap:6px}
+.dce-gangle .dce-f{width:64px;flex:none}
+.dce-dial{position:relative;width:30px;height:30px;flex:none;border-radius:15px;background:var(--dce-field);box-shadow:inset 0 0 0 1px var(--dce-border);cursor:grab;touch-action:none}
+.dce-dial::after{content:'';position:absolute;left:14px;top:4px;width:2px;height:11px;border-radius:1px;background:var(--dce-text);transform-origin:1px 11px;transform:rotate(var(--a,0deg))}
+.dce-dial:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);outline-offset:var(--dce-focus-gap)}
+.dce-gpresets{display:flex;gap:2px}
+.dce-gpresets button{height:24px;padding:0 4px;border-radius:6px;font-size:var(--dce-meta-size);color:var(--dce-text2);font-variant-numeric:tabular-nums}
+.dce-gpresets button:hover,.dce-gpresets button.on{background:var(--dce-row-sel);color:var(--dce-text)}
+.dce-stops{display:flex;flex-direction:column;gap:4px}
+.dce-stop{display:grid;grid-template-columns:minmax(0,1fr) 52px 24px;gap:4px;align-items:center}
+.dce-stop .dce-fpick{min-width:0}
+.dce-stop > .dce-ib{width:24px;height:24px}
 .dce-fmtmenu{max-height:360px;overflow-y:auto;scrollbar-width:thin}
 .dce-dlmenu{width:248px}
 .dce-playbar{left:50%;bottom:16px;transform:translateX(-50%);height:36px;border-radius:18px;display:flex;align-items:center;gap:8px;padding:0 8px 0 14px;font-size:var(--dce-body-size)}

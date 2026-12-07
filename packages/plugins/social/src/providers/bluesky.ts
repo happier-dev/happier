@@ -1,7 +1,7 @@
 import { blueskyConstraints } from '../providerRegistry.js';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { measureApprovalPostLength } from '@happier-dev/protocol/actions';
+import { measureApprovalPostLength } from '@happier-dev/plugin-sdk/actions';
 import { publication, asObject, field, json, jsonBody, list, refusal, request, type Adapter, type Media, type Part, type Post, type ReplyTarget, type Transport } from './contract.js';
 
 export const BSKY_VIDEO_SERVICE = 'https://video.bsky.app';

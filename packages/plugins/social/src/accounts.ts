@@ -321,7 +321,9 @@ const appPasswordMode: Extract<ConnectedAccountRuntime['authentication']['modes'
         try {
             const login = blueskyLogin(fields.handle, fields.appPassword, context.configuration.values.serviceUrl);
             const session = await sessions.get(io, login);
-            for (const [key, value] of Object.entries(login)) await context.attemptCredentials.set(key, value, { signal: io.signal });
+            await Promise.all(
+                Object.entries(login).map(([key, value]) => context.attemptCredentials.set(key, value, { signal: io.signal })),
+            );
             return blueskyPresentation(session);
         } catch (error) { return authFailure(error, io.signal); }
     },

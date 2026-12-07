@@ -93,15 +93,18 @@ function SavedSystem({
   binary,
   artifactId,
   onBack,
+  onShare,
 }: StudioViewBase &
   Readonly<{
     binary?: DesignArtifactBinary;
     artifactId: string;
+    onShare?: () => Promise<unknown>;
   }>) {
   const { phone, mode } = useDesignAppearance(appearance);
   const [opened, setOpened] = useState<{
     title: string;
     outcome: DesignBlendOutcome;
+    owned: boolean;
   }>();
   const [error, setError] = useState<string>();
   useEffect(() => {
@@ -112,9 +115,9 @@ function SavedSystem({
       {},
       { signal },
     )
-      .then(({ title, system }) => {
+      .then(({ title, system, access }) => {
         if (!signal.aborted)
-          setOpened({ title, outcome: savedDesignSystemOutcome(system) });
+          setOpened({ title, outcome: savedDesignSystemOutcome(system), owned: access === 'owner' });
       })
       .catch((reason) => {
         if (!signal.aborted)
@@ -126,13 +129,15 @@ function SavedSystem({
   return opened ? (
     <Shell phone={phone}>
       <DesignSoulPreview
-        {...opened}
+        title={opened.title}
+        outcome={opened.outcome}
         executeAction={executeAction}
         signal={signal}
         phone={phone}
         initialMode={mode}
         saveLabel="Save design system"
         onBack={onBack}
+        {...(opened.owned && onShare ? { onShare } : {})}
       />
     </Shell>
   ) : (
@@ -286,6 +291,7 @@ export type DesignStudioView =
       artifactId: string;
       binary?: DesignArtifactBinary;
       onBack(): void;
+      onShare?(): Promise<unknown>;
     }>
   | Readonly<{
       kind: 'import';

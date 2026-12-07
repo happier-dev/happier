@@ -79,6 +79,7 @@ export type SocialPostsPageProps = Readonly<{
   published: readonly SocialPublishedPost[];
   clock: SocialClock;
   intents: SocialPostIntents;
+  renderScheduledContext?: (post: SocialQueuedPost) => ReactNode;
   feedback?: ReactNode;
   /** The network's mark, from the plugin's declared service marks; absent, cards name the network in words. */
   networkMark: SocialNetworkMark;
@@ -93,6 +94,8 @@ export type SocialPostsPageProps = Readonly<{
   initialCompose?: boolean;
   /** Images the opened composer starts with (Happier Design's Send to Social). */
   initialComposeMedia?: SocialComposerProps['initialMedia'];
+  /** The post text the person typed before Design visual, handed back with the images. */
+  initialComposeText?: string;
   /** Projects the composer can schedule from; absent, scheduling goes to a Session. */
   scheduleProjects?: readonly SocialScheduleProject[];
   cloudSites?: SocialComposerProps['sites'];
@@ -508,15 +511,14 @@ function QueueTab(props: TabProps): ReactElement {
       }}
       renderDetail={(key) => {
         const post = byKey.get(String(key));
-        return post === undefined ? null : (
-          <QueuedPostDetail
-            post={post}
-            clock={clock}
-            intents={intents}
-            mark={networkMark}
-            narrow={props.narrow}
-          />
-        );
+        return post === undefined ? null : <QueuedPostDetail
+          post={post}
+          clock={clock}
+          intents={intents}
+          mark={networkMark}
+          narrow={props.narrow}
+          agentEdit={props.renderScheduledContext?.(post)}
+        />;
       }}
       empty={
         <SurfaceState
@@ -771,9 +773,10 @@ function CalendarTab(props: TabProps): ReactElement {
             <Button title={t('plugins.social.calendar.close', 'Close')} variant="plain" size="small"
               onPress={() => setOpen(null)} testID="social.calendar.detail.close" />
           </Row>
-          {queued ? (
+          {queued ? <>
+            {props.renderScheduledContext?.(queued)}
             <QueuedPostDetail post={queued} clock={props.clock} intents={props.intents} mark={props.networkMark} narrow={props.narrow} />
-          ) : (
+          </> : (
             <PublishedPostDetail post={published!} clock={props.clock} intents={props.intents} mark={props.networkMark} narrow={props.narrow} />
           )}
         </Stack>
@@ -1036,6 +1039,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
           seo={plugins.seo}
           intents={{ ...composer, close: () => setComposing(false) }}
           {...(props.initialComposeMedia ? { initialMedia: props.initialComposeMedia } : {})}
+          {...(props.initialComposeText ? { initialText: props.initialComposeText } : {})}
           {...(props.scheduleProjects ? { projects: props.scheduleProjects } : {})}
           {...(props.cloudSites ? { sites: props.cloudSites } : {})}
           {...(props.cloudCredentials ? { cloudCredentials: props.cloudCredentials } : {})}

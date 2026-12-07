@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { HttpRequest, HttpService } from '@happier-dev/plugin-sdk/http';
-import { HostedWorkerSecretPurposeV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentSchemaV1';
+import { HostedWorkerSecretPurposeV1Schema } from '@happier-dev/plugin-sdk/secrets';
 import { hostedSecretPurpose, nativeProviders } from './providerRegistry.js';
 import * as social from './providers.js';
 

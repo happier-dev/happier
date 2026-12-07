@@ -5,7 +5,7 @@
  */
 import { act } from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, PluginError } from '@happier-dev/plugin-sdk';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import type { ProjectsListOutputV1 } from '@happier-dev/plugin-sdk/actions';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
@@ -16,10 +16,12 @@ import {
   DESIGN_PACKAGE_MIME_V1,
   encodeDesignPackageV1,
 } from '../artifacts/designPackageV1.js';
+import { importDesignHtml } from '../artifacts/designMarkup.js';
+import { DesignLayerEditBatchV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
 import { blendDesignSystem } from '../sources/blendDesignSystem.js';
 import { createPricingWork } from '../testkit/pricingWork.js';
 import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
-import { DESIGN_HOME_ID } from './designPage.js';
+import { DESIGN_HOME_ID, DESIGN_PROJECT_REPO_FILE_VIEWER_ID, DESIGN_SESSION_REPO_FILE_VIEWER_ID } from './designPage.js';
 import type { DesignStudioLaunch } from './designStudioRoutes.js';
 
 type StudioScenario = Readonly<{
@@ -29,6 +31,8 @@ type StudioScenario = Readonly<{
   packagedSystem?: boolean;
   projects?: ProjectsListOutputV1['items'];
   replaceTo?: (subPath: string) => string;
+  workAction?: (id: string, input: unknown) => Promise<unknown>;
+  fileViewer?: { owner: 'session' | 'project'; checkout?: { workspaceId: string; machineId: string; path: string } };
 }>;
 
 const SYSTEM = {
@@ -175,6 +179,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
           },
         };
       }
+      if (scenario.workAction) return scenario.workAction(id, input);
       throw new Error(id);
     },
   );
@@ -182,6 +187,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
     subPath: scenario.replaceTo?.(subPath) ?? subPath,
   }));
   const openSurface = vi.fn(async () => undefined);
+  const openResource = vi.fn(async () => undefined);
   let pushContext:
     | ((surface: { colorScheme: 'light' | 'dark' }) => void)
     | undefined;
@@ -192,18 +198,27 @@ async function mountStudio(scenario: StudioScenario = {}) {
   await act(() =>
     mountDesignPageFixture({
       surface: {
-        mount: { kind: 'page' },
-        target: { kind: 'app' },
+        mount: scenario.fileViewer ? {
+          kind: 'destination',
+          destination: { localId: scenario.fileViewer.owner === 'project'
+            ? DESIGN_PROJECT_REPO_FILE_VIEWER_ID : DESIGN_SESSION_REPO_FILE_VIEWER_ID },
+          container: 'detailsTab',
+        } : { kind: 'page' },
+        target: scenario.fileViewer?.owner === 'session'
+          ? { kind: 'session', sessionId: 'session' }
+          : { kind: scenario.fileViewer?.owner ?? 'app' },
         accountScope: { serverId: 'home', accountId: 'person' },
         colorScheme: 'light',
       },
       ...(scenario.subPath === undefined ? {} : { subPath: scenario.subPath }),
-      ...(scenario.launchInput ? { launchInput: scenario.launchInput } : {}),
+      ...(scenario.fileViewer ? { launchInput: { workspaceFile: scenario.fileViewer.checkout } }
+        : scenario.launchInput ? { launchInput: scenario.launchInput } : {}),
       signal: lifetime.signal,
       hostApi: {
         executeAction,
         replacePageLocation,
         openSurface,
+        openResource,
         watchContext,
       },
       [Symbol.for('happier.pluginUi.privateHostedWebAccountDataTransport.v1')]:
@@ -220,6 +235,7 @@ async function mountStudio(scenario: StudioScenario = {}) {
     executeAction,
     replacePageLocation,
     openSurface,
+    openResource,
     binaryRequest,
     setColorScheme,
   };
@@ -233,6 +249,202 @@ function button(root: HTMLElement, label: string) {
   expect(match, label).toBeDefined();
   return match!;
 }
+
+const REPO = { kind: 'repo', workspaceId: 'ws', machineId: 'desktop', path: '.happier/designs/pricing/work.json' } as const;
+const REPO_PATH = `repo-work/ws/desktop/${encodeURIComponent(REPO.path)}`;
+const FRAME = 'pricing-page';
+const FILE = 'frames/pricing.html';
+const repoBasis = (hash: string) => ({ manifestHash: 'a'.repeat(64), files: { [FILE]: hash.repeat(64) } });
+
+function repoWork(text: string, frameRevision: number) {
+  const work = createPricingWork();
+  work.frames[FRAME] = {
+    ...work.frames[FRAME]!,
+    frameRevision,
+    layerTree: importDesignHtml(`<div data-node-id="headline">${text}</div>`),
+  };
+  return work;
+}
+
+function repoOpen(work: ReturnType<typeof repoWork>, hash: string, diagnostics: readonly unknown[] = []) {
+  const title = 'Pricing from Git';
+  const breakpoints = [1440, 390];
+  return { ref: REPO, work, title, header: { title, kind: work.kind }, breakpoints,
+    breakpointProjection: { breakpoints, personalBreakpoints: [] }, repoSaveBasis: repoBasis(hash), diagnostics };
+}
+
+function repoHeadline(root: HTMLElement) {
+  const layer = root.querySelector(`[data-dce-placement="${FRAME}:mobile"]`)?.shadowRoot?.querySelector<HTMLElement>('[data-sc-layer]');
+  expect(layer).toBeDefined();
+  return layer!;
+}
+
+async function setRepoHeadline(root: HTMLElement, text: string) {
+  const layer = repoHeadline(root);
+  await act(async () => {
+    layer.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+    expect(layer.getAttribute('contenteditable')).toBe('plaintext-only');
+    layer.textContent = text;
+    layer.dispatchEvent(new FocusEvent('blur'));
+  });
+}
+
+it('saves queued repo edits against the acknowledged predecessor and keeps the draft on a Git conflict', async () => {
+  let head = repoOpen(repoWork('In Git', 58), '1');
+  const first = Promise.withResolvers<void>();
+  const conflict = Promise.withResolvers<void>();
+  const writes: unknown[] = [];
+  const copies: unknown[] = [];
+  let reads = 0;
+  const studio = await mountStudio({ subPath: REPO_PATH, async workAction(id, value) {
+    if (id === DESIGN_ACTION_IDS.read) {
+      expect(value).toEqual({ ref: REPO, includeAssets: true });
+      reads++;
+      return head;
+    }
+    if (id === DESIGN_ACTION_IDS.copyToAccount) {
+      copies.push(value);
+      return { ref: { serverId: 'home', artifactId: 'draft-copy' } };
+    }
+    if (id === DESIGN_ACTION_IDS.previewPublish) {
+      expect(value).toEqual({ ref: REPO, repoSaveBasis: head.repoSaveBasis });
+      return { ref: { serverId: 'home', artifactId: 'frozen-snapshot' } };
+    }
+    if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
+    writes.push(value);
+    if (writes.length === 1) await first.promise;
+    if (writes.length === 3) {
+      await conflict.promise;
+      throw new PluginError({ code: 'version_mismatch', message: 'A new version is in the checkout.' });
+    }
+    expect(value).toMatchObject({ ref: REPO, expectedFrameRevision: head.work.frames[FRAME]!.frameRevision, repoSaveBasis: head.repoSaveBasis });
+    const operations = DesignLayerEditBatchV1Schema.parse((value as { operations: unknown }).operations);
+    const frameRevision = writes.length === 1 ? 17 : 39;
+    const edit = editDesignWorkLayers(head.work, FRAME, operations, head.work.frames[FRAME]!.frameRevision + 1);
+    edit.work.frames[FRAME]!.frameRevision = frameRevision;
+    head = repoOpen(edit.work, writes.length === 1 ? '2' : '3');
+    return { frameRevision, repoSaveBasis: head.repoSaveBasis, result: { inverse: edit.inverse } };
+  } });
+  expect(studio.root.querySelector('#work')?.textContent).toContain('Pricing from Git');
+  expect(studio.root.querySelector('#work [aria-label="Comments"]')).toBeNull();
+  expect(studio.root.querySelector('#work')?.textContent).not.toContain('History');
+  expect(studio.executeAction.mock.calls.map(([id]) => id)).toEqual([DESIGN_ACTION_IDS.read]);
+
+  await setRepoHeadline(studio.root, 'Edit one');
+  await setRepoHeadline(studio.root, 'Edit two');
+  expect(repoHeadline(studio.root).textContent).toBe('Edit two');
+  expect(writes).toHaveLength(1);
+  await act(async () => first.resolve());
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toMatchObject({ expectedFrameRevision: 17, repoSaveBasis: repoBasis('2') });
+  expect(button(studio.root, 'Undo').disabled).toBe(false);
+
+  await setRepoHeadline(studio.root, 'Edit three');
+  await setRepoHeadline(studio.root, 'Edit four');
+  head = repoOpen(repoWork('From another editor', 81), '8');
+  await act(async () => conflict.resolve());
+  expect(writes).toHaveLength(3);
+  expect(reads).toBe(1);
+  expect(repoHeadline(studio.root).textContent).toBe('Edit four');
+  expect(button(studio.root, 'Undo').disabled).toBe(false);
+  expect(studio.root.querySelector('#work [role="alert"]')?.textContent).toContain('checkout');
+
+  await act(async () => button(studio.root, 'Undo').click());
+  expect(repoHeadline(studio.root).textContent).toBe('Edit three');
+  await act(async () => button(studio.root, 'Redo').click());
+  expect(repoHeadline(studio.root).textContent).toBe('Edit four');
+  expect(writes).toHaveLength(3);
+
+  await act(async () => button(studio.root, 'Save copy to Happier Home').click());
+  expect(copies).toHaveLength(1);
+  expect(copies[0]).toMatchObject({ ref: REPO });
+  const copied = (copies[0] as { draft: ReturnType<typeof repoWork> }).draft;
+  expect(Object.values(copied.frames[FRAME]!.layerTree.nodes)).toContainEqual({ kind: 'text', text: 'Edit four' });
+  expect(repoHeadline(studio.root).textContent).toBe('Edit four');
+  await act(async () => button(studio.root, 'Refresh').click());
+  expect(reads).toBe(2);
+  expect(writes).toHaveLength(3);
+  expect(repoHeadline(studio.root).textContent).toBe('From another editor');
+  await act(async () => button(studio.root, 'Share').click());
+  await act(async () => [...studio.root.querySelectorAll<HTMLButtonElement>('[role="menu"] button')]
+    .find(candidate => candidate.textContent?.includes('Publish frozen preview'))!.click());
+  expect(studio.openResource).toHaveBeenCalledWith(
+    { kind: 'artifact', artifactId: 'frozen-snapshot', presentation: 'share' }, expect.anything(),
+  );
+  await act(async () => button(studio.root, 'Commit…').click());
+  expect(studio.openResource).toHaveBeenCalledWith(
+    { kind: 'workspace_source_control', workspaceId: REPO.workspaceId, machineId: REPO.machineId }, expect.anything(),
+  );
+  expect(writes).toHaveLength(3);
+});
+
+it('shows unsupported markup locations and waits for confirmation before writing the rendered frame', async () => {
+  const writes: unknown[] = [];
+  const head = repoOpen(repoWork('Safe preview', 19), '4', [
+    { code: 'unsupported_markup', file: FILE, line: 12, message: 'This element is not supported.' },
+  ]);
+  const studio = await mountStudio({ subPath: REPO_PATH, async workAction(id, value) {
+    if (id === DESIGN_ACTION_IDS.read) return head;
+    if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
+    writes.push(value);
+    return { frameRevision: 32, repoSaveBasis: repoBasis('5'), result: { inverse: [] } };
+  } });
+  expect(studio.root.querySelector('#work [role="alert"]')?.textContent).toContain(`${FILE}:12`);
+  const layer = repoHeadline(studio.root);
+  await act(async () => layer.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true })));
+  expect(layer.hasAttribute('contenteditable')).toBe(false);
+  expect(writes).toHaveLength(0);
+  await act(async () => button(studio.root, 'Edit stripped preview').click());
+  await setRepoHeadline(studio.root, 'Confirmed edit');
+  expect(writes).toEqual([expect.objectContaining({ ref: REPO, repoSaveBasis: repoBasis('4'), confirmUnsupportedMarkup: true })]);
+});
+
+it('keeps an unavailable repo checkout on its exact route and offers retry', async () => {
+  const studio = await mountStudio({ subPath: REPO_PATH, async workAction() {
+    throw new PluginError({ code: 'source_unavailable' });
+  } });
+  expect(studio.root.querySelector('#status')?.textContent).toContain('Open this Project on the Machine with this checkout');
+  await act(async () => button(studio.root, 'Retry').click());
+  expect(studio.executeAction.mock.calls.map(([id, input]) => [id, input])).toEqual([
+    [DESIGN_ACTION_IDS.read, { ref: REPO, includeAssets: true }],
+    [DESIGN_ACTION_IDS.read, { ref: REPO, includeAssets: true }],
+  ]);
+});
+
+it.each(['project', 'session'] as const)('opens the exact File Tree manifest in the %s Studio destination', async owner => {
+  const { workspaceId, machineId, path } = REPO;
+  const studio = await mountStudio({ fileViewer: { owner, checkout: { workspaceId, machineId, path } }, async workAction(id, value) {
+    expect(id).toBe(DESIGN_ACTION_IDS.read);
+    expect(value).toEqual({ ref: REPO, includeAssets: true });
+    return repoOpen(repoWork('File Tree work', 91), '9');
+  } });
+  expect(repoHeadline(studio.root).textContent).toBe('File Tree work');
+  expect(studio.executeAction).toHaveBeenCalledTimes(1);
+});
+
+it('offers a folder in the selected checkout when saving an Account Work copy to Git', async () => {
+  const checkout = { serverId: 'home', workspaceId: REPO.workspaceId, machineId: REPO.machineId, rootPath: '/private/worktree' };
+  const studio = await mountStudio({
+    subPath: 'work/scratch',
+    launchInput: { project: { projectKey: 'pricing', name: 'Pricing', checkout } },
+    async workAction(id, value) {
+      if (id === DESIGN_ACTION_IDS.copyToRepo) {
+        expect(value).toEqual({ ref: { serverId: 'home', artifactId: 'scratch' }, target: REPO });
+        return { ref: REPO };
+      }
+      if (id === DESIGN_ACTION_IDS.read) return repoOpen(repoWork('Repository copy', 91), '9');
+      throw new Error(id);
+    },
+  });
+  await act(async () => button(studio.root, 'Share').click());
+  await act(async () => [...studio.root.querySelectorAll<HTMLButtonElement>('[role="menu"] button')]
+    .find(candidate => candidate.textContent?.includes('Save copy to repo'))!.click());
+  const folder = studio.root.querySelector<HTMLInputElement>('input[name="folder"]')!;
+  folder.value = 'pricing';
+  await act(async () => button(studio.root, 'Save copy').click());
+  expect(studio.replacePageLocation).toHaveBeenCalledWith(REPO_PATH, { backLocation: 'work/scratch', signal: expect.any(AbortSignal) });
+  expect(repoHeadline(studio.root).textContent).toBe('Repository copy');
+});
 
 const LANDING: DesignStudioLaunch = {
   project: {
@@ -252,12 +464,20 @@ it('sends the empty Studio root back to the native Design Home', async () => {
   expect(executeAction).not.toHaveBeenCalled();
 });
 
+it('keeps the Social post text when the Studio goes back to Design Home', async () => {
+  const draft = { socialDraft: { text: 'Lumen 1.43 ships today.' } };
+  const { openSurface } = await mountStudio({ launchInput: draft });
+  expect(openSurface).toHaveBeenCalledWith(DESIGN_HOME_ID, draft, expect.anything());
+});
+
 it('opens a saved Design System on system/<id> in its Soul preview, and its Back returns to Design Home', async () => {
-  const { root, openSurface } = await mountStudio({
+  const { root, openSurface, openResource } = await mountStudio({
     subPath: 'system/northstar',
   });
   expect(root.textContent).toContain('Tokens');
   expect(root.textContent).toContain('Soul');
+  await act(async () => button(root, 'Share').click());
+  expect(openResource).toHaveBeenCalledWith({ kind: 'artifact', artifactId: 'northstar', presentation: 'share' }, expect.anything());
   await act(async () => button(root, 'Back').click());
   expect(openSurface).toHaveBeenCalledWith(
     DESIGN_HOME_ID,

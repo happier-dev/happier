@@ -44,6 +44,7 @@ import {
 import { designProjectLabel } from '../designProjects.js';
 import {
   designStudioProjectPath,
+  designStudioRepoWorkPath,
   designStudioSystemPath,
   designStudioWorkPath,
   type DesignProjectSystemFlow,
@@ -77,6 +78,7 @@ import {
   errorText,
   openDesignStudio,
 } from './designNativeActions.js';
+import { ProjectRepositoryDesigns } from './ProjectRepositoryDesigns.js';
 
 type Preferences = Readonly<{
   breakpoints?: readonly number[];
@@ -466,7 +468,7 @@ function WorksSection({
 }>) {
   return (
     <ItemGroup
-      title="Linked design works"
+      title="Account Works"
       description="Made for this Project in Design."
       action={
         <Button
@@ -535,7 +537,8 @@ export function ProjectDesignPage({
   hostApi,
   target,
 }: Readonly<{ hostApi: PluginUiHostApi; target: ProjectTarget }>) {
-  const serverId = useSurfaceContext().accountScope?.serverId;
+  const accountScope = useSurfaceContext().accountScope;
+  const serverId = accountScope?.serverId;
   const execute = useMemo(() => designExecute(hostApi), [hostApi]);
   const project = useMemo(
     () => designStudioProjectOf(target, serverId),
@@ -611,10 +614,7 @@ export function ProjectDesignPage({
           execute,
           undefined,
           attachment.ref.artifactId,
-          {
-            projectSourceId: current.id,
-            revision: { bodyVersion: attachment.revision.bodyVersion },
-          },
+          { projectSourceId: current.id },
           { signal: new AbortController().signal },
         );
         setSystem({
@@ -722,12 +722,15 @@ export function ProjectDesignPage({
     }
   };
 
-  const go = (subPath: string) => {
+  const go = useCallback((subPath: string) => {
     setNotice(undefined);
     void openDesignStudio(hostApi, subPath, launch).catch((error) =>
       setNotice(errorText(error, 'Design could not be opened.')),
     );
-  };
+  }, [hostApi, launch]);
+  const openRepoWork = useCallback((ref: Parameters<typeof designStudioRepoWorkPath>[0]) => {
+    go(designStudioRepoWorkPath(ref));
+  }, [go]);
   // One read of the checkout through `sources/extract`: unchanged says so here; changed opens the Studio's repo flow, which
   // owns blending, review and saving the new revision.
   const refreshFromRepo = async (card: SystemCard) => {
@@ -755,11 +758,7 @@ export function ProjectDesignPage({
     setBusy(true);
     setNotice(undefined);
     try {
-      const created = await createAndOpenDesignWork(hostApi, {
-        projectKey: project.projectKey,
-        ...(project.sourceId ? { projectSourceId: project.sourceId } : {}),
-        launch,
-      });
+      const created = await createAndOpenDesignWork(hostApi, launch);
       if (created.kind === 'approval')
         setNotice('Approve the request to finish creating your design.');
     } catch (error) {
@@ -807,6 +806,15 @@ export function ProjectDesignPage({
           onMore={() => void loadWorks(works.cursor)}
           onRetry={() => void loadWorks()}
         />
+        {project.checkout ? (
+          <ProjectRepositoryDesigns
+            key={JSON.stringify([accountScope?.serverId, accountScope?.accountId, project.checkout.serverId,
+              project.checkout.workspaceId, project.checkout.machineId, project.checkout.rootPath])}
+            hostApi={hostApi}
+            checkout={project.checkout}
+            onOpen={openRepoWork}
+          />
+        ) : null}
       </Stack>
     </ScrollArea>
   );

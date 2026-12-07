@@ -1,0 +1,293 @@
+import type { ArtifactReadOnlyViewerV1 } from '@happier-dev/plugin-sdk/ui';
+
+import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js';
+import { DESIGN_TARGET_ATTRIBUTE } from '../artifacts/designMarkup.js';
+import { designViewports, frameIdsUnder } from '../ui/editor/designWorkProjection.js';
+import { designStylesheetDataUri } from '../ui/DesignStylesheet.js';
+import { designBrowserMedia } from './designBrowserMedia.js';
+import { clampDesignZoom, DESIGN_ZOOM_STEP, designZoomText } from './designCanvasStore.js';
+import { attachDesignFrameRenderer } from './renderDesignFrame.js';
+import { resolveDesignRenderScene } from './resolveDesignRenderScene.js';
+
+const previewCss = `
+.design-preview{position:relative;flex:1;min-height:0;display:flex;flex-direction:column}
+.design-preview__stage{flex:1;min-height:0;overflow:auto;background-color:var(--fill);background-image:radial-gradient(var(--line) 1px,transparent 1.5px);background-size:16px 16px;cursor:grab}
+.design-preview__stage[data-panning]{cursor:grabbing;user-select:none}
+.design-preview__stage[data-playing]{cursor:auto}
+.design-preview__stage:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+.design-preview__board{box-sizing:border-box;min-width:100%;min-height:100%;width:max-content;padding:40px 32px 104px;display:grid;justify-items:center;align-content:start}
+.design-preview__item{display:grid;gap:8px}
+.design-preview__label{margin:0;font-size:.8125rem;line-height:1.25rem;color:var(--fg3);white-space:nowrap}
+.design-preview__label b{margin-right:.375rem;color:var(--fg);font-weight:600}
+.design-preview__box{position:relative;overflow:hidden;border-radius:4px;box-shadow:0 0 0 1px var(--line),0 8px 24px rgba(0,0,0,.06)}
+.design-preview__frame{position:absolute;inset:0 auto auto 0;transform-origin:top left}
+.design-preview__toolbar{position:absolute;left:50%;bottom:20px;transform:translateX(-50%);box-sizing:border-box;max-width:calc(100% - 24px);display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:4px;padding:4px;border-radius:12px;background:var(--bg);box-shadow:0 0 0 1px var(--line),0 8px 28px rgba(0,0,0,.14)}
+.design-preview__toolbar button{min-height:2rem;min-width:2rem;gap:.375rem;padding:0 .625rem;border-radius:8px;background:transparent;color:var(--fg);font-weight:500}
+.design-preview__toolbar button:disabled{opacity:.4;cursor:default}
+.design-preview__toolbar button[data-toggle][aria-pressed=true]{background:var(--btn);color:var(--btn-fg)}
+.design-preview__toolbar svg{width:1rem;height:1rem;flex:none}
+.design-preview__toolbar select{min-height:2rem;max-width:12rem;border:0;border-radius:8px;padding:0 .5rem;background:var(--fill);color:var(--fg);font:inherit;font-size:.875rem}
+.design-preview__toolbar select:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.design-preview__seg{display:inline-flex;gap:2px;padding:2px;border-radius:10px;background:var(--fill)}
+.design-preview__seg button{min-height:1.75rem}
+.design-preview__seg button[aria-pressed=true]{background:var(--bg);box-shadow:0 0 0 1px var(--line),0 1px 2px rgba(0,0,0,.08)}
+.design-preview__seg[hidden],.design-preview__dv[hidden]{display:none}
+.design-preview__dv{width:1px;height:20px;margin:0 4px;background:var(--line)}
+.design-preview__zoom{min-width:3.5rem;font-variant-numeric:tabular-nums}
+@media (max-width:639px){.design-preview__board{padding:24px 16px 96px}.design-preview__toolbar{left:8px;right:8px;bottom:8px;max-width:none;transform:none;gap:2px}.design-preview__toolbar select{max-width:7.5rem}.design-preview__dv,.design-preview__text{display:none}.design-preview__toolbar button{padding:0 .5rem}.design-preview__zoom{min-width:3rem}}
+`;
+
+function setOptions(select: HTMLSelectElement, items: readonly Readonly<{ id: string; label: string }>[], selected: string) {
+    select.replaceChildren(...items.map(item => {
+        const option = select.ownerDocument.createElement('option');
+        option.value = item.id;
+        option.textContent = item.label;
+        return option;
+    }));
+    select.value = selected;
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const ICONS = {
+    play: 'M5 3.5v9l7.5-4.5z',
+    sun: 'M8 5a3 3 0 1 0 0 6 3 3 0 0 0 0-6ZM8 1v2M8 13v2M1 8h2M13 8h2M3 3l1.4 1.4M11.6 11.6 13 13M3 13l1.4-1.4M11.6 4.4 13 3',
+    moon: 'M13.5 9.5A5.5 5.5 0 0 1 6.5 2.5a5.5 5.5 0 1 0 7 7Z',
+    minus: 'M3.5 8h9',
+    plus: 'M8 3.5v9M3.5 8h9',
+} as const;
+
+function icon(document: Document, name: keyof typeof ICONS): SVGSVGElement {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', ICONS[name]);
+    if (name === 'play') path.setAttribute('fill', 'currentColor');
+    else {
+        path.setAttribute('fill', 'none');
+        path.setAttribute('stroke', 'currentColor');
+        path.setAttribute('stroke-width', '1.5');
+        path.setAttribute('stroke-linecap', 'round');
+        path.setAttribute('stroke-linejoin', 'round');
+    }
+    svg.append(path);
+    return svg;
+}
+
+const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
+    mount(root, input) {
+        if (input.signal.aborted || !input.body) return null;
+        const { body, header } = input;
+        const { work, media } = decodeDesignWorkContent({ header, body: body.kind === 'text' ? body.text : body },
+            body.kind === 'binary' ? body.bytes : undefined, { admit: 'work-or-preview' });
+        const frameIds = work.roots.flatMap(id => frameIdsUnder(work, id));
+        const document = root.ownerDocument;
+        if (frameIds.length === 0) {
+            const empty = document.createElement('p');
+            empty.textContent = 'This preview has no frames.';
+            root.replaceChildren(empty);
+            return () => empty.remove();
+        }
+
+        const preview = document.createElement('div');
+        preview.className = 'design-preview';
+        const stylesheet = document.createElement('link');
+        stylesheet.rel = 'stylesheet';
+        stylesheet.href = designStylesheetDataUri(previewCss);
+        const stage = document.createElement('div');
+        stage.className = 'design-preview__stage';
+        stage.setAttribute('role', 'region');
+        stage.setAttribute('aria-label', 'Design canvas');
+        stage.tabIndex = 0;
+        const board = document.createElement('div');
+        board.className = 'design-preview__board';
+        const item = document.createElement('div');
+        item.className = 'design-preview__item';
+        const label = document.createElement('p');
+        label.className = 'design-preview__label';
+        const labelTitle = document.createElement('b');
+        const labelMeta = document.createElement('span');
+        label.append(labelTitle, labelMeta);
+        const frameBox = document.createElement('div');
+        frameBox.className = 'design-preview__box';
+        const frameHost = document.createElement('div');
+        frameHost.className = 'design-preview__frame';
+        frameBox.append(frameHost);
+        item.append(label, frameBox);
+        board.append(item);
+        stage.append(board);
+
+        // One floating toolbar: which frame, which breakpoint and appearance, Play, and zoom.
+        const toolbar = document.createElement('div');
+        toolbar.className = 'design-preview__toolbar';
+        toolbar.setAttribute('role', 'toolbar');
+        toolbar.setAttribute('aria-label', 'Viewer tools');
+        function divider() {
+            const line = document.createElement('i');
+            line.className = 'design-preview__dv';
+            toolbar.append(line);
+            return line;
+        }
+        function button(parent: HTMLElement, name: string, content: readonly (string | Node)[], action: () => void) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.append(...content);
+            button.setAttribute('aria-label', name);
+            button.title = name;
+            button.addEventListener('click', action, { signal: input.signal });
+            parent.append(button);
+            return button;
+        }
+        function segmented(name: string) {
+            const group = document.createElement('div');
+            group.className = 'design-preview__seg';
+            group.setAttribute('role', 'group');
+            group.setAttribute('aria-label', name);
+            toolbar.append(group);
+            return group;
+        }
+        function setSegments(group: HTMLElement, items: readonly Readonly<{ id: string; name: string; content: readonly (string | Node)[] }>[],
+            selected: string | undefined, choose: (id: string) => void) {
+            group.replaceChildren();
+            for (const entry of items) {
+                const option = button(group, entry.name, entry.content, () => choose(entry.id));
+                option.setAttribute('aria-pressed', String(entry.id === selected));
+            }
+        }
+
+        const viewports = designViewports(work);
+        const framePicker = document.createElement('select');
+        framePicker.setAttribute('aria-label', 'Frame');
+        toolbar.append(framePicker);
+        const viewportDivider = divider();
+        const viewportPicker = segmented('Breakpoint');
+        const themePicker = work.themeModes.length > 1 ? segmented('Appearance') : undefined;
+        divider();
+        const preferredTheme = document.defaultView?.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        // Open on the breakpoint that fits the guest's screen, so a phone shows the phone design first.
+        const screenWidth = document.defaultView?.innerWidth ?? Number.POSITIVE_INFINITY;
+        const bySize = [...viewports].sort((left, right) => right.width - left.width);
+        let viewportId = (bySize.find(viewport => viewport.width <= screenWidth) ?? bySize.at(-1))?.id;
+        let frameId = frameIds.find(id => { const locked = work.frames[id]!.viewportId; return !locked || locked === viewportId; }) ?? frameIds[0]!;
+        let modeId = work.themeModes.find(mode => mode.kind === preferredTheme)?.id ?? work.themeModes[0]?.id;
+        let playing = false;
+        let zoom: number | undefined;
+        let dimensions = { width: 0, height: 0 };
+        const frameMedia = media ? designBrowserMedia(media) : undefined;
+        const renderer = attachDesignFrameRenderer(frameHost, { resolveAsset: frameMedia?.resolveAsset });
+
+        setOptions(framePicker, frameIds.map(id => {
+            const locked = viewports.find(viewport => viewport.id === work.frames[id]!.viewportId);
+            return { id, label: locked ? `${work.nodes[id]!.title} · ${locked.name}` : work.nodes[id]!.title };
+        }), frameId);
+        framePicker.hidden = frameIds.length === 1;
+        function drawThemes() {
+            if (!themePicker) return;
+            setSegments(themePicker, work.themeModes.map(mode => ({ id: mode.id, name: mode.name,
+                content: mode.kind === 'light' || mode.kind === 'dark' ? [icon(document, mode.kind === 'light' ? 'sun' : 'moon')] : [mode.name] })),
+            modeId, id => { modeId = id; drawThemes(); draw(); });
+        }
+        drawThemes();
+        const playText = document.createElement('span');
+        playText.className = 'design-preview__text';
+        playText.textContent = 'Play';
+        const play = button(toolbar, 'Play prototype', [icon(document, 'play'), playText], () => {
+            playing = !playing;
+            play.setAttribute('aria-pressed', String(playing));
+            stage.toggleAttribute('data-playing', playing);
+            draw();
+        });
+        play.setAttribute('data-toggle', '');
+        play.setAttribute('aria-pressed', 'false');
+        divider();
+        button(toolbar, 'Zoom out', [icon(document, 'minus')], () => { zoom = clampDesignZoom(currentZoom() / DESIGN_ZOOM_STEP); layout(); });
+        const fit = button(toolbar, 'Fit to screen', [], () => { zoom = undefined; layout(); });
+        fit.className = 'design-preview__zoom';
+        button(toolbar, 'Zoom in', [icon(document, 'plus')], () => { zoom = clampDesignZoom(currentZoom() * DESIGN_ZOOM_STEP); layout(); });
+        preview.append(stylesheet, stage, toolbar);
+        root.replaceChildren(preview);
+
+        function currentZoom() {
+            if (zoom !== undefined) return zoom;
+            const style = document.defaultView?.getComputedStyle(board);
+            const inset = (side: 'Left' | 'Right' | 'Top' | 'Bottom') => Number.parseFloat(style?.[`padding${side}`] ?? '') || 0;
+            const width = stage.clientWidth - inset('Left') - inset('Right');
+            const height = stage.clientHeight - inset('Top') - inset('Bottom') - label.offsetHeight - 8;
+            return Math.max(0.05, Math.min(1, width / dimensions.width, height / dimensions.height));
+        }
+        function layout() {
+            const scale = currentZoom();
+            frameBox.style.width = `${dimensions.width * scale}px`;
+            frameBox.style.height = `${dimensions.height * scale}px`;
+            frameHost.style.transform = `scale(${scale})`;
+            fit.textContent = designZoomText(scale);
+        }
+        function draw() {
+            const frame = work.frames[frameId]!;
+            const available = frame.viewportId ? viewports.filter(viewport => viewport.id === frame.viewportId) : viewports;
+            if (!available.some(viewport => viewport.id === viewportId)) viewportId = available[0]?.id;
+            if (viewportId === undefined) return;
+            setSegments(viewportPicker, available.map(viewport => ({ id: viewport.id, name: viewport.name, content: [viewport.name] })),
+                viewportId, id => { viewportId = id; draw(); });
+            viewportPicker.hidden = available.length === 1;
+            viewportDivider.hidden = viewportPicker.hidden || framePicker.hidden;
+            const scene = resolveDesignRenderScene(work, { frameId, frameRevision: frame.frameRevision, viewportId, modeId });
+            if (!scene.ok) return;
+            dimensions = scene.viewport;
+            const viewport = available.find(entry => entry.id === viewportId);
+            labelTitle.textContent = work.nodes[frameId]!.title;
+            labelMeta.textContent = `${viewport?.name ?? ''} · ${dimensions.width} × ${dimensions.height}`;
+            frameHost.style.width = `${dimensions.width}px`;
+            frameHost.style.height = `${dimensions.height}px`;
+            renderer.render({ frame, ...dimensions, tokens: scene.tokens, fonts: frameMedia?.fonts });
+            for (const [layerId, layer] of Object.entries(frame.layerTree.nodes)) {
+                if (layer.kind !== 'element' || !Object.hasOwn(work.frames, layer.attributes[DESIGN_TARGET_ATTRIBUTE] ?? '')) continue;
+                const element = renderer.layerElement(layerId);
+                if (element && element.tagName.toLowerCase() !== 'button') {
+                    if (playing) element.setAttribute('tabindex', '0');
+                    else element.removeAttribute('tabindex');
+                }
+            }
+            layout();
+        }
+
+        function selectFrame(id: string) {
+            frameId = id;
+            framePicker.value = id;
+            stage.scrollTo(0, 0);
+            draw();
+        }
+        function follow(event: Event) {
+            if (!playing) return;
+            const next = renderer.prototypeTargetAt(event, work.frames);
+            if (!next) return;
+            event.preventDefault();
+            selectFrame(next);
+            stage.focus();
+        }
+        framePicker.addEventListener('change', () => selectFrame(framePicker.value), { signal: input.signal });
+        stage.addEventListener('click', follow, { signal: input.signal });
+        stage.addEventListener('keydown', event => {
+            if ((event.key === 'Enter' || event.key === ' ') && !event.composedPath().some(node => node instanceof HTMLButtonElement)) follow(event);
+        }, { signal: input.signal });
+
+        let pan: { pointerId: number; x: number; y: number; left: number; top: number } | undefined;
+        stage.addEventListener('pointerdown', event => {
+            if (playing || event.button !== 0 || event.pointerType !== 'mouse') return;
+            pan = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, left: stage.scrollLeft, top: stage.scrollTop };
+            stage.setPointerCapture(event.pointerId);
+            stage.setAttribute('data-panning', '');
+        }, { signal: input.signal });
+        stage.addEventListener('pointermove', event => {
+            if (pan?.pointerId === event.pointerId) stage.scrollTo(pan.left + pan.x - event.clientX, pan.top + pan.y - event.clientY);
+        }, { signal: input.signal });
+        stage.addEventListener('lostpointercapture', () => { pan = undefined; stage.removeAttribute('data-panning'); }, { signal: input.signal });
+
+        draw();
+        const observer = new ResizeObserver(layout);
+        observer.observe(stage);
+        return () => { observer.disconnect(); renderer.dispose(); preview.remove(); };
+    },
+};
+
+export default designPreviewBrowser;

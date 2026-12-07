@@ -1,14 +1,143 @@
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { ArtifactActionInputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { ArtifactActionInputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 
+import { commitGuardedFileReplace } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/commitGuardedFileReplace';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
-import { designActions } from './designActions.js';
+import { decodeDesignRepoManifest, encodeDesignRepoManifest } from '../artifacts/designRepoFormat.js';
+import { designActions, emptyWork } from './designActions.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { addDesignPackageMedia, designMediaActions } from './designMediaActions.js';
 
 describe('Design media mutation', () => {
+    it('saves uploaded media into the selected repo Work and refuses a caller basis that has since changed', async () => {
+        const action = designMediaActions[DESIGN_ACTION_IDS.assetsAdd];
+        const ref = { kind: 'repo', workspaceId: 'site', machineId: 'laptop', path: '.happier/designs/launch/work.json' };
+        const root = await mkdtemp(join(tmpdir(), 'happier-design-media-'));
+        try {
+            const manifestPath = join(root, ref.path);
+            await mkdir(dirname(manifestPath), { recursive: true });
+            const { roots, nodes, viewports, themeModes, frames } = emptyWork;
+            const original = encodeDesignRepoManifest({ v: 1, title: 'Launch', roots, nodes, viewports, themeModes, frames, assets: {}, fontFaces: [] });
+            await writeFile(manifestPath, original);
+            const port = {
+                async listDirectory(path: string) {
+                    return (await readdir(join(root, path), { withFileTypes: true })).flatMap(entry => entry.isFile()
+                        ? [{ name: entry.name, kind: 'file' as const }] : []);
+                },
+                async readFiles(paths: readonly string[]) {
+                    return Promise.all(paths.map(path => readFile(join(root, path)).catch((error: NodeJS.ErrnoException) => {
+                        if (error.code === 'ENOENT') return undefined;
+                        throw error;
+                    })));
+                },
+                async replaceFile({ path, bytes, expectedHash }: {
+                    path: string; bytes: Uint8Array; expectedHash: Parameters<typeof commitGuardedFileReplace>[0]['expectation'];
+                }) {
+                    return commitGuardedFileReplace({ destPath: join(root, path), expectation: expectedHash, source: { kind: 'bytes', bytes } });
+                },
+            };
+            const signal = new AbortController().signal;
+            const admitCheckout = vi.fn(async (selection: unknown) => {
+                expect(selection).toMatchObject({ workspaceId: ref.workspaceId, machineId: ref.machineId });
+                return port;
+            });
+            const daemon = {
+                signal, services: { worktreeEnvironment: { admitCheckout } },
+            } as unknown as PluginInvocationContext;
+            const context = {
+                signal, accountScope: { serverId: 'home', accountId: 'account' },
+                services: { actions: { async execute(target: { localId: typeof DESIGN_ACTION_IDS.repoRead | typeof DESIGN_ACTION_IDS.repoSave },
+                    value: JsonValue, options: { machineId: string }) {
+                    expect(options.machineId).toBe(ref.machineId);
+                    const { designRepoActions } = await import('./designRepoActions.js');
+                    return designRepoActions[target.localId].run(value, daemon);
+                } } },
+            } as unknown as PluginAccountActionContext;
+            const png = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
+            const asset = createDesignPackageAssetV1('image/png', png);
+            const input = { ref, repoSaveBasis: { manifestHash: computeSha256HexDigest(original), files: {} },
+                mime: 'image/png', data: btoa(String.fromCharCode(...png)) };
+            const result = await action.run(input, context);
+            const published = await readFile(manifestPath);
+            const { assets } = decodeDesignRepoManifest(published).value;
+            expect(result).toMatchObject({ assetIds: [asset.assetId], repoSaveBasis: { manifestHash: computeSha256HexDigest(published) } });
+            expect(await readFile(join(dirname(manifestPath), assets[asset.assetId]!.file))).toEqual(Buffer.from(png));
+            await expect(action.run({ ...input, data: btoa(String.fromCharCode(...png, 1)) }, context))
+                .rejects.toMatchObject({ code: 'version_mismatch' });
+            expect(await readFile(manifestPath)).toEqual(published);
+
+            const mediaFolder = 'icons';
+            await mkdir(join(root, mediaFolder));
+            await writeFile(join(root, mediaFolder, 'stamp.gif'), 'GIF89a');
+            const gif = createDesignPackageAssetV1('image/gif', new TextEncoder().encode('GIF89a'));
+            admitCheckout.mockClear();
+            await designMediaActions[DESIGN_ACTION_IDS.assetsImport].run({ ref,
+                repoSaveBasis: { manifestHash: computeSha256HexDigest(published), files: { [assets[asset.assetId]!.file]: computeSha256HexDigest(png) } },
+                source: { kind: 'repo-folder', workspaceId: ref.workspaceId, machineId: ref.machineId, path: mediaFolder },
+            }, daemon);
+            expect(admitCheckout.mock.calls).toEqual([[{ workspaceId: ref.workspaceId, machineId: ref.machineId, access: 'write' }]]);
+            const imported = decodeDesignRepoManifest(await readFile(manifestPath)).value.assets;
+            expect(imported[asset.assetId]).toEqual(assets[asset.assetId]);
+            expect(await readFile(join(dirname(manifestPath), imported[gif.assetId]!.file))).toEqual(Buffer.from(gif.bytes));
+        } finally {
+            await rm(root, { force: true, recursive: true });
+        }
+    });
+
+    it('copies supported images from the selected repo folder into an Account Work', async () => {
+        const signal = new AbortController().signal;
+        const artifactId = 'import-work';
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        const header = { kind: 'design_work.v1', title: 'Imported' };
+        const snapshot = JSON.stringify({ v: 1, kind: header.kind, roots: [], nodes: {}, frames: {}, viewports: [], themeModes: [], assets: [] });
+        const png = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
+        const svg = new TextEncoder().encode('<svg onload="bad()"><path d="M0 0L1 1"/></svg>');
+        const source = { kind: 'repo-folder', workspaceId: 'selected-checkout', machineId: 'selected-machine', path: 'media/icons' };
+        const readFiles = vi.fn(async () => [png, svg]);
+        const listDirectory = vi.fn(async () => [
+            { name: 'mark.PNG', kind: 'file' }, { name: 'logo.svg', kind: 'file' },
+            { name: 'README.md', kind: 'file' }, { name: 'nested', kind: 'directory' },
+        ]);
+        const admitCheckout = vi.fn(async () => ({ readFiles, listDirectory }));
+        let retained: Uint8Array | undefined;
+        const context = {
+            signal, accountScope: { serverId: 'home', accountId: 'installed-account' },
+            services: {
+                worktreeEnvironment: { admitCheckout },
+                actions: { async execute(id: string, value: unknown, options?: { artifactBinaryTransfer?: NonNullable<
+                    import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions['artifactBinaryTransfer']> }) {
+                    if (id === 'artifact.get') return { artifact: { artifactId, revision, header, access: 'owner', body: snapshot } };
+                    if (id !== 'artifact.update') throw new Error(`Unexpected Action: ${id}`);
+                    const destination = ArtifactActionInputSchemasV1['artifact.update'].parse(value);
+                    if (!('uploadHandle' in destination)) throw new Error('Artifact update lost the binary handle');
+                    retained = options?.artifactBinaryTransfer?.consume?.(destination)?.bytes;
+                    return { artifactId, revision: { headerVersion: 1, bodyVersion: 2 } };
+                } },
+            },
+        } as unknown as PluginInvocationContext;
+
+        const result = await designMediaActions[DESIGN_ACTION_IDS.assetsImport].run({ artifactId, expectedRevision: revision, source }, context);
+        expect(admitCheckout.mock.calls).toEqual([[{ workspaceId: source.workspaceId, machineId: source.machineId, access: 'read' }]]);
+        expect(listDirectory.mock.calls).toEqual([[source.path]]);
+        expect(readFiles.mock.calls).toEqual([[['media/icons/mark.PNG', 'media/icons/logo.svg']]]);
+        const saved = decodeDesignPackageV1(retained!);
+        expect(JSON.parse(saved.snapshot).assets).toEqual(result.assetIds);
+        expect([...saved.assets.values()].map(({ mime }) => mime)).toEqual(['image/png', 'image/svg+xml']);
+        expect([...saved.assets.values()][0]?.bytes).toEqual(png);
+        expect(new TextDecoder().decode([...saved.assets.values()][1]?.bytes)).not.toContain('onload');
+
+        const denial = Object.assign(new Error('Checkout access denied'), { code: 'access_denied' });
+        admitCheckout.mockRejectedValueOnce(denial);
+        await expect(designMediaActions[DESIGN_ACTION_IDS.assetsImport].run({ artifactId, expectedRevision: revision, source }, context))
+            .rejects.toBe(denial);
+        expect(listDirectory).toHaveBeenCalledTimes(1);
+    });
+
     it.each(['session', 'checkout'] as const)('imports %s images and Google Fonts through the registered Actions and duplicates the resulting Work', async source => {
         const artifactId = 'source-work';
         const signal = new AbortController().signal;
@@ -81,7 +210,11 @@ describe('Design media mutation', () => {
         expect(retained.fontFaces).toEqual([{ assetId: createDesignPackageAssetV1('font/woff2', font).assetId, family: 'Example' }]);
     });
 
-    it('adds a Studio image through the own-Account write path: no Ask on a mounted press, Ask for every other caller', async () => {
+    it.each([
+        ['image/png', btoa(String.fromCharCode(137, 80, 78, 71, 13, 10, 26, 10, 1))],
+        ['image/gif', btoa('GIF89a')],
+        ['image/svg+xml', btoa('<svg onload="bad()"><script>bad()</script><path d="M0 0L1 1"/></svg>')],
+    ])('stores a valid %s through the Studio image Action', async (mime, data) => {
         const action = designMediaActions[DESIGN_ACTION_IDS.assetsAdd];
         // The same own-Account declaration as `layers/edit`, which the host admits without a prompt on a mounted press.
         const edit = designActions[DESIGN_ACTION_IDS.edit];
@@ -94,7 +227,6 @@ describe('Design media mutation', () => {
         const work = { v: 1, kind: header.kind, roots: [], nodes: {}, frames: {}, viewports: [], themeModes: [], assets: [] };
         let revision = { headerVersion: 1, bodyVersion: 3 };
         let saved: Uint8Array | undefined;
-        const png = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, 1);
         const context = {
             signal: new AbortController().signal, accountScope: { serverId: 'home', accountId: 'account' },
             services: { actions: { async execute(id: string, value: unknown, options?: { artifactBinaryTransfer?: NonNullable<
@@ -108,14 +240,21 @@ describe('Design media mutation', () => {
                 return { artifactId: 'work', revision };
             } } },
         } as unknown as PluginAccountActionContext;
-        const input = { ref: { serverId: 'home', artifactId: 'work' }, expectedRevision: revision, mime: 'image/png',
-            data: btoa(String.fromCharCode(...png)) };
+        const input = { ref: { serverId: 'home', artifactId: 'work' }, expectedRevision: revision, mime, data };
         const result = await action.run(input, context);
-        const asset = createDesignPackageAssetV1('image/png', png);
-        expect(result).toMatchObject({ revision: { headerVersion: 1, bodyVersion: 4 }, assetIds: [asset.assetId] });
+        expect(result).toMatchObject({ revision: { headerVersion: 1, bodyVersion: 4 } });
         const retained = decodeDesignPackageV1(saved!);
-        expect(retained.assets.get(asset.assetId)?.bytes).toEqual(png);
-        expect(JSON.parse(retained.snapshot).assets).toEqual([asset.assetId]);
+        const [asset] = retained.assets.values();
+        expect(asset?.mime).toBe(mime);
+        if (mime === 'image/svg+xml') {
+            const sanitized = new TextDecoder().decode(asset?.bytes);
+            expect(sanitized).toContain('<svg xmlns="http://www.w3.org/2000/svg">');
+            expect(sanitized).toContain('d="M0 0L1 1"');
+            expect(sanitized).not.toMatch(/script|onload|bad\(\)/u);
+        } else {
+            expect(asset?.bytes).toEqual(Uint8Array.from(atob(data), byte => byte.charCodeAt(0)));
+        }
+        expect(JSON.parse(retained.snapshot).assets).toEqual([asset?.assetId]);
         // A stale basis and a file that is not the image it claims are refused before anything is saved.
         await expect(action.run({ ...input, expectedRevision: { headerVersion: 1, bodyVersion: 3 } }, context))
             .rejects.toMatchObject({ code: 'version_mismatch' });

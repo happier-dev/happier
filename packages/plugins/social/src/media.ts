@@ -5,7 +5,7 @@ import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { findUnboundMedia } from './postDraft.js';
 import { hashBytes } from './postHash.js';
-import { artifactRevision, closed, scheduledProject, text, type StoredAttachment, type StoredPart } from './postRecords.js';
+import { artifactRevision, closed, mimeType, scheduledProject, sha256, text, timestamp, type StoredAttachment, type StoredPart } from './postRecords.js';
 import { refusal, type Media } from './providers/contract.js';
 
 const mediaTypes = new Map<string, Media['type']>([
@@ -42,11 +42,25 @@ export const prepareMediaInput = defineProtocolObject({
     path: text.optional(), altText: text.optional(), artifactId: text.optional(), artifactRevision: artifactRevision.optional(),
     /** Where `path` lives when the caller has no workspace (an app page): the file is captured as an Artifact from there. */
     project: scheduledProject.optional(),
+    /**
+     * The digest, MIME type and size the capture that wrote this exact Artifact revision reported (Design's `screenshot`).
+     * Attaching trusts them without reading the bytes; every publish and schedule reads the bytes and refuses
+     * `media_changed` when they differ.
+     */
+    sha256: sha256.optional(), mimeType: mimeType.optional(), size: timestamp.optional(),
 }, closed);
 
 export async function prepareMedia(input: ReturnType<typeof prepareMediaInput.parse>, context: PluginInvocationContext) {
     const { path, artifactId, altText, project } = input;
     if ((!path && !artifactId) || (input.artifactRevision && !artifactId)) throw refusal('invalid_input');
+    if (input.sha256 || input.mimeType || input.size !== undefined) {
+        const { artifactRevision: revision, sha256: digest, mimeType: type, size } = input;
+        if (!artifactId || !revision || !digest || !type || path !== undefined || project) throw refusal('invalid_input');
+        return {
+            path: 'attachment.' + mediaSuffix[type], ...(altText === undefined ? {} : { altText }),
+            artifactId, artifactRevision: revision, sha256: digest, mimeType: type, ...(size === undefined ? {} : { size }),
+        };
+    }
     const artifact = artifactId ? await readArtifact(input, context) : undefined;
     const source = artifact ? undefined : await localMedia({ path: path! }, context, false, project);
     const bytes = artifact?.bytes ?? await source!.read(0, source!.size);

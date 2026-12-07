@@ -248,6 +248,23 @@ export function designLayerGlyph(
   return 'box';
 }
 
+/**
+ * A hidden svg that only holds `<defs>` (the Color grading filter holder) draws nothing and is edited from the layer it
+ * grades, so it is not a row people arrange.
+ */
+function definitionsHolder(frame: DesignFrameV1, layer: ElementLayer) {
+  return (
+    layer.namespace === 'svg' &&
+    layer.tag === 'svg' &&
+    layer.attributes['aria-hidden'] === 'true' &&
+    layer.children.length > 0 &&
+    layer.children.every((id) => {
+      const child = frame.layerTree.nodes[id];
+      return child?.kind !== 'element' || child.tag === 'defs';
+    })
+  );
+}
+
 /** The Layers body's rows for one frame: element layers in tree order, collapsed subtrees left out. */
 export function designLayerRows(
   frame: DesignFrameV1,
@@ -257,7 +274,7 @@ export function designLayerRows(
   const rows: DesignLayerRow[] = [];
   const visit = (id: string, depth: number) => {
     const layer = frame.layerTree.nodes[id];
-    if (layer?.kind !== 'element') return;
+    if (layer?.kind !== 'element' || definitionsHolder(frame, layer)) return;
     const children =
       textOf(frame, layer) === null ? elementChildren(frame, layer) : [];
     const open = expanded.has(id);
@@ -395,11 +412,15 @@ export function designOtherStyles(
   frame: DesignFrameV1,
   layerId: string,
   stylesOf: DesignStylesOf = inlineStyles,
+  /** The properties further Style controls show for these values (the Effects model's `designEffectStyleProperties`). */
+  shownElsewhere: (styles: Readonly<Record<string, string>>) => ReadonlySet<string> = () => new Set(),
 ): readonly Readonly<{ property: string; value: string }>[] {
   const layer = frame.layerTree.nodes[layerId];
   if (layer?.kind !== 'element') return [];
-  return Object.entries(stylesOf(layerId, layer))
-    .filter(([property]) => !OWNED_STYLE.has(property))
+  const styles = stylesOf(layerId, layer);
+  const shown = shownElsewhere(styles);
+  return Object.entries(styles)
+    .filter(([property]) => !OWNED_STYLE.has(property) && !shown.has(property))
     .map(([property, value]) => ({ property, value }));
 }
 

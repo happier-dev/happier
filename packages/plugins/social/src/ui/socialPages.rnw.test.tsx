@@ -9,7 +9,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec } from '@happier-dev/plugin-sdk/actions';
+import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { SOCIAL_ACTIONS } from '../actionIds.js';
 import * as social from '../manifest.js';
 import {
   createPluginTestkit,
@@ -129,13 +131,14 @@ async function mount(
   return fixture;
 }
 
-async function mountNative(surface: ReturnType<typeof defineUiSurface>, handlers: PluginUiTestkitHostHandlers) {
+async function mountNative(surface: ReturnType<typeof defineUiSurface>, handlers: PluginUiTestkitHostHandlers, launchInput?: JsonValue) {
   let fixture!: PluginUiTestkit;
   await act(async () => {
     fixture = await createPluginUiTestkit({
       identity: { instanceId: 'social-native', mountNonce: 'mount-1' },
       authorPlugin: { id: 'happier.social', version: '0.0.0' },
       surface,
+      ...(launchInput === undefined ? {} : { launchInput }),
       surfaceContext: createSurfaceContextFixture({ locale: 'en-US', platform: 'web' }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       handlers,
@@ -271,6 +274,56 @@ describe('Social native surfaces', () => {
     await page.press(await page.getByRole('button', { name: 'Save changes' }));
     expect(calls).toEqual([['scheduled-update', { scheduledPostId: 'draft', account: nativeAccount,
       parts: [{ text: 'Updated draft', media: [{ path: 'new.mp4', sha256 }] }] }]]);
+  });
+
+  it('binds only copy input on the open post and offers Undo after its mounted edit is acknowledged', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    type Watch = NonNullable<PluginUiHostApi['watchCurrentUiAction']>;
+    let receive: Parameters<Watch>[0] | undefined;
+    let enrichment: unknown;
+    let revision = 1;
+    let text = 'Original copy';
+    const calls: unknown[] = [];
+    const page = await mountNative(context => surface({ ...context, hostApi: {
+      ...context.hostApi, watchCurrentUiAction: async listener => {
+        receive = listener;
+        return { dispose() { receive = undefined; } };
+      },
+    } }), {
+      publishCurrentUiContext: ({ enrichment: value }) => { enrichment = value; },
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === 'account-info') return null;
+        if (id === SOCIAL_ACTIONS.scheduledUpdate) {
+          calls.push(input);
+          revision++;
+          text = 'Original copy';
+          return { scheduledPostId: 'draft', revision, inverseParts: [{ text: 'Agent copy' }] };
+        }
+        return { items: [{ id: 'draft', account: nativeAccount, revision, scheduledAt: NOW,
+          parts: [{ text }], automation: { enabled: true }, outcome: null }], nextCursor: null };
+      },
+    });
+    const row = (await page.getAllByRole('button')).find(({ name }) => name?.includes('Original copy'));
+    if (!row) throw new Error('Scheduled draft is missing');
+    await page.press(row);
+    const action = SOCIAL_ACTIONS.scheduledUpdate;
+    expect(enrichment).toMatchObject({ recordRef: { kind: 'scheduled-post', id: 'draft' }, commands: [{
+      actionInputKeys: ['parts'],
+      command: { kind: 'executeAction', action, input: { scheduledPostId: 'draft', account: nativeAccount, expectedRevision: 1 } },
+    }] });
+    await act(async () => receive?.({ action, input: { scheduledPostId: 'other' },
+      result: { scheduledPostId: 'other', scheduledAt: NOW, contentHash: null, revision: 2, inverseParts: [{ text: 'Foreign copy' }] } }));
+    expect(byTestId('social.detail.undoAgentEdit')).toBeNull();
+
+    revision = 2;
+    text = 'Agent copy';
+    await act(async () => receive?.({ action, input: { scheduledPostId: 'draft', account: nativeAccount, expectedRevision: 1, parts: [{ text }] },
+      result: { scheduledPostId: 'draft', scheduledAt: NOW, contentHash: null, revision, inverseParts: [{ text: 'Original copy' }] } }));
+    await page.press(await page.getByRole('button', { name: 'Undo agent edit' }));
+    expect(calls).toEqual([{ scheduledPostId: 'draft', account: nativeAccount, expectedRevision: 2, parts: [{ text: 'Original copy' }] }]);
+    expect(byTestId('social.detail.undoAgentEdit')).toBeNull();
   });
 
   it('refreshes accounts after managing a connection without reading post history again', async () => {
@@ -540,7 +593,7 @@ describe('Growth → Social → Posts', () => {
       'Free for open source.',
     );
     expect(byTestId('social.detail.footer')?.textContent).toContain(
-      'Edit with agent',
+      'Edit with an agent',
     );
     await page.press(await page.getByRole('button', { name: 'Cancel post' }));
     expect(calls).toEqual([
@@ -885,7 +938,9 @@ describe('Growth → Social → New post', () => {
     const sends: string[] = [];
     const sessions: string[] = [];
     const page = await liveComposer(['x'], id => { sends.push(id); return { status: 'published' }; }, {
-      openNewSession: ({ request }) => { sessions.push(request.prompt ?? ''); },
+      openSideChat: ({ request }) => {
+        if (request.kind === 'seed') sessions.push(request.seed.prompt ?? '');
+      },
     });
     await page.press(await page.getByRole('radio', { name: 'Schedule' }));
     await page.press(await buttonNamed(page, 'Schedule 1 posts'));
@@ -903,6 +958,28 @@ describe('Growth → Social → New post', () => {
     items: [{ id: 'queued', account: accountFor('x'), scheduledAt: NOW + 86_400_000, parts: [{ text: 'Queued post' }], outcome: null,
       automation: { automationId: 'a-1', enabled: true, missedSchedules: [], project: { ...project, sessionPlacement: { kind: 'machineDefault' } } } }],
     nextCursor: null,
+  });
+
+  it('opens the selected scheduled post beside its detail and keeps manual editing available', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const requests: unknown[] = [];
+    const page = await mountNative(surface, {
+      executeAction: ({ action }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'scheduled-list') return queuedFrom(lumenProject)();
+        if (id === 'connectedServices.accounts.list') return { accounts: [{
+          account: { ref: accountFor('x'), displayName: 'x', status: 'connected' },
+        }] };
+        return null;
+      },
+      openSideChat: ({ request }) => { requests.push(request); },
+    });
+    await page.press(await buttonNamed(page, 'Queued post'));
+    await page.press(await page.findByRole('button', { name: 'Edit with an agent' }));
+    expect(requests).toEqual([expect.objectContaining({ kind: 'seed', seed: expect.objectContaining({
+      prompt: expect.stringContaining('Scheduled post ID: queued.'),
+    }) })]);
+    expect(await page.findByRole('button', { name: 'Edit post…' })).toBeDefined();
   });
 
   /**
@@ -1188,6 +1265,34 @@ describe('Growth → Social → New post', () => {
     expect(draft).toMatchObject({ accounts: [{ accountId: 'x-lumendev' }], media: [LAUNCH_CARD] });
   });
 
+  it('says how many images each ready network gets, and names every image a public link is missing for', async () => {
+    await postsPage({
+      compose: true, plugins: ALL_PLUGINS, accounts: [ACCOUNTS[0], INSTAGRAM_ACCOUNT],
+      media: [LAUNCH_CARD, { ...LAUNCH_CARD, artifactId: 'launch-card-2', path: 'launch-card-2.png' }],
+    });
+    await enterText('Post text', 'Lumen 1.43 ships today.');
+    expect(byTestId('social.compose.target.x-lumendev')?.textContent).toContain('2 images');
+    expect(byTestId('social.compose.target.ig-lumen')?.textContent).toContain('Instagram needs a public image link to publish these images.');
+  });
+
+  it('offers Home delivery for Instagram\u2019s images: a scheduled post from Home needs no public link, posting now still does', async () => {
+    const { page } = await postsPage({
+      compose: true, plugins: ALL_PLUGINS, accounts: [INSTAGRAM_ACCOUNT], media: [LAUNCH_CARD],
+      cloudSites: [{ id: 'site-1', displayName: 'Lumen' }],
+    });
+    await enterText('Post text', 'Lumen 1.43 ships today.');
+    expect(byTestId('social.compose.target.ig-lumen')?.textContent).toContain('needs a public image link');
+    await page.press(await page.getByRole('button', { name: 'Schedule from Home' }));
+    expect(byTestId('social.compose.delivery')?.getAttribute('aria-label')).toBe('Scheduled delivery: From Home (Cloud)');
+    expect(byTestId('social.compose.target.ig-lumen')?.textContent).not.toContain('public image link');
+    expect(byTestId('social.compose.homeDelivery')).toBeNull();
+    await page.press(await page.getByRole('radio', { name: 'Post now' }));
+    expect(byTestId('social.compose.target.ig-lumen')?.textContent).toContain('needs a public image link');
+
+    const without = await postsPage({ compose: true, plugins: ALL_PLUGINS, accounts: [INSTAGRAM_ACCOUNT], media: [LAUNCH_CARD] });
+    expect(await without.page.queryByRole('button', { name: 'Schedule from Home' })).toBeUndefined();
+  });
+
   it('gives publish the attached media as the post\u2019s own part, and no media key without any', () => {
     const base = { text: 'Lumen 1.43 ships today.', accounts: [], scheduledAt: null } as const;
     expect(socialComposerParts({ ...base, media: [LAUNCH_CARD] })).toEqual([{ text: base.text, media: [LAUNCH_CARD] }]);
@@ -1308,6 +1413,83 @@ describe('Growth: Social live published posts', () => {
     expect(plugs).toEqual([{ scheduledPostId: 'sent', part: { text: 'Try it: https://lumen.dev' }, delayMinutes: 30,
       project: { machineId: 'machine-1', directory: '/work/lumen' } }]);
     expect(byTestId('social.autoPlug')?.textContent).toContain('Follow-up scheduled');
+  });
+});
+
+describe('Social surface: Send to Social', () => {
+  const capture = { artifactId: 'launch-card', artifactRevision: { bodyVersion: 4, headerVersion: 1 }, sha256: 'b'.repeat(64),
+    mimeType: 'image/png', size: 48_213, altText: 'Lumen 1.43 launch card' } as const;
+
+  it('opens the Composer with the handed-over images, attached from their capture digest with no Artifact read', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const calls: Called = [];
+    const page = await mountNative(surface, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'action.spec.get') throw new Error('unknown_action');
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === 'account-info') return null;
+        if (id === 'media/prepare' || id === 'artifact.get') {
+          calls.push([id, input]);
+          return { path: 'attachment.png', ...(input as object) } as never;
+        }
+        return { items: [], nextCursor: null };
+      },
+    }, { compose: { media: [capture] } });
+    expect(byTestId('social.compose')).not.toBeNull();
+    expect(calls).toEqual([['media/prepare', capture]]);
+    expect(byTestId('social.compose.visuals')?.textContent).toContain('attachment.png');
+    const alt = [...document.querySelectorAll('input')].find(field => field.getAttribute('aria-label') === 'Alt text for attachment.png');
+    expect(alt?.value).toBe('Lumen 1.43 launch card');
+    await page.press(await page.getByRole('button', { name: 'Back to posts' }));
+    expect(byTestId('social.compose')).toBeNull();
+  });
+
+  it('keeps the typed post text across Design visual: it goes to Design and comes back with the images', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const opened: unknown[] = [];
+    const handlers: PluginUiTestkitHostHandlers = {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'action.spec.get') {
+          if (String((input as { id?: unknown }).id).startsWith('happier.design/')) return {} as never;
+          throw new Error('unknown_action');
+        }
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === 'account-info') return null;
+        if (id === 'media/prepare') return { path: 'attachment.png', ...(input as object) } as never;
+        return { items: [], nextCursor: null };
+      },
+      openSurface: ({ view, input }) => { opened.push([view, input]); },
+    };
+    const first = await mountNative(surface, handlers, { compose: { media: [capture] } });
+    await enterText('Post text', 'Lumen 1.43 ships today.');
+    await first.press(await first.getByRole('button', { name: 'Design visual' }));
+    expect(opened).toEqual([[{ pluginId: 'happier.design', localId: 'design-home' }, { socialDraft: { text: 'Lumen 1.43 ships today.' } }]]);
+    await first.dispose();
+    mounted.splice(mounted.indexOf(first), 1);
+
+    await mountNative(surface, handlers, { compose: { text: 'Lumen 1.43 ships today.', media: [capture] } });
+    const field = [...document.querySelectorAll('textarea')].find(item => item.getAttribute('aria-label') === 'Post text');
+    expect(field?.value).toBe('Lumen 1.43 ships today.');
+    expect(byTestId('social.compose.visuals')?.textContent).toContain('attachment.png');
+  });
+
+  it('opens the Posts page as usual when the hand-over is not an exact capture', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const calls: Called = [];
+    await mountNative(surface, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'media/prepare') calls.push([id, input]);
+        if (id === 'action.spec.get') throw new Error('unknown_action');
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === 'account-info') return null;
+        return { items: [], nextCursor: null };
+      },
+    }, { compose: { media: [{ artifactId: 'launch-card' }] } });
+    expect(byTestId('social.compose')).toBeNull();
+    expect(calls).toEqual([]);
   });
 });
 

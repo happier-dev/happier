@@ -1,5 +1,5 @@
 import { useState, type ReactElement, type ReactNode } from 'react';
-import { measureApprovalPostLength } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { measureApprovalPostLength } from '@happier-dev/plugin-sdk/actions';
 import {
   Avatar,
   Button,
@@ -236,6 +236,7 @@ export function ThreadPreview(
 export function QueuedPostDetail(
   props: Readonly<{
     post: SocialQueuedPost;
+    agentEdit?: ReactNode;
     clock: SocialClock;
     intents: SocialPostIntents;
     mark: SocialNetworkMark;
@@ -339,6 +340,7 @@ export function QueuedPostDetail(
         }} /> : null}
       {(editor === 'parts' || editor === 'time') && editable && intents.saveScheduled ? <ScheduledEditForm key={editor} post={post} mode={editor}
         onSave={async patch => { const saved = await intents.saveScheduled!(post, patch); if (saved) setEditor(null); return saved; }} /> : null}
+      {props.agentEdit}
       {unconfirmed && (unconfirmed.profileUrl || intents.reconcile) ? (
         <DetailsPaneFooter testID="social.detail.footer">
           {unconfirmed.profileUrl ? <Button
@@ -352,13 +354,17 @@ export function QueuedPostDetail(
       ) : null}
       {!unconfirmed && <DetailsPaneFooter testID="social.detail.footer">
         <Row gap="small" align="center">
-          {!intents.saveScheduled || editable ? <Button
-            title={intents.saveScheduled
-              ? post.attention?.kind === 'mediaMissing' ? t('plugins.social.action.relink', 'Relink file…') : t('plugins.social.action.edit', 'Edit post…')
-              : t('plugins.social.action.editWithAgent', 'Edit with agent')}
+          {intents.saveScheduled && editable ? <Button
+            title={post.attention?.kind === 'mediaMissing' ? t('plugins.social.action.relink', 'Relink file…') : t('plugins.social.action.edit', 'Edit post…')}
             variant="secondary"
-            onPress={() => intents.saveScheduled ? setEditor('parts') : intents.editWithAgent(post)}
+            onPress={() => setEditor('parts')}
             testID="social.detail.edit"
+          /> : null}
+          {editable ? <Button
+            title={t('plugins.social.action.editWithAgent', 'Edit with an agent')}
+            variant="secondary"
+            onPress={() => intents.editWithAgent(post)}
+            testID="social.detail.editWithAgent"
           /> : null}
           {post.attention?.kind !== 'partial' && (
             <Button

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { defineAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/connected-accounts';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
-import { pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol/plugins/actions/invocation';
+import { pluginActionRequiresPresentUserIntent } from '../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
 import * as social from './manifest.js';
 import { closed, jsonValue, parts, scheduledPosts, text, timestamp } from './postRecords.js';
 

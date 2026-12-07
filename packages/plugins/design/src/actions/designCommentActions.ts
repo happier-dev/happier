@@ -4,7 +4,8 @@ import {
     CanvasCommentAskAgentInputV1Schema, CanvasCommentListInputV1Schema, CanvasCommentReplyInputV1Schema,
     prepareCanvasDiscussionMutationV1,
 } from '@happier-dev/plugin-sdk/actions';
-import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { formatExpressionFallbackV1, projectNativeJsonValueForTransport, readDiscussionMessageExpressionV1,
+    readDiscussionMessagePartsV1 } from '@happier-dev/plugin-sdk/protocol';
 import { classifyAccountActorLabelV1 } from '@happier-dev/plugin-sdk/ui';
 import type { CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
 import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
@@ -26,11 +27,19 @@ function authorName(message: DiscussionOpenedMessageV1): string {
 export function projectDesignDiscussionMessage(row: DiscussionOpenedMessageV1) {
     const content = row.content;
     const text = content && ('parts' in content ? content : content.kind === 'canvas_node_comment' ? content.content : null);
-    const body = text?.parts.flatMap(part => part.t === 'text' ? [part.text] : []).join('');
+    const parts = text ? readDiscussionMessagePartsV1(text).flatMap(part => {
+        if (part.t === 'text') return [{ text: part.text }];
+        if (part.t === 'attachment') return [{ text: part.attachment.name }];
+        if (part.t === 'mention') return [{ text: part.participant.kind === 'account' ? '@Collaborator' : '@Happier Agent' }];
+        const expression = readDiscussionMessageExpressionV1(part);
+        if (expression) return [{ text: formatExpressionFallbackV1(expression), expression }];
+        return part.t === 'reference' ? [{ text: part.reference.label ?? part.reference.token }] : [];
+    }) : [];
+    const body = parts.map(part => part.text).join('');
     if (!body) return { row, comment: null };
     const name = authorName(row);
     return { row, comment: {
-        id: row.id, text: body,
+        id: row.id, text: body, parts,
         author: { name, initials: name.split(/\s+/u).slice(0, 2).map(word => word[0]).join('').toUpperCase(),
             color: 'var(--dce-accent)', agent: row.producerV1?.kind === 'agent' },
         at: new Date(row.createdAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }),

@@ -338,6 +338,16 @@ describe('a draft adapted per network', () => {
     expect(facts([{ ...image, mediaDeliveryUrl: 'https://cdn.example.com/launch-card.png' }]).map(([, , link]) => link))
       .toEqual([false, false, false, false, false]);
   });
+
+  it('needs no public link when Home publishes a scheduled post and serves its Artifact images, but still does for a project file', () => {
+    const instagram = { id: 'ig', network: 'instagram', handle: '@lumen.studio', displayName: 'Lumen', profileUrl: 'https://example.com/lumen', reconnectRequired: false };
+    const image = { artifactId: 'artifact-card', artifactRevision: { bodyVersion: 3 }, sha256: 'a'.repeat(64), path: 'launch-card.png' };
+    const linked = (media: NonNullable<Parameters<typeof socialDraftTargets>[0]['media']>, homeDelivery: boolean) =>
+      socialDraftTargets({ text: 'Lumen 1.43', accounts: [instagram], selected: ['ig'], media, homeDelivery })[0]!.needsPublicMediaLink;
+    expect(linked([image], true)).toBe(false);
+    expect(linked([image], false)).toBe(true);
+    expect(linked([{ path: 'media/card.png', sha256: 'a'.repeat(64) }], true)).toBe(true);
+  });
 });
 
 describe('a draft tailored per network', () => {

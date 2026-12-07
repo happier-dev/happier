@@ -1,6 +1,6 @@
 import { serializeDesignSvgDocument } from '../artifacts/designExport.js';
 import {
-    serializeDesignAttributes, serializeDesignFontFaces, serializeDesignInlineStyles,
+    projectDesignFrameReferences, serializeDesignAttributes, serializeDesignFontFaces, serializeDesignInlineStyles,
     serializeDesignMarkup, serializeDesignStyleBlock,
 } from '../artifacts/designCode.js';
 import type { DesignPackageAssetV1, DesignPackageFontFaceV1 } from '../artifacts/designPackageV1.js';
@@ -18,8 +18,11 @@ type DesignRenderDocumentInput = Readonly<{
 
 /** The Artifact parser validates tags, attributes and styles before this inert document is compiled. */
 export function compileDesignRenderDocument(input: DesignRenderDocumentInput): string {
-    const layerHtml = serializeDesignMarkup(input.frame.layerTree, { ...input, layerIdAttribute: DESIGN_LAYER_ATTRIBUTE });
-    const authorCss = serializeDesignStyleBlock(designFrameQueryCss(input.frame.stylesheet));
+    const frame = projectDesignFrameReferences(input.frame);
+    const layerHtml = serializeDesignMarkup(frame.layerTree, {
+        ...input, layerIdAttribute: DESIGN_LAYER_ATTRIBUTE,
+    });
+    const authorCss = serializeDesignStyleBlock(designFrameQueryCss(frame.stylesheet));
     const fonts = serializeDesignFontFaces(input);
     const { width, height } = input.viewport;
     const style = serializeDesignInlineStyles(designFrameRootStyles({ width, height, tokens: input.tokens, frame: input.frame }));
@@ -31,10 +34,11 @@ export function compileDesignRenderDocument(input: DesignRenderDocumentInput): s
 
 /** Compile the same isolated frame for rasterization by the mounted browser's canvas. */
 export function compileDesignRenderSvg(input: DesignRenderDocumentInput): string {
-    const { frame, tokens, viewport: { width, height } } = input;
+    const { tokens, viewport: { width, height } } = input;
+    const frame = projectDesignFrameReferences(input.frame);
     const hostStyle = `all:initial;display:block;position:relative;contain:strict;overflow:clip;container-type:size;width:${width}px;height:${height}px`;
     const frameStyle = serializeDesignInlineStyles(designFrameRootStyles({ width, height, tokens, frame }));
     const css = `${serializeDesignFontFaces(input)}${DESIGN_FRAME_ISOLATION_CSS}
 ${designFrameQueryCss(frame.stylesheet)}`;
-    return serializeDesignSvgDocument(input, css, frameStyle, hostStyle);
+    return serializeDesignSvgDocument({ ...input, frame }, css, frameStyle, hostStyle);
 }

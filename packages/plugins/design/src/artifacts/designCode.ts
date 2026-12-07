@@ -4,8 +4,9 @@ import { compile } from 'css-select';
 import { AttributeAction, parse, SelectorType, type Selector } from 'css-what';
 import { Document, Element, Text, type AnyNode, type ChildNode } from 'domhandler';
 import postcss from 'postcss';
-import type { DesignLayerV1, DesignStylesV1, DesignLayerTreeV1 } from './designMarkup.js';
+import { DESIGN_BLOCK_BASE_ATTRIBUTE, type DesignLayerV1, type DesignStylesV1, type DesignLayerTreeV1 } from './designMarkup.js';
 import type { DesignPackageAssetV1, DesignPackageFontFaceV1 } from './designPackageV1.js';
+import { projectDesignFrameReferenceScene, projectDesignReferences } from './designReferences.js';
 import type { DesignFrameV1 } from './designWorkV1.js';
 
 function designDom(tree: DesignLayerTreeV1) {
@@ -79,6 +80,12 @@ export function inlineDesignCascade(frame: DesignFrameV1): ReadonlyMap<string, D
     return computeDesignCascade(frame, postcss.parse(frame.stylesheet));
 }
 
+export function projectDesignFrameReferences(frame: DesignFrameV1, scope = frame.frameId): DesignFrameV1 {
+    let cascade: ReadonlyMap<string, DesignStylesV1> | undefined;
+    return projectDesignFrameReferenceScene(frame, scope, frame.stylesheet
+        ? id => (cascade ??= inlineDesignCascade(frame)).get(id) : undefined);
+}
+
 function computeDesignCascade(frame: DesignFrameV1, stylesheet: postcss.Root): ReadonlyMap<string, DesignStylesV1> {
     const elements = designDom(frame.layerTree);
     const matchesById = new Map<string, Map<string, { weight: Specificity; value: string }>>();
@@ -129,6 +136,8 @@ type ElementLayer = Extract<DesignLayerV1, { kind: 'element' }>;
 type Media = Readonly<{
     assets?: ReadonlyMap<string, DesignPackageAssetV1>;
     fontFaces?: readonly DesignPackageFontFaceV1[];
+    /** Namespaces referenced mask/filter/gradient ids (`projectDesignReferences`); exporters pass the frame id. */
+    referenceScope?: string;
 }>;
 
 type DesignMarkupSerializer = Readonly<{
@@ -169,8 +178,13 @@ function serializeDesignLayers(
             continue;
         }
         let attributes: Readonly<Record<string, string>> = layer.attributes;
+        if (Object.hasOwn(attributes, DESIGN_BLOCK_BASE_ATTRIBUTE)) {
+            const { [DESIGN_BLOCK_BASE_ATTRIBUTE]: _base, ...visible } = attributes;
+            attributes = visible;
+        }
         if (layer.assetId !== undefined && resolveAsset) {
-            attributes = { ...attributes, src: resolveAsset(layer.assetId) };
+            const attribute = layer.namespace === 'svg' && layer.tag === 'image' ? 'href' : 'src';
+            attributes = { ...attributes, [attribute]: resolveAsset(layer.assetId) };
         }
         chunks.push(serializer.start(layer, id, attributes));
         if (isVoid(layer) || layer.children.length === 0) chunks.push(serializer.end(layer));
@@ -203,7 +217,8 @@ export function serializeDesignMarkup(tree: DesignLayerTreeV1, options: Media & 
         : options.syntax === 'template'
             ? (value: string) => escapeDesignMarkupText(value).replaceAll('{', '&#123;').replaceAll('}', '&#125;')
             : escapeDesignMarkupText;
-    return serializeDesignLayers(tree, {
+    const scene = options.referenceScope === undefined ? tree : projectDesignReferences(tree, options.referenceScope);
+    return serializeDesignLayers(scene, {
         text: escape,
         start(layer, id, attributes) {
             const style = serializeDesignInlineStyles(layer.styles);
@@ -238,6 +253,7 @@ export function generateDesignCode(
     tokens: DesignStylesV1 = {},
     options?: Media & Readonly<{ viewport: { width: number; height: number } }>,
 ): string {
+    frame = projectDesignFrameReferences(frame, options?.referenceScope);
     const stylesheet = postcss.parse(frame.stylesheet);
     // Rules that depend on the embedding browser must stay in the cascade.
     const preserveStylesheet = options !== undefined && stylesheet.nodes.some(node =>

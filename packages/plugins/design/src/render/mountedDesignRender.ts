@@ -1,4 +1,5 @@
-import { collectFixedRenderStyles } from '@happier-dev/plugin-sdk/ui/client';
+import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
+import { collectDesignGeometry, collectFixedRenderStyles } from '@happier-dev/plugin-sdk/ui/client';
 import { PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } from '@happier-dev/plugin-sdk/ui/client';
 import {
     HostedMountedRenderHostMessageV1Schema,
@@ -24,6 +25,36 @@ type OpenedDesignMedia = Readonly<{
     assets: ReadonlyMap<string, DesignPackageAssetV1>;
     fontFaces: readonly DesignPackageFontFaceV1[];
 }>;
+
+export async function rasterizeMountedDesignFrame(
+    document: Document,
+    scene: Parameters<typeof compileDesignRenderSvg>[0],
+    options: Readonly<{ scale: number; mime: 'image/png' | 'image/jpeg'; transparent?: boolean; signal?: AbortSignal }>,
+): Promise<Blob> {
+    const frame = options.transparent ? {
+        ...scene.frame,
+        styles: Object.fromEntries(Object.entries(scene.frame.styles).filter(([key]) => key !== 'background' && !key.startsWith('background-'))),
+    } : scene.frame;
+    const image = document.createElement('img');
+    const svg = compileDesignRenderSvg({ ...scene, frame });
+    image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    await image.decode();
+    options.signal?.throwIfAborted();
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(scene.viewport.width * options.scale);
+    canvas.height = Math.round(scene.viewport.height * options.scale);
+    const drawing = canvas.getContext('2d');
+    if (!drawing) throw new Error('This browser cannot draw the Design frame.');
+    if (options.mime === 'image/jpeg') {
+        drawing.fillStyle = '#fff';
+        drawing.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    drawing.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return new Promise((resolve, reject) => canvas.toBlob(blob => {
+        if (blob?.type === options.mime) resolve(blob);
+        else reject(new Error('The browser could not encode the requested image format.'));
+    }, options.mime));
+}
 
 function renderEngine(userAgent: string): 'chromium' | 'webkit' | 'gecko' | undefined {
     if (/Firefox\//u.test(userAgent)) return 'gecko';
@@ -65,24 +96,11 @@ async function observeMountedDesign(
     if (!scene.ok) return stale;
     const { frame, viewport, tokens } = scene;
     if (request.operation.kind === 'screenshot') {
-        const image = document.createElement('img');
-        if (typeof image.decode !== 'function') return unavailable;
-        const svg = compileDesignRenderSvg({ frame, viewport, tokens: tokens ?? {},
-            ...(media ? { assets: media.assets, fontFaces: media.fontFaces } : {}) });
-        image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-        await image.decode();
-        if (signal.aborted) return stale;
-        const canvas = document.createElement('canvas');
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
-        const drawing = canvas.getContext('2d');
-        if (!drawing) return unavailable;
-        drawing.drawImage(image, 0, 0);
-        const bitmap = canvas.toDataURL('image/png');
-        const prefix = 'data:image/png;base64,';
-        if (!bitmap.startsWith(prefix) || bitmap.length === prefix.length) return unavailable;
+        const bitmap = await rasterizeMountedDesignFrame(document, { frame, viewport, tokens: tokens ?? {},
+            ...(media ? { assets: media.assets, fontFaces: media.fontFaces } : {}) }, { scale: 1, mime: 'image/png', signal });
+        const pngBase64 = encodeBase64(new Uint8Array(await bitmap.arrayBuffer()));
         return { v: 1, status: 'rendered', target: request.target, requesterAccountId: request.requesterAccountId,
-            engine, viewport, observation: { kind: 'screenshot', pngBase64: bitmap.slice(prefix.length) } };
+            engine, viewport, observation: { kind: 'screenshot', pngBase64 } };
     }
     if (!document.fonts || (media?.fonts.length && typeof FontFace !== 'function')) return unavailable;
     const holder = document.createElement('div');
@@ -98,11 +116,12 @@ async function observeMountedDesign(
     try {
         renderer.render({ frame, ...viewport, ...(tokens ? { tokens } : {}), ...(media ? { fonts: media.fonts } : {}) });
         const root = renderer.frameRoot();
+        await renderer.whenStylesReady(signal);
         await renderResourcesReady(root, document.fonts, signal);
         if (signal.aborted) return stale;
         return {
             v: 1, status: 'rendered', target: request.target, requesterAccountId: request.requesterAccountId,
-            engine, viewport, observation: {
+            engine, viewport, observation: request.operation.kind === 'lint/geometry' ? collectDesignGeometry(root) : {
                 kind: 'styles', observation: collectFixedRenderStyles(document, root, root, request.operation, document.location.pathname),
             },
         };

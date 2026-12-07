@@ -49,6 +49,10 @@ export const DESIGN_ZOOM_MAX = 8;
 /** One press of a zoom button: a quarter in, or back out by the same ratio. */
 export const DESIGN_ZOOM_STEP = 1.25;
 
+export function clampDesignZoom(zoom: number): number {
+  return Math.min(DESIGN_ZOOM_MAX, Math.max(DESIGN_ZOOM_MIN, zoom));
+}
+
 /** How every zoom readout writes the camera's zoom. */
 export function designZoomText(zoom: number): string {
   return `${Math.round(zoom * 100)}%`;
@@ -93,13 +97,10 @@ export function createDesignCanvasStore(
   const emit = (channel: Channel) => {
     for (const listener of listeners.get(channel) ?? []) listener();
   };
-  const clampZoom = (zoom: number) =>
-    Math.min(DESIGN_ZOOM_MAX, Math.max(DESIGN_ZOOM_MIN, zoom));
-
   const store: DesignCanvasStore = {
     camera: () => camera,
     setCamera(next) {
-      const zoom = clampZoom(next.zoom);
+      const zoom = clampDesignZoom(next.zoom);
       if (next.x === camera.x && next.y === camera.y && zoom === camera.zoom)
         return;
       camera = { x: next.x, y: next.y, zoom };
@@ -113,7 +114,7 @@ export function createDesignCanvasStore(
       });
     },
     zoomAt(x, y, factor) {
-      const zoom = clampZoom(camera.zoom * factor);
+      const zoom = clampDesignZoom(camera.zoom * factor);
       const scale = zoom / camera.zoom;
       store.setCamera({
         x: x - (x - camera.x) * scale,

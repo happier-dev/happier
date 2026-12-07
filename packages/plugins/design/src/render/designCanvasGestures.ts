@@ -8,9 +8,16 @@
  * Gestures (desktop and touch): the Hand tool, the middle button or one finger on empty canvas pans; two fingers
  * pinch about their midpoint; ctrl/⌘-wheel (and trackpad pinch) zooms about the pointer, a plain wheel pans; with
  * Select, a press selects, a drag from a layer moves it, a drag from a handle resizes it, and a drag from empty
- * canvas draws a marquee.
+ * canvas draws a marquee. A drag from an on-canvas gradient handle (`data-design-gradient-handle`, U2b.4) previews the
+ * gradient on its target and moves the handle nodes in place, then commits the CSS declarations on pointerup.
  */
 import { designPositionPatch, designSelectionBounds, snapDesignBox, type DesignBox as Box } from './designGestureGeometry.js';
+import {
+  addDesignGradientStop, designGradientPosition, designMaskGradientCss, designMaskGradientStyles, dragDesignGradient,
+  followDesignGradient, parseDesignGradient, placeDesignGradientHandles, readDesignGradientTarget, serializeDesignGradient,
+  type DesignGradient, type DesignGradientHandle, type DesignGradientTarget,
+} from './designGradients.js';
+import { paintDesignLayerPreview, restoreDesignLayerPreview } from './designLayerPreview.js';
 import type {
   DesignCanvasStore,
   DesignViewportRect,
@@ -38,8 +45,9 @@ export type DesignCanvasGestureOptions = Readonly<{
   hitTest: (event: Event) => string | null;
   /** The node drawn for a layer (to preview a move or resize on). */
   layerElement: (layerId: string) => HTMLElement | SVGElement | null;
-  /** Effective authored styles for the pressed placement. */
+  /** A handle press (resize or gradient) starts: later reads address the active placement. */
   beginResize?: () => void;
+  /** Effective authored styles for the pressed placement (position, and the gradient properties for U2b.4 handles). */
   selectionMatchesHit?: () => boolean;
   layerStyles?: (layerId: string) => Readonly<Record<string, string>>;
   snapSiblings?: (nodes: readonly Element[]) => readonly Element[];
@@ -77,7 +85,9 @@ type Gesture =
   | { kind: 'press'; layerId: string; startX: number; startY: number; replaceOnRelease: boolean }
   | (Manipulation & { kind: 'move' })
   | (Manipulation & { kind: 'resize'; handle: DesignResizeHandle; contentWidth: number; contentHeight: number })
-  | { kind: 'marquee'; startX: number; startY: number; moved: boolean; additive: boolean };
+  | { kind: 'marquee'; startX: number; startY: number; moved: boolean; additive: boolean }
+  | { kind: 'gradient'; target: Target; effect: DesignGradientTarget; handle: DesignGradientHandle; original: DesignGradient;
+      gradient: DesignGradient; css: string | null };
 
 type Target = {
   layerId: string;
@@ -150,20 +160,11 @@ export function attachDesignCanvasGestures(
   }
 
   function paintChange(target: Target, styles: Record<string, string>) {
-    restoreTarget(target);
-    for (const [property, value] of Object.entries(styles)) {
-      target.original.set(property, {
-        value: target.node.style.getPropertyValue(property), priority: target.node.style.getPropertyPriority(property),
-      });
-      target.node.style.setProperty(property, value, 'important');
-    }
+    paintDesignLayerPreview(target.node, styles, target.original);
   }
 
   function restoreTarget(target: Target) {
-    for (const [property, { value, priority }] of target.original) {
-      target.node.style.setProperty(property, value, priority);
-    }
-    target.original.clear();
+    restoreDesignLayerPreview(target.node, target.original);
   }
 
   function resolve(change: Extract<Gesture, { kind: 'move' | 'resize' }>, dx: number, dy: number, bypass: boolean) {
@@ -221,6 +222,37 @@ export function attachDesignCanvasGestures(
     if (pointers.size > 2) return;
 
     const tool = store.tool();
+    const gradientHandle = (event.target as Element | null)?.closest?.('[data-design-gradient-handle], [data-design-gradient-line]');
+    if (gradientHandle && tool === 'select') {
+      const selected = store.selection();
+      const effect = readDesignGradientTarget(gradientHandle);
+      if (!effect || selected.length !== 1 || !canWrite()) return;
+      if (effect.kind !== 'progressive' && effect.layerId !== selected[0]) return;
+      options.beginResize?.();
+      const target = manipulation([effect.layerId], point.x, point.y)?.targets[0];
+      if (effect.kind === 'progressive' && target && !options.layerElement(selected[0]!)?.contains(target.node)) return;
+      const gradient = target && parseDesignGradient(
+        effect.kind === 'fill' ? target.styles[effect.property] : designMaskGradientCss(target.styles), target.base,
+      );
+      if (!target || !gradient) return;
+      const handle = gradientHandle.getAttribute('data-design-gradient-handle') as DesignGradientHandle | null;
+      if (handle) {
+        gesture = { kind: 'gradient', target, effect, original: gradient, gradient, css: null, handle };
+        return;
+      }
+      // A press on a linear vector's line adds a stop there and drags it; the press alone commits the new stop.
+      if (gradient.kind !== 'linear') return;
+      const { x, y, zoom } = store.camera();
+      const { base } = target;
+      const at = designGradientPosition(gradient, {
+        x: ((point.x - x) / zoom - base.x) / (base.width || 1), y: ((point.y - y) / zoom - base.y) / (base.height || 1),
+      }, base);
+      const added = addDesignGradientStop(gradient, at);
+      const css = serializeDesignGradient(added.gradient, base);
+      gesture = { kind: 'gradient', target, effect, original: gradient, gradient: added.gradient, css, handle: `stop:${added.index}` };
+      paintChange(target, gradientStyles(effect, css));
+      return;
+    }
     const handle = (event.target as Element | null)
       ?.closest?.('[data-design-handle]')
       ?.getAttribute('data-design-handle') as DesignResizeHandle | null;
@@ -310,6 +342,17 @@ export function attachDesignCanvasGestures(
         if (canWrite()) paintManipulation(gesture, point, event.altKey);
         else restorePreview();
         return;
+      case 'gradient': {
+        if (!canWrite()) { restorePreview(); return; }
+        const { x, y, zoom } = store.camera();
+        const { base } = gesture.target;
+        const at = { x: ((point.x - x) / zoom - base.x) / (base.width || 1), y: ((point.y - y) / zoom - base.y) / (base.height || 1) };
+        gesture.gradient = dragDesignGradient(gesture.gradient, gesture.handle, at, base);
+        gesture.css = serializeDesignGradient(gesture.gradient, base);
+        paintChange(gesture.target, gradientStyles(gesture.effect, gesture.css));
+        placeGradientHandles(gesture.effect, gesture.gradient, base);
+        return;
+      }
       case 'marquee': {
         const rect = normalizedRect(
           gesture.startX,
@@ -337,7 +380,25 @@ export function attachDesignCanvasGestures(
     });
   }
 
+  /**
+   * Moves the drawn handles to `gradient` through the overlay's own placement (`placeDesignGradientHandles`), and the
+   * Inspector's angle field, dial and Fill row with them.
+   */
+  function gradientStyles(effect: DesignGradientTarget, css: string) {
+    return effect.kind === 'fill' ? { [effect.property]: css } : designMaskGradientStyles(css);
+  }
+
+  function placeGradientHandles(effect: DesignGradientTarget, gradient: DesignGradient, base: Box) {
+    const { x, y, zoom } = store.camera();
+    placeDesignGradientHandles(viewport, gradient, { x: x + base.x * zoom, y: y + base.y * zoom, width: base.width * zoom, height: base.height * zoom }, base);
+    followDesignGradient(viewport.closest('.dce') ?? viewport.ownerDocument, effect.kind === 'fill' ? effect.property : effect.kind, gradient, base);
+  }
+
   function restorePreview() {
+    if (gesture?.kind === 'gradient') {
+      restoreTarget(gesture.target);
+      placeGradientHandles(gesture.effect, gesture.original, gesture.target.base);
+    }
     if (gesture?.kind === 'move' || gesture?.kind === 'resize') {
       for (const target of gesture.targets) restoreTarget(target);
       const primary = gesture.targets[0]!;
@@ -380,6 +441,15 @@ export function attachDesignCanvasGestures(
         store.setMarquee(null);
         const rect = normalizedRect(ended.startX, ended.startY, point.x, point.y);
         options.onSelect(ended.moved ? options.layersInRect(rect) : [], ended.additive ? 'add' : 'replace');
+        return;
+      }
+      case 'gradient': {
+        if (!canWrite() || ended.css === null) return;
+        const styles = gradientStyles(ended.effect, ended.css);
+        const important = Object.keys(styles).some(property => ended.target.important.has(property));
+        options.onCommit({ changes: [{ layerId: ended.target.layerId,
+          styles: important ? gradientStyles(ended.effect, `${ended.css} !important`) : styles,
+        }] });
         return;
       }
       case 'pan':

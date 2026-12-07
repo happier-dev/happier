@@ -220,3 +220,34 @@ it('does not substitute a different Work’s asset with the same local id', asyn
         });
     } finally { await f.dispose(); }
 });
+
+it('hands off referenced tokens, alias dependencies, and structured intent notes', async () => {
+    const f = await createDesignMixFixture();
+    try {
+        const draft = f.rows.get('destination')!;
+        const frame = draft.frames[frameId]!;
+        draft.themeModes = [{ id: 'day', name: 'Day', kind: 'light', tokens: {
+            '--sc-bg': '#fff', '--sc-ink': '#123', '--sc-alias': 'var(--sc-ink)', '--sc-gap': '12px',
+            '--sc-fallback': '8px', '--sc-unused': '#abc',
+        } }];
+        frame.styles = { background: 'var(--sc-bg)' };
+        frame.stylesheet = '@media (width < 400px) { section { padding: var(--sc-gap, var(--sc-fallback)) } }';
+        const card = frame.layerTree.nodes.card!;
+        if (card.kind !== 'element') throw new Error('Missing fixture card');
+        card.styles.color = 'var(--sc-alias)';
+        const intentNotes = { responsive: ' Stack cards on narrow screens. ', interactions: 'Tap a card to select it.', states: 'Keep disabled cards visible.' };
+        await expect(f.invoke(ids.mixHandoff, { destination: selection.destination, variants: [],
+            sessionId: session.sessionId, idempotencyKey: 'implement-notes', intentNotes,
+        })).resolves.toMatchObject({ kind: 'sendResult' });
+
+        const delivered = await f.resolveAttachment(sentInput(f.sends).attachments![0]!);
+        const outcome = delivered.attachments[0];
+        expect(outcome).toMatchObject({ status: 'ready' });
+        if (outcome?.status !== 'ready') throw new Error('Missing handoff context');
+        const context = JSON.parse(outcome.context!);
+        expect(context.intentNotes).toEqual({ ...intentNotes, responsive: 'Stack cards on narrow screens.' });
+        expect(context.bundle.destination.tokens).toEqual([{ id: 'day', name: 'Day', kind: 'light', tokens: {
+            '--sc-bg': '#fff', '--sc-ink': '#123', '--sc-alias': 'var(--sc-ink)', '--sc-gap': '12px', '--sc-fallback': '8px',
+        } }]);
+    } finally { await f.dispose(); }
+});

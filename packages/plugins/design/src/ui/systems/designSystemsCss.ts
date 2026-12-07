@@ -6,8 +6,7 @@
  * plugin-ui's type scale and page geometry from its page metrics; colour in Happier chrome means state only.
  * Specimens (`.dsx`) are pictures of another design system: they paint only with that system's `--x-*` tokens.
  */
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
-import { HAPPIER_TYPE_SCALE } from '@happier-dev/plugin-ui/presentation/typeScale';
+import { HAPPIER_PAGE_METRICS, HAPPIER_TYPE_SCALE } from '@happier-dev/plugin-ui';
 
 const type = (role: keyof typeof HAPPIER_TYPE_SCALE) => {
   const step = HAPPIER_TYPE_SCALE[role];
