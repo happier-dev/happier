@@ -27,6 +27,24 @@ it('restores a missing usage limiter without replacing a newer rate-limit observ
 });
 
 describe('buildObservedFailureMemberRuntimeState', () => {
+  it('restores a usage cooldown from the original failure time when the provider supplied no reset', () => {
+    const failure = {
+      policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1, cooldownMs: 60_000 },
+      reason: 'usage_limit',
+      retryAtMs: null,
+      observedAtMs: 1_000,
+      planType: null,
+    };
+    const merged = buildObservedFailureMemberRuntimeState({ ...failure, existing: {
+      lastFailureKind: 'rate_limit', lastObservedAtMs: 2_000, rateLimitedUntilMs: 3_000,
+    } });
+    expect(merged).toMatchObject({
+      lastFailureKind: 'rate_limit', lastObservedAtMs: 2_000, rateLimitedUntilMs: 3_000,
+      quotaExhaustedUntilMs: 61_000,
+    });
+    expect(buildObservedFailureMemberRuntimeState({ ...failure, existing: merged })).toEqual(merged);
+  });
+
   it('keeps the failing usage window with its blocker', () => {
     expect(buildObservedFailureMemberRuntimeState({
       existing: null,
