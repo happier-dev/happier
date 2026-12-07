@@ -137,14 +137,17 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
     if (separator <= 0 || !/^(0|[1-9][0-9]*)$/.test(attempt)) return null;
     context.signal?.throwIfAborted();
     const options = context.signal ? { signal: context.signal } : {};
-    const stored = record(await params.storage.execute({ operation: 'get', runId }, options));
+    const [rawStored, material] = await Promise.all([
+      params.storage.execute({ operation: 'get', runId }, options),
+      params.resolveEncryption(context),
+    ]);
+    const stored = record(rawStored);
     const run = WorkflowRunSummaryV1Schema.safeParse(stored.run);
     const census = WorkflowRunRecipientCensusResponseV1Schema.safeParse(stored.keyCensus);
     if (!run.success || run.data.id !== runId
       || !(run.data.state === 'claimed' || run.data.state === 'running' || phase === 'approval_replay' && run.data.state === 'paused')
       || run.data.workflowCustodyState !== 'pending' || !census.success || census.data.runId !== runId
       || census.data.ownerAccountId !== run.data.ownerAccountId || typeof stored.acceptedEnvelope !== 'string') return null;
-    const material = await params.resolveEncryption(context);
     if (!material) return null;
     const key = resolveWorkflowRunDataKeyV1({ encryption: material, census: census.data });
     if (key.kind !== 'available') return null;
@@ -161,11 +164,8 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
       && (!localRun || !sameStrictJsonValue(opened.content.authorization.externalActionExecutionAuthorization,
         { v: context.externalActionExecutionAuthorization.v, token: context.externalActionExecutionAuthorization.token,
           binding: context.externalActionExecutionAuthorization.binding }))) return null;
-    const openInvocation = (value: unknown): WorkflowInvocationBindingRowV1 | undefined => {
-      const detail = record(value);
-      const index = WorkflowRunInvocationIndexV1Schema.safeParse(detail.index);
-      if (!index.success || index.data.runId !== runId || typeof detail.contentEnvelope !== 'string') return undefined;
-      const row = index.data;
+    const openInvocationWithRow = (detail: Readonly<Record<string, unknown>>, row: WorkflowInvocationBindingRowV1['index']): WorkflowInvocationBindingRowV1 | undefined => {
+      if (row.runId !== runId || typeof detail.contentEnvelope !== 'string') return undefined;
       const progress = openWorkflowProgressStoredEnvelopeV1({ ...key.encryption.runCrypto,
         binding: { v: 1, purpose: 'invocation_progress', accountId: census.data.ownerAccountId, runId,
           recordId: row.id, sequence: row.sequence, parentRecordId: row.parentRecordId,
@@ -173,6 +173,12 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
         envelope: parseWorkflowStoredContentEnvelopeV1(detail.contentEnvelope) });
       return progress.kind === 'available' && progress.content.attempt === row.attempt
         ? { index: row, progress: progress.content } : undefined;
+    };
+    const openInvocation = (value: unknown): WorkflowInvocationBindingRowV1 | undefined => {
+      const detail = record(value);
+      const index = WorkflowRunInvocationIndexV1Schema.safeParse(detail.index);
+      if (!index.success) return undefined;
+      return openInvocationWithRow(detail, index.data);
     };
     const readInvocation = async (id: string) => {
       const row = openInvocation(record(await params.storage.execute({ operation: 'invocations.get', runId,
@@ -193,7 +199,7 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
       if (!index.success || index.data.runId !== runId || index.data.attempt !== attempt
         || !(invocationPhase === 'approval_replay' ? index.data.lifecycle === 'waiting_for_approval'
           : index.data.lifecycle === 'admitting' || invocationPhase === 'prepare' && index.data.lifecycle === 'pending')) return undefined;
-      const row = openInvocation(detail);
+      const row = openInvocationWithRow(detail, index.data);
       return row?.progress.logicalInvocationRecordId === logicalInvocationId && row.progress.blockKind === 'action' ? row : undefined;
     };
     return { run: run.data, accepted: opened.content, logicalInvocationId, attempt,

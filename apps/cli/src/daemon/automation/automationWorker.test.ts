@@ -1669,7 +1669,7 @@ describe('automationWorker', () => {
     } finally { worker.stop(); releaseSourceB(); }
   });
 
-  it('claims after a queued direct-run wake with an empty Automation assignment cache', async () => {
+  it.each([undefined, 'cancel_requested'] as const)('claims after a queued direct-run wake with control %s and no Automation assignments', async (workflowControl) => {
     vi.useFakeTimers();
     try {
       process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
@@ -1686,7 +1686,9 @@ describe('automationWorker', () => {
       reloadConfiguration();
 
       const { startAutomationWorker } = await import('./automationWorker');
+      const recoverWorkflowRuns = vi.fn(async () => {});
       const worker = startAutomationWorker({
+        recoverWorkflowRuns,
         token: 'token-1',
       credentials: { token: 'token-1', encryption: null },
         machineId: 'machine-1',
@@ -1698,6 +1700,8 @@ describe('automationWorker', () => {
 
       await vi.advanceTimersByTimeAsync(0);
       expect(mockGet).toHaveBeenCalledTimes(1);
+      mockPost.mockClear();
+      recoverWorkflowRuns.mockClear();
 
       worker.handleServerUpdate({
         id: 'u-run',
@@ -1714,8 +1718,9 @@ describe('automationWorker', () => {
           updatedAt: Date.now(),
           machineId: null,
           targetMachineId: 'machine-1',
+          ...(workflowControl ? { workflowControl } : {}),
         },
-      } as any);
+      } satisfies Update);
 
       await vi.advanceTimersByTimeAsync(0);
       expect(mockGet).toHaveBeenCalledTimes(1);
@@ -1725,6 +1730,7 @@ describe('automationWorker', () => {
         expect.anything(),
       );
 
+      expect(recoverWorkflowRuns).not.toHaveBeenCalled();
       worker.stop();
     } finally {
       vi.useRealTimers();

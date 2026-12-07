@@ -314,6 +314,33 @@ describe('Workflow root recovery', () => {
     expect(h.storage.rows().filter(row => candidateIds.includes(row.index.id))).toHaveLength(3);
   });
 
+  it('reclaims a frozen positional cleanup without replaying the recorded predecessor effect', async () => {
+    const h = await interruptedRoot('running', 'direct', 'runWhen', {
+      version: 1, inputs: [], defaults: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
+      },
+      blocks: [
+        { kind: 'step', id: 'effect', document: { text: 'Write output', references: [], attachments: [] },
+          input: [], result: { kind: 'text' } },
+        { kind: 'wait', id: 'check', runWhen: 'always',
+          document: { text: 'Confirm output', references: [], attachments: [] } },
+      ],
+    });
+    const effect = workflowInvocationKey({ runId, blockId: 'effect', scope: [], attempt: 0 });
+    await h.store.ensureIntent({ key: effect, recordId: 'recorded-effect', runId, blockId: 'effect', blockKind: 'step',
+      path: { blockId: 'effect', scope: [] }, memberOrdinal: '0', attempt: 0, acceptedAtMs: 1, lifecycle: 'pending' });
+    await h.store.commitFact({ key: effect, lifecycle: 'completed', result: 'already ran' });
+    const recorded = h.storage.rowById('recorded-effect');
+
+    await expect(recoveredCoordinator(h.storage)({ runId, attempt: 1, expectedRevision: h.storage.run().revision,
+      acceptedEnvelope: h.acceptedEnvelope, accountCurrentness: encryption.witness })).resolves.toMatchObject({
+      state: 'waiting_for_review',
+    });
+    expect(h.storage.rowById('recorded-effect')).toEqual(recorded);
+    expect(h.storage.rows().filter(row => row.index.parentRecordId === rootId).map(row => [row.index.memberOrdinal, row.index.lifecycle]))
+      .toEqual([['0', 'completed'], ['1', 'waiting_for_review']]);
+  });
+
   it.each(['onlyWhen', 'runWhen'] as const)('preserves a false %s after storage loses the skip fact', async condition => {
     const h = await interruptedRoot('pending', 'direct', condition);
     const failure = new Error('skip_fact_not_written');

@@ -28,6 +28,7 @@ import {
   assertWorkflowAdmissionSignal,
   doesWorkflowImmediateEligibleStepTargetSession,
   WORKFLOW_CANCEL_REQUESTED_ABORT_REASON,
+  WorkflowControlBoundary,
   WorkflowRuntimeInterruption,
   workflowInvocationKey,
   type WorkflowCoordinatorStore,
@@ -91,6 +92,42 @@ async function admitPreparedInput(params: Parameters<WorkflowStepExecutor>[0]): 
 }
 
 describe('workflow coordinator', () => {
+  it.each([
+    { responses: [503, 200], state: 'succeeded', lifecycles: ['superseded', 'completed'] },
+    { responses: [503, 503], state: 'interrupted', lifecycles: ['superseded', 'failed'] },
+    { responses: [403], state: 'interrupted', lifecycles: ['failed'] },
+  ])('retries a safe Action only within its transient failure budget ($responses)', async ({ responses, state, lifecycles }) => {
+    const credentials = { token: 'workflow-policy-retry', encryption: null };
+    const home = 'http://workflow-policy-retry.test';
+    setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKey(credentials), source: 'network',
+      settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [] });
+    onTestFinished(resetActiveAccountSettingsSnapshotForTests);
+    const received: number[] = [];
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (new URL(String(url)).pathname !== '/v1/artifacts') throw new Error('Unexpected Home read');
+      const status = responses[received.length];
+      if (!status) throw new Error('Unexpected repeat');
+      received.push(status);
+      if (status !== 200) throw Object.assign(new Error('Home rejected the read'), { response: { status } });
+      return { status, data: artifactListResponse(String(url), []) };
+    });
+    onTestFinished(() => get.mockRestore());
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      settingsDeclarationAction: createCliSettingsDeclarationAction({ credentials, serverHttpBaseUrl: home }) });
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const action = { kind: 'action' as const, id: 'profiles', actionId: 'actions.policy.get',
+      input: { profiles: { kind: 'literal' as const, value: true } }, retry: { maxAttempts: 2 } };
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
+      executeStep: async () => { throw new Error('Policy read does not run a Session step'); },
+      action: { executor, buildContext: async () => ({ surface: 'agent', authority: 'account_automation' }),
+        observeRun: async () => { throw new Error('Policy read does not launch a native Run'); } },
+    });
+    await expect(runWithServerHttpBaseUrl(home, () => coordinator.run({ runId: 'policy-retry',
+      definition: definition([action]), inputs: {}, executionTarget, authorization }))).resolves.toMatchObject({ state });
+    expect(received).toEqual(responses);
+    expect(store.list().filter(row => row.blockId === 'profiles').map(row => row.lifecycle)).toEqual(lifecycles);
+  });
+
   it('recovers a reclaimed policy read as an interrupted Run without dispatching the old invocation again', async () => {
     const credentials = { token: 'workflow-policy-read', encryption: null };
     const home = 'http://workflow-policy-read.test';
@@ -402,6 +439,120 @@ describe('workflow coordinator', () => {
       } });
     expect(await coordinator.run({ runId: 'visible-ordinals', definition: workflow, inputs: {}, executionTarget, authorization })).toMatchObject({ state: 'succeeded' });
     expect(Object.fromEntries(ordinals)).toEqual({ gather: '1', write: '2', check: '3', publish: '4' });
+  });
+
+  it.each(['continue', 'stop'] as const)('runs a step-owned handler once when it chooses to %s', async (then) => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const executed: string[] = [];
+    const failed = { ...step('update'), onFailure: { then, steps: [step('explain')] } };
+    const workflow = definition([failed, step('publish')]);
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
+      executeStep: async ({ step: current }) => {
+        executed.push(current.id);
+        return current.id === 'update'
+          ? { kind: 'failed', code: 'command_failed' }
+          : { kind: 'completed', result: current.id };
+      } });
+    const run = { runId: `step-failure-${then}`, definition: workflow, inputs: {}, executionTarget, authorization };
+    const outcome = then === 'continue'
+      ? { state: 'succeeded', completedWithFailures: true }
+      : { state: 'failed', reason: 'command_failed' };
+    await expect(coordinator.run(run)).resolves.toEqual(outcome);
+    await expect(coordinator.run(run)).resolves.toEqual(outcome);
+    expect(executed).toEqual(then === 'continue' ? ['update', 'explain', 'publish'] : ['update', 'explain']);
+    expect(store.list().find(row => row.blockId === 'update')).toMatchObject({
+      lifecycle: 'failed', reason: 'command_failed',
+    });
+  });
+
+  it('settles a failed group after Always, keeps the primary cause, and runs both end handlers', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const executed: string[] = [];
+    const workflow: WorkflowDefinitionV1 = {
+      ...definition([{ kind: 'group', id: 'group', body: [step('body')], always: [step('cleanup')] }, step('unrun')]),
+      onRunFailure: [step('explain')],
+      alwaysAtEnd: [step('close')],
+    };
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
+      executeStep: async ({ step: current }) => {
+        executed.push(current.id);
+        if (current.id === 'body') return { kind: 'failed', code: 'body_failed' };
+        if (current.id === 'cleanup') return { kind: 'failed', code: 'timeout' };
+        return { kind: 'completed', result: current.id };
+      } });
+    const run = { runId: 'group-failure-cleanup', definition: workflow, inputs: {}, executionTarget, authorization };
+    await expect(coordinator.run(run)).resolves.toMatchObject({ state: 'failed', reason: 'body_failed' });
+    await expect(coordinator.run(run)).resolves.toMatchObject({ state: 'failed', reason: 'body_failed' });
+    expect(executed).toEqual(['body', 'cleanup', 'explain', 'close']);
+    expect(store.list().find(row => row.blockId === 'cleanup')).toMatchObject({ lifecycle: 'failed', reason: 'timeout' });
+  });
+
+  it('pauses inside a group without cleanup and runs cleanup on success after resume', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const executed: string[] = [];
+    let paused = true;
+    const workflow: WorkflowDefinitionV1 = {
+      ...definition([{ kind: 'group', id: 'group', body: [step('body')], always: [step('cleanup')] }]),
+      onRunFailure: [step('explain')],
+      alwaysAtEnd: [step('close')],
+    };
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, executeStep: async ({ step: current }) => {
+      if (current.id === 'body' && paused) throw new WorkflowControlBoundary('paused');
+      executed.push(current.id);
+      return { kind: 'completed', result: current.id };
+    } });
+    const run = { runId: 'group-resume-cleanup', definition: workflow, inputs: {}, executionTarget, authorization };
+    await expect(coordinator.run(run)).resolves.toEqual({ state: 'paused' });
+    expect(store.list().some(row => ['cleanup', 'explain', 'close'].includes(row.blockId))).toBe(false);
+    paused = false;
+    await expect(coordinator.run(run)).resolves.toEqual({ state: 'succeeded' });
+    expect(executed).toEqual(['body', 'cleanup', 'close']);
+  });
+
+  it.each([false, true])('unwinds entered groups and root cleanup after Cancel (original failure: %s)', async (originalFailure) => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const executed: string[] = [];
+    const workflow: WorkflowDefinitionV1 = {
+      ...definition([
+        { kind: 'group', id: 'group', body: [step('first'), { ...step('paused'), runWhen: 'always' }, step('ordinary')], always: [step('cleanup')] },
+        { kind: 'group', id: 'unentered', body: [step('never')], always: [step('never-cleanup')] },
+      ]),
+      onRunFailure: [step('failure-handler')],
+      alwaysAtEnd: [step('root-cleanup')],
+    };
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, executeStep: async ({ step: current }) => {
+      executed.push(current.id);
+      if (originalFailure && (current.id === 'first' || current.id === 'cleanup')) {
+        return { kind: 'failed', code: current.id === 'first' ? 'body_failed' : 'cleanup_failed' };
+      }
+      if (current.id === 'paused') throw new WorkflowControlBoundary('paused');
+      return { kind: 'completed', result: current.id };
+    } });
+    const run = { runId: 'group-cancel-cleanup', definition: workflow, authoredDefinition: workflow, inputs: {}, executionTarget, authorization };
+    await expect(coordinator.run(run)).resolves.toEqual({ state: 'paused' });
+    const stopped = { ...run, cancelCleanup: true as const };
+    const expected = { state: 'cancelled', ...(originalFailure ? { reason: 'body_failed' } : {}) };
+    await expect(coordinator.run(stopped)).resolves.toEqual(expected);
+    await expect(coordinator.run(stopped)).resolves.toEqual(expected);
+    expect(executed).toEqual(['first', 'paused', 'cleanup', 'root-cleanup']);
+  });
+
+  it('records a typed failure when Group Always reads a step that never ran', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const executions: string[] = [];
+    const workflow = definition([{ kind: 'group', id: 'group', body: [step('first'), step('later')], always: [{
+      ...step('cleanup'), input: [{ kind: 'result', producer: { blockId: 'later', scope: { kind: 'current' } }, path: [] }],
+    }] }]);
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, executeStep: async ({ step: current }) => {
+      executions.push(current.id);
+      return { kind: 'failed', code: 'body_failed' };
+    } });
+    const run = { runId: 'group-unrun-reference', definition: workflow, inputs: {}, executionTarget, authorization };
+    await expect(coordinator.run(run)).resolves.toMatchObject({ state: 'failed', reason: 'body_failed' });
+    expect(store.list().find(row => row.blockId === 'cleanup')).toMatchObject({
+      lifecycle: 'failed', reason: 'referenced_step_did_not_run',
+    });
+    expect(executions).toEqual(['first']);
   });
 
   it.each(['root', 'branch', 'loop', 'if'] as const)('runs failure handling in the %s sequence and retains the failed outcome across rejoin', async (placement) => {
@@ -2139,6 +2290,93 @@ describe('workflow coordinator', () => {
     expect(container?.result).toBeUndefined();
     const parentKey = workflowInvocationKey({ runId: 'run-selector', blockId: 'p', scope: [], attempt: 0 });
     expect(commitContainerResult.mock.calls.filter(([value]) => value.key === parentKey)).toHaveLength(1);
+  });
+
+  it('folds final if, workflow, body-frame, and count-loop frontier updates into commitContainerResult', async () => {
+    const baseStore = createInMemoryWorkflowCoordinatorStore();
+    const commitFact = vi.fn(baseStore.commitFact);
+    const commitContainerResult = vi.fn(baseStore.commitContainerResult);
+    const store: WorkflowCoordinatorStore = { ...baseStore, commitFact, commitContainerResult };
+    const childDef: WorkflowDefinitionV1 = {
+      ...definition([step('child-step')]),
+      inputs: [],
+    };
+    const workflowDef: WorkflowDefinitionV1 = {
+      ...definition([
+        {
+          kind: 'if',
+          id: 'branch',
+          when: { kind: 'exists', value: { kind: 'literal', value: true } },
+          then: [step('t1'), step('t2')],
+          otherwise: [step('o1')],
+        },
+        {
+          kind: 'workflow',
+          id: 'nested',
+          workflowRef: 'builtin:child',
+          input: {},
+        },
+        {
+          kind: 'loop',
+          id: 'counter',
+          repetition: { kind: 'count', count: { kind: 'literal', value: 2 } },
+          body: [step('loop-step')],
+        },
+      ]),
+      inputs: [],
+    };
+    const coordinator = createWorkflowCoordinator({
+      store,
+      resolveWorkspace,
+      executeStep: async ({ step: current }) => ({ kind: 'completed', result: `${current.id}-ok` }),
+    });
+
+    const materializedLeaves: WorkflowMaterializedLeafV1[] = [
+      { sourceKey: '$root', blockId: 't1', kind: 'step', authoredWorkspace: { kind: 'inherit' }, selection: { agentTarget }, executionTarget },
+      { sourceKey: '$root', blockId: 't2', kind: 'step', authoredWorkspace: { kind: 'inherit' }, selection: { agentTarget }, executionTarget },
+      { sourceKey: '$root', blockId: 'o1', kind: 'step', authoredWorkspace: { kind: 'inherit' }, selection: { agentTarget }, executionTarget },
+      { sourceKey: '$root', blockId: 'nested', kind: 'workflow', authoredWorkspace: { kind: 'inherit' }, selection: { agentTarget }, executionTarget, childRef: 'builtin:child' },
+      { sourceKey: 'builtin:child', blockId: 'child-step', kind: 'step', authoredWorkspace: { kind: 'inherit' }, selection: { agentTarget }, executionTarget },
+      { sourceKey: '$root', blockId: 'loop-step', kind: 'step', authoredWorkspace: { kind: 'inherit' }, selection: { agentTarget }, executionTarget },
+    ];
+
+    await expect(coordinator.run({
+      runId: 'run-container-fold',
+      definition: workflowDef,
+      frozenChildren: { 'builtin:child': childDef },
+      materializedLeaves,
+      inputs: {},
+      executionTarget,
+      authorization,
+    })).resolves.toMatchObject({ state: 'succeeded' });
+
+    const ifKey = workflowInvocationKey({ runId: 'run-container-fold', blockId: 'branch', scope: [], attempt: 0 });
+    const nestedKey = workflowInvocationKey({ runId: 'run-container-fold', blockId: 'nested', scope: [], attempt: 0 });
+    const loopKey = workflowInvocationKey({ runId: 'run-container-fold', blockId: 'counter', scope: [], attempt: 0 });
+    const iter0Key = workflowInvocationKey({
+      runId: 'run-container-fold', blockId: 'counter',
+      scope: [{ kind: 'iteration', blockId: 'counter', index: 0 }], attempt: 0,
+    });
+
+    // If block: running update only for ordinal 1; ordinal 2 folded into commitContainerResult.
+    expect(commitFact.mock.calls.filter(([f]) => f.key === ifKey && f.lifecycle === 'running' && f.container?.kind === 'if')
+      .map(([f]) => f.container)).toEqual([{ kind: 'if', selected: 'then', nextBlockOrdinal: '1' }]);
+    expect(store.read(ifKey)?.container).toEqual({ kind: 'if', selected: 'then', nextBlockOrdinal: '2' });
+
+    // Nested workflow: final nextBlockOrdinal: '1' folded into commitContainerResult (0 running commitFact for ordinal 1).
+    expect(commitFact.mock.calls.filter(([f]) => f.key === nestedKey && f.lifecycle === 'running'
+      && f.container?.kind === 'body' && f.container.nextBlockOrdinal === '1')).toEqual([]);
+    expect(store.read(nestedKey)?.container).toMatchObject({ kind: 'body', nextBlockOrdinal: '1' });
+
+    // Iteration body frame: final nextBlockOrdinal: '1' folded into commitContainerResult.
+    expect(commitFact.mock.calls.filter(([f]) => f.key === iter0Key && f.lifecycle === 'running'
+      && f.container?.kind === 'body' && f.container.nextBlockOrdinal === '1')).toEqual([]);
+    expect(store.read(iter0Key)?.container).toEqual({ kind: 'body', nextBlockOrdinal: '1' });
+
+    // Count loop (2 iterations): iteration 0 updates nextMemberIndex: '1' running; iteration 1 folds nextMemberIndex: '2' into commitContainerResult.
+    expect(commitFact.mock.calls.filter(([f]) => f.key === loopKey && f.lifecycle === 'running' && f.container?.kind === 'loop')
+      .map(([f]) => (f.container?.kind === 'loop' ? f.container.nextMemberIndex : undefined))).toEqual(['1']);
+    expect(store.read(loopKey)?.container).toMatchObject({ kind: 'loop', nextMemberIndex: '2', nextBodyBlockOrdinal: '0' });
   });
 
   it('persists sequential loop body frames and reconstructs every source-ordered outcome after restart', async () => {

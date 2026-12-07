@@ -209,6 +209,29 @@ async function seedWorkflowStore(params: Readonly<{
 }
 
 describe('W3B-02a: DurableWorkflowCoordinatorStore invocations.fact & cold projection cost contracts', () => {
+  it('projects completed end handlers in their own root slots', async () => {
+    const runId = '00000000-0000-4000-8000-00000000b207';
+    const { storage, rootId, checkpoint, definition } = await seedWorkflowStore({ runId, stepCount: 1 });
+    const primary = definition.blocks[0]!;
+    const authored = { ...definition, alwaysAtEnd: [{ ...primary, id: 'cleanup' }] };
+    const store = await DurableWorkflowCoordinatorStore.load({
+      accountId, runId, parentAttempt: 0, rootRecordId: rootId, checkpoint, encryption, storage,
+      revision: storage.run().revision, authoredDefinition: authored, definition: authored, destinations: [],
+    });
+    for (const [ordinal, block] of [primary, authored.alwaysAtEnd[0]!].entries()) {
+      const key = workflowInvocationKey({ runId, blockId: block.id, scope: [], attempt: 0 });
+      await store.ensureIntent({ key, runId, recordId: `record-${block.id}`, blockId: block.id, blockKind: block.kind,
+        path: { blockId: block.id, scope: [] }, memberOrdinal: String(ordinal), attempt: 0, acceptedAtMs: 1, lifecycle: 'pending' });
+      await store.commitFact({ key, lifecycle: 'completed', result: block.id });
+    }
+    await store.refreshStepProgress();
+    const root = storage.rowById(rootId)!;
+    expect(openWorkflowProgressSnapshotV1({ mode: 'plain', envelope: parseWorkflowStoredContentEnvelopeV1(root.contentEnvelope),
+      binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: rootId, sequence: '0',
+        parentRecordId: null, memberOrdinal: '0', attempt: '0' }, destinationEnvelopes: root.destinationEnvelopes,
+    })).toMatchObject({ kind: 'available', content: { stepProgress: { total: 2, completed: 2, skipped: 0 } } });
+  });
+
   it('committing a fact on root with empty destinations[] performs zero invocations.list / extra invocations.fact RTTs', async () => {
     const runId = '00000000-0000-4000-8000-00000000b203';
     const { storage, rootId, checkpoint, definition } = await seedWorkflowStore({

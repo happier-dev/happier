@@ -132,18 +132,21 @@ export async function admitDeploymentTriggerOccurrence(input: Readonly<{
   // Existing immutable Git objects attest the same trees in any checkout.
   // Missing objects deploy; this read never fetches or scans working-tree state.
   try {
-    const captured = await executor.execute('scm.diffSummary.capture', { cwd, source: occurrence.range }, context);
-    if (!captured.ok) return deploy;
-    const comparison = ScmComparisonCaptureOutputSchema.safeParse(captured.result);
-    if (!comparison.success || !comparison.data.success || comparison.data.comparison.inventory.state !== 'complete') return deploy;
+    const hasPathFilters = Boolean(occurrence.trigger.paths?.length);
+    const readLogPage = (skip: number) => executor.execute('scm.log.list', { cwd, revisionRange: occurrence.range, skip }, context);
+    // When path filters exist, overlap diff capture with page 1 of commit history.
+    // Without path filters, page 1 alone settles deploy as soon as any commit is not [skip ci]/[skip cd].
+    const [capturedPromise, firstLogResult] = hasPathFilters
+      ? [executor.execute('scm.diffSummary.capture', { cwd, source: occurrence.range }, context), await readLogPage(0)]
+      : [null, await readLogPage(0)];
     const history = { ...occurrence.range, complete: true, commitCount: 0, allCommitsSkipped: true };
     let totalCount: number | undefined;
     let skip = 0;
+    let currentResult = firstLogResult;
     for (;;) {
       context.signal?.throwIfAborted();
-      const result = await executor.execute('scm.log.list', { cwd, revisionRange: occurrence.range, skip }, context);
-      if (!result.ok) return deploy;
-      const page = ScmLogListResponseSchema.safeParse(result.result);
+      if (!currentResult.ok) return deploy;
+      const page = ScmLogListResponseSchema.safeParse(currentResult.result);
       if (!page.success || !page.data.success || !page.data.entries || !page.data.revisionRange?.historyComplete
         || page.data.revisionRange.baseOid !== occurrence.range.baseOid || page.data.revisionRange.headOid !== occurrence.range.headOid
         || page.data.revisionRange.graphRelation === undefined || page.data.revisionRange.totalCount === undefined
@@ -152,12 +155,22 @@ export async function admitDeploymentTriggerOccurrence(input: Readonly<{
       const pageSummary = summarizeDeploymentPushCommitMessages(page.data.entries.map(commit => `${commit.subject}\n${commit.body ?? ''}`));
       history.commitCount += pageSummary.commitCount;
       history.allCommitsSkipped &&= pageSummary.allCommitsSkipped;
+      // Once a single non-skipped commit is observed, later pages cannot turn the range into all-skipped.
+      if (!history.allCommitsSkipped && history.commitCount > 0) {
+        if (!hasPathFilters) return deploy;
+        break;
+      }
       const next = page.data.revisionRange.nextSkip;
       if (next === undefined) break;
       if (next !== skip + page.data.entries.length || next <= skip) return deploy;
       skip = next;
+      currentResult = await readLogPage(skip);
     }
     if (totalCount === undefined) return deploy;
+    const captured = await (capturedPromise ?? executor.execute('scm.diffSummary.capture', { cwd, source: occurrence.range }, context));
+    if (!captured.ok) return deploy;
+    const comparison = ScmComparisonCaptureOutputSchema.safeParse(captured.result);
+    if (!comparison.success || !comparison.data.success || comparison.data.comparison.inventory.state !== 'complete') return deploy;
     return shouldDeployPushRange({ range: occurrence.range, comparison: comparison.data.comparison,
       history: { ...history, totalCount }, ...(occurrence.trigger.paths ? { paths: occurrence.trigger.paths } : {}) }) ? deploy : { kind: 'skipped' };
   } catch {

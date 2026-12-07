@@ -52,6 +52,29 @@ afterEach(async () => {
 describe('repository Workflow save', () => {
   const person = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
 
+  it('opens a legacy cleanup read-only and upgrades its position only on explicit save', async () => {
+    const { open, rootPath } = await fixture();
+    const legacy = `${initial}    - kind: wait\n      id: cleanup\n      runWhen: always\n      document: {text: Clean, references: [], attachments: []}\n    - kind: wait\n      id: next\n      document: {text: Continue, references: [], attachments: []}\n`;
+    const absolutePath = join(rootPath, path);
+    await writeFile(absolutePath, legacy);
+    const owner = open('author', person);
+    await expect(owner.getEditable(workflow)).resolves.toMatchObject({
+      digest: digest(legacy), yaml: legacy, editability: { kind: 'read_only', issue: { code: 'legacy_run_when_requires_save' } },
+    });
+    expect(await readFile(absolutePath, 'utf8')).toBe(legacy);
+    await expect(owner.get(workflow)).resolves.toMatchObject({ document: { definition: { blocks: [
+      { id: 'review' }, { id: 'cleanup', runWhen: 'always' }, { id: 'next' },
+    ] } } });
+
+    await owner.update({ workflow, expectedHash: digest(legacy), yaml: legacy });
+    const upgraded = await owner.getEditable(workflow);
+    expect(upgraded.editability).toBeUndefined();
+    expect(upgraded.document.definition.blocks).toMatchObject([
+      { kind: 'group', body: [{ id: 'review' }], always: [{ id: 'cleanup' }] }, { id: 'next' },
+    ]);
+    expect(await readFile(absolutePath, 'utf8')).not.toContain('runWhen');
+  });
+
   it.each(['agent', 'mcp'] as const)('leaves %s-written bytes for review even with existing person approval', async surface => {
     const { open, rootPath, rows } = await fixture();
     const delegated: ActionExecutorContext = { surface, authority: 'account_automation',
@@ -157,7 +180,7 @@ describe('repository Workflow save', () => {
     await writeFile(join(rootPath, path), 'not: [valid: yaml');
     await expect(open('author', person).get(workflow)).rejects.toMatchObject({
       code: 'invalid_input',
-      details: { code: 'workflow_document_invalid_yaml' },
+      details: { code: 'workflow_document_invalid_yaml', yaml: 'not: [valid: yaml' },
     });
 
     await writeFile(join(rootPath, path), Buffer.from([0xff, 0xfe]));

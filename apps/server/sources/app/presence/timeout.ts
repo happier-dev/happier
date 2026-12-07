@@ -93,6 +93,9 @@ export async function publishInactiveMachines(machines: readonly MachineOfflineP
     await Promise.all([
         submitMachineRemoteAlerts({ machines: machines.map(machine => ({ machineId: machine.id, accountId: machine.accountId })), phase: 'offline' }),
         ...machines.map(machine => settleDeploymentsOnControllerOffline(machine.id, machine.wentOfflineAt)),
+        ...(machines.length ? [import('@/app/workflows/workflowRunService').then(async ({ settleWorkflowCleanupOnMachineOffline }) => {
+            await Promise.all(machines.filter(isPersistentMachine).map(machine => settleWorkflowCleanupOnMachineOffline(machine.id)));
+        })] : []),
     ]);
 }
 

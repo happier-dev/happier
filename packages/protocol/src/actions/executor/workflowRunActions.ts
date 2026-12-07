@@ -2018,7 +2018,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           ...(executionAdmission ? { executionAdmission } : {}) }, args.context.signal ? { signal: args.context.signal } : {}))
         : undefined;
       const prepared = prepareWorkflowRunDataKeyV1({ accountId, encryption: enc, ...(census ? { census } : {}), randomBytes: deps.randomBytes });
-      const { acceptedEnvelope, displayEnvelope } = sealWorkflowRunAcceptedEnvelopesV1({
+      const { acceptedEnvelope, displayEnvelope, hasCleanup } = sealWorkflowRunAcceptedEnvelopesV1({
         ...sealMode({ witness: enc.witness, runCrypto: prepared.runCrypto }, deps.randomBytes),
         accountId, runId: input.runId, acceptedSnapshot: accepted,
       });
@@ -2031,7 +2031,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           operation: 'admit', runId: input.runId, origin: projectAcceptedOrigin(accepted.origin), machineId: requesterScope.machineId,
           ...(subjectIndex === undefined ? {} : { subjectIndex }),
           ...(input.managedCreation ? { managedCreation: input.managedCreation } : {}),
-          accountCurrentness: enc.witness, acceptedEnvelope, displayEnvelope,
+          accountCurrentness: enc.witness, acceptedEnvelope, displayEnvelope, hasCleanup,
           sourceArtifactId,
           recipientKeyEnvelopes: prepared.recipientKeyEnvelopes,
           ...(census ? { visibleTeamId: census.visibleTeamId } : visibleTeamId !== undefined ? { visibleTeamId } : {}),

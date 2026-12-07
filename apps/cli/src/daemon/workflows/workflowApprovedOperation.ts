@@ -92,7 +92,8 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
       const requestId = context.actionRequestId!;
       const options = context.signal ? { signal: context.signal } : {};
       let operation = admission.accepted.approvedOperation;
-      const savedTrigger = operation.parent.actionId === 'workflow.trigger.add' || operation.parent.actionId === 'workflow.trigger.update';
+      const savedTrigger = operation.parent.actionId === 'workflow.trigger.add' || operation.parent.actionId === 'workflow.trigger.update'
+        || operation.parent.actionId === 'approval.request.decide';
       if (savedTrigger) {
         const origin = admission.run.origin;
         if (origin.kind !== 'automation' || origin.cause?.kind !== 'trigger' || !params.readSavedTriggerConsent) return null;

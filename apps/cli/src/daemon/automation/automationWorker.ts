@@ -1193,6 +1193,7 @@ export function startAutomationWorker(params: {
         body.t === 'automation-run-updated'
         && body.targetMachineId === params.machineId
         && body.workflowControl === 'cancel_requested'
+        && body.state !== 'queued'
         && !activeExecutions.has(body.runId)
       ) {
         recoverWorkflowCustody(body.runId, requesterScope);

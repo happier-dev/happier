@@ -68,19 +68,25 @@ export function createInMemoryWorkflowCoordinatorStore(): InMemoryWorkflowCoordi
     readControl: async () => 'running',
     confirmReviewHolds: async ({ recordIds }) => ({ revision: 0, control: 'running',
       rows: [...records.values()].filter((record) => recordIds.includes(record.recordId)) }),
-    admitReviewReplacement: async ({ prior, recordId, input }) => {
+    admitReplacement: async (request) => {
+      const { prior, recordId } = request;
       const current = records.get(prior.key);
-      if (!current || current.lifecycle !== 'waiting_for_review' || current.contentRevision !== prior.contentRevision) {
+      if (!current || current.lifecycle !== (request.kind === 'review' ? 'waiting_for_review' : 'failed')
+        || current.contentRevision !== prior.contentRevision) {
         throw new Error('workflow_invocation_fact_conflict');
       }
       records.set(prior.key, { ...current, lifecycle: 'superseded', contentRevision: String(BigInt(current.contentRevision ?? '0') + 1n) });
       const replacement: WorkflowCoordinatorInvocation = {
         key: workflowInvocationKey({ runId: prior.runId, blockId: prior.blockId, scope: prior.path.scope, attempt: prior.attempt + 1 }),
-        recordId, runId: prior.runId, blockId: prior.blockId, parentKey: prior.parentKey, memberOrdinal: prior.memberOrdinal,
+        recordId, sequence: String(nextSequence++), runId: prior.runId, blockId: prior.blockId, blockKind: prior.blockKind,
+        parentKey: prior.parentKey, memberOrdinal: prior.memberOrdinal,
         path: prior.path, attempt: prior.attempt + 1, acceptedAtMs: Date.now(), contentRevision: '0',
         logicalInvocationRecordId: prior.logicalInvocationRecordId ?? prior.recordId, lifecycle: 'pending',
-        previousAttemptRecordId: prior.recordId, recovery: { conversation: 'same_conversation', input: { kind: 'replacement', value: input } },
-        ...(prior.workspace ? { workspace: prior.workspace } : {}), input,
+        previousAttemptRecordId: prior.recordId,
+        recovery: { conversation: 'same_conversation',
+          input: request.kind === 'review' ? { kind: 'replacement', value: request.input } : { kind: 'original' } },
+        ...(prior.workspace ? { workspace: prior.workspace } : {}),
+        ...(request.kind === 'review' ? { input: request.input } : prior.input ? { input: prior.input } : {}),
       };
       records.set(replacement.key, replacement);
       return replacement;

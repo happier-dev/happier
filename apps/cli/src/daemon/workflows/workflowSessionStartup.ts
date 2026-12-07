@@ -52,7 +52,7 @@ type WorkflowSessionStartupInvocationBinding = Readonly<{
 type CachedFeaturesEntry = Readonly<{
   serverUrl: string;
   credentials: StoredCredentials;
-  snapshot: Extract<CliServerFeaturesSnapshot, { status: 'ready' }>;
+  promise: Promise<CliServerFeaturesSnapshot>;
 }>;
 
 type CachedHarnessEntry = Readonly<{
@@ -747,30 +747,43 @@ export async function runObservedWorkflowSessionStartup(
             const { input: actionInput } = input.actionAdmission;
             let observedFeaturesSnapshot: CliServerFeaturesSnapshot | undefined;
             const resolveScopedFeatures = async (readSignal?: AbortSignal): Promise<CliServerFeaturesSnapshot> => {
+              const callerSignal = readSignal ?? operation.signal;
+              callerSignal.throwIfAborted();
               const scopeState = readActiveStartupScopeState(input.runStartupScope);
               const cached = scopeState?.features.find(entry => entry.serverUrl === serverHttpBaseUrl
                 && sameStoredCredentials(entry.credentials, input.request.credentials));
               if (cached) {
-                observedFeaturesSnapshot = cached.snapshot;
-                return cached.snapshot;
+                const snapshot = await cached.promise;
+                callerSignal.throwIfAborted();
+                observedFeaturesSnapshot = snapshot;
+                return snapshot;
               }
-              const snapshot = await fetchServerFeaturesSnapshot({
+              const fetchSignal = scopeState?.signal ?? callerSignal;
+              const promise = fetchServerFeaturesSnapshot({
                 serverUrl: serverHttpBaseUrl,
                 token: input.request.credentials.token,
-                signal: readSignal ?? operation.signal,
+                signal: fetchSignal,
               });
-              observedFeaturesSnapshot = snapshot;
-              if (snapshot.status === 'ready') {
-                const activeAfterFetch = readActiveStartupScopeState(input.runStartupScope);
-                if (activeAfterFetch && !activeAfterFetch.features.some(entry => entry.serverUrl === serverHttpBaseUrl
-                  && sameStoredCredentials(entry.credentials, input.request.credentials))) {
-                  activeAfterFetch.features.push({
-                    serverUrl: serverHttpBaseUrl,
-                    credentials: input.request.credentials,
-                    snapshot,
-                  });
-                }
+              let entry: CachedFeaturesEntry | undefined;
+              if (scopeState && !scopeState.disposed && !scopeState.signal?.aborted) {
+                entry = {
+                  serverUrl: serverHttpBaseUrl,
+                  credentials: input.request.credentials,
+                  promise,
+                };
+                scopeState.features.push(entry);
+                const evict = () => {
+                  const idx = scopeState.features.indexOf(entry!);
+                  if (idx >= 0) scopeState.features.splice(idx, 1);
+                };
+                void promise.then(
+                  snapshot => { if (snapshot.status !== 'ready') evict(); },
+                  evict,
+                );
               }
+              const snapshot = await promise;
+              callerSignal.throwIfAborted();
+              observedFeaturesSnapshot = snapshot;
               return snapshot;
             };
             const context = await enrichCliActionApprovalContext({ context: input.actionAdmission.context,

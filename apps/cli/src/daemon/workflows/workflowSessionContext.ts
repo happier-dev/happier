@@ -48,6 +48,18 @@ async function readUsage(params: ContextReaderParams, sessionId: string, startMs
     : { kind: 'accounted', tokensUsed };
 }
 
+const StrippedWorkflowSessionContextGoalSchema = lazyZodSchema(() => {
+  const strip = <T extends z.ZodMiniObject>(schema: T) =>
+    z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>;
+  return strip(WorkflowSessionContextGoalV1Schema);
+});
+
+const StrippedWorkflowSessionContextGoalCapabilitiesSchema = lazyZodSchema(() => {
+  const strip = <T extends z.ZodMiniObject>(schema: T) =>
+    z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>;
+  return strip(WorkflowSessionContextGoalV1Schema.shape.goalCapabilities._zod.def.innerType);
+});
+
 /** Authorized canonical Session/usage readers, refreshed for each preparation or condition evaluation. */
 export function createProductionWorkflowSessionContextReader(params: ContextReaderParams): Required<Pick<WorkflowValueResolutionRuntime,
   'resolveSessionContext' | 'resolveSessionContextField' | 'createSessionContextFieldResolver'>> {
@@ -55,7 +67,7 @@ export function createProductionWorkflowSessionContextReader(params: ContextRead
     try {
       params.signal?.throwIfAborted();
       if (!params.originSessionId) throw new WorkflowInputResolutionError('invalid_reference_scope');
-      const target = await resolveSessionTransportContext({ reason: 'session-content', credentials: params.credentials, idOrPrefix: params.originSessionId,
+      const target = await resolveSessionTransportContext({ reason: 'session-content', usage: 'read', exact: true, credentials: params.credentials, idOrPrefix: params.originSessionId,
         ...(params.signal ? { signal: params.signal } : {}),
         ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
       });
@@ -66,19 +78,22 @@ export function createProductionWorkflowSessionContextReader(params: ContextRead
       const workState = readSessionWorkStateV1FromMetadata(metadata);
       const goalItem = workState ? readSessionWorkStatePrimaryItemV1(workState.items.filter((item) => item.kind === 'goal'), workState.primaryItemId) : null;
       // Project known goal fields through the existing owner schema and exclude native usage.
-      const goal = goalItem ? lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(WorkflowSessionContextGoalV1Schema)).parse({ ...goalItem,
-        ...(goalItem.goalCapabilities ? { goalCapabilities: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: undefined }) as z.ZodMiniObject<T['shape'], z.core.$strip>)(WorkflowSessionContextGoalV1Schema.shape.goalCapabilities._zod.def.innerType).parse(goalItem.goalCapabilities) } : {}),
+      const goal = goalItem ? StrippedWorkflowSessionContextGoalSchema.parse({ ...goalItem,
+        ...(goalItem.goalCapabilities ? { goalCapabilities: StrippedWorkflowSessionContextGoalCapabilitiesSchema.parse(goalItem.goalCapabilities) } : {}),
       }) : undefined;
-      const usage = includeUsage ? await readUsage(params, target.sessionId, goal?.startedAt ?? goal?.createdAt)
-        : { kind: 'unavailable' as const };
+      const [usage, projection] = await Promise.all([
+        includeUsage ? readUsage(params, target.sessionId, goal?.startedAt ?? goal?.createdAt) : Promise.resolve({ kind: 'unavailable' as const }),
+        recentTurns > 0
+          ? fetchSessionTurnsProjection({ token: params.credentials.token, sessionId: target.sessionId,
+              recentCommittedTurns: recentTurns,
+              ...(params.signal ? { signal: params.signal } : {}),
+              ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
+            })
+          : Promise.resolve(null),
+      ]);
       const turns: WorkflowSessionContextV1['turns'] = [];
       let truncated = false;
       if (recentTurns > 0) {
-        const projection = await fetchSessionTurnsProjection({ token: params.credentials.token, sessionId: target.sessionId,
-          recentCommittedTurns: recentTurns,
-          ...(params.signal ? { signal: params.signal } : {}),
-          ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
-        });
         if (!projection) throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
         // A committed Turn may contain several user/assistant rows, or tools only.
         // Select Turn records first, then join the canonical transcript within their anchors.
@@ -93,10 +108,17 @@ export function createProductionWorkflowSessionContextReader(params: ContextRead
             if (!initiator.success || !anchors || startSeq === undefined || endSeq == null || endSeq < startSeq) {
               throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
             }
-            return { initiator: initiator.data, exactSeqs, startSeq, endSeq, parts: [] as { seq: number; text: string }[] };
+            return { initiator: initiator.data, exactSeqSet: new Set(exactSeqs), startSeq, endSeq, parts: [] as { seq: number; text: string }[] };
           });
         const oldestStartSeq = selected.length ? Math.min(...selected.map((turn) => turn.startSeq)) : null;
-        let cursor: string | null = null;
+        const newestEndSeq = selected.length ? Math.max(...selected.map((turn) => turn.endSeq)) : null;
+        const exactSeqToTurn = new Map<number, (typeof selected)[number]>();
+        for (const candidate of selected) {
+          for (const seq of candidate.exactSeqSet) {
+            if (!exactSeqToTurn.has(seq)) exactSeqToTurn.set(seq, candidate);
+          }
+        }
+        let cursor: string | null = newestEndSeq === null ? null : String(newestEndSeq + 1);
         let scannedBefore: number | null = null;
         let covered = selected.length === 0;
         while (!covered) {
@@ -109,13 +131,12 @@ export function createProductionWorkflowSessionContextReader(params: ContextRead
           if (!page.ok) throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
           for (const item of page.items) {
             if (item.role !== 'user' && item.role !== 'assistant') continue;
-            const turn = selected.find((candidate) => {
-              return item.seq !== undefined && (candidate.exactSeqs.includes(item.seq)
-                || (item.seq >= candidate.startSeq && item.seq <= candidate.endSeq));
-            });
+            const seq = item.seq;
+            const turn = seq === undefined ? undefined
+              : exactSeqToTurn.get(seq) ?? selected.find((candidate) => seq >= candidate.startSeq && seq <= candidate.endSeq);
             if (!turn) continue;
-            if (item.seq === undefined || item.text === undefined) throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
-            turn.parts.push({ seq: item.seq, text: item.text });
+            if (seq === undefined || item.text === undefined) throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
+            turn.parts.push({ seq, text: item.text });
             truncated ||= item.truncated === true;
           }
           scannedBefore = page.nextCursor === null ? null : Number(page.nextCursor);

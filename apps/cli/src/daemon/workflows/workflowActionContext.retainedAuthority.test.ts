@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { WorkflowAcceptedAuthorizationV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { WorkflowAcceptedAuthorizationV1Schema, WorkflowAcceptedOriginV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { buildWorkflowActionContext } from './workflowActionContext';
 
 describe('retained Workflow authority at local Action execution', () => {
@@ -33,6 +33,18 @@ describe('retained Workflow authority at local Action execution', () => {
     expect(buildWorkflowActionContext(execution).actionCaller).toMatchObject({ kind: 'workflowRun', runId: 'run-attempt-2',
       ...(workflowId ? { workflowId } : {}) });
     if (!workflowId) expect(buildWorkflowActionContext(execution).actionCaller).not.toHaveProperty('workflowId');
+  });
+  it('retains tightening for inherited origin profiles and clears it on an explicit step choice', () => {
+    const origin = WorkflowAcceptedOriginV1Schema.parse({ kind: 'direct', actionPolicy: {
+      authority: 'account_automation', approvalProfileId: 'picked', approvalProfileTeamOrGroupDerived: true } });
+    const authorization = WorkflowAcceptedAuthorizationV1Schema.parse({ admittedPermissionCeiling: 'default',
+      principal: { kind: 'host' } });
+    const execution = { runId: 'run', authorization, origin };
+    expect(buildWorkflowActionContext(execution)).toMatchObject({ approvalProfileId: 'picked', approvalProfileTeamOrGroupDerived: true });
+    expect(buildWorkflowActionContext({ ...execution, approvalProfileId: 'picked' })).toMatchObject({
+      approvalProfileId: 'picked', approvalProfileTeamOrGroupDerived: false, approvalProfileChange: true });
+    expect(buildWorkflowActionContext({ ...execution, approvalProfileId: null })).toMatchObject({
+      approvalProfileId: null, approvalProfileTeamOrGroupDerived: false });
   });
   it('keeps the original restricted PAT grant effective after accepted-context serialization', async () => {
     const grant = ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,

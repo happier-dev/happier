@@ -274,7 +274,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
           const replaces = item.replaces as Readonly<{ id: string; attempt: string; contentRevision: string }> | undefined;
           if (!replaces) continue;
           const prior = rows.get(replaces.id);
-          if (!prior || prior.index.lifecycle !== 'waiting_for_review' || prior.index.attempt !== replaces.attempt
+          if (!prior || (prior.index.lifecycle !== 'waiting_for_review' && prior.index.lifecycle !== 'failed') || prior.index.attempt !== replaces.attempt
             || prior.index.contentRevision !== replaces.contentRevision) throw storageError('currentness_conflict');
         }
         revision += 1;

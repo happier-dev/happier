@@ -1,3 +1,4 @@
+import { createAutomaticApprovalContinuation } from '@happier-dev/protocol/actions/executor/automaticApprovalContinuation';
 import { createSessionLiveWorkProducer } from '@/daemon/lifecycle/sessionLiveWorkProducer';
 import { artifactKindListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -260,7 +261,7 @@ function observeSessionSpawnAdmissions() {
 }
 
 describe('workflow Session step executor', () => {
-  it.each(['preset clone', 'selected Sync', 'typed transfer refusal'] as const)('materializes a fresh guest checkout before admitting the Workflow (%s)', async scenario => {
+  it.each(['preset clone', 'authored repository', 'selected Sync', 'typed transfer refusal'] as const)('materializes a fresh guest checkout before admitting the Workflow (%s)', async scenario => {
     const { WorkflowRunStartRequestV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
     const { createWorkflowRunActionOwner } = await import('@/session/actions/workflowRunActions');
     const { createWorkflowActionExecutor } = await import('@/session/actions/workflowActionExecutor');
@@ -319,9 +320,13 @@ describe('workflow Session step executor', () => {
       repository: { nameWithOwner: 'owner/project', cloneUrl: 'https://github.com/owner/project.git' }, protocol: 'https',
     } });
     const placement = { kind: 'preset' as const, homeId: 'server-1', presetId: 'private-preset',
-      ...(scenario === 'preset clone' ? {} : { projectFiles: { kind: 'sync' as const, mode: 'keep_synced' as const } }) };
+      ...(scenario === 'preset clone' ? {} : scenario === 'authored repository'
+        ? { projectFiles: { ...projectFiles, branch: 'feature/authored' } }
+        : { projectFiles: { kind: 'sync' as const, mode: 'keep_synced' as const } }) };
     const project = { machineId: 'machine-1', directory: '~', sessionPlacement: { ...placement,
-      projectFilesSource: { target: { machineId: 'source', serverId: 'server-1' }, directory: sourceDirectory } } };
+      ...(scenario === 'authored repository' ? {} : {
+        projectFilesSource: { target: { machineId: 'source', serverId: 'server-1' }, directory: sourceDirectory },
+      }) } };
     const authoredProject = structuredClone(project);
     const target = { kind: 'machine' as const, machineId: project.machineId, project };
     const original = WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', definition: {
@@ -394,10 +399,12 @@ describe('workflow Session step executor', () => {
     expect(accepted.workspaceTarget).toMatchObject({ sessionPlacement: { kind: 'machine', target: { machineId: 'machine-1' } } });
     expect(accepted.workspaceTarget.projectFiles).toBeUndefined();
     const guestFile = join(accepted.workspaceTarget.project.directory, 'project.txt');
-    expect(await fs.readFile(guestFile, 'utf8')).toBe(scenario === 'preset clone' ? 'guest repository' : 'source repository');
-    if (scenario === 'preset clone') {
+    expect(await fs.readFile(guestFile, 'utf8')).toBe(scenario === 'preset clone' || scenario === 'authored repository' ? 'guest repository' : 'source repository');
+    if (scenario === 'preset clone' || scenario === 'authored repository') {
       expect(opens).toHaveLength(1);
-      expect(opens[0]?.materialization).toMatchObject({ kind: 'clone', initialCheckout: { branch: 'private-preset-branch' } });
+      expect(opens[0]?.materialization).toMatchObject({ kind: 'clone', initialCheckout: {
+        branch: scenario === 'authored repository' ? 'feature/authored' : 'private-preset-branch',
+      } });
     } else {
       expect(opens).toHaveLength(2);
       expect(opens[1]?.materialization).toMatchObject({ kind: 'sync',
@@ -3721,8 +3728,13 @@ describe('workflow Session step executor', () => {
         if (policy === 'composed-unknown') {
           expect(await running).toMatchObject({ result: { state: 'paused', reason: 'approval_required' } });
           if (!stored) throw new Error('Expected retained invitation Approval');
-          stored = ApprovalRequestV2Schema.parse({ ...stored, status: 'outcome_unknown',
-            decision: { kind: 'approve', authority: 'present_user', decidedAtMs: Date.now() },
+          if (!stored.automaticChecks) throw new Error('Expected pending invitation checks');
+          const admitted = await createAutomaticApprovalContinuation({}).admit('invitation-approval',
+            ApprovalRequestV2Schema.parse({ ...stored, automaticChecks: { ...stored.automaticChecks,
+              humanDecision: { kind: 'approve', authority: 'present_user', decidedAtMs: Date.now() } } }),
+            { surface: 'ui', authority: 'present_user' });
+          if ('ok' in admitted) throw new Error(`Invitation approval admission failed: ${admitted.errorCode}`);
+          stored = ApprovalRequestV2Schema.parse({ ...admitted, status: 'outcome_unknown',
             execution: { executedAtMs: Date.now(), ok: false, effectAttempted: true,
               errorCode: 'approval_execution_outcome_unknown', error: 'Acknowledgement lost' } });
           expect(await coordinator.run(run)).toMatchObject({ state: 'interrupted', reason: 'approval_execution_outcome_unknown' });

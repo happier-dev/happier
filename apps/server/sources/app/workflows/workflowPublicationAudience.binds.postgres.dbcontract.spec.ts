@@ -6,7 +6,7 @@ import { decodeBase64 } from 'privacy-kit';
 import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { inReadSnapshot } from '@/storage/inTx';
 import { encodeAutomationRunCause } from '@/app/automations/automationRunCauseCodec';
-import { encodeAutomationSessionLifecycleConfiguration } from '@/app/automations/automationSessionLifecycleConfigurationCodec';
+import { createAutomationSessionLifecycleFixtureFields } from "@/testkit/automationSessionLifecycleFixture";
 import { readManagedWakePublicationAccountIdsInTx } from '@/app/machines/managed/managedWake';
 import { readCurrentSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { getSessionLifecycleAutomationPublicationAudienceInTx, getWorkflowPublicationAudienceInTx } from './workflowPublicationAudience';
@@ -46,12 +46,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('L
             id, accountId: ownerFor(index).id, name: id, enabled: true, templateCiphertext: '{}', templateVersion: 1,
             scopeSessionId: projectionFor(index).id,
         })) });
-        await db.automationTrigger.createMany({ data: automationIds.map((automationId, index) => ({
-            id: randomUUID(), automationId, kind: 'sessionLifecycle', enabled: true,
-            ...encodeAutomationSessionLifecycleConfiguration({ kind: 'sessionLifecycle',
+        await db.automationTrigger.createMany({ data: await Promise.all(automationIds.map(async (automationId, index) => ({
+            automationId, kind: 'sessionLifecycle', enabled: true,
+            ...await createAutomationSessionLifecycleFixtureFields({ automationId, kind: 'sessionLifecycle',
                 sourceSessionId: sessions[index === 0 ? 0 : index === 1000 ? 2 : 1].id,
                 events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' } }),
-        })) });
+        }))) });
         await db.automationAssignment.createMany({ data: automationIds.map((automationId, index) => ({
             automationId, machineId: machines[index === 1000 ? 1 : 0].id, enabled: true,
         })) });

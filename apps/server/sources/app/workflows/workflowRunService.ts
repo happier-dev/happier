@@ -1,3 +1,7 @@
+import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
+import { WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { serializeMachinePresence } from '@/app/machines/machineSerialization';
+import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import type { WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import type { WorkflowRunDestinationWriteV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
@@ -20,9 +24,9 @@ import type { Prisma } from "@prisma/client";
 import { WorkflowDirectRunAdmissionIdV1Schema, WorkflowInvocationRecordIdSchema } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { isWorkflowDraftPublicationLifecycleV1, type WorkflowInvocationFactResultV1Schema, WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
-import { type WorkflowRunRecipientKeyEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
+import type { WorkflowRunExecutionAdmissionV1, WorkflowRunRecipientKeyEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { type WorkflowRunWaitConditionV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import { resolveWorkflowRunAdmissionRecipientAccountIdsInTx, resolveWorkflowRunAdmissionVisibilityInTx, storeWorkflowRunInitialKeyEnvelopesInTx, assertWorkflowDiscussionAdmissionInTx, workflowInvocationObservationRunWhere, workflowRunConsentSourceSelect, readWorkflowRunConsentFor } from "./workflowRunAccess";
+import { admitWorkflowRunExecutionInTx, resolveWorkflowRunAdmissionRecipientAccountIdsInTx, resolveWorkflowRunAdmissionVisibilityInTx, storeWorkflowRunInitialKeyEnvelopesInTx, assertWorkflowDiscussionAdmissionInTx, workflowInvocationObservationRunWhere, workflowRunConsentSourceSelect, readWorkflowRunConsentFor } from "./workflowRunAccess";
 import { isWorkerLeaseExpired, workerLeaseActiveWhere, workerLeaseExpiredWhere } from "@/app/workers/workerLeaseContract";
 import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
@@ -84,7 +88,7 @@ const MAX_DATABASE_BIGINT = 9_223_372_036_854_775_807n;
 const WORKFLOW_PAGE_DATABASE_BATCH_ROWS = 128;
 
 export class WorkflowRunServiceError extends Error {
-    constructor(readonly code: "invalid_input" | "target_unavailable" | "run_not_found" | "run_access_denied" | "visible_team_not_granted" | "data_key_not_required" | "currentness_conflict" | "ineligible_state" | "custody_pending" | "content_unavailable" | "requester_custody_unavailable",
+    constructor(readonly code: "invalid_input" | "target_unavailable" | "run_not_found" | "run_access_denied" | "visible_team_not_granted" | "data_key_not_required" | "currentness_conflict" | "ineligible_state" | "custody_pending" | "content_unavailable" | "requester_custody_unavailable" | "waiting_for_keys",
         readonly preExecutionFailure?: AutomationRunPreExecutionFailureV1) {
         super(code);
         this.name = "WorkflowRunServiceError";
@@ -125,6 +129,7 @@ const workflowRunProjectionSelect = {
     attempt: true,
     claimedByMachineId: true,
     workflowCustodyState: true,
+    workflowHasCleanup: true,
     originDeliveryAckRevision: true,
     attentionSeenFailureAt: true,
     createdAt: true,
@@ -244,6 +249,7 @@ function projectRun(row: WorkflowRunRow, viewerAccountId: string = row.accountId
         revision: row.revision,
         machineId,
         workflowCustodyState: row.workflowCustodyState,
+        ...(typeof row.workflowHasCleanup === "boolean" ? { hasCleanup: row.workflowHasCleanup } : {}),
         originDeliveryAckRevision: row.originDeliveryAckRevision,
         availability: availability(row),
         createdAt: row.createdAt.toISOString(),
@@ -489,9 +495,11 @@ export type AdmitWorkflowRunInput = Readonly<{
     acceptedEnvelope: string;
     /** Row display summary sealed with the snapshot; absent from writers that predate it. */
     displayEnvelope?: string;
+    hasCleanup?: boolean;
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
     sourceArtifactId?: string | null;
     visibleTeamId?: string | null;
+    executionAdmission?: WorkflowRunExecutionAdmissionV1;
     authentication?: TeamOperationAuthenticationContext;
     recipientKeyEnvelopes?: readonly WorkflowRunRecipientKeyEnvelopeV1[];
     resultDelivery?: Readonly<{ kind: "originating_session" | "originating_discussion" }>;
@@ -556,6 +564,11 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput):
             throw new WorkflowRunServiceError("invalid_input");
         }
         const discussionOrigin = params.origin.discussion;
+        const executionAdmission = params.executionAdmission;
+        const seedSource = executionAdmission?.kind === "replay" ? executionAdmission : executionAdmission?.seed;
+        if (executionAdmission && (discussionOrigin || params.resultDelivery)) {
+            throw new WorkflowRunServiceError("run_access_denied");
+        }
         if (params.resultDelivery?.kind === 'originating_discussion' && !discussionOrigin
             || params.discussionTargetSessionIds !== undefined && !discussionOrigin) throw new WorkflowRunServiceError('invalid_input');
         if (params.discussionRoundPattern && (!discussionOrigin || params.resultDelivery?.kind !== 'originating_discussion')) {
@@ -566,11 +579,12 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput):
             authentication: params.discussionAuthentication, publishes: params.resultDelivery?.kind === 'originating_discussion',
         }));
         await withWorkflowRunAccess(() => acquireWorkflowPublicationLocksInTx(tx, {
-            accountId: params.accountId, runIds: [params.runId], machineIds: [params.machineId],
+            accountId: params.accountId, runIds: seedSource ? [params.runId, seedSource.seededFromRunId] : [params.runId],
+            machineIds: [params.machineId],
             ...(params.discussionRoundPattern && discussionOrigin ? { discussionId: discussionOrigin.discussion.discussionId } : {}),
             sessionIds: params.origin.originSessionId ? [params.origin.originSessionId] : [],
-            admission: { sourceArtifactId: params.sourceArtifactId ?? null, authentication: params.authentication,
-                ...(params.visibleTeamId === undefined ? {} : { visibleTeamId: params.visibleTeamId }) },
+            ...(!executionAdmission ? { admission: { sourceArtifactId: params.sourceArtifactId ?? null, authentication: params.authentication,
+                ...(params.visibleTeamId === undefined ? {} : { visibleTeamId: params.visibleTeamId }) } } : {}),
         }));
         const { subjectIndex } = params;
         const existing = await tx.automationRun.findUnique({
@@ -606,11 +620,14 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput):
         } else if (params.resultDelivery?.kind === 'originating_session') {
             throw new WorkflowRunServiceError("invalid_input");
         }
-        const visibleTeamId = await withWorkflowRunAccess(() => resolveWorkflowRunAdmissionVisibilityInTx(tx, {
+        const visibilityInput = {
             actorAccountId: params.accountId, sourceArtifactId: params.sourceArtifactId ?? null,
             authentication: params.authentication,
             ...(params.visibleTeamId === undefined ? {} : { visibleTeamId: params.visibleTeamId }),
-        }));
+        };
+        const visibleTeamId = await withWorkflowRunAccess(() => executionAdmission
+            ? admitWorkflowRunExecutionInTx(tx, { ...visibilityInput, runId: params.runId, encryptionMode: mode, executionAdmission })
+            : resolveWorkflowRunAdmissionVisibilityInTx(tx, visibilityInput));
         const now = new Date();
         const { assignments: _omitAssignments, workflowInvocations: _omitInvocations, _count: _omitCount, ...workflowRunCreateScalarSelect } = workflowRunSelect;
         const createdScalarRow = await tx.automationRun.create({
@@ -632,6 +649,7 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput):
                     ...subjectIndex,
                     workflowAcceptedSnapshotEnvelope: params.acceptedEnvelope,
                     workflowDisplaySummaryEnvelope: params.displayEnvelope ?? null,
+                    workflowHasCleanup: params.hasCleanup ?? null,
                     workflowCheckpointEnvelope: null,
                     workflowCustodyState: "pending",
                     originDeliveryAckRevision: params.resultDelivery?.kind === 'originating_session' ? 0 : null,
@@ -806,7 +824,7 @@ export async function publishAdmittedAutomationWorkflowRunChangeTx(tx: Tx, param
 export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly<{
     accountId: string; runId: string; automationId: string; machineId: string;
     expectedAttempt: number; expectedRevision: number;
-    definitionEnvelope: string; acceptedEnvelope: string; displayEnvelope?: string;
+    definitionEnvelope: string; acceptedEnvelope: string; displayEnvelope?: string; hasCleanup?: boolean;
     originSessionId?: string;
     resultDelivery?: AdmitWorkflowRunInput["resultDelivery"];
     sourceArtifactId?: string | null;
@@ -914,7 +932,7 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
             executionInputEnvelope: params.definitionEnvelope,
             assignments: { some: { machineId: params.machineId } },
         }, data: { workflowAcceptedSnapshotEnvelope: params.acceptedEnvelope,
-            workflowDisplaySummaryEnvelope: params.displayEnvelope ?? null, workflowCustodyState: "pending", originSessionId,
+            workflowDisplaySummaryEnvelope: params.displayEnvelope ?? null, workflowHasCleanup: params.hasCleanup ?? null, workflowCustodyState: "pending", originSessionId,
             originDeliveryAckRevision: params.resultDelivery ? 0 : null,
             sourceArtifactId: params.sourceArtifactId ?? null, visibleTeamId, revision: { increment: 1 } } });
         if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
@@ -1084,6 +1102,7 @@ export async function admitWorkflowInvocations(params: Readonly<{
         replaces?: Readonly<{ id: string; attempt: bigint; contentRevision: bigint }>;
     }>[];
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
+    cancelCleanup?: true;
 }>) {
     if (params.invocations.length === 0 || !Number.isSafeInteger(params.parentAttempt) || params.parentAttempt < 0) throw new WorkflowRunServiceError("invalid_input");
     return await inTx(async (tx) => {
@@ -1226,6 +1245,7 @@ export async function admitWorkflowInvocations(params: Readonly<{
         if (validParents !== parentIds.length) throw new WorkflowRunServiceError("invalid_input");
         if (occupiedSlots !== 0) throw new WorkflowRunServiceError("currentness_conflict");
         const replacements = params.invocations.filter((invocation) => invocation.replaces !== undefined);
+        const replaceableLifecycle: Prisma.WorkflowRunInvocationWhereInput["lifecycle"] = { in: ["waiting_for_review", "failed"] };
         if (replacements.length > 0) {
             const previousRows: InvocationSlotKey[] = [];
             for (const chunk of portableQueryChunks({ values: replacements, bindingsPerValue: 7, fixedBindings: 2 })) {
@@ -1238,7 +1258,7 @@ export async function admitWorkflowInvocations(params: Readonly<{
                             memberOrdinal: invocation.memberOrdinal,
                             attempt: invocation.replaces!.attempt,
                             contentRevision: invocation.replaces!.contentRevision,
-                            lifecycle: "waiting_for_review",
+                            lifecycle: replaceableLifecycle,
                         })),
                     },
                     select: { parentRecordId: true, memberOrdinal: true, attempt: true },
@@ -1270,7 +1290,7 @@ export async function admitWorkflowInvocations(params: Readonly<{
                         memberOrdinal: invocation.memberOrdinal,
                         attempt: invocation.replaces!.attempt,
                         contentRevision: invocation.replaces!.contentRevision,
-                        lifecycle: "waiting_for_review",
+                        lifecycle: replaceableLifecycle,
                     })),
                 },
                 data: { lifecycle: "superseded", contentRevision: { increment: 1 } },
@@ -1891,7 +1911,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
             }),
             readWorkflowRunFrontierContinuationsInTx(tx, candidateRows),
             readPageKeys && privateRows.length > 0
-                ? withWorkflowRunAccess(() => readPageKeys(tx, privateRows.map(candidate => candidate.id))) : Promise.resolve(null),
+                ? withWorkflowRunAccess(() => readPageKeys(tx, privateRows)) : Promise.resolve(null),
         ]);
         return { candidateRows, ...progress, selectedInvocations, continuation, pageKeys, batchHasMore: rows.length > batchSize };
     };
@@ -2421,6 +2441,11 @@ export async function listWorkflowRunsForRecovery(params: PageOptions & Readonly
                         {
                             state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
                             workflowCustodyState: "pending",
+                            OR: [
+                                { workflowHasCleanup: null },
+                                { workflowHasCleanup: false },
+                                { workflowInvocations: { none: { parentRecordId: null, lifecycle: "cancel_requested" } } },
+                            ],
                             workflowInvocations: { some: { OR: [
                                 { lifecycle: "cancel_requested" },
                                 // Root/child facts commit before parent custody.
@@ -2435,6 +2460,11 @@ export async function listWorkflowRunsForRecovery(params: PageOptions & Readonly
                             // child leaves the active index so projection can heal.
                             state: "interrupted",
                             workflowCustodyState: "pending",
+                            OR: [
+                                { workflowHasCleanup: null },
+                                { workflowHasCleanup: false },
+                                { workflowInvocations: { none: { parentRecordId: null, lifecycle: "cancel_requested" } } },
+                            ],
                         },
                     ],
                     ...(pageAfterDate && pageAfterId ? {
@@ -2740,13 +2770,13 @@ export async function publishWorkflowInvocationDraft(input: WorkflowReviewMutati
 }
 
 /** Completes an admitted review with the shared Run access, envelope and invocation CAS owner. */
-export async function completeWorkflowInvocationReview(input: WorkflowReviewMutationInput & Readonly<{ mode: "use_result" | "generate" }>) {
+export async function completeWorkflowInvocationReview(input: WorkflowReviewMutationInput & Readonly<{ mode: "use_result" | "generate" | "withdraw" }>) {
     return inTx(async (tx) => {
         const current = await loadWorkflowReviewMutationTx(tx, input);
         if (current.row.lifecycle !== "waiting_for_review") throw new WorkflowRunServiceError("currentness_conflict");
         const wake = current.run.state === "waiting_for_review";
         const now = new Date();
-        const nextLifecycle = input.mode === "use_result" ? "completed" : "waiting_for_review";
+        const nextLifecycle = input.mode === "generate" ? "waiting_for_review" : "completed";
         const parentChanged = await tx.automationRun.updateMany({ where: { id: input.runId, accountId: current.ownerAccountId,
             revision: current.run.revision, state: current.run.state, workflowCustodyState: "pending" },
             data: { revision: { increment: 1 }, updatedAt: now, ...(wake ? { state: "queued", claimedByMachineId: null, claimedAt: null, leaseExpiresAt: null } : {}) } });
@@ -2805,7 +2835,7 @@ export async function completeWorkflowInvocationReview(input: WorkflowReviewMuta
             ? undefined
             : reconciledDelivery.invocationAttention ? new Set([input.runId]) : new Set<string>();
         return { run: await projectRunInTx(tx, run, input.accountId, invocationAttention), invocation: { index: projectInvocation(row), contentEnvelope: row.contentEnvelope },
-            disposition: input.mode === "use_result" ? "completed" as const : "generation_requested" as const };
+            disposition: input.mode === "generate" ? "generation_requested" as const : "completed" as const };
     }, {
         // Ordered publication locks/replay and mode/control/row predicates fence this mutation.
         isolationLevel: "ReadCommitted",
@@ -3135,7 +3165,7 @@ export async function getCurrentWorkflowRunInvocation(params: Readonly<{
 
 /** The parent predicate shared by allocation and the final input-admission fact. */
 function workflowInputAdmissionWhere(params: Readonly<{
-    accountId: string; runId: string; machineId: string; parentAttempt: number;
+    accountId: string; runId: string; machineId: string; parentAttempt: number; cancelCleanup?: true;
 }>): Prisma.AutomationRunWhereInput {
     return {
         id: params.runId,
@@ -3144,11 +3174,14 @@ function workflowInputAdmissionWhere(params: Readonly<{
         attempt: params.parentAttempt,
         assignments: { some: { machineId: params.machineId } },
         workflowCustodyState: "pending",
-        state: { in: ["claimed", "running"] },
-        workflowInvocations: { none: {
+        state: { in: ["claimed", "running", ...(params.cancelCleanup ? ["pause_requested" as const] : [])] },
+        ...(params.cancelCleanup ? {
+            workflowHasCleanup: true,
+            workflowInvocations: { some: { parentRecordId: null, lifecycle: "cancel_requested" } },
+        } : { workflowInvocations: { none: {
             parentRecordId: null,
             lifecycle: { in: ["cancel_requested", "cancelled", "outcome_uncertain"] },
-        } },
+        } } }),
     };
 }
 
@@ -3168,6 +3201,7 @@ type WorkflowInvocationFactParams = Readonly<{
         destinationWrites?: readonly WorkflowRunDestinationWriteV1[];
     }>;
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
+    cancelCleanup?: true;
 } & (
     | { parentAttempt: number; expectedRevision?: never; resolution?: "observed_terminal_execution" }
     | { expectedRevision: number; parentAttempt?: never; resolution: "observed_terminal_execution" | "root_list_progress" }
@@ -3210,7 +3244,7 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
             runId: params.runId, machineId: params.machineId, expectedRevision: parentCurrentness })
             : params.lifecycle === "admitting" ? workflowInputAdmissionWhere({
                 accountId: params.accountId, runId: params.runId, machineId: params.machineId,
-                parentAttempt: parentCurrentness,
+                parentAttempt: parentCurrentness, cancelCleanup: params.cancelCleanup,
             }) : {
             id: params.runId, accountId: params.accountId,
             assignments: { some: { machineId: params.machineId } }, workflowCustodyState: "pending",
@@ -3509,6 +3543,12 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
         const previous = (requestedTransitions.length > 0
             ? { ...previousRow, workflowInvocations: [{ id: requestedTransitions[0]!.id }] }
             : previousRow) as WorkflowRunTransitionRow;
+        if (previous.workflowHasCleanup === true && params.state !== "running" && params.state !== "cancelled"
+            && await tx.workflowRunInvocation.findFirst({
+                where: { runId: params.runId, parentRecordId: null, lifecycle: "cancel_requested" }, select: { id: true },
+            })) {
+            throw new WorkflowRunServiceError("currentness_conflict");
+        }
         let deliveryBefore: OriginDeliverySignal;
         if (parksForReview) {
             if (previous.workflowCustodyState !== "pending" || (previous.state !== "claimed" && previous.state !== "running")) {
@@ -3614,6 +3654,8 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
         const storedResult = params.resultEnvelope === undefined ? undefined : encodeStoredText(params.resultEnvelope);
         const errorCode = previous.errorCode === WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1
             ? previous.errorCode
+            : params.state === "cancelled" && previous.workflowHasCleanup === true
+                ? previous.errorCode ?? params.errorCode
             : params.state === "failed" || params.state === "interrupted"
                 ? params.errorCode
                 : previous.state === "interrupted" ? null : undefined;
@@ -3771,6 +3813,7 @@ async function controlWorkflowRun(params: Readonly<{
                 revision: params.expectedRevision,
                 workflowCustodyState: { not: null },
                 state: { in: [...transition.eligibleStates] },
+                workflowInvocations: { none: { parentRecordId: null, lifecycle: "cancel_requested" } },
             }, data: {
                 state: transition.state,
                 ...(current.state === "interrupted" ? { errorCode: null } : {}),
@@ -3838,13 +3881,17 @@ export async function cancelWorkflowRunTx(
         cause?: "permanent_target_loss" | typeof WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1;
         machineId?: string;
         lifecyclePoolSelections?: WorkflowLifecyclePoolSelections;
+        /** Ignore a delayed offline publication after this Machine reconnected. */
+        whenCleanupOffline?: true;
     }>,
 ) {
     const current = await tx.automationRun.findFirst({
         where: {
             id: params.runId,
             accountId: params.accountId,
-            ...(params.machineId ? workflowRunPlacementWhere(params.machineId) : {}),
+            ...(params.machineId ? params.whenCleanupOffline
+                ? { assignments: { some: { machineId: params.machineId } } }
+                : workflowRunPlacementWhere(params.machineId) : {}),
             // Stop targets the same Run across claim/progress writes. Unlike
             // replacement/recovery, it does not depend on the viewed content.
             revision: { gte: params.expectedRevision },
@@ -3855,6 +3902,7 @@ export async function cancelWorkflowRunTx(
             ...automationRunCancellationSelect,
             cloudJobKind: true,
             leaseExpiresAt: true,
+            workflowInvocations: { where: { parentRecordId: null }, take: 1, select: { id: true, lifecycle: true } },
         },
     });
     if (!current) throw new WorkflowRunServiceError("currentness_conflict");
@@ -3879,18 +3927,28 @@ export async function cancelWorkflowRunTx(
             || current.state === "pause_requested"
         );
     const immediate = beforeRootAdmission || current.state === "paused" || current.state === "waiting_for_review";
-    // Ordinary cancellation preserves active/unknown custody for the exact
-    // Machine to reconcile. Permanent loss of that sole frozen target closes
-    // the approved same-Run recovery path, so an admitted Run must instead
-    // settle as uncertain rather than remain indefinitely actionable.
     const permanentTargetLoss = params.cause === "permanent_target_loss";
     const now = new Date();
-    // Stop can end authored work after the incumbent claim has expired, even
-    // when its exact Machine cannot reconcile physical child custody yet.
-    const expiredClaim = !immediate && !permanentTargetLoss
-        && isWorkerLeaseExpired(current.leaseExpiresAt, now);
-    const settlesCustody = immediate || permanentTargetLoss;
-    const settlesNow = settlesCustody || expiredClaim;
+    const root = current.workflowInvocations[0];
+    const machineId = current.assignments[0]?.machineId;
+    const mayHaveCleanup = current.workflowHasCleanup === true && root !== undefined && !permanentTargetLoss;
+    const machine = mayHaveCleanup && machineId ? await tx.machine.findUnique({ where: { id: machineId },
+        select: { active: true, lastActiveAt: true, installationId: true, revokedAt: true, replacedByMachineId: true } }) : null;
+    const cleanupOnline = mayHaveCleanup && machine !== null && classifyMachineAvailabilityState(machine) === "available"
+        && isMachineReachableV1({ machine: serializeMachinePresence(machine), nowMs: now.getTime() });
+    const cleanupOffline = mayHaveCleanup && !cleanupOnline;
+    if (params.whenCleanupOffline && (machineId !== params.machineId || !cleanupOffline || root?.lifecycle !== "cancel_requested")) {
+        return { run: await projectRunInTx(tx, current), intent: "cancel_requested" as const };
+    }
+    if (cleanupOnline && root.lifecycle === "cancel_requested") {
+        return { run: await projectRunInTx(tx, current), intent: "cancel_requested" as const };
+    }
+    const expiredClaim = !immediate && !permanentTargetLoss && isWorkerLeaseExpired(current.leaseExpiresAt, now);
+    const requeueCleanup = cleanupOnline && (immediate || expiredClaim || current.state === "interrupted");
+    // Offline Stop ends authored work immediately. Preserve any active physical
+    // input custody for the same recovery path as ordinary expired Stop.
+    const settlesCustody = !cleanupOnline && (immediate || permanentTargetLoss);
+    const settlesNow = settlesCustody || cleanupOffline || (!cleanupOnline && expiredClaim);
     const terminalState = permanentTargetLoss && !immediate ? "outcome_uncertain" as const : "cancelled" as const;
     const changed = await tx.automationRun.updateMany({
         where: {
@@ -3906,8 +3964,10 @@ export async function cancelWorkflowRunTx(
             ...(expiredClaim ? { leaseExpiresAt: workerLeaseExpiredWhere(now) } : {}),
         },
         data: {
-            state: settlesNow ? terminalState : current.state,
-            ...(params.cause === WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1
+            state: settlesNow ? terminalState : requeueCleanup ? "queued" : current.state,
+            ...(requeueCleanup ? { claimedByMachineId: null, claimedAt: null, leaseExpiresAt: null } : {}),
+            ...(cleanupOffline ? { errorCode: WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1 }
+                : params.cause === WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1
                 ? { errorCode: params.cause }
                 : settlesNow && current.state === "interrupted" && current.errorCode !== WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1
                     ? { errorCode: null } : {}),
@@ -3982,6 +4042,30 @@ const workflowRunCancellationTransaction = {
     isolationLevel: "ReadCommitted",
     transactionClass: "workflow-cancel-run",
 } as const;
+
+/** A disconnected Machine has no executor for outstanding authored cleanup. */
+export async function settleWorkflowCleanupOnMachineOffline(machineId: string): Promise<void> {
+    const runs = await db.automationRun.findMany({
+        where: {
+            assignments: { some: { machineId } },
+            state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
+            workflowHasCleanup: true,
+            workflowInvocations: { some: { parentRecordId: null, lifecycle: "cancel_requested" } },
+        },
+        select: { id: true, accountId: true, revision: true },
+    });
+    for (const run of runs) {
+        try {
+            await inTx(async tx => {
+                const accountEncryptionMode = await loadAccountModeTx(tx, run.accountId, run.id);
+                await cancelWorkflowRunTx(tx, { accountId: run.accountId, runId: run.id, expectedRevision: run.revision,
+                    accountEncryptionMode, machineId, whenCleanupOffline: true });
+            }, workflowRunCancellationTransaction);
+        } catch (error) {
+            if (!(error instanceof WorkflowRunServiceError && error.code === "currentness_conflict")) throw error;
+        }
+    }
+}
 
 /** Stop using the caller's existing Run edit authority. */
 export async function cancelWorkflowRun({ accountId, runId, expectedRevision, lifecyclePoolSelections }: CancelWorkflowRunInput) {

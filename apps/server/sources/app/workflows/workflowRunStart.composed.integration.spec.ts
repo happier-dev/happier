@@ -51,7 +51,12 @@ describe("composed saved Workflow start admission", () => {
     beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: "happier-workflow-start-", initAuth: true }); }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
-    it.each([{ mode: 'plain', miswired: false }, { mode: 'plain', miswired: true }, { mode: 'e2ee', miswired: false }] as const)("starts through materialization, signed Action storage and exact Get ($mode, publisher mis-bound: $miswired)", async ({ mode, miswired }) => {
+    it.each([
+        { mode: 'plain', miswired: false, omitCleanup: false },
+        { mode: 'plain', miswired: true, omitCleanup: false },
+        { mode: 'e2ee', miswired: false, omitCleanup: false },
+        { mode: 'plain', miswired: false, omitCleanup: true },
+    ] as const)("starts through materialization, signed Action storage and exact Get ($mode, publisher mis-bound: $miswired, legacy admission: $omitCleanup)", async ({ mode, miswired, omitCleanup }) => {
         const contentKeys = tweetnacl.box.keyPair();
         const account = await db.account.create({ data: { ...createSignedAccountContentBinding(contentKeys.publicKey), encryptionMode: mode } });
         const witness = deriveAutomationAccountCurrentnessWitness(account);
@@ -108,7 +113,9 @@ describe("composed saved Workflow start admission", () => {
                 { kind: "action", id: "list-triggers", actionId: "workflow.trigger.list", input: { workflow: { kind: "literal", value: childId } } },
                 { kind: "workflow", id: "nested-child", workflowRef: childId, input: {} },
                 { kind: "step", id: "background-reply", document, execution: { agentTarget, executionTarget: { kind: "detached_run" }, conversation: { kind: "fresh" } }, result: { kind: "text" } },
-            ], finalOutput: { kind: "result", producer: { blockId: "background-reply", scope: { kind: "current" } }, path: [] } });
+            ], ...(mode === 'e2ee' ? { alwaysAtEnd: [{ kind: 'action', id: 'cleanup', actionId: 'workflow.trigger.list',
+                input: { workflow: { kind: 'literal', value: childId } } }] } : {}),
+            finalOutput: { kind: "result", producer: { blockId: "background-reply", scope: { kind: "current" } }, path: [] } });
         for (const [id, value] of [[childId, child], [sourceId, definition]] as const) {
             const header = WorkflowDefinitionArtifactHeaderV1Schema.parse({ kind: "workflow-definition.v1", definitionId: id,
                 revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: "Composed admission" } });
@@ -186,7 +193,8 @@ describe("composed saved Workflow start admission", () => {
             storage: { execute: async (operation, options) => {
                 if (!storageAuthorization) throw new Error('Expected the actual signed Action transport');
                 const publisherMachineId = options?.publisherMachineId ?? storageAuthorization.binding.machineId;
-                const payload = { ...operation, publisherMachineId: miswired && operation.operation === "admit" ? randomUUID() : publisherMachineId };
+                const payload: Record<string, unknown> = { ...operation, publisherMachineId: miswired && operation.operation === "admit" ? randomUUID() : publisherMachineId };
+                if (omitCleanup && operation.operation === 'admit') delete payload.hasCleanup;
                 const response = await app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage", payload,
                     headers: {
                         [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: storageAuthorization.token,
@@ -250,6 +258,13 @@ describe("composed saved Workflow start admission", () => {
                 expect(await db.automationRun.findUnique({ where: { id: runId } })).toBeNull();
             } else {
                 expect(started, JSON.stringify({ storageResponses, runExists: Boolean(await db.automationRun.findUnique({ where: { id: runId }, select: { id: true } })) })).toMatchObject({ admission: "created", run: { id: runId, state: "queued", sourceArtifactId: sourceId } });
+                if (omitCleanup) {
+                    expect(started).not.toHaveProperty('run.hasCleanup');
+                    expect(read).not.toHaveProperty('run.hasCleanup');
+                } else {
+                    expect(started).toMatchObject({ run: { hasCleanup: mode === 'e2ee' } });
+                    expect(read).toMatchObject({ run: { hasCleanup: mode === 'e2ee' } });
+                }
                 if (mode === 'e2ee') {
                     const detail = WorkflowActionOutputSchemasV1['workflow.run.get'].parse(read);
                     expect(detail).toMatchObject({ run: { id: runId, state: 'queued' }, acceptedContext: {

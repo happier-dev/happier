@@ -19,6 +19,7 @@ export type { WorkflowJsonValue } from './workflowValues';
 
 export type WorkflowInputResolutionErrorCode =
   | 'missing_reference'
+  | 'referenced_step_did_not_run'
   | 'invalid_reference_scope'
   | 'invalid_condition'
   | 'invalid_input'
@@ -280,7 +281,7 @@ async function referenceExists(
   } catch (error) {
     if (error instanceof WorkflowInputResolutionError && error.code === 'missing_reference') return false;
     if (error instanceof WorkflowInputResolutionError && (error.code === 'workflow_session_context_unavailable'
-      || error.code === 'workflow_discussion_context_unavailable')) throw error;
+      || error.code === 'workflow_discussion_context_unavailable' || error.code === 'referenced_step_did_not_run')) throw error;
     if (error instanceof WorkflowInputResolutionError) {
       throw new WorkflowInputResolutionError('invalid_condition');
     }
@@ -298,7 +299,7 @@ async function resolveConditionValue(
     if ((reference.kind === 'session_context_field' || reference.kind === 'trigger_event')
       && error instanceof WorkflowInputResolutionError && error.code === 'missing_reference') return undefined;
     if (error instanceof WorkflowInputResolutionError && (error.code === 'workflow_session_context_unavailable'
-      || error.code === 'workflow_discussion_context_unavailable')) throw error;
+      || error.code === 'workflow_discussion_context_unavailable' || error.code === 'referenced_step_did_not_run')) throw error;
     if (error instanceof WorkflowInputResolutionError) {
       throw new WorkflowInputResolutionError('invalid_condition');
     }

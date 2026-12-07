@@ -618,7 +618,10 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
           } });
         if (!settlement || settlement.kind === 'unresolved') return { kind: 'needs_attention', code: settlement?.code ?? 'approval_unavailable' };
         if (settlement.kind === 'outcome_uncertain') return settlement;
-        if (settlement.kind !== 'completed') return { kind: 'failed', code: settlement.code ?? 'action_failed' };
+        if (settlement.kind !== 'completed') {
+          return { kind: 'failed', code: settlement.code ?? 'action_failed',
+            ...(settlement.failureCause === undefined ? {} : { failureCause: settlement.failureCause }) };
+        }
         const started = existing.actionId === 'execution.run.start' ? ExecutionRunStartResponseSchema.safeParse(settlement.result) : null;
         const runId = started?.success ? started.data.runId
           : existing.actionId === 'execution.run.send' && typeof existing.input.runId === 'string' ? existing.input.runId : null;

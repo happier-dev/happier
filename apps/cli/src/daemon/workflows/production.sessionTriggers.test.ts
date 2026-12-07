@@ -33,6 +33,7 @@ import { normalizeGithubWebhookDelivery } from '../../../../../packages/plugins/
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { resolvePreviewWorkflowForHost } from '@/deployments/previewWorkflowForHost';
 import { ScmHostingPullRequestLifecycleV1Schema } from '@happier-dev/protocol/scm/pullRequestLifecycleV1';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
 
 const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
 const previousRunId = '1d4dd16c-d69b-4115-a3b0-e3c92f47f3bd';
@@ -118,6 +119,24 @@ function admissionHarness(prepareWorkspace: typeof prepareWorkflowAcceptedWorksp
 afterEach(() => vi.restoreAllMocks());
 
 describe('scoped workflow claim admission', () => {
+  it.each(['before', 'after'] as const)('seals safe %s Action scalar values in the accepted snapshot', async phase => {
+    const evidence = { actionId: 'scm.commit.create', requestId: 'original-action-request', phase,
+      ...(phase === 'after' ? { status: 'failed' as const, errorCode: 'scm_commit_failed' } : {}) };
+    const event = { kind: 'action' as const, phase };
+    const source: WorkflowDefinitionV1 = { ...definition, blocks: [{ kind: 'step', id: 'work',
+      document: { text: 'Check this Action', references: [], attachments: [] }, result: { kind: 'text' },
+      input: [{ kind: 'trigger_event', event, path: ['requestId'] }] }] };
+    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'action', triggerId: 'action-trigger',
+      triggerRevision: 1, occurredAt: 42, evidence, occurrenceKey: deriveAutomationOccurrenceKeyV1({
+        triggerId: 'action-trigger', evidence: { v: 1, kind: 'action', occurredAt: 42, subjects: [], ...evidence },
+      }) });
+    const harness = admissionHarness();
+    await expect(harness.coordinate({ ...claim(source), automationCause: cause })).rejects.toBe(captured);
+    expect(harness.snapshots[0]).toMatchObject({ triggerEventValues: [
+      { event, path: ['requestId'], value: evidence.requestId },
+    ] });
+  });
+
   it.each([
     ['full', true], ['full', false], ['occurrence', true], ['occurrence', false],
   ] as const)('seals %s payload leaves only for the matching admitted plugin Event (%s)', async (shape, matching) => {

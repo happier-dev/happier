@@ -7,6 +7,7 @@ import { deriveExecutionRunIdFromActionRequestId } from '@/agent/runtime/bridges
 import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import { ProjectSessionDefaultsContextSelectionV1Schema } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
 import { ExecutionRunStartActionRequestSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import * as permissionPrivilege from '@happier-dev/protocol/actions/permissionPrivilege';
 
 import {
@@ -244,7 +245,11 @@ describe('workflow detached Execution Run step executor', () => {
     { approvalProfileId: 'builtin:full-trust', decision: 'approve' },
     { approvalProfileId: null, decision: 'approve' },
     { approvalProfileId: null, decision: 'reject' },
-  ] as const)('retains a shared Run send approval across coordinator reclaim ($approvalProfileId, $decision)', async ({ approvalProfileId, decision }) => {
+    { approvalProfileId: null, decision: 'approve', refusal: true },
+  ] as const)('retains a shared Run send approval across coordinator reclaim (%j)', async (scenario) => {
+    const { approvalProfileId, decision } = scenario;
+    const refusal = 'refusal' in scenario;
+    const failureCause = { phase: 'execution.run.send', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } as const;
     let approvals = 0;
     let sends = 0;
     let starts = 0;
@@ -275,6 +280,8 @@ describe('workflow detached Execution Run step executor', () => {
       detachedExecutionRunSend: async (_sessionId, request) => {
         expect(request.runId).toBe('retained');
         sends++; localInputId = String(request.localInputId);
+        if (refusal) throw createActionExecuteFailureError({ ok: false, errorCode: 'target_unavailable',
+          error: 'Target unavailable', failureCause });
         return { ok: true };
       },
       executionRunGet: async (_sessionId, request) => {
@@ -305,11 +312,12 @@ describe('workflow detached Execution Run step executor', () => {
     expect(await actionExecutor.execute('approval.request.decide', { artifactId: 'retained-send-review', decision },
       { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account-1',
         actionCaller: { kind: 'host' }, actionRequestId: 'retained-decision' })).toMatchObject({ ok: true });
-    expect(await makeCoordinator().run(input)).toMatchObject(decision === 'approve'
-      ? { state: 'succeeded' } : { state: 'interrupted', reason: 'approval_rejected' });
+    expect(await makeCoordinator().run(input)).toMatchObject(refusal ? { state: 'interrupted', reason: 'target_unavailable' }
+      : decision === 'approve' ? { state: 'succeeded' } : { state: 'interrupted', reason: 'approval_rejected' });
     expect(store.list().find(row => row.blockId === params.step.id)).toMatchObject(decision === 'approve'
-      ? { lifecycle: 'completed', result: { done: true } } : { lifecycle: 'failed', reason: 'approval_rejected' });
-    if (decision === 'approve') expect(store.list().find(row => row.blockId === params.step.id)?.execution)
+      ? refusal ? { lifecycle: 'failed', reason: 'target_unavailable', failureCause } : { lifecycle: 'completed', result: { done: true } }
+      : { lifecycle: 'failed', reason: 'approval_rejected' });
+    if (decision === 'approve' && !refusal) expect(store.list().find(row => row.blockId === params.step.id)?.execution)
       .toMatchObject({ kind: 'detached_run', runId: 'retained', providerResumeIdentity });
     expect(sends).toBe(decision === 'approve' ? 1 : 0);
     expect(starts).toBe(0);

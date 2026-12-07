@@ -32,6 +32,7 @@ import { createProjectSetupTrustClient } from '@/workspaces/projectSetup/project
 import { createProjectNativeToolchainIoForHost } from '@/plugins/runtime/invocation/services/exec';
 import { ProjectTrustMutationRequestV1Schema, type ProjectTrustContentV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { ProjectAccountRowReadRequestV1Schema, ProjectAccountRowReadResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 
 // Only the OS process and authenticated HTTP transport are substituted.
 // Preparation, final Exec authorization, PTY custody, Actions, operation owner,
@@ -78,11 +79,8 @@ describe('finite Project command Workflow completion', () => {
       requester: { credentials: { token: 'requester', encryption: null }, serverHttpBaseUrl: 'https://requester.example' },
       purpose: 'setup', platform: { os: 'linux', arch: 'x64' }, successHomeDir: join(root, 'completed'),
       nativeIo: { resolveTool: async () => null } } satisfies ProjectSetupPreparationInput;
-    const reviewed = await reviewProjectSetupEffect(preparation);
-    if (reviewed.kind !== 'reviewed') throw new Error(reviewed.code);
     let trustRevision = 1;
-    let trustContent: ProjectTrustContentV1 = { t: 'plain', v: { project: preparation.projectAssociation.project,
-      reviewedEffectDigest: reviewed.plan.reviewedEffectDigest, approvedAtMs: 1 } };
+    let trustContent: ProjectTrustContentV1;
     vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
     vi.spyOn(axios, 'request').mockImplementation(async request => {
       const reply = (data: unknown) => ({ status: 200, data, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() } });
@@ -105,12 +103,21 @@ describe('finite Project command Workflow completion', () => {
         trustContent = mutation.content;
         return { status: 200, data: { status: 'updated', revision: ++trustRevision, cursor: 1 } };
       }
+      if (String(url).endsWith('/project-rows/read')) {
+        const request = ProjectAccountRowReadRequestV1Schema.parse(body);
+        if (request.key.kind === 'project-organization') return { status: 200,
+          data: ProjectAccountRowReadResponseV1Schema.parse({ status: 'absent' }) };
+      }
       const key = { kind: 'workspace-ref', serverId: 'home', id: workspace.id };
       const row = { key, revision: 1, content: { t: 'plain', v: { key, value: workspace } } };
       // An exact Workspace address reads its one row; only a census lists.
       return { status: 200, data: String(url).endsWith('/project-rows/read')
         ? { status: 'present', row } : { status: 'listed', coverage: 'complete', rows: [row] } };
     });
+    const reviewed = await reviewProjectSetupEffect(preparation);
+    if (reviewed.kind !== 'reviewed') throw new Error(reviewed.code);
+    trustContent = { t: 'plain', v: { project: preparation.projectAssociation.project,
+      reviewedEffectDigest: reviewed.plan.reviewedEffectDigest, approvedAtMs: 1 } };
     const processes: FinitePty[] = [];
     let stopRequests = 0;
     const provider: PtyProvider = { spawn() { const process = new FinitePty(); processes.push(process); return process; } };

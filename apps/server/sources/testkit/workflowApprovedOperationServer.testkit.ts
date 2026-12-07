@@ -174,6 +174,16 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
         // and each registered daemon's production RPC admission remain real.
         const machinePresence = app.machineDaemonPresence;
         if (!(machinePresence instanceof Server)) throw new Error('machine_daemon_presence_unavailable');
+        // A stopped compute fixture has no network. Hold only that installed
+        // daemon's transport; actual authentication, disconnect presence and
+        // the daemon's reconnect/registration lifecycle remain unchanged.
+        let installedMachineNetworkPaused = false;
+        const heldInstalledMachineConnections: Array<() => void> = [];
+        machinePresence.use((socket, next) => {
+            if (installedMachineNetworkPaused && socket.handshake.auth.machineId === input.installedMachine?.machineId) {
+                heldInstalledMachineConnections.push(next);
+            } else next();
+        });
         if (input.installedMachine && !input.forwardRpc) registerExternalActionRoutes(app);
         else registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({ io: machinePresence,
             forwardRpc: input.forwardRpc ?? (async request => {
@@ -279,6 +289,17 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                     socket.connect();
                 });
                 return { updates, close: async () => { socket.disconnect(); } };
+            },
+            pauseInstalledMachineNetwork: async () => {
+                if (!input.installedMachine) throw new Error('Installed Machine required for network fixture');
+                installedMachineNetworkPaused = true;
+                for (const socket of machinePresence.sockets.sockets.values()) {
+                    if (socket.handshake.auth.machineId === input.installedMachine.machineId) socket.conn.close();
+                }
+                return async () => {
+                    installedMachineNetworkPaused = false;
+                    for (const resume of heldInstalledMachineConnections.splice(0)) resume();
+                };
             },
             waitForMachineRpc: async (machineId: string, method: string, signal?: AbortSignal) => {
                 const io = app.machineDaemonPresence;

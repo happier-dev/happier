@@ -22,7 +22,7 @@ import { observeLazyPrismaQuery } from "@/app/changes/accountPublicationContenti
 import { cancelAutomationRun } from "@/app/automations/automationRunService";
 import { revokeMachineInTx } from "@/app/machines/machineMutations";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
-import { encodeAutomationSessionLifecycleConfiguration } from "@/app/automations/automationSessionLifecycleConfigurationCodec";
+import { createAutomationSessionLifecycleFixtureFields } from "@/testkit/automationSessionLifecycleFixture";
 import { updateAutomationTrigger } from "@/app/automations/automationCrudService";
 import { workflowRunAttentionSql, workflowRunAttentionWhere, workflowRunSqlIdentifier } from './workflowRunAttention';
 import { createDbMaintenanceClient, onDbClientQuery, prismaRuntime } from '@/storage/prisma';
@@ -601,7 +601,7 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")("Workflow 
             await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: archiveSession.id, createdByAccountId: watcher.id,
                 accountId: lower.id, accessLevel: "view" } });
             await db.automationTrigger.create({ data: { automationId: f.watcher.id, kind: "sessionLifecycle", enabled: true,
-                ...encodeAutomationSessionLifecycleConfiguration({ kind: "sessionLifecycle", sourceSessionId: archiveSession.id,
+                ...await createAutomationSessionLifecycleFixtureFields({ automationId: f.watcher.id, kind: "sessionLifecycle", sourceSessionId: archiveSession.id,
                     events: ["sessionArchived"], policy: { kind: "everyMatch" } }) } });
         }
         const app = archiveSession ? createAuthenticatedTestApp() : null;

@@ -2059,14 +2059,19 @@ describe('production workflow coordinator', () => {
       rootBytes, rootInitializeBytes, rootDestinationWrites: rootDestinationWrites.length, requestBytes: boundary.calls.reduce((total, call) => total + Buffer.byteLength(JSON.stringify(call)), 0),
       slotReads, workspaceChecks, callKinds, elapsedMs: Math.round(performance.now() - start) }));
     if (size !== null && branch !== 'fanout_5') {
-      // Two signed root facts and two sealed row envelopes per step, including binding overhead.
+      // Root progress and changed destination envelopes fold into the leaf's terminal fact (0 separate root facts).
+      const foldedRootDestinationWrites = boundary.calls.flatMap(call =>
+        call.operation === 'invocations.fact'
+        && call.rootProgress && typeof call.rootProgress === 'object' && 'destinationWrites' in call.rootProgress
+        && Array.isArray((call.rootProgress as { destinationWrites?: unknown[] }).destinationWrites)
+          ? (call.rootProgress as { destinationWrites: unknown[] }).destinationWrites : []);
       expect.soft(rootBytes / size).toBeLessThan(3500);
-      expect(rootFacts.filter(call => Array.isArray(call.destinationWrites))).toHaveLength(size * 2);
-      expect(rootDestinationWrites).toHaveLength(size * 2);
+      expect(rootFacts).toHaveLength(0);
+      expect(rootDestinationWrites).toHaveLength(0);
+      expect(foldedRootDestinationWrites).toHaveLength(size);
       expect(workspaceChecks).toBe(size);
       expect.soft(callKinds['leaf.fact.pending'] ?? 0).toBe(0);
-      expect(boundary.calls).toHaveLength((workflowSnapshot ? 3 : 4) + 5 * size);
-      expect(rootFacts.length).toBeLessThanOrEqual(2 * size);
+      expect(boundary.calls).toHaveLength((workflowSnapshot ? 2 : 3) + 2 * size);
       expect(boundary.calls.filter(call => call.operation === 'transition' && call.state === 'running')).toEqual([]);
       expect(boundary.calls.filter(call => call.operation === 'invocations.fact' && call.frontier !== undefined)).toHaveLength(size);
     }
@@ -2075,13 +2080,15 @@ describe('production workflow coordinator', () => {
       expect(admissions.some(call => Array.isArray(call.invocations) && call.invocations.length > 1)).toBe(true);
     }
     if (branch === 'fanout_5' || branch === 'then' || branch === 'otherwise') {
-      const runningStructures = boundary.calls.filter(call => call.operation === 'invocations.admit')
-        .flatMap(call => call.invocations as readonly { id: string; lifecycle?: string }[])
-        .filter(row => row.lifecycle === 'running');
+      const admittedInvocations = boundary.calls.filter(call => call.operation === 'invocations.admit')
+        .flatMap(call => call.invocations as readonly { id: string; lifecycle?: string }[]);
+      const runningStructures = admittedInvocations.filter(row => row.lifecycle === 'running');
+      const admittingLeaves = admittedInvocations.filter(row => row.lifecycle === 'admitting');
       expect(runningStructures).toHaveLength(branch === 'fanout_5' ? 6 : 1);
       expect(boundary.calls.filter(call => call.operation === 'invocations.fact' && call.expectedLifecycle === 'pending'
         && call.lifecycle === 'running')).toEqual([]);
-      expect(boundary.calls.filter(call => call.operation === 'invocations.fact' && call.lifecycle === 'admitting')).toHaveLength(size ?? 1);
+      expect(admittingLeaves).toHaveLength(size ?? 1);
+      expect(boundary.calls.filter(call => call.operation === 'invocations.fact' && call.lifecycle === 'admitting')).toHaveLength(0);
     }
     expect(slotReads).toBe(0);
     const owner = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => accountId,
@@ -4240,9 +4247,7 @@ describe('production workflow coordinator', () => {
       accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
       automationCause: { kind: 'manual', invokedAt: 1 }, causeWorkDepth: 0,
       definitionEnvelope: JSON.stringify({ t: 'plain', v: {
-        inlineDefinition: { version: 1, inputs: [], defaults: { engine: {
-          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
-        } }, blocks: [onlyStep] },
+        inlineDefinition: { version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } }, blocks: [onlyStep] },
         workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
       } }),
     })).resolves.toEqual({ state: 'failed', reason: 'target_unavailable', blockId: 'work', admission: 'refused',
@@ -4421,7 +4426,7 @@ describe('production workflow coordinator', () => {
             revision: 4, recipeKind: 'workflow-v2', triggerId: null, cause: { kind: 'manual', invokedAt: 1 },
             causeWorkDepth: 0, resultDelivery: { kind: 'none' }, executionInputEnvelope: JSON.stringify({ t: 'plain', v: {
               ...(fault === 'workflow_http_500' ? {} : { inlineDefinition: { version: 1, inputs: [],
-                defaults: nested ? {} : { engine: { role: roleId } },
+                defaults: nested ? {} : { roleId: roleId },
                 blocks: nested ? [{ kind: 'workflow', id: 'nested', workflowRef: runId, input: {} }] : [onlyStep] } }),
               workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
             } }),

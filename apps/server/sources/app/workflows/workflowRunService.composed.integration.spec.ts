@@ -190,7 +190,7 @@ function checkpointEnvelope(accountId: string, runId: string, rootRecordId: stri
         checkpoint: { kind: "happier.workflow-checkpoint.v1", rootRecordId, nextSequence: nextSequence.toString(), frontier: { nextBlockOrdinal, paused: false } },
     }));
 }
-function progressEnvelope(params: { accountId: string; runId: string; id: string; sequence: bigint; parentRecordId: string | null; memberOrdinal: bigint; attempt?: bigint; previousAttemptRecordId?: string; logicalInvocationRecordId?: string; reason?: string; result?: string; review?: WorkflowReviewV1; blockKind?: "root" | "step" | "parallel"; blockId?: string; container?: { kind: "parallel"; nextBranchOrdinal: string }; stepProgress?: { completed: number; total: number } }) {
+function progressEnvelope(params: { accountId: string; runId: string; id: string; sequence: bigint; parentRecordId: string | null; memberOrdinal: bigint; attempt?: bigint; previousAttemptRecordId?: string; logicalInvocationRecordId?: string; reason?: string; result?: string; review?: WorkflowReviewV1; blockKind?: "root" | "step" | "parallel" | "group" | "action"; blockId?: string; container?: { kind: "parallel"; nextBranchOrdinal: string }; stepProgress?: { completed: number; total: number } }) {
     const attempt = params.attempt ?? 0n;
     const isStructuralRoot = params.parentRecordId === null && attempt === 0n;
     return serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
@@ -1934,14 +1934,15 @@ describe("workflowRunService (integration)", () => {
         }
     });
 
-    it("replaces only the exact current held token without forking recovery", async () => {
+    it.each(["waiting_for_review", "failed"] as const)("replaces only the exact current %s token and replays a lost acknowledgement", async (lifecycle) => {
         const seeded = await seedPendingAdmission();
-        await commitWorkflowInvocationFact({ ...seeded.fact, lifecycle: "waiting_for_review" });
+        await commitWorkflowInvocationFact({ ...seeded.fact, lifecycle });
+        const { revision } = await db.automationRun.findUniqueOrThrow({ where: { id: seeded.runId }, select: { revision: true } });
         const id = randomUUID();
         const contentEnvelope = progressEnvelope({ ...seeded, id, sequence: 2n,
             parentRecordId: seeded.rootId, memberOrdinal: 0n, attempt: 1n,
             previousAttemptRecordId: seeded.invocationId, logicalInvocationRecordId: seeded.invocationId });
-        const request = { ...seeded, parentAttempt: 1, expectedRevision: 3,
+        const request = { ...seeded, parentAttempt: 1, expectedRevision: revision,
             accountCurrentness: await accountCurrentness(seeded.accountId),
             checkpointEnvelope: checkpointEnvelope(seeded.accountId, seeded.runId, seeded.rootId, 3n),
             invocations: [{ id, sequence: 2n, parentRecordId: seeded.rootId, memberOrdinal: 0n,
@@ -1951,7 +1952,7 @@ describe("workflowRunService (integration)", () => {
             .rejects.toMatchObject({ code: "currentness_conflict" });
         expect(await db.workflowRunInvocation.count({ where: { runId: seeded.runId } })).toBe(2);
         await expect(admitWorkflowInvocationsOwner(request)).resolves.toMatchObject({
-            parentRevision: 4, disposition: "created", invocations: [{ id, attempt: "1", contentRevision: "0" }],
+            parentRevision: revision + 1, disposition: "created", invocations: [{ id, attempt: "1", contentRevision: "0" }],
         });
         expect(await db.workflowRunInvocation.findUniqueOrThrow({ where: { id: seeded.invocationId } }))
             .toMatchObject({ lifecycle: "superseded", contentRevision: 2n });
@@ -1970,6 +1971,121 @@ describe("workflowRunService (integration)", () => {
             await expect(completeWorkflowInvocationReview({ ...retired, mode }))
                 .rejects.toMatchObject({ code: "currentness_conflict" });
         }
+    });
+
+    it.each(["pause", "cancel"] as const)("fences replacement of a failed attempt when %s wins", async (control) => {
+        const seeded = await seedPendingAdmission();
+        await commitWorkflowInvocationFact({ ...seeded.fact, lifecycle: "failed" });
+        const { revision } = await db.automationRun.findUniqueOrThrow({ where: { id: seeded.runId }, select: { revision: true } });
+        const id = randomUUID();
+        const request = { ...seeded, parentAttempt: 1, expectedRevision: revision,
+            accountCurrentness: await accountCurrentness(seeded.accountId),
+            checkpointEnvelope: checkpointEnvelope(seeded.accountId, seeded.runId, seeded.rootId, 3n),
+            invocations: [{ id, sequence: 2n, parentRecordId: seeded.rootId, memberOrdinal: 0n,
+                contentEnvelope: progressEnvelope({ ...seeded, id, sequence: 2n,
+                    parentRecordId: seeded.rootId, memberOrdinal: 0n, attempt: 1n,
+                    previousAttemptRecordId: seeded.invocationId, logicalInvocationRecordId: seeded.invocationId }),
+                replaces: { id: seeded.invocationId, attempt: 0n, contentRevision: 1n } }] };
+        await (control === "pause" ? pauseWorkflowRun : cancelWorkflowRun)({ ...seeded, expectedRevision: revision });
+        const controlled = await db.automationRun.findUniqueOrThrow({ where: { id: seeded.runId } });
+        await expect(admitWorkflowInvocationsOwner({ ...request, expectedRevision: controlled.revision }))
+            .rejects.toMatchObject({ code: "currentness_conflict" });
+        expect(await db.workflowRunInvocation.count({ where: { runId: seeded.runId } })).toBe(2);
+        expect(await db.workflowRunInvocation.findUniqueOrThrow({ where: { id: seeded.invocationId } }))
+            .toMatchObject({ lifecycle: "failed", contentRevision: 1n });
+    });
+
+    it.each(["ack_lost", "cancel_first"] as const)("runs a safe Action with durable immediate retry (%s)", async scenario => {
+        const [{ createWorkflowCoordinator }, { DurableWorkflowCoordinatorStore },
+            { createActionExecutor }, { createUnavailableActionTransportDeps },
+            { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 }, { getActionSpec }] = await Promise.all([
+            import("../../../../cli/src/daemon/workflows/coordinator"),
+            import("../../../../cli/src/daemon/workflows/production"),
+            import("@happier-dev/protocol/actions/actionExecutor"),
+            import("../../../../cli/src/testkit/actionTransportDeps"),
+            import("@happier-dev/protocol/actions/actionCatalog"),
+            import("@happier-dev/protocol/actions/actionSpecs"),
+        ]);
+        const seeded = { ...await seed(), machineId: randomUUID() };
+        const keyPair = tweetnacl.sign.keyPair();
+        const installationId = randomUUID();
+        await createTrustedMachineInstallation({ ...seeded, installationId, keyPair });
+        const runId = randomUUID();
+        const rootId = randomUUID();
+        const workspace = { machineId: seeded.machineId, directory: "/repo", checkoutRootPath: "/repo" };
+        const action = { kind: "action" as const, id: "list", actionId: "machines.list", input: {} };
+        const snapshot = await materializeWorkflowAcceptedSnapshotFixture({
+            definition: { version: 1, inputs: [], defaults: {}, blocks: [
+                { ...action, retry: { maxAttempts: 2 } }, { ...action, id: "next" },
+            ] },
+            context: { source: { kind: "inline" }, inputs: {}, machineId: seeded.machineId,
+                executionTarget: { kind: "session" }, workspaceTarget: { project: workspace },
+                authorization: { principal: { kind: "host" } }, origin: { kind: "direct" } },
+            effects: { readActionContract: async () => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(action.actionId))) },
+        });
+        const envelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+            mode: "plain", binding: { v: 1, purpose: "accepted_snapshot", accountId: seeded.accountId, runId },
+            acceptedSnapshot: snapshot,
+        }));
+        await admitWorkflowRun({ ...seeded, runId, origin: { kind: "direct" }, acceptedEnvelope: envelope });
+        const initialized = await initializeWorkflowRunExecution({ accountId: seeded.accountId, runId, expectedRevision: 0,
+            checkpointEnvelope: checkpointEnvelope(seeded.accountId, runId, rootId, 1n, 0),
+            rootInvocation: { id: rootId, contentEnvelope: progressEnvelope({ ...seeded, runId, id: rootId, sequence: 0n,
+                parentRecordId: null, memberOrdinal: 0n }) } });
+        const { app, headers } = await createReviewStorageApp(seeded.accountId);
+        const path = "/v3/automations/runs/workflow-storage";
+        const witness = await accountCurrentness(seeded.accountId);
+        if (witness.mode !== "plain") throw new Error("Fixture must be plain");
+        let replacementWrites = 0;
+        const storage = { execute: async (operation: import("../../../../cli/src/daemon/workflows/workflowRunStorageClient").WorkflowRunStorageOperation) => {
+            const replacement = operation.operation === "invocations.admit" && Array.isArray(operation.invocations)
+                && operation.invocations.some((item: unknown) => typeof item === "object" && item !== null && "replaces" in item);
+            if (replacement && ++replacementWrites === 1 && scenario === "cancel_first") {
+                if (typeof operation.expectedRevision !== "number") throw new Error("Missing replacement revision");
+                await cancelWorkflowRun({ ...seeded, runId, expectedRevision: operation.expectedRevision });
+            }
+            const body = { ...operation, publisherMachineId: seeded.machineId };
+            const response = await app.inject({ method: "POST", url: path, payload: body, headers: { ...headers,
+                [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                    keyPair, machineId: seeded.machineId, installationId, path, body }) } });
+            if (response.statusCode !== 200) throw Object.assign(new Error(response.body), {
+                response: { status: response.statusCode, data: response.json() },
+            });
+            if (replacement && replacementWrites === 1 && scenario === "ack_lost") {
+                throw Object.assign(new Error("Replacement response dropped"), { code: "ECONNRESET" });
+            }
+            return response.json();
+        } };
+        try {
+            const store = await DurableWorkflowCoordinatorStore.load({ ...seeded, runId, parentAttempt: 1, rootRecordId: rootId,
+                revision: initialized.run.revision, storage, encryption: { witness, runCrypto: { mode: "plain" } },
+                checkpoint: { kind: "happier.workflow-checkpoint.v1", rootRecordId: rootId, nextSequence: "1",
+                    frontier: { nextBlockOrdinal: 0, paused: false } } });
+            const machineRequests: number[] = [];
+            const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), machinesList: async () => {
+                machineRequests.push(1);
+                if (machineRequests.length === 1) throw Object.assign(new Error("Home busy"), { response: { status: 503 } });
+                return { items: [] };
+            } });
+            const coordinator = createWorkflowCoordinator({ store, rootInvocationRecordId: rootId,
+                resolveWorkspace: async () => ({ ok: true, workspace }),
+                executeStep: async () => { throw new Error("Unexpected Agent dispatch"); },
+                action: { executor, buildContext: async () => ({ surface: "agent", authority: "account_automation" }),
+                    observeRun: async () => { throw new Error("Unexpected native Run"); } } });
+            const result = await coordinator.run({ ...snapshot, runId });
+            expect(result, JSON.stringify(result)).toMatchObject({
+                state: scenario === "ack_lost" ? "succeeded" : "cancelled",
+            });
+            expect(machineRequests).toHaveLength(scenario === "ack_lost" ? 3 : 1);
+            expect(await db.workflowRunInvocation.findMany({ where: { runId, parentRecordId: rootId },
+                orderBy: { sequence: "asc" }, select: { sequence: true, lifecycle: true, attempt: true } })).toEqual(
+                scenario === "ack_lost" ? [
+                    { sequence: 1n, lifecycle: "superseded", attempt: 0n },
+                    { sequence: 2n, lifecycle: "completed", attempt: 1n },
+                    { sequence: 3n, lifecycle: "completed", attempt: 0n },
+                ] : [{ sequence: 1n, lifecycle: "failed", attempt: 0n }],
+            );
+        } finally { await app.close(); }
     });
 
     it("refuses review parking while another current leaf has unresolved custody", async () => {
@@ -1991,7 +2107,7 @@ describe("workflowRunService (integration)", () => {
         }
     });
 
-    it.each(["use_result", "generate"] as const)("serializes %s with parking in both orders without losing the wake", async (mode) => {
+    it.each(["use_result", "generate", "withdraw"] as const)("serializes %s with parking in both orders without losing the wake", async (mode) => {
         for (const parkFirst of [false, true]) {
             const seeded = await seedPendingAdmission();
             await commitWorkflowInvocationFact({ ...seeded.fact, lifecycle: "waiting_for_review" });
@@ -2021,7 +2137,7 @@ describe("workflowRunService (integration)", () => {
                         expectedContentRevision: held.invocation.index.contentRevision,
                         accountCurrentness: await accountCurrentness(seeded.accountId),
                         contentEnvelope: progressEnvelope({ ...seeded, id: seeded.invocationId, sequence: 1n,
-                            parentRecordId: seeded.rootId, memberOrdinal: 0n, result: "accepted draft",
+                            parentRecordId: seeded.rootId, memberOrdinal: 0n, ...(mode === "withdraw" ? {} : { result: "accepted draft" }),
                             review: { decision: { kind: mode, requestedFromContentRevision: held.invocation.index.contentRevision } } }),
                     } });
                 expect(decision.statusCode).toBe(200);
@@ -2034,7 +2150,7 @@ describe("workflowRunService (integration)", () => {
                 expect(current.dueAt).toEqual(parent.dueAt);
                 if (parkFirst) expect(current).toMatchObject({ claimedByMachineId: null, claimedAt: null, leaseExpiresAt: null });
                 const row = await getWorkflowRunInvocation({ ...seeded, invocationId: seeded.invocationId });
-                expect(row.invocation.index).toMatchObject({ lifecycle: mode === "use_result" ? "completed" : "waiting_for_review",
+                expect(row.invocation.index).toMatchObject({ lifecycle: mode === "generate" ? "waiting_for_review" : "completed",
                     contentRevision: "2" });
                 expect(await db.workflowRunInvocation.count({ where: { runId: seeded.runId } })).toBe(2);
             } finally {
@@ -2082,13 +2198,14 @@ describe("workflowRunService (integration)", () => {
                 }
                 const memberOrdinal = BigInt(ordinal);
                 const held = await getWorkflowRunInvocation({ ...seeded, invocationId });
+                const mode = ordinal === 0 ? "use_result" : "withdraw";
                 const payload = {
-                    operation: "invocations.complete_review", mode: "use_result", runId: seeded.runId,
+                    operation: "invocations.complete_review", mode, runId: seeded.runId,
                     invocationId, invocationAttempt: "0", expectedContentRevision: held.invocation.index.contentRevision,
                     accountCurrentness: await accountCurrentness(seeded.accountId),
                     contentEnvelope: progressEnvelope({ ...seeded, id: invocationId, sequence: memberOrdinal + 1n,
-                        parentRecordId: seeded.rootId, memberOrdinal, result: "accepted",
-                        review: { decision: { kind: "use_result", requestedFromContentRevision: held.invocation.index.contentRevision } } }),
+                        parentRecordId: seeded.rootId, memberOrdinal, ...(mode === "use_result" ? { result: "accepted" } : {}),
+                        review: { decision: { kind: mode, requestedFromContentRevision: held.invocation.index.contentRevision } } }),
                 };
                 const release = () => app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage", headers, payload });
                 const response = await release();
@@ -4921,6 +5038,168 @@ describe("workflowRunService (integration)", () => {
         const foreignMachine = await listWorkflowRunsForRecovery({ accountId: seeded.accountId,
             machineId: otherMachine.id, pageByteLimit: 4_096 });
         expect(foreignMachine.candidates.map(candidate => candidate.run.id)).toEqual([otherMachineRunId]);
+    });
+
+    it.each(["active", "paused", "review-held", "offline", "disconnect"] as const)(
+        "routes signed Cancel with outstanding cleanup (%s)", async scenario => {
+        const [{ WORKFLOW_CANCEL_REQUESTED_ABORT_REASON }, { createProductionWorkflowRunCoordinator },
+            { createActionExecutor }, { createUnavailableActionTransportDeps },
+            { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 }, { getActionSpec },
+            { recordMachineDisconnect }, { openWorkflowProgressStoredEnvelopeV1 }] = await Promise.all([
+            import("../../../../cli/src/daemon/workflows/coordinator"),
+            import("../../../../cli/src/daemon/workflows/production"),
+            import("@happier-dev/protocol/actions/actionExecutor"),
+            import("../../../../cli/src/testkit/actionTransportDeps"),
+            import("@happier-dev/protocol/actions/actionCatalog"),
+            import("@happier-dev/protocol/actions/actionSpecs"),
+            import("@/app/presence/timeout"),
+            import("@happier-dev/protocol/workflows/workflowStoredContentV1"),
+        ]);
+        const seeded = { ...await seed(), machineId: randomUUID() };
+        const keyPair = tweetnacl.sign.keyPair();
+        const installationId = randomUUID();
+        await createTrustedMachineInstallation({ ...seeded, installationId, keyPair });
+        const online = scenario !== "offline";
+        await db.machine.update({ where: { id: seeded.machineId },
+            data: { active: online, lastActiveAt: online ? new Date() : new Date(0) } });
+
+        const runId = randomUUID();
+        const rootId = randomUUID();
+        const groupId = randomUUID();
+        const workspace = { machineId: seeded.machineId, directory: "/repo", checkoutRootPath: "/repo" };
+        const action = { kind: "action" as const, id: "body", actionId: "machines.list", input: {} };
+        const snapshot = await materializeWorkflowAcceptedSnapshotFixture({
+            definition: { version: 1, inputs: [], defaults: {},
+                blocks: [{ kind: "group", id: "group", body: [action], always: [{ ...action, id: "cleanup" }] },
+                    { ...action, id: "ordinary_after_group" }],
+                alwaysAtEnd: [{ ...action, id: "root_cleanup" }] },
+            context: { source: { kind: "inline" }, inputs: {}, machineId: seeded.machineId,
+                executionTarget: { kind: "session" }, workspaceTarget: { project: workspace },
+                authorization: { principal: { kind: "host" } }, origin: { kind: "direct" } },
+            effects: { readActionContract: async () => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(action.actionId))) },
+        });
+        const sealed = sealWorkflowRunAcceptedEnvelopesV1({ mode: "plain", accountId: seeded.accountId, runId,
+            acceptedSnapshot: snapshot });
+        expect(sealed.hasCleanup).toBe(true);
+        await admitWorkflowRun({ ...seeded, runId, origin: { kind: "direct" }, ...sealed });
+
+        const claim = async () => {
+            const receipt = toAutomationV3WorkerClaimResponse(await claimAutomationRun({
+                ...seeded, scope: "workflow", leaseDurationMs: 60_000, recipeFeaturePolicy: { workflowsEnabled: true },
+                claimRequest: { machineInstallationId: installationId, nonce: randomUUID(), expiresAt: new Date(Date.now() + 60_000) },
+            }));
+            if (receipt.run?.id !== runId || !receipt.accountCurrentness) throw new Error("Missing Workflow claim");
+            return { runId, attempt: receipt.run.attempt, expectedRevision: receipt.run.revision,
+                acceptedEnvelope: sealed.acceptedEnvelope, accountCurrentness: receipt.accountCurrentness };
+        };
+        const { app, headers } = await createReviewStorageApp(seeded.accountId);
+        const machine = observeWorkflowMachineWake(seeded.accountId, seeded.machineId);
+        const path = "/v3/automations/runs/workflow-storage";
+        const storage = { execute: async (operation: import("../../../../cli/src/daemon/workflows/workflowRunStorageClient").WorkflowRunStorageOperation) => {
+            const body = { ...operation, publisherMachineId: seeded.machineId };
+            const response = await app.inject({ method: "POST", url: path, payload: body, headers: { ...headers,
+                [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                    keyPair, machineId: seeded.machineId, installationId, path, body }) } });
+            if (response.statusCode !== 200) throw Object.assign(new Error(response.body), {
+                response: { status: response.statusCode, data: response.json() },
+            });
+            return response.json();
+        } };
+        const cancel = async () => await storage.execute({ operation: "cancel", runId,
+            expectedRevision: (await getWorkflowRun({ accountId: seeded.accountId, runId })).run.revision });
+
+        let bodyStarted!: () => void;
+        const bodyReached = new Promise<void>(resolve => { bodyStarted = resolve; });
+        const stop = new AbortController();
+        const worker = new AbortController();
+        let calls = 0;
+        const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), machinesList: async () => {
+            calls++;
+            if (scenario === "active" && calls === 1) {
+                bodyStarted();
+                await new Promise<void>(resolve => { stop.signal.addEventListener("abort", () => resolve(), { once: true }); });
+            }
+            if (scenario === "disconnect" && calls === 1) {
+                await recordMachineDisconnect(seeded, async () => true, async () => {});
+            }
+            return { items: [] };
+        } });
+        const witness = await accountCurrentness(seeded.accountId);
+        if (witness.mode !== "plain") throw new Error("Fixture must be plain");
+        const coordinate = createProductionWorkflowRunCoordinator({ accountId: seeded.accountId, machineId: seeded.machineId,
+            token: "unused", storage, resolveAccountEncryption: async () => ({ kind: "available", witness }),
+            isAcceptedAuthorizationCurrent: async () => true,
+            resolveControllerContext: async () => ({ surface: "cli", authority: "account_automation" }),
+            workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => "available" },
+            execution: { credentials: { token: "unused", encryption: null }, serverId: "server-1",
+                machineAdmissionTransport: async () => { throw new Error("Unexpected native input"); },
+                resolveExistingSessionConversation: async () => null,
+                detachedRun: { actionExecutor: executor, buildActionContext: () => ({ surface: "cli", authority: "account_automation" }) },
+                action: { executor, buildContext: async () => ({ surface: "cli", authority: "account_automation" }),
+                    observeRun: async () => { throw new Error("Unexpected native Run"); } } },
+        });
+        try {
+            if (scenario === "active") {
+                const running = coordinate({ ...await claim(), signal: stop.signal, storageSignal: worker.signal });
+                await Promise.race([bodyReached, running.then(result => { throw new Error(JSON.stringify(result)); })]);
+                try {
+                    expect(await cancel()).toMatchObject({ intent: "cancel_requested", run: { state: "running", hasCleanup: true } });
+                } finally {
+                    stop.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+                }
+                await expect(running).resolves.toMatchObject({ state: "cancelled" });
+            } else {
+                // Start from the durable boundary left by an entered Group.
+                // A held leaf has no outstanding physical input to stop.
+                const reviewed = scenario === "review-held";
+                await initializeWorkflowRunExecution({ accountId: seeded.accountId, runId, expectedRevision: 0,
+                    checkpointEnvelope: checkpointEnvelope(seeded.accountId, runId, rootId, reviewed ? 3n : 2n),
+                    rootInvocation: { id: rootId, contentEnvelope: progressEnvelope({ ...seeded, runId, id: rootId,
+                        sequence: 0n, parentRecordId: null, memberOrdinal: 0n }) } });
+                await db.workflowRunInvocation.create({ data: { id: groupId, runId, sequence: 1n, parentRecordId: rootId,
+                    memberOrdinal: 0n, attempt: 0n, lifecycle: "running",
+                    contentEnvelope: progressEnvelope({ ...seeded, runId, id: groupId, sequence: 1n,
+                        parentRecordId: rootId, memberOrdinal: 0n, blockKind: "group", blockId: "group" }) } });
+                if (reviewed) {
+                    const heldId = randomUUID();
+                    await db.workflowRunInvocation.create({ data: { id: heldId, runId, sequence: 2n, parentRecordId: groupId,
+                        memberOrdinal: 0n, attempt: 0n, lifecycle: "waiting_for_review",
+                        contentEnvelope: progressEnvelope({ ...seeded, runId, id: heldId, sequence: 2n,
+                            parentRecordId: groupId, memberOrdinal: 0n, blockKind: "action", blockId: "body" }) } });
+                }
+                await db.automationRun.update({ where: { id: runId },
+                    data: { state: reviewed ? "waiting_for_review" : "paused", claimedByMachineId: null, leaseExpiresAt: null } });
+                expect(await cancel()).toMatchObject(online
+                    ? { intent: "cancel_requested", run: { state: "queued", workflowCustodyState: "pending", hasCleanup: true } }
+                    : { intent: "cancelled", run: { state: "cancelled", workflowCustodyState: "settled",
+                        errorCode: "workflow_cleanup_machine_offline" } });
+                if (online) {
+                    expect(machine.updates.map(update => update.body)).toContainEqual(expect.objectContaining({
+                        t: "automation-run-updated", runId, state: "queued", workflowControl: "cancel_requested",
+                    }));
+                    await expect(coordinate({ ...await claim(), storageSignal: worker.signal })).resolves.toMatchObject({
+                        state: "cancelled", ...(scenario === "disconnect" ? { reason: "workflow_cleanup_machine_offline" } : {}),
+                    });
+                }
+            }
+            expect((await getWorkflowRun({ accountId: seeded.accountId, runId })).run).toMatchObject({ state: "cancelled" });
+            expect(calls).toBe(scenario === "active" ? 3 : scenario === "disconnect" ? 1 : online ? 2 : 0);
+            if (online && scenario !== "disconnect") {
+                const facts = await db.workflowRunInvocation.findMany({ where: { runId, lifecycle: "completed" } });
+                const paths = facts.map(fact => {
+                    const opened = openWorkflowProgressStoredEnvelopeV1({
+                        mode: "plain", envelope: parseWorkflowStoredContentEnvelopeV1(fact.contentEnvelope),
+                        binding: { v: 1, purpose: "invocation_progress", accountId: seeded.accountId, runId,
+                            recordId: fact.id, sequence: String(fact.sequence), parentRecordId: fact.parentRecordId,
+                            memberOrdinal: String(fact.memberOrdinal), attempt: String(fact.attempt) },
+                    });
+                    if (opened.kind !== "available") throw new Error("Missing settled invocation progress");
+                    return opened.content.invocationPath.blockId;
+                });
+                expect(paths).toEqual(expect.arrayContaining(["cleanup", "root_cleanup"]));
+                expect(paths).not.toContain("ordinary_after_group");
+            }
+        } finally { machine.close(); await app.close(); }
     });
 
     it("settles cancelled-root custody through signed indexed recovery after the last child fact survives a failed parent write", async () => {

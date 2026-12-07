@@ -25,8 +25,10 @@ type ScopeBinding = Readonly<{ happyHomeDir: string; serverId: string; machineId
 const activeScopes = new Map<string, { count: number; retire: boolean }>();
 // Serialize local edits while the Home inventory read runs outside the lock.
 const custodyMutation = new AsyncLock();
-const custodyChanges = new Set<() => void>();
-const notifyCustodyChange = () => { for (const listener of custodyChanges) listener(); };
+const custodyChanges = new Set<(changedAccountId?: string) => void>();
+const notifyCustodyChange = (changedAccountId?: string) => {
+  for (const listener of custodyChanges) listener(changedAccountId);
+};
 const binding = (input: ScopeBinding, attribution: RequesterWorkAttributionV1) => ({ happyHomeDir: input.happyHomeDir,
   sessionId: input.scopeId, attribution, scope: 'workflow_trigger' as const });
 
@@ -64,11 +66,11 @@ async function listAutomationRequesterScopeIds(input: AutomationScopeBinding): P
     && scope.attribution.accountId === input.accountId).map(scope => scope.sessionId);
 }
 
-export async function retainWorkflowRequesterCredentials(input: Readonly<{
+async function retainWorkflowRequesterCredentialsCore(input: Readonly<{
   scopeId: string; credentials: StoredCredentials; attribution: RequesterWorkAttributionV1; happyHomeDir: string; homeServerIdentityId?: string; automationId?: string;
   machineAdmission?: NonNullable<SavedSecretOperationContextV1['machineAdmission']> & Readonly<{ encryptionMode?: 'plain' | 'e2ee' }>;
   fromRunClaim?: true;
-}>): Promise<Awaited<ReturnType<typeof createRequesterSessionCredentialCustody>>> {
+}>, options?: Readonly<{ notify?: boolean }>): Promise<Awaited<ReturnType<typeof createRequesterSessionCredentialCustody>>> {
   if (input.machineAdmission && input.machineAdmission.actorAccountId !== input.attribution.accountId) {
     throw new Error('requester_session_custody_mismatch');
   }
@@ -87,11 +89,19 @@ export async function retainWorkflowRequesterCredentials(input: Readonly<{
     if (active) active.retire = false;
     return record;
   });
-  notifyCustodyChange();
+  if (options?.notify !== false) notifyCustodyChange(input.attribution.accountId);
   return { ...retained, cleanup: async () => {
     await custodyMutation.inLock(retained.cleanup);
-    notifyCustodyChange();
+    notifyCustodyChange(input.attribution.accountId);
   } };
+}
+
+export async function retainWorkflowRequesterCredentials(input: Readonly<{
+  scopeId: string; credentials: StoredCredentials; attribution: RequesterWorkAttributionV1; happyHomeDir: string; homeServerIdentityId?: string; automationId?: string;
+  machineAdmission?: NonNullable<SavedSecretOperationContextV1['machineAdmission']> & Readonly<{ encryptionMode?: 'plain' | 'e2ee' }>;
+  fromRunClaim?: true;
+}>): Promise<Awaited<ReturnType<typeof createRequesterSessionCredentialCustody>>> {
+  return await retainWorkflowRequesterCredentialsCore(input);
 }
 
 /** Action owners know only their admitted requester and the execution target. */
@@ -122,10 +132,14 @@ export async function retainWorkflowInitialTriggerCredentials(input: Omit<Parame
       if (!admission.enabled || !admission.assignments?.some(assignment => assignment.machineId === input.attribution.machineId
         && assignment.enabled !== false)) continue;
       for (const trigger of admission.triggers) if (trigger.trigger.enabled) {
-        const retained = await retainWorkflowRequesterCredentials({ ...input, scopeId: trigger.triggerId, automationId: admission.automationId });
+        const retained = await retainWorkflowRequesterCredentialsCore(
+          { ...input, scopeId: trigger.triggerId, automationId: admission.automationId },
+          { notify: false },
+        );
         cleanups.push(retained.cleanup);
       }
     }
+    if (cleanups.length > 0) notifyCustodyChange(input.attribution.accountId);
     return { cleanupOnFailure };
   } catch (error) {
     await cleanupOnFailure();
@@ -252,15 +266,80 @@ export async function settleWorkflowRequesterCredentialRetirement(input: ScopeBi
     if (activeScopes.get(stored.path) !== active || !active.retire || active.count) return;
     const removed = await retireRequesterSessionCredentialCustody(stored.value);
     activeScopes.delete(stored.path);
-    notifyCustodyChange();
+    notifyCustodyChange(stored.value.attribution.accountId);
     if (removed) await removeProtectedLocalStateAtomicScratchSiblings(stored.path);
   });
 }
 
 export async function settleWorkflowAutomationRequesterRetirement(input: AutomationScopeBinding): Promise<void> {
-  for (const scopeId of await listAutomationRequesterScopeIds(input)) {
-    await settleWorkflowRequesterCredentialRetirement({ ...input, scopeId }, input.automationId);
+  const scopeIds = await listAutomationRequesterScopeIds(input);
+  if (scopeIds.length === 0) return;
+  if (scopeIds.length === 1) {
+    await settleWorkflowRequesterCredentialRetirement({ ...input, scopeId: scopeIds[0]! }, input.automationId);
+    return;
   }
+  // Resolve credentials once and scan the Automation's runs once across all
+  // retiring trigger scopes of this Automation instead of T separate full scans.
+  type RetiringEntry = Readonly<{
+    scopeId: string;
+    stored: NonNullable<Awaited<ReturnType<typeof readBinding>>>;
+    active: { count: number; retire: boolean };
+  }>;
+  const retiring: RetiringEntry[] = [];
+  for (const scopeId of scopeIds) {
+    const stored = await readBinding({ ...input, scopeId }, input.automationId);
+    if (!stored?.stored.retireWhenIdle) continue;
+    const active = activeScopes.get(stored.path) ?? { count: 0, retire: true };
+    activeScopes.set(stored.path, active);
+    if (!active.retire || active.count) continue;
+    retiring.push({ scopeId, stored, active });
+  }
+  if (retiring.length === 0) return;
+  const serverHttpBaseUrl = input.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
+  let credentials: StoredCredentials | null = null;
+  for (const entry of retiring) {
+    credentials = await resolveRequesterSessionCredentials({ ...entry.stored.value, serverHttpBaseUrl,
+      verifyMachineAdmissionCurrent: async () => true, signal: input.signal });
+    if (credentials) break;
+    activeScopes.delete(entry.stored.path);
+  }
+  if (!credentials) return;
+  const storage = createWorkflowRunStorageClient({ token: credentials.token, serverHttpBaseUrl });
+  const retiringScopeIds = new Set(retiring.map(entry => entry.scopeId));
+  const blockedScopeIds = new Set<string>();
+  let blockedAll = false;
+  let cursor: string | undefined;
+  do {
+    const page = RunPageSchema.parse(await storage.execute({ operation: 'list', request: {
+      automationId: input.automationId,
+      machineId: input.machineId, projection: 'membership' as const, ...(cursor ? { cursor } : {}),
+    }, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES }, { signal: input.signal }));
+    for (const run of page.runs) {
+      if (isTerminalAutomationRunStateV3(run.state) && run.workflowCustodyState !== 'pending') continue;
+      const cause = run.origin.kind === 'automation' ? run.origin.cause : undefined;
+      if (cause?.kind === 'manual') {
+        blockedAll = true;
+        break;
+      }
+      if (cause?.triggerId && retiringScopeIds.has(cause.triggerId)) {
+        blockedScopeIds.add(cause.triggerId);
+      }
+    }
+    if (blockedAll || blockedScopeIds.size === retiringScopeIds.size) return;
+    cursor = page.nextCursor;
+  } while (cursor);
+  let retiredAny = false;
+  await custodyMutation.inLock(async () => {
+    for (const entry of retiring) {
+      if (blockedScopeIds.has(entry.scopeId)) continue;
+      if (activeScopes.get(entry.stored.path) !== entry.active || !entry.active.retire || entry.active.count) continue;
+      const removed = await retireRequesterSessionCredentialCustody(entry.stored.value);
+      activeScopes.delete(entry.stored.path);
+      retiredAny = true;
+      if (removed) await removeProtectedLocalStateAtomicScratchSiblings(entry.stored.path);
+    }
+  });
+  if (retiredAny) notifyCustodyChange(input.accountId);
 }
 
 /** The incumbent guest Account socket lives only while this installation holds its custody. */
@@ -294,6 +373,25 @@ export function observeWorkflowRequesterCredentialCustody(input: Omit<ScopeBindi
         }
         for (const [accountId, scopes] of accounts) {
           if (disposed) break;
+          const previous = observations.get(accountId);
+          // Reuse an already-live guest observation when its custody token is
+          // unchanged, avoiding per-wake /v1/account/profile HTTP storms across
+          // every unrelated guest Account.
+          if (previous) {
+            let matchesExistingToken = false;
+            for (const scope of scopes) {
+              const stored = await readBinding({ ...input, accountId, scopeId: scope.sessionId });
+              if (stored && stored.stored.credentials.token === previous.token) {
+                matchesExistingToken = true;
+                break;
+              }
+            }
+            if (disposed) break;
+            if (matchesExistingToken) {
+              previous.updateScopes(scopes);
+              continue;
+            }
+          }
           let credentials: StoredCredentials | null = null;
           for (const scope of scopes) {
             const stored = await readBinding({ ...input, accountId, scopeId: scope.sessionId });
@@ -302,7 +400,6 @@ export function observeWorkflowRequesterCredentialCustody(input: Omit<ScopeBindi
             if (credentials || disposed) break;
           }
           if (disposed) break;
-          const previous = observations.get(accountId);
           if (!credentials || previous && previous.token !== credentials.token) {
             observations.delete(accountId);
             await previous?.dispose();
@@ -361,7 +458,10 @@ export function observeWorkflowRequesterCredentialCustody(input: Omit<ScopeBindi
       }
     } finally { refreshing = false; }
   };
-  const changed = () => { void refresh().catch(input.onError); };
+  const changed = (changedAccountId?: string) => {
+    if (changedAccountId !== undefined && changedAccountId === input.hostAccountId) return;
+    void refresh().catch(input.onError);
+  };
   custodyChanges.add(changed);
   changed();
   return { dispose: () => {

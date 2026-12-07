@@ -1,6 +1,5 @@
 import { collectWorkflowLeavesV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
-import { countWorkflowStepsV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1, WorkflowRunStepProgressV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowCoordinatorInvocation } from './coordinator';
 
@@ -62,13 +61,16 @@ export class WorkflowStepProgress {
     frozenChildren?: Readonly<Record<string, WorkflowDefinitionV1>>;
     destinations?: WorkflowRunStepProgressV1['destinations'];
   }>) {
-    this.total = params.definition ? countWorkflowStepsV1(params.definition.blocks) : 0;
-    for (const block of params.definition?.blocks ?? []) {
-      const leaves = collectWorkflowLeavesV1({ ...params.definition!, blocks: [block] });
-      const stage: Stage = { total: countWorkflowStepsV1([block]), completedLeaves: 0, skippedLeaves: leaves.length, completed: 0, skipped: 0 };
+    let total = 0;
+    const blocks = params.definition ? workflowDefinitionInvocationBlocksV1(params.definition) : [];
+    for (const block of blocks) {
+      const leaves = collectWorkflowLeavesV1({ blocks: [block] });
+      const stage: Stage = { total: leaves.length, completedLeaves: 0, skippedLeaves: leaves.length, completed: 0, skipped: 0 };
+      total += stage.total;
       this.stages.set(block.id, stage);
       for (const leaf of leaves) this.leafStages.set(leaf.id, stage);
     }
+    this.total = total;
     const definitions = { ...params.frozenChildren, ...(params.definition ? { $root: params.definition } : {}) };
     for (const [sourceKey, definition] of Object.entries(definitions)) {
       this.workflowsBySource.set(sourceKey, new Map(collectWorkflowLeavesV1(definition)

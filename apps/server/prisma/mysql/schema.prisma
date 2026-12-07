@@ -3586,6 +3586,8 @@ model AutomationRun {
     workflowAcceptedSnapshotEnvelope String? @db.LongText
     /// Row display summary sealed beside the accepted snapshot under the same Run key; null for Runs admitted before it existed.
     workflowDisplaySummaryEnvelope String? @db.LongText
+    /// Immutable, content-free cleanup hint captured with the accepted snapshot; null for historical Runs.
+    workflowHasCleanup Boolean?
     sourceArtifactId           String?
     visibleTeamId              String?
     workflowCheckpointEnvelope String? @db.LongText

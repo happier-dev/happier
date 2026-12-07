@@ -90,14 +90,13 @@ export async function assertWorkflowDiscussionAdmissionInTx(tx: Tx, input: Reado
 }
 
 export type WorkflowRunAccessErrorCode = "run_not_found" | "run_access_denied" | "visible_team_not_granted"
-    | "currentness_conflict" | "invalid_input" | "content_unavailable" | "data_key_not_required";
+    | "currentness_conflict" | "invalid_input" | "content_unavailable" | "data_key_not_required" | "waiting_for_keys";
 export class WorkflowRunAccessError extends Error {
     constructor(readonly code: WorkflowRunAccessErrorCode) { super(code); this.name = "WorkflowRunAccessError"; }
 }
 export interface WorkflowRunAccess {
     ownerAccountId: string;
     level: "owner" | "view" | "edit" | "admin";
-    encryptionMode: "plain" | "e2ee" | null;
     visibleTeamId: string | null;
 }
 const runAccessFactsSelect = {
@@ -335,9 +334,8 @@ export async function resolveReadableWorkflowRunAccountsInTx(
     return readableByRunId;
 }
 
-async function accessFromFactsInTx(tx: Tx, row: Omit<RunFacts, "workflowAcceptedSnapshotEnvelope">, actorAccountId: string): Promise<WorkflowRunAccess | null> {
-    const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(row.account);
-    const common = { ownerAccountId: row.accountId, encryptionMode: mode.status === "ready" ? mode.mode : null, visibleTeamId: row.visibleTeamId };
+async function accessFromFactsInTx(tx: Tx, row: RunAudienceFacts, actorAccountId: string): Promise<WorkflowRunAccess | null> {
+    const common = { ownerAccountId: row.accountId, visibleTeamId: row.visibleTeamId };
     if (row.accountId === actorAccountId) return { ...common, level: "owner" };
     const audience = readFrozenRunAudience(row);
     if (!audience || !await isLiveTeamMemberInTx(tx, audience.teamId, actorAccountId)) return null;
@@ -363,9 +361,18 @@ export async function resolveWorkflowRunAdmissionVisibilityInTx(tx: Tx, input: R
     }
     const grants = input.sourceArtifactId && !input.consentFor
         ? await tx.artifactGrant.findMany({ where: { principalKind: 'team', artifactId: input.sourceArtifactId }, select: { teamId: true } }) : [];
-    const contexts = await resolveTeamActorContextsInTx(tx, {
-        actorAccountId: input.actorAccountId, teamIds: grants.map(grant => grant.teamId!),
+    const viewableTeamIds = await readQualifiedWorkflowAdmissionTeamsInTx(tx, {
+        actorAccountId: input.actorAccountId, teamIds: grants.map(grant => grant.teamId!), authentication: input.authentication,
     });
+    const visibility = resolveWorkflowRunVisibleTeamV1(viewableTeamIds, input.visibleTeamId, input.consentFor);
+    if (!visibility.ok) throw new WorkflowRunAccessError(visibility.code);
+    return visibility.visibleTeamId;
+}
+
+async function readQualifiedWorkflowAdmissionTeamsInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string; teamIds: readonly string[]; authentication?: TeamOperationAuthenticationContext;
+}>): Promise<string[]> {
+    const contexts = await resolveTeamActorContextsInTx(tx, input);
     const viewers = [...contexts.values()].filter(context => toTeamViewer(context) !== null);
     const qualifications = await qualifyTeamProjectionReadAuthenticationsInTx(tx, {
         contexts: viewers.filter(context => context.teamCapabilities.viewTeam || !context.homeAuthority.manageAllTeams),
@@ -375,10 +382,7 @@ export async function resolveWorkflowRunAdmissionVisibilityInTx(tx: Tx, input: R
     if (viewers.some(context => !context.homeAuthority.manageAllTeams && !qualifications.get(context.team.id)?.ok)) {
         throw new WorkflowRunAccessError("run_access_denied");
     }
-    const viewableTeamIds = viewers.map(context => context.team.id);
-    const visibility = resolveWorkflowRunVisibleTeamV1(viewableTeamIds, input.visibleTeamId, input.consentFor);
-    if (!visibility.ok) throw new WorkflowRunAccessError(visibility.code);
-    return visibility.visibleTeamId;
+    return viewers.map(context => context.team.id);
 }
 
 async function audienceFromFactsInTx(tx: Tx, row: Pick<RunFacts, "accountId" | "sourceArtifactId" | "visibleTeamId">): Promise<string[]> {
@@ -510,19 +514,20 @@ export async function projectWorkflowRunKeysFromOwnerInTx(
 export async function readWorkflowRunKeyProjectionsInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; runIds: readonly string[];
 }>): Promise<Map<string, WorkflowRunRecipientCensusResponseV1>> {
-    return createWorkflowRunKeyProjectionReader(input.actorAccountId)(tx, input.runIds);
+    const runIds = [...new Set(input.runIds)];
+    if (runIds.length === 0) return new Map();
+    const rows = await tx.automationRun.findMany({ where: { id: { in: runIds } }, select: { id: true, ...runAccessFactsSelect } });
+    if (rows.length !== runIds.length) throw new WorkflowRunAccessError("run_not_found");
+    return createWorkflowRunKeyProjectionReader(input.actorAccountId)(tx, rows);
 }
 
-/** A finite read retains admitted authority and Account key identity across its SQL pages. */
+/** Use the Run facts captured in this page's snapshot; retain admitted authority and Account identity across pages. */
 export function createWorkflowRunKeyProjectionReader(actorAccountId: string):
-    (tx: Tx, runIds: readonly string[]) => Promise<Map<string, WorkflowRunRecipientCensusResponseV1>> {
+    (tx: Tx, rows: readonly (RunAudienceFacts & { id: string })[]) => Promise<Map<string, WorkflowRunRecipientCensusResponseV1>> {
     const authorityByFacts = new Map<string, Promise<{ access: WorkflowRunAccess; audience: Set<string> }>>();
     const accountsById = new Map<string, RecipientReadinessRow & { seq: number }>();
-    return async (tx, requestedRunIds) => {
-        const runIds = [...new Set(requestedRunIds)];
-        if (runIds.length === 0) return new Map();
-        const rows = await tx.automationRun.findMany({ where: { id: { in: runIds } }, select: { id: true, ...runAccessFactsSelect } });
-        if (rows.length !== runIds.length) throw new WorkflowRunAccessError("run_not_found");
+    return async (tx, rows) => {
+        if (rows.length === 0) return new Map();
         const admitted = await Promise.all(rows.map(async row => {
             if (row.workflowCustodyState === null) throw new WorkflowRunAccessError('run_not_found');
             // A later page is part of the same admitted read. Changed Account mode
@@ -619,6 +624,80 @@ export async function readWorkflowRunKeyProjectionInTx(tx: Tx, input: Readonly<{
     return (await readWorkflowRunWithKeyProjectionInTx(tx, input, {})).keyCensus;
 }
 
+type WorkflowRunExecutionAdmission = NonNullable<WorkflowRunRecipientCensusInputV1["executionAdmission"]>;
+
+async function admitWorkflowExecutionDestinationInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string; sourceArtifactId: string | null; visibleTeamId?: string | null;
+    authentication?: TeamOperationAuthenticationContext;
+    executionAdmission: WorkflowRunExecutionAdmission;
+}>, sourceAccess?: WorkflowRunAccess): Promise<string | null> {
+    const visibleTeamId = input.executionAdmission.kind === "replay" ? sourceAccess?.visibleTeamId ?? null : null;
+    if (input.visibleTeamId !== undefined && input.visibleTeamId !== visibleTeamId) throw new WorkflowRunAccessError("run_access_denied");
+    // Foreign Run readers already passed this exact Team and grant check at source admission.
+    // Owning a Run is independently sufficient to read it, so its owner still needs live Team access to replay into the Team.
+    if (visibleTeamId && sourceAccess?.level === "owner" && (!input.sourceArtifactId
+        || !await isLiveTeamMemberInTx(tx, visibleTeamId, input.actorAccountId)
+        || (await readGrantedTeamIdsInTx(tx, input.sourceArtifactId, [visibleTeamId])).length === 0)) {
+        throw new WorkflowRunAccessError("run_access_denied");
+    }
+    if (visibleTeamId && !(await readQualifiedWorkflowAdmissionTeamsInTx(tx, {
+        actorAccountId: input.actorAccountId, teamIds: [visibleTeamId], authentication: input.authentication,
+    })).includes(visibleTeamId)) throw new WorkflowRunAccessError("run_access_denied");
+    if (input.sourceArtifactId === null) {
+        if (input.executionAdmission.kind === "test_step" && !input.executionAdmission.seed) return null;
+        throw new WorkflowRunAccessError("invalid_input");
+    }
+    const access = sourceAccess && sourceAccess.level !== "owner" ? sourceAccess
+        : await resolveArtifactAccessInTx(tx, { actorAccountId: input.actorAccountId, artifactId: input.sourceArtifactId });
+    if (!access) throw new WorkflowRunAccessError("run_not_found");
+    const revision = input.executionAdmission.kind === "replay" ? input.executionAdmission.targetRevision : undefined;
+    if (revision) {
+        const current = await tx.artifact.findFirst({ where: { id: input.sourceArtifactId,
+            headerVersion: revision.headerVersion, bodyVersion: revision.bodyVersion }, select: { id: true } });
+        if (!current) throw new WorkflowRunAccessError("currentness_conflict");
+    } else if (access.level === "view") {
+        throw new WorkflowRunAccessError("run_access_denied");
+    }
+    return visibleTeamId;
+}
+
+async function readWorkflowExecutionSourceInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string; runId: string; sourceArtifactId: string | null; seededFromRunId: string;
+}>) {
+    if (input.seededFromRunId === input.runId) throw new WorkflowRunAccessError("invalid_input");
+    const source = await readAdmittedWorkflowRunInTx(tx, {
+        runId: input.seededFromRunId, actorAccountId: input.actorAccountId, requireAcceptedSnapshot: true,
+    }, {});
+    if (source.run.sourceArtifactId !== input.sourceArtifactId) throw new WorkflowRunAccessError("invalid_input");
+    return source;
+}
+
+/** Source read and destination use are checked together under the Run admission lock. */
+export async function admitWorkflowRunExecutionInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string; runId: string; encryptionMode: "plain" | "e2ee";
+    sourceArtifactId: string | null; visibleTeamId?: string | null;
+    authentication?: TeamOperationAuthenticationContext;
+    executionAdmission: WorkflowRunExecutionAdmission;
+}>): Promise<string | null> {
+    const { executionAdmission } = input;
+    const source = executionAdmission.kind === "replay" ? executionAdmission : executionAdmission.seed;
+    let sourceAccess: WorkflowRunAccess | undefined;
+    if (source) {
+        const { run, access } = await readWorkflowExecutionSourceInTx(tx, { ...input, seededFromRunId: source.seededFromRunId });
+        sourceAccess = access;
+        const keyCensus = await projectKeysInTx(tx, { actorAccountId: input.actorAccountId, runId: source.seededFromRunId }, run, access);
+        if (keyCensus.encryptionMode === "e2ee") {
+            if (!keyCensus.callerDataEncryptionKey) throw new WorkflowRunAccessError("waiting_for_keys");
+            if (input.encryptionMode !== "e2ee") throw new WorkflowRunAccessError("run_access_denied");
+        }
+        const attempt = await tx.workflowRunInvocation.findFirst({
+            where: { id: source.sourceAttemptId, runId: source.seededFromRunId, sequence: { gt: 0n } }, select: { id: true },
+        });
+        if (!attempt) throw new WorkflowRunAccessError("invalid_input");
+    }
+    return admitWorkflowExecutionDestinationInTx(tx, input, sourceAccess);
+}
+
 /** Before first sealing, the starter can census the chosen saved-source audience. */
 export async function readWorkflowRunRecipientCensusInTx(tx: Tx, input: WorkflowRunRecipientCensusInputV1 & {
     actorAccountId: string; authentication?: TeamOperationAuthenticationContext;
@@ -628,16 +707,18 @@ export async function readWorkflowRunRecipientCensusInTx(tx: Tx, input: Workflow
     if (row && row.workflowAcceptedSnapshotEnvelope !== null) return readWorkflowRunKeyProjectionInTx(tx, input);
     if (row && row.accountId !== input.actorAccountId) throw new WorkflowRunAccessError("run_not_found");
     const sourceArtifactId = input.sourceArtifactId ?? null;
-    const visibleTeamId = await resolveWorkflowRunAdmissionVisibilityInTx(tx, { actorAccountId: input.actorAccountId, sourceArtifactId,
-        visibleTeamId: input.visibleTeamId, authentication: input.authentication,
-        consentFor: row ? readWorkflowRunConsentFor(row) : null });
-    const account = await tx.account.findUnique({ where: { id: input.actorAccountId }, select: { encryptionMode: true } });
+    const sourceAccess = !row && input.executionAdmission?.kind === "replay"
+        ? (await readWorkflowExecutionSourceInTx(tx, { ...input, sourceArtifactId, seededFromRunId: input.executionAdmission.seededFromRunId })).access
+        : undefined;
+    const visibleTeamId = !row && input.executionAdmission
+        ? await admitWorkflowExecutionDestinationInTx(tx, { ...input, sourceArtifactId, executionAdmission: input.executionAdmission }, sourceAccess)
+        : await resolveWorkflowRunAdmissionVisibilityInTx(tx, { actorAccountId: input.actorAccountId, sourceArtifactId,
+            visibleTeamId: input.visibleTeamId, authentication: input.authentication,
+            consentFor: row ? readWorkflowRunConsentFor(row) : null });
+    const account = await tx.account.findUnique({ where: { id: input.actorAccountId }, select: { id: true } });
     if (!account) throw new WorkflowRunAccessError("run_not_found");
-    const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(account);
-    const facts: RunFacts = { accountId: input.actorAccountId, account, sourceArtifactId, visibleTeamId,
-        workflowAcceptedSnapshotEnvelope: null, workflowCustodyState: "pending" };
-    return projectKeysInTx(tx, input, facts, { ownerAccountId: input.actorAccountId, level: "owner", visibleTeamId,
-        encryptionMode: mode.status === "ready" ? mode.mode : null });
+    const facts = { accountId: input.actorAccountId, sourceArtifactId, visibleTeamId };
+    return projectKeysInTx(tx, input, facts, { ownerAccountId: input.actorAccountId, level: "owner", visibleTeamId });
 }
 
 function validateEnvelopeInputs(envelopes: readonly WorkflowRunRecipientKeyEnvelopeV1[]): void {

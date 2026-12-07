@@ -345,7 +345,14 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
           const execution = { kind: 'action' as const, actionId: 'discussion.invite', actionRequestId,
             localInputId: creationKey, input, output: approval.data };
           await onInvitationApproval?.(execution);
-          result = await settleApproval(execution);
+          if (deps.action?.observeApproval) {
+            const observed = await deps.action.observeApproval({ artifactId: approval.data.artifactId, actionRequestId,
+              ...(startupAuthorization ? { authorization: startupAuthorization } : {}), signal: signal ?? new AbortController().signal });
+            if (!observed.ok) throw new WorkflowSessionCompositionError(observed.errorCode);
+            result = observed.result;
+          } else {
+            result = await settleApproval(execution);
+          }
         } else result = invoked.result;
       }
       const reserved = DiscussionInviteResultV1Schema.safeParse(result);
@@ -619,6 +626,12 @@ export function withWorkflowRoleInstructions(text: string, roleInstructions?: st
   return roleInstructions ? `${roleInstructions}\n\n${text}` : text;
 }
 
+let cachedReviewModelOutputJsonSchema: ReturnType<typeof zodSchemaToJsonSchemaObject> | undefined;
+function getReviewModelOutputJsonSchema() {
+  cachedReviewModelOutputJsonSchema ??= zodSchemaToJsonSchemaObject(ReviewModelOutputV1Schema);
+  return cachedReviewModelOutputJsonSchema;
+}
+
 export function renderWorkflowSessionStepInput(params: Readonly<{
   input: Pick<Parameters<WorkflowStepExecutor>[0]['input'], 'text' | 'renderedText'> &
     Partial<Pick<Parameters<WorkflowStepExecutor>[0]['input'], 'values'>>;
@@ -628,7 +641,7 @@ export function renderWorkflowSessionStepInput(params: Readonly<{
   if (params.input.renderedText !== undefined) return params.input.renderedText;
   const isReview = params.input.values?.some(value => ReviewSessionInputV1Schema.safeParse(value).success);
   const instruction = buildExecutionRunResultContractPrompt(isReview
-    ? { kind: 'json', schema: zodSchemaToJsonSchemaObject(ReviewModelOutputV1Schema) }
+    ? { kind: 'json', schema: getReviewModelOutputJsonSchema() }
     : params.result);
   const text = withWorkflowRoleInstructions(params.input.text, params.roleInstructions);
   const reviewGuidance = isReview
@@ -733,10 +746,12 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       }
       // The exact Session can outlive this coordinator, but its retained
       // Machine must still match before any Pending or turn mutation.
+      let authorizedTarget: NonNullable<Awaited<ReturnType<typeof resolveWorkflowAuthorizedSession>>>['target'] | undefined;
       try {
         const authorized = await resolveWorkflowAuthorizedSession({ credentials: deps.credentials,
           sessionId, machineId: params.workspace.machineId });
         if (!authorized) return { kind: 'needs_attention' as const, code: 'workflow_conversation_unavailable' };
+        authorizedTarget = authorized.target;
       } catch {
         return { kind: 'needs_attention' as const, code: 'workflow_conversation_unavailable' };
       }
@@ -750,6 +765,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
           try {
             const settled = await sessionInput.observe({
               credentials: deps.credentials, sessionId, localId,
+              ...(authorizedTarget ? { resolvedSessionTarget: authorizedTarget } : {}),
               ...(params.invocation.observationDeadline?.kind === 'at'
                 ? { deadlineMs: Date.parse(params.invocation.observationDeadline.expiresAt) }
                 : params.step.timeoutMs === undefined ? {} : { timeoutAfterInputMs: params.step.timeoutMs }),

@@ -191,11 +191,18 @@ describe('production workflow session context', () => {
   it('admits transport once for a context read spanning multiple transcript pages', async () => {
     const get = vi.mocked(axios.get).getMockImplementation()!;
     let pages = 0;
+    const totalMessages = SESSION_TRANSCRIPT_GET_MAX_LIMIT + 1;
     vi.mocked(axios.get).mockImplementation(async (url, config) => {
+      if (String(url).endsWith('/turns')) {
+        return { status: 200, data: { v: 1, sessionId, updatedAt: totalMessages + 1, turns: [
+          { turnId: 'turn-1', initiator: 'workflow', status: 'completed', startedAt: 1, updatedAt: totalMessages + 1,
+            transcriptAnchors: { startSeqInclusive: 1, endSeqInclusive: totalMessages } },
+        ] } };
+      }
       if (String(url).includes('/messages')) {
         pages++;
         const query = new URL(String(url)).searchParams;
-        const before = Number(query.get('beforeSeq') ?? SESSION_TRANSCRIPT_GET_MAX_LIMIT + 2);
+        const before = Number(query.get('beforeSeq') ?? totalMessages + 1);
         const limit = Number(query.get('limit') ?? SESSION_TRANSCRIPT_GET_MAX_LIMIT);
         const seqs = Array.from({ length: Math.min(limit, before - 1) }, (_, i) => before - i - 1);
         const hasMore = seqs[seqs.length - 1] > 1;
@@ -207,8 +214,8 @@ describe('production workflow session context', () => {
     });
     const reader = createProductionWorkflowSessionContextReader({ credentials, machineId: 'machine', originSessionId: sessionId });
     const context = await reader.resolveSessionContext(1);
-    expect(pages).toBe(Math.ceil((SESSION_TRANSCRIPT_GET_MAX_LIMIT + 1) / 100));
-    expect(context.turns).toEqual([{ initiator: 'workflow', text: 'text-1\n\ntext-2\n\ntext-3' }]);
+    expect(pages).toBe(Math.ceil(totalMessages / 100));
+    expect(context.turns[0]?.text.startsWith('text-1\n\ntext-2\n\ntext-3')).toBe(true);
     expect(vi.mocked(axios.get).mock.calls.filter(([url]) => String(url).endsWith('/v1/account/encryption/currentness'))).toHaveLength(1);
     expect(vi.mocked(axios.get).mock.calls.filter(([url]) => !String(url).includes('/messages')
       && !String(url).endsWith('/turns') && !String(url).endsWith('/currentness'))).toHaveLength(1);

@@ -385,7 +385,8 @@ describe('resolveWorkflowWorkspace', () => {
     expect(restoreManagedWorkspaceSource).not.toHaveBeenCalled();
   });
 
-  it('freezes the canonical nested project directory and original committed revision before admission', async () => {
+  it.each(['defaults', 'end cleanup'] as const)('freezes the original committed revision before admission from %s', async (source) => {
+    const workspace = { kind: 'new_worktree', source: { kind: 'original' } } as const;
     const inspectLocation = vi.fn(async () => ({
       inspection: {
         rootPath: '/repo',
@@ -397,8 +398,11 @@ describe('resolveWorkflowWorkspace', () => {
       definition: {
         version: 1,
         inputs: [],
-        defaults: { workspace: { kind: 'new_worktree', source: { kind: 'original' } } },
+        defaults: source === 'defaults' ? { workspace } : {},
         blocks: [],
+        ...(source === 'end cleanup' ? { alwaysAtEnd: [{ kind: 'step', id: 'cleanup',
+          document: { text: 'Cleanup', references: [], attachments: [] }, input: [], result: { kind: 'text' },
+          execution: { workspace } }] } : {}),
       },
       pathIsDirectory: async () => true,
       inspectLocation,

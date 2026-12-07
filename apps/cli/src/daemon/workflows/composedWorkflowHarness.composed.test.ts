@@ -54,7 +54,7 @@ import type { WaitForSessionInputReplyResult } from '@/session/services/sendSess
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { readSessionInputRequest, settleSessionInputRequestV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import type { WorkflowAcceptedOriginV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import type { WorkflowAcceptedOriginV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { buildWorkflowActionContext } from './daemonRuntime';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -156,6 +156,12 @@ vi.mock('@/session/transport/rpc/machineRpc', async importOriginal => {
       // Only the native process boundary is substituted. Defer the import
       // until invocation because the lifecycle owner's Account ports use RPC.
       const resume = createSpawnNewSessionLifecycleActionHandler({
+        // Native process lifecycle boundary: a webhook alone does not attest
+        // successful Agent construction. Keep the readiness owner real.
+        stopSession: async () => true,
+        awaitAgentSessionOpen: async ({ sessionId }) => ({
+          status: 'opened', request: { kind: 'create', sessionId, cwd: String(request.directory) },
+        }),
         spawnSession: async options => {
           const existing = freshSessionRecords.get(options.existingSessionId!);
           if (existing) freshSessionRecords.set(existing.id, { ...existing, active: true });
@@ -364,6 +370,7 @@ async function sealDirectAccepted(input: Readonly<{
   accountId?: string;
   deliverResult?: boolean;
   runCrypto?: WorkflowRunDataKeyV1;
+  executionSeed?: WorkflowRunExecutionSeedV1;
   actionRequestAttributionV1?: ActionRequestAttributionV1;
   authenticatedStarterV1?: NonNullable<WorkflowAcceptedOriginV1['authenticatedStarterV1']>;
 }>): Promise<string> {
@@ -395,7 +402,8 @@ async function sealDirectAccepted(input: Readonly<{
   return serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
     ...sealMode,
     binding: { v: 1, purpose: 'accepted_snapshot', accountId: input.accountId ?? accountId, runId: input.runId },
-    acceptedSnapshot: { ...materialized.snapshot, authorization },
+    acceptedSnapshot: { ...materialized.snapshot, authorization,
+      ...(input.executionSeed ? { executionSeed: input.executionSeed } : {}) },
   }));
 }
 
@@ -4282,6 +4290,67 @@ describe('composed Automation workflow claim and optional receipt', () => {
       state: 'succeeded',
       workflowCustodyState: 'settled',
     });
+  });
+});
+
+describe.each(['plain', 'e2ee'] as const)('composed occurrence-seeded workflow (%s)', (mode) => {
+  it.each(['cut output', 'upstream Report'] as const)('runs only the revised cut with the admitted output and an independent destination key (%s)', async (output) => {
+    const sourceRunId = 'c0c01212-9bc5-4efe-a8ed-b8ff8a399914';
+    const destinationRunId = 'd47661d6-e1fd-482b-8fa4-9da4683ef74a';
+    const directory = await projectDirectory();
+    const material = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
+      accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
+    }) : undefined;
+    const encryption: AvailableAutomationAccountEncryptionV1 = material
+      ? { kind: 'available', witness: { mode: 'e2ee', version: 1,
+        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, material }
+      : { kind: 'available', witness: currentness };
+    const sourceDefinition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: retainedConversationDefaults(), blocks: [
+      step('first'), step('second'), step('third', { input: [{ kind: 'result', producer: { blockId: 'first', scope: { kind: 'current' } }, path: [] }] }),
+    ], ...(output === 'upstream Report' ? { finalOutput: { kind: 'result', producer: { blockId: 'first', scope: { kind: 'current' } }, path: [] } } : {}) };
+    const execute = async (id: string, definition: WorkflowDefinitionV1, byte: number, executionSeed?: WorkflowRunExecutionSeedV1) => {
+      const { runCrypto, recipientKeyEnvelopes } = prepareWorkflowRunDataKeyV1({ accountId, encryption,
+        randomBytes: length => new Uint8Array(length).fill(byte) });
+      const ownerEnvelope = recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
+      const acceptedEnvelope = await sealDirectAccepted({ runId: id, definition, directory, runCrypto, executionSeed });
+      const storage = createWorkflowRunStorageTestkit({ runId: id, machineId, origin: { kind: 'direct' }, acceptedEnvelope,
+        keyCensus: { runId: id, ownerAccountId: accountId, access: 'owner', visibleTeamId: null, encryptionMode: mode,
+          ownerAccountCurrentness: encryption.witness, dataEncryptionKey: ownerEnvelope, callerDataEncryptionKey: ownerEnvelope, recipients: [] } });
+      const sessionInput = sessionInputBoundary({ first: { kind: 'final_text', text: 'sealed source result' } });
+      await expect(workflowDaemonProcess({ storage, sessionInput, directory, encryption })({ runId: id, attempt: 0,
+        expectedRevision: 0, accountCurrentness: encryption.witness, acceptedEnvelope })).resolves.toMatchObject({ state: 'succeeded' });
+      return { storage, runCrypto, sessionInput };
+    };
+    const source = await execute(sourceRunId, sourceDefinition, 3);
+    const facts = source.storage.rows().map(({ index }) => {
+      const { invocationPath, blockKind, attempt, frame, container, result } = openRowProgress(source.storage, index, source.runCrypto);
+      return { index, progress: { invocationPath, blockKind, attempt,
+        ...(frame ? { frame } : {}), ...(container ? { container } : {}), ...(result !== undefined ? { result } : {}) } };
+    });
+    const cut = facts.find(row => row.progress.invocationPath.blockId === 'third')!;
+    const priorCut = sourceDefinition.blocks[2] as WorkflowStep;
+    const revised = { ...sourceDefinition, blocks: [...sourceDefinition.blocks.slice(0, 2),
+      { ...priorCut, document: { ...priorCut.document, text: 'revised third' } }] };
+    const destination = await execute(destinationRunId, revised, 4, { kind: 'replay', fromOccurrencePath: cut.progress.invocationPath,
+      source: { seededFromRunId: sourceRunId, sourceAttemptId: cut.index.id, definition: sourceDefinition, frozenChildren: {}, inputs: {}, facts } });
+    expect(destination.sessionInput.enqueue).toHaveBeenCalledOnce();
+    expect(destination.sessionInput.enqueue.mock.calls[0]?.[0]?.text).toContain('sealed source result');
+    expect(rowFor(destination.storage, 'first', destination.runCrypto)).toBeUndefined();
+    expect(rowFor(destination.storage, 'second', destination.runCrypto)).toBeUndefined();
+    const target = rowFor(destination.storage, 'third', destination.runCrypto)!;
+    expect(target.lifecycle).toBe('completed');
+    if (mode === 'e2ee') expect(() => openRowProgress(destination.storage, target, source.runCrypto)).toThrow('contentInvalid');
+    if (output === 'upstream Report') {
+      const owner = createWorkflowRunActionOwner({ resolveAccountId: async () => accountId, storage: destination.storage,
+        definitions: { get: async () => { throw new Error('unexpected_definition_read'); } }, resolveEncryption: async () => encryption });
+      const actions = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: async () => true,
+        definitions: unexpectedWorkflowDefinitions(), runs: owner });
+      const result = await actions({ actionId: 'workflow.run.get', input: { runId: destinationRunId },
+        context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo' } });
+      expect(result).toMatchObject({ result: 'sealed source result', finalOutputSource: { runId: sourceRunId,
+        recordId: rowFor(source.storage, 'first', source.runCrypto)!.id } });
+      expect(result).not.toHaveProperty('finalOutputInvocationId');
+    }
   });
 });
 

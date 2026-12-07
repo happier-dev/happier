@@ -427,7 +427,7 @@ describe('workflow Run storage client', () => {
       const client = createWorkflowRunStorageClient({ token: 'token', serverHttpBaseUrl: 'https://home.test' });
       const wakes: number[] = [];
       const obs = client.observeChanges('run-1', () => { wakes.push(wakes.length + 1); }, () => {}, { suppressProgressOnly: true });
-      expect(capturedOpts).toMatchObject({ entityId: 'workflow-run:run-1', accountChangeRows: ['account'] });
+      expect(capturedOpts).toMatchObject({ accountChangeRows: ['account'] });
 
       // 1. Initial connect / reconnect -> always wakes (and resets cursor baseline).
       capturedHandlers?.onChange(undefined);

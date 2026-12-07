@@ -3,6 +3,8 @@ import {
   isExternalActionResultWithinResponseEnvelopeLimitV1,
   accountSettingsParse,
   createRoleSourceReaderV1,
+  WorkflowDefinitionV1Schema,
+  workflowDefinitionPreviewStepsV1,
 } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -32,6 +34,9 @@ const definitionBody = JSON.stringify({
     blocks: [{ kind: 'step', id: 'step-1', document: { text: 'Review', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
   },
 });
+const definitionPreviewSteps = workflowDefinitionPreviewStepsV1(
+  WorkflowDefinitionV1Schema.parse(JSON.parse(definitionBody).definition).blocks,
+);
 
 type ArtifactCreateInput = Parameters<ReturnType<typeof createAccountArtifactStore>['create']>[0];
 
@@ -149,7 +154,7 @@ describe('workflow definition Actions', () => {
   });
 
   it('admits an authored workflow role through its frozen selection without a Settings role entry', async () => {
-    const definition = { ...JSON.parse(definitionBody).definition, defaults: { engine: { role: 'workflow_reviewer' } },
+    const definition = { ...JSON.parse(definitionBody).definition, defaults: { roleId: 'workflow_reviewer' },
       roles: [{ roleId: 'workflow_reviewer', name: 'Reviewer', instructions: 'Review only',
         runsAs: { kind: 'session' }, engine: { agentTargetKey: 'agent:happier.agent.claude/claude' } }],
     };
@@ -171,10 +176,10 @@ describe('workflow definition Actions', () => {
     const role = { roleId: 'scoped', name: 'Scoped', instructions: 'Review', runsAs: { kind: 'session' },
       engine: { agentTargetKey: 'agent:happier.agent.claude/claude' } };
     const step = { kind: 'step', id: 'same', document: { text: 'Review', references: [], attachments: [] }, input: [], result: { kind: 'text' } };
-    const definition = { version: 1 as const, defaults: { engine: { role: 'scoped' } }, roles: [role],
+    const definition = { version: 1 as const, defaults: { roleId: 'scoped' }, roles: [role],
       blocks: [step, { kind: 'workflow', id: 'nested', workflowRef: 'builtin:child', input: {} }],
     };
-    const child = { version: 1, defaults: { engine: { role: 'scoped' } },
+    const child = { version: 1, defaults: { roleId: 'scoped' },
       roles: [{ ...role, engine: { agentTargetKey: 'agent:happier.agent.codex/codex' } }], blocks: [step] };
     const create = vi.fn();
     const actions = createWorkflowDefinitionActions({ artifactStore: { create, read: async () => null } as never,
@@ -250,7 +255,7 @@ describe('workflow definition Actions', () => {
     const workflowHeader = (id: string, updatedAt: number) => ({ artifactId: id, updatedAt, headerVersion: 1,
       body: definitionBody, bodyVersion: 1,
       seq: updatedAt, createdAt: updatedAt, header: { kind: 'workflow-definition.v1', definitionId: id,
-        revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: id } } });
+        revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: id }, previewSteps: definitionPreviewSteps } });
     const definitionOne = '11111111-1111-4111-8111-111111111111';
     const definitionTwo = '22222222-2222-4222-8222-222222222222';
     const list = vi.fn()
@@ -262,7 +267,7 @@ describe('workflow definition Actions', () => {
     await expect(actions.list({ limit: 1 })).resolves.toMatchObject({
       definitions: [{ definitionId: definitionOne }], nextCursor: expect.any(String),
     });
-    expect(list).toHaveBeenNthCalledWith(2, { limit: 500, cursor: 'page-2', includeBody: true, kind: 'workflow-definition.v1', coarseKind: 'other' });
+    expect(list).toHaveBeenNthCalledWith(2, { limit: 500, cursor: 'page-2', includeBody: false, kind: 'workflow-definition.v1', coarseKind: 'other' });
   });
 
   it('fails closed when private header identity/currentness disagrees with the Artifact row', async () => {
@@ -299,21 +304,27 @@ describe('workflow definition Actions', () => {
     const row = (id: string, updatedAt: number, description: string) => ({ artifactId: id, updatedAt, headerVersion: 1,
       body: definitionBody, bodyVersion: 1,
       seq: updatedAt, createdAt: updatedAt, header: { kind: 'workflow-definition.v1', definitionId: id,
-        revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: id, description } } });
-    const partialBytes = (rows: ReadonlyArray<ReturnType<typeof row>>) => Buffer.byteLength(
-      JSON.stringify({ ok: true, result: { definitions: rows.map((candidate) => candidate.header) } }), 'utf8');
+        revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: id, description }, previewSteps: definitionPreviewSteps } });
     const rowOne = row(definitionOne, 2, 'x'.repeat(12_000_000));
-    const rowTwo = row(definitionTwo, 1, 'x'.repeat(
-      EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES - partialBytes([rowOne, row(definitionTwo, 1, '')])));
-    // Both rows fit the former partial `{ ok, result }` measure exactly; only the
-    // public `v`/`actionId`/`requestId` framing pushes the candidate page over.
-    expect(partialBytes([rowOne, rowTwo])).toBe(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES);
+    const rowTwo = row(definitionTwo, 1, '');
     const list = vi.fn(async ({ cursor }: { cursor?: string }) => cursor === encodeAccountArtifactListCursor(rowOne)
       ? { items: [rowTwo] }
       : { items: [rowOne, rowTwo] });
     const actions = createWorkflowDefinitionActions({ artifactStore: { list,
       read: async () => { throw new Error('list_must_not_read_per_row'); },
     } as never, readWorkflowTriggerSummaries: async () => new Map() });
+    const partialBytes = (result: Awaited<ReturnType<typeof actions.list>>) => Buffer.byteLength(
+      JSON.stringify({ ok: true, result }), 'utf8');
+    const baseline = await actions.list({});
+    expect(baseline.definitions.map((definition) => definition.definitionId)).toEqual([definitionOne, definitionTwo]);
+    rowTwo.header.metadata.description = 'x'.repeat(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES - partialBytes(baseline));
+    const paddedSecondPage = await actions.list({ cursor: encodeAccountArtifactListCursor(rowOne) });
+    const candidatePage = { ...baseline, definitions: [...baseline.definitions.slice(0, 1), ...paddedSecondPage.definitions] };
+    // Measure actual owner summaries: both rows fit the former partial envelope
+    // exactly, while the complete public Action response framing exceeds it.
+    expect(candidatePage.definitions.map((definition) => definition.definitionId)).toEqual([definitionOne, definitionTwo]);
+    expect(partialBytes(candidatePage)).toBe(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES);
+    expect(isExternalActionResultWithinResponseEnvelopeLimitV1(candidatePage)).toBe(false);
 
     const firstPage = await actions.list({});
     expect(firstPage.definitions.map((definition) => definition.definitionId)).toEqual([definitionOne]);
@@ -322,7 +333,7 @@ describe('workflow definition Actions', () => {
 
     const secondPage = await actions.list({ cursor: firstPage.nextCursor });
     expect(secondPage).toMatchObject({ definitions: [{ ...rowTwo.header, stepCount: 1, triggers: [] }] });
-    expect(list).toHaveBeenLastCalledWith({ limit: 500, cursor: firstPage.nextCursor, includeBody: true, kind: 'workflow-definition.v1', coarseKind: 'other' });
+    expect(list).toHaveBeenLastCalledWith({ limit: 500, cursor: firstPage.nextCursor, includeBody: false, kind: 'workflow-definition.v1', coarseKind: 'other' });
   });
 
   describe('delete', () => {

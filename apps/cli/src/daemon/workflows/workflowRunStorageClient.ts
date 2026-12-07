@@ -47,6 +47,133 @@ function isInvalidParamsHttp400(error: unknown): boolean {
     && (data as Record<string, unknown>).error === 'invalid-params';
 }
 
+type SharedProgressWatcher = {
+  entityId: string;
+  onChange: () => void;
+  onError: (error: unknown) => void;
+  lastSeenCursor: number | undefined;
+};
+
+type SharedProgressObserverEntry = {
+  watchers: Set<SharedProgressWatcher>;
+  watchersByEntityId: Map<string, Set<SharedProgressWatcher>>;
+  disposeUpstream: () => Promise<void> | void;
+};
+
+const sharedProgressObservers = new Map<string, SharedProgressObserverEntry>();
+
+function acquireSharedProgressRunObserver(params: Readonly<{
+  token: string;
+  serverUrl: string;
+  entityId: string;
+  onChange: () => void;
+  onError: (error: unknown) => void;
+}>): { dispose: () => Promise<void> } {
+  const key = `${params.serverUrl}\u0000${params.token}`;
+  let entry = sharedProgressObservers.get(key);
+  if (!entry) {
+    const watchers = new Set<SharedProgressWatcher>();
+    const watchersByEntityId = new Map<string, Set<SharedProgressWatcher>>();
+    const upstream = observeAccountChanges(
+      { token: params.token, serverUrl: params.serverUrl, accountChangeRows: ['account'] },
+      {
+        onError: (error) => {
+          for (const watcher of [...watchers]) watcher.onError(error);
+        },
+        onChange: (change) => {
+          if (!change) {
+            for (const watcher of [...watchers]) {
+              watcher.lastSeenCursor = undefined;
+              watcher.onChange();
+            }
+            return;
+          }
+          if (change.t === 'account-change' && change.rows) {
+            const { page } = change.rows;
+            if (page.full) {
+              for (const watcher of [...watchers]) {
+                watcher.lastSeenCursor = undefined;
+                watcher.onChange();
+              }
+              return;
+            }
+            const accountRowsByEntityId = new Map<string, (typeof page.changes)[number]>();
+            for (const row of page.changes) {
+              if (row.kind === 'account') accountRowsByEntityId.set(row.entityId, row);
+            }
+            for (const watcher of [...watchers]) {
+              const row = accountRowsByEntityId.get(watcher.entityId);
+              if (!row) {
+                watcher.lastSeenCursor = page.nextCursor;
+                continue;
+              }
+              const hint = readWorkflowRunChangeHintV1(row.hint);
+              if (hint !== null && hint.summary === null && hint.attentionChanged === false
+                && (hint.previousCursor === null
+                  || (watcher.lastSeenCursor !== undefined && hint.previousCursor <= watcher.lastSeenCursor))) {
+                watcher.lastSeenCursor = page.nextCursor;
+                continue;
+              }
+              watcher.lastSeenCursor = page.nextCursor;
+              watcher.onChange();
+            }
+            return;
+          }
+          if (change.t === 'account-change' && Array.isArray(change.entityIds) && change.entityIds.length > 0) {
+            const notified = new Set<SharedProgressWatcher>();
+            for (const changedId of change.entityIds) {
+              const matched = watchersByEntityId.get(changedId);
+              if (!matched) continue;
+              for (const watcher of matched) notified.add(watcher);
+            }
+            for (const watcher of notified) {
+              watcher.lastSeenCursor = undefined;
+              watcher.onChange();
+            }
+            return;
+          }
+          for (const watcher of [...watchers]) {
+            watcher.lastSeenCursor = undefined;
+            watcher.onChange();
+          }
+        },
+      },
+    );
+    entry = { watchers, watchersByEntityId, disposeUpstream: () => upstream.dispose() };
+    sharedProgressObservers.set(key, entry);
+  }
+  const watcher: SharedProgressWatcher = {
+    entityId: params.entityId,
+    onChange: params.onChange,
+    onError: params.onError,
+    lastSeenCursor: undefined,
+  };
+  entry.watchers.add(watcher);
+  let byEntity = entry.watchersByEntityId.get(params.entityId);
+  if (!byEntity) {
+    byEntity = new Set();
+    entry.watchersByEntityId.set(params.entityId, byEntity);
+  }
+  byEntity.add(watcher);
+  let disposed = false;
+  return {
+    dispose: async () => {
+      if (disposed) return;
+      disposed = true;
+      entry.watchers.delete(watcher);
+      const group = entry.watchersByEntityId.get(params.entityId);
+      if (group) {
+        group.delete(watcher);
+        if (group.size === 0) entry.watchersByEntityId.delete(params.entityId);
+      }
+      if (entry.watchers.size === 0 && sharedProgressObservers.get(key) === entry) {
+        sharedProgressObservers.delete(key);
+        await entry.disposeUpstream();
+      }
+    },
+  };
+}
+
 /** Thin transport to the server's opaque workflow Run storage owner. */
 export function createWorkflowRunStorageClient(params: Readonly<{
   token: string;
@@ -69,37 +196,12 @@ export function createWorkflowRunStorageClient(params: Readonly<{
       if (!options?.suppressProgressOnly) {
         return observeAccountChanges({ token: params.token, serverUrl: readBaseUrl(), entityId }, { onChange, onError });
       }
-      let lastSeenCursor: number | undefined;
-      return observeAccountChanges({ token: params.token, serverUrl: readBaseUrl(), entityId, accountChangeRows: ['account'] }, {
+      return acquireSharedProgressRunObserver({
+        token: params.token,
+        serverUrl: readBaseUrl(),
+        entityId,
+        onChange,
         onError,
-        onChange: (change) => {
-          if (!change) {
-            lastSeenCursor = undefined;
-            onChange();
-            return;
-          }
-          if (change.t === 'account-change' && change.rows) {
-            const { page } = change.rows;
-            if (!page.full) {
-              const row = page.changes.find(entry => entry.kind === 'account' && entry.entityId === entityId);
-              if (!row) {
-                lastSeenCursor = page.nextCursor;
-                return;
-              }
-              const hint = readWorkflowRunChangeHintV1(row.hint);
-              if (hint !== null && hint.summary === null && hint.attentionChanged === false
-                && (hint.previousCursor === null || (lastSeenCursor !== undefined && hint.previousCursor <= lastSeenCursor))) {
-                lastSeenCursor = page.nextCursor;
-                return;
-              }
-            }
-            lastSeenCursor = page.full ? undefined : page.nextCursor;
-            onChange();
-            return;
-          }
-          lastSeenCursor = undefined;
-          onChange();
-        },
       });
     },
     execute: async (operation: WorkflowRunStorageOperation, options: Readonly<{ signal?: AbortSignal; publisherMachineId?: string; onTransportIssued?: () => void }> = {}): Promise<unknown> => {

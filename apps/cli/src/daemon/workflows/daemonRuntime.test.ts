@@ -1,3 +1,4 @@
+import { PrivateLabelReadV1Schema } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios, { AxiosHeaders } from 'axios';
@@ -2695,8 +2696,8 @@ describe('production daemon Workflow policy-only context preparation', () => {
       const outcome = await coordinate({ runId, attempt: 0, expectedRevision: 0, automationId: 'inventory-automation', causeWorkDepth: 0,
         accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null }, automationCause: { kind: 'manual', invokedAt: 1 },
         definitionEnvelope: JSON.stringify({ t: 'plain', v: { workspace: { directory: root }, executionTarget: { kind: 'session' },
-          inlineDefinition: { version: 1, inputs: [], defaults: { engine: { agentTarget: {
-            kind: 'agent', identity: { pluginId, localId: 'agent' } } } },
+          inlineDefinition: { version: 1, inputs: [], defaults: { agentTarget: {
+            kind: 'agent', identity: { pluginId, localId: 'agent' } } },
           blocks: [{ kind: 'step', id: 'work', document: { text: 'Work', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] } } }),
       }).catch(error => ({ errorClass: error instanceof Error ? error.name : 'unknown',
         site: error instanceof Error ? error.stack?.split('\n').find(line => line.trimStart().startsWith('at ')) : undefined }));
@@ -3464,7 +3465,7 @@ describe('production daemon Workflow bootstrap', () => {
       const url = new URL(String(request.url));
       if (url.origin !== endpoint) throw new Error('Workflow currentness endpoint is unreachable');
       expect(url.pathname).toBe(ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1);
-      return { status: 200, data: { tokens: [{ tokenId, label: 'automation', displayPrefix: 'hap_v1_8f250f0e',
+      return { status: 200, data: { tokens: [{ tokenId, label: PrivateLabelReadV1Schema.parse({ content: { t: 'plain', v: 'automation' }, recipientEnvelope: null }), displayPrefix: 'hap_v1_8f250f0e',
         createdAt: '2026-01-01T00:00:00.000Z', lastUsedAt: null, expiresAt: null,
         hasEncryptionAccess: false, hasUnattendedTeamAccess: false, grant: API_TOKEN_FULL_GRANT_V1,
         parentTokenId: null, activeChildCount: 0, embedConfig: null }] } };

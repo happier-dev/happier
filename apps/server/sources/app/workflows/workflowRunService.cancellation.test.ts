@@ -88,10 +88,12 @@ beforeEach(() => {
             return create;
         } },
         machine: { findFirst: async () => ({ id: "old-machine", installationId: "installation" }),
-            findMany: async () => [{ id: "old-machine", accountId: "account" }] },
+            findMany: async () => [{ id: "old-machine", accountId: "account", installationId: "installation" }] },
         simpleCache: { findUnique: async () => null },
         automation: { findMany: async () => [{ id: "automation", accountId: "account", scopeSessionId: null, assignments: [] }] },
         automationTrigger: { findMany: async () => [] },
+        // Stop wakes the Machine installation selected by persisted admission.
+        automationRunAssignment: { findMany: async () => [{ machineId: "old-machine", admittedMachineInstallationId: "installation" }] },
         automationRunEvent: { create: async ({ data }: { data: Record<string, unknown> }) => {
             runEvents.push(data);
             return data;

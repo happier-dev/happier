@@ -8,6 +8,7 @@ import type {
   WorkflowAcceptedWorkspaceTargetPreparation,
   WorkflowProjectTargetV1,
 } from '@happier-dev/protocol/workflows';
+import { workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowAcceptedSnapshotV1, WorkflowDefinitionV1, WorkflowProgressEnvelopeV1, WorkflowStep, WorkflowWorkspaceProgressV1 } from '@happier-dev/protocol';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { MANAGED_POWER_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
@@ -168,7 +169,7 @@ function workflowUsesOriginalCommittedRevision(definition: WorkflowDefinitionV1)
     selection?.kind === 'new_worktree' && selection.source.kind === 'original'
   );
   if (selectionUsesOriginal(definition.defaults.workspace)) return true;
-  for (const block of walkWorkflowBlocks(definition.blocks)) {
+  for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
     if (block.kind === 'step' || block.kind === 'action' || block.kind === 'wait' || block.kind === 'workflow') {
       if (selectionUsesOriginal(block.execution?.workspace)) return true;
     }

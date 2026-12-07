@@ -1,4 +1,5 @@
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
@@ -1127,6 +1128,7 @@ describe('createCliActionDeps workflow boundary', () => {
     { pendingMaintenance: true, discussionOrigin: false, caller: 'host' },
     { pendingMaintenance: false, discussionOrigin: true, caller: 'host' },
     { pendingMaintenance: false, discussionOrigin: false, caller: 'host_without_mode' },
+    { pendingMaintenance: false, discussionOrigin: false, caller: 'host_command' },
     { pendingMaintenance: false, discussionOrigin: false, caller: 'invalid_agent_causal' },
     { pendingMaintenance: false, discussionOrigin: false, caller: 'managed_project' },
   ])('keeps fresh Workflow materialization in the admitted Account holder (caller: $caller, maintenance pending: $pendingMaintenance, Discussion: $discussionOrigin)', async ({ pendingMaintenance, discussionOrigin, caller }) => {
@@ -1236,9 +1238,17 @@ describe('createCliActionDeps workflow boundary', () => {
       ...(managedRef ? { restoreManagedWorkflowWorkspaceSource: async () => ({
         ...localWorkspaceSource, id: 'managed-workflow-guest', kind: 'target' as const, stat: guestStat,
       }) } : {}),
+      ...(caller === 'host_command' ? { machineActionDirectTargetTransport: {
+        machineId: 'machine-1', invoke: async (method: string) => {
+          if (method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+            throw new Error(`Unexpected command admission Machine RPC ${method}`);
+          }
+          return { protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: {}, actionsById: {} } };
+        },
+      } } : {}),
       sessionId: 'cli-global', mode: 'plain', ctx: null });
     const context: ActionExecutorContext = { serverId: 'profile', surface: 'ui', authority: 'present_user',
-      actionCaller: { kind: 'host' }, ...(caller === 'host_without_mode' ? {} : { callerPermissionMode: 'default' }),
+      actionCaller: { kind: 'host' }, ...(caller === 'host_without_mode' || caller === 'host_command' ? {} : { callerPermissionMode: 'default' }),
       ...(caller === 'host_explicit_participant' ? { defaultSessionId: 'c123456789012345678901234' } : {}),
       externalActionTarget: { kind: 'machine', machineId: 'machine-1', project: {
         machineId: 'machine-1', directory: managedRef?.rootPath ?? tmpdir(), ...(managedRef ? { workspaceRefId: managedRef.id } : {}),
@@ -1250,14 +1260,18 @@ describe('createCliActionDeps workflow boundary', () => {
           kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'not-a-permission-mode' } } : {}),
     };
     let admissionCompleted = false;
-    const admission = deps.workflowAction!({ actionId: 'workflow.run.start', input: {
+    const request = { actionId: 'workflow.run.start', input: {
       runId: '77777777-7777-4777-8777-777777777777', source: { kind: 'inline', definition: { version: 1,
         defaults: caller === 'host_explicit_participant' ? {} : { roleId: 'scout' },
         ...(caller === 'host_explicit_participant' ? { inputs: [{ name: 'chosen', valueType: 'json' as const,
           required: true, inputType: { hostType: 'agentParticipant' as const } }] } : {}),
         roles: [{ roleId: 'scout', runsAs: { kind: 'session' },
           engine: { agentTargetKey: 'agent:happier.agent.codex/codex' } }],
-        blocks: caller === 'host_explicit_participant'
+        blocks: caller === 'host_command'
+          ? [{ kind: 'action', id: 'command', actionId: 'machines.command.run', input: {
+            command: { kind: 'literal', value: 'printf QA_RUNS_A_COMMAND_ADMISSION' },
+          } }]
+          : caller === 'host_explicit_participant'
             ? [{ kind: 'step', id: 'review', execution: { participant: { kind: 'input', name: 'chosen' } },
               document: { text: 'Review', references: [], attachments: [] } }]
             : [{ kind: 'wait', id: 'review', document: { text: 'Review', references: [], attachments: [] } }] } },
@@ -1266,7 +1280,18 @@ describe('createCliActionDeps workflow boundary', () => {
       ...(discussionOrigin ? { origin: { kind: 'discussion' as const,
         discussion: { serverId: 'srv_fresh_home', discussionId: 'discussion-1' }, addressingMessageId: 'question-1' },
         onComplete: { kind: 'originating_discussion' as const } } : {}),
-    }, context })
+    }, context } satisfies Parameters<NonNullable<typeof deps.workflowAction>>[0];
+    const admission = (caller === 'host_command' ? (async () => {
+      const prepared = await deps.prepareHostReviewedChildren!(request);
+      expect(prepared).toMatchObject({ children: [{ action: 'machines.command.run' }] });
+      if (!prepared || !('children' in prepared) || !prepared.executeAdmittedAction) {
+        throw new Error('Workflow command preparation unavailable');
+      }
+      const result = await prepared.executeAdmittedAction({ ...request,
+        execute: context => createActionExecutor(deps).execute(request.actionId, request.input, context),
+      });
+      return result.ok ? result.result : result;
+    })() : deps.workflowAction!(request))
       .then(result => { admissionCompleted = true; return result; });
     if (caller === 'invalid_agent_causal') {
       expect(await admission, JSON.stringify(await admission)).toMatchObject({ ok: false,
@@ -1315,7 +1340,11 @@ describe('createCliActionDeps workflow boundary', () => {
         sessionPlacement: { kind: 'in_place', workspace: { v: 2, kind: 'managed', workspaceId, serverId, controller, managedId, rootPath } },
       });
     }
-    if (caller === 'host_explicit_participant') {
+    if (caller === 'host_command') {
+      expect(accepted.content.materializedLeaves).toMatchObject([{ blockId: 'command', kind: 'action',
+        actionInput: { command: 'printf QA_RUNS_A_COMMAND_ADMISSION' },
+        actionContract: { inputSchema: expect.any(Object), outputSchema: expect.any(Object) } }]);
+    } else if (caller === 'host_explicit_participant') {
       expect(accepted.content.materializedLeaves).toMatchObject([{ blockId: 'review', participantBindings: {
         selections: [{ participant: { kind: 'session', session: { serverId: 'profile',
           sessionId: 'c123456789012345678901235' } } }],
@@ -1830,7 +1859,7 @@ describe('createCliActionDeps workflow boundary', () => {
       sourceArtifactId: null, visibleTeamId: null, automationScopeSessionId: sessionId,
       origin: { kind: 'automation', automationId: savedRow.id, originSessionId: 'watched-other-session',
         cause: { kind: 'trigger', triggerId, triggerRevision: 0, triggerKind: 'schedule',
-          occurrenceKey: 'schedule:1', occurredAt: 1, evidence: { scheduledFor: 1 } } },
+          occurrenceKey, occurredAt: scheduledFor, evidence: { scheduledFor } } },
       state: 'running', revision: 1, machineId: project.machineId, workflowCustodyState: 'pending',
       originDeliveryAckRevision: null, attentionRequired: false, failureUnseen: false,
       invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null,
@@ -2222,24 +2251,35 @@ describe('createCliActionDeps workflow boundary', () => {
           resolveServerFeaturesSnapshot: () => enabledFeatures,
         }) : createActionExecutor(deps),
       });
-      const transportErrors: unknown[] = [];
+      type TransportBoundary = 'transport.header' | 'transport.request_parse' | 'transport.context'
+        | 'transport.daemon_execute' | 'transport.response_parse';
+      const transportErrors: Array<{ boundary: TransportBoundary;
+        failureCause: ReturnType<typeof projectActionFailureCauseV1> }> = [];
       // The daemon client owns its Undici dispatcher. Exercise its real loopback
       // HTTP boundary rather than intercepting the unrelated global fetch.
       const control = Fastify();
       control.post(AGENT_RUNTIME_DAEMON_SERVICES_PATH, async incoming => {
+        let boundary: TransportBoundary = 'transport.header';
         try {
           expect(incoming.headers['x-happier-daemon-token']).toBe(capability);
+          boundary = 'transport.request_parse';
           const request = AgentRuntimeDaemonServiceRequestV1Schema.parse(incoming.body);
+          boundary = 'transport.context';
           expect(request.context).toEqual({ token: capability, sessionId });
           if (request.operation.kind !== 'action.execute') throw new Error('unexpected daemon operation');
           const operation = request.operation;
           // Startup's withSessionAccountHome scopes the entire daemon call,
           // including the global executor's later caller metadata lookup.
+          boundary = 'transport.daemon_execute';
           const outcome = await runWithServerHttpBaseUrl('https://session-home.test', () => daemon(operation,
             { sessionId: request.context.sessionId, isCurrent: async () => true }));
+          boundary = 'transport.response_parse';
           return AgentRuntimeDaemonServiceResponseV1Schema.parse({ ok: true,
             result: { kind: 'action.execution', requestId: operation.requestId, outcome } });
-        } catch (error) { transportErrors.push(error); throw error; }
+        } catch (error) {
+          transportErrors.push({ boundary, failureCause: projectActionFailureCauseV1(error, boundary) });
+          throw error;
+        }
       });
       await control.listen({ host: '127.0.0.1', port: 0 });
       onTestFinished(() => control.close());
@@ -2258,7 +2298,7 @@ describe('createCliActionDeps workflow boundary', () => {
           },
         });
         const response = await session.execute('workflow.run.start', input, { surface: 'agent', actionRequestId: 'request-1' });
-        expect(transportErrors).toEqual([]);
+        expect(transportErrors, JSON.stringify(transportErrors)).toEqual([]);
         if (miswiredSelection) {
           expect(response).toMatchObject({ ok: false, errorCode: 'target_unavailable',
             details: { reason: 'caller_agent_unavailable' } });
@@ -2736,6 +2776,7 @@ describe('createCliActionDeps workflow boundary', () => {
       token: 'token',
       sessionId: 'session-1',
       rawSession: { path: process.cwd(), machineId: 'machine-1' },
+      getCurrentSessionMetadata: () => ({ path: process.cwd(), machineId: 'machine-1' }),
       getCurrentSessionBackendTarget: () => ({ kind: 'backend', backendId: 'codex', sourceKind: 'built_in' }),
       mode: 'plain',
       ctx: null,
@@ -2772,7 +2813,6 @@ describe('createCliActionDeps workflow boundary', () => {
     const deps = createCliActionDeps({
       token: 'token', credentials: { token: 'token', encryption: null }, sessionId: 'session-1',
       rawSession: { path: process.cwd(), machineId: 'machine-1' },
-      getCurrentSessionMetadata: () => ({ path: process.cwd(), machineId: 'machine-1' }),
       getCurrentSessionBackendTarget: () => ({ kind: 'backend', backendId: 'codex', sourceKind: 'built_in' }),
       resolveServerFeaturesSnapshot: () => snapshot as never,
       mode: 'plain', ctx: null,

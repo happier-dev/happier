@@ -114,16 +114,37 @@ export function compactWorkflowPromptContext(entries: WorkflowPromptContext[], r
   }
   // Session context has a typed value and an indivisible goal. Its owner drops
   // oldest turns; if that cannot fit, materialization must refuse unchanged.
-  const candidates = entries.filter(entry => entry.reference.kind !== 'session_context'
-    && !(entry.reference.kind === 'input'
-      && (entry.reference.name === 'question' || entry.reference.name === 'request')));
-  const largest = candidates.map(entry => ({ entry, text: typeof entry.value === 'string' ? entry.value : JSON.stringify(entry.value) }))
-    .filter(candidate => candidate.text.length > 1 && candidate.entry.value !== null)
-    .sort((left, right) => right.text.length - left.text.length)[0];
-  if (!largest) return null;
+  const candidates = entries
+    .filter(entry => entry.reference.kind !== 'session_context'
+      && !(entry.reference.kind === 'input'
+        && (entry.reference.name === 'question' || entry.reference.name === 'request'))
+      && entry.value !== null)
+    .map(entry => {
+      const text = typeof entry.value === 'string' ? entry.value : JSON.stringify(entry.value);
+      return { entry, text, renderedBytes: Buffer.byteLength(renderWorkflowPromptContext([entry]), 'utf8') };
+    })
+    .filter(candidate => candidate.text.length > 1);
+  if (candidates.length === 0) return null;
   // Repeated halving is logarithmic and uses the containing materialization
-  // allowance; this introduces no second budget or per-source limit.
-  largest.entry.value = largest.text.slice(-Math.floor(largest.text.length / 2));
-  largest.entry.incomplete = true;
-  return render();
+  // allowance; this introduces no second budget or per-source limit. Track the
+  // exact per-entry rendered byte delta incrementally so multi-entry compaction
+  // converges in one pass instead of re-rendering the entire prompt per halving.
+  let bytes = Buffer.byteLength(rendered, 'utf8');
+  let compacted = false;
+  while (bytes > MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES) {
+    let largest = candidates[0]!;
+    for (let i = 1; i < candidates.length; i += 1) {
+      if (candidates[i]!.text.length > largest.text.length) largest = candidates[i]!;
+    }
+    if (largest.text.length <= 1) break;
+    const nextText = largest.text.slice(-Math.floor(largest.text.length / 2));
+    largest.entry.value = nextText;
+    largest.entry.incomplete = true;
+    largest.text = nextText;
+    const nextEntryBytes = Buffer.byteLength(renderWorkflowPromptContext([largest.entry]), 'utf8');
+    bytes += nextEntryBytes - largest.renderedBytes;
+    largest.renderedBytes = nextEntryBytes;
+    compacted = true;
+  }
+  return compacted ? render() : null;
 }

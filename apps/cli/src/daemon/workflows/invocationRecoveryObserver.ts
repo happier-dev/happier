@@ -371,6 +371,7 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
     if (!authorized) return unavailable;
     const observed = await observeWorkflowSessionInputResult({ credentials: params.credentials,
       sessionId: execution.sessionId, localId: execution.localInputId, snapshotAtMs: Date.now(),
+      resolvedSessionTarget: authorized.target,
       ...(params.signal ? { signal: params.signal } : {}) });
     if (!observed.ok || observed.sessionId !== execution.sessionId || observed.localId !== execution.localInputId) return unavailable;
     const result = classifyWorkflowSessionInputResult(observed.result, observed.replyOutcome);
@@ -386,15 +387,19 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
       if (!agentId) return evidence;
       const request = { credentials: params.credentials, machineId, requireCurrentMachine: true,
         ...(params.signal ? { signal: params.signal } : {}) };
-      const inspected = SessionContinuationInspectionV1Schema.safeParse(await callExactMachineRpc({ ...request,
-        method: RPC_METHODS.SESSION_CONTINUATION_INSPECT,
-        authorization: { kind: 'session.read', sessionId: execution.sessionId },
-        request: { v: 1, sourceSessionId: execution.sessionId, selection: { v: 1, agentId } },
-      }));
+      const [inspectedRaw, describedRaw] = await Promise.all([
+        callExactMachineRpc({ ...request,
+          method: RPC_METHODS.SESSION_CONTINUATION_INSPECT,
+          authorization: { kind: 'session.read', sessionId: execution.sessionId },
+          request: { v: 1, sourceSessionId: execution.sessionId, selection: { v: 1, agentId } },
+        }),
+        callExactMachineRpc({ ...request,
+          method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, request: { machineId, selection: 'agents' },
+        }),
+      ]);
+      const inspected = SessionContinuationInspectionV1Schema.safeParse(inspectedRaw);
       if (!inspected.success || inspected.data.type !== 'available') return evidence;
-      const described = DaemonContributionRegistryProjectionDescribeResponseSchema.safeParse(await callExactMachineRpc({ ...request,
-        method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, request: { machineId, selection: 'agents' },
-      }));
+      const described = DaemonContributionRegistryProjectionDescribeResponseSchema.safeParse(describedRaw);
       const capabilities = described.success ? described.data.projection.agentsById[agentId]?.capabilities?.sessions : undefined;
       if (!capabilities?.delivery.includes('newTurn')) return evidence;
       const canContinueConversation = target.rawSession.active === true

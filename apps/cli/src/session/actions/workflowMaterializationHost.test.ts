@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import { SessionDetailInvalidResponseError } from '@/session/transport/http/sessionDetailInvalidResponse';
 // Collect the real Session resolver graph before timing individual admission cases.
 import '@/daemon/workflows/invocationRecoveryObserver';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -121,7 +122,7 @@ describe('exact-machine workflow materialization effects', () => {
     } };
     const origin = { sessionId, machineId: 'origin-machine', directory: '/repo', agentTarget,
       runtimeSelection: { agentTarget, profileId: 'parent-launch', connectedServices } };
-    const selection = (machineId: string) => resolveWorkflowStepSelectionV1({ defaults: { engine: { agentTarget } },
+    const selection = (machineId: string) => resolveWorkflowStepSelectionV1({ defaults: { agentTarget },
       roleSelection: projectWorkflowConversationRoleSelection(origin, machineId) }).selection;
     expect(selection('origin-machine')).toMatchObject({ profileId: 'parent-launch', connectedServices });
     expect(selection('other-machine').profileId).toBeUndefined();
@@ -221,7 +222,7 @@ describe('exact-machine workflow materialization effects', () => {
     const host = await resolve(target);
     expect(artifactReads).toEqual([]);
     instructions = 'Freshly updated before first use';
-    const withRole = { ...authored, blocks: [{ ...authored.blocks[0], execution: { engine: { role: roleId } } }] };
+    const withRole = { ...authored, blocks: [{ ...authored.blocks[0], execution: { roleId: roleId } }] };
     const accepted = await materializeWorkflowAcceptedSnapshotV1({ ...host, definition: withRole, context, admission: { kind: 'user' } });
     expect(accepted).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ role: { roleId, instructions } }] } });
     expect(artifactReads.filter(path => path === `/v1/artifacts/${roleId}`)).toHaveLength(1);
@@ -271,7 +272,8 @@ describe('exact-machine workflow materialization effects', () => {
     const read = vi.mocked(axios.get).getMockImplementation()!;
     const prefix = 'c123456789012345';
     vi.mocked(axios.get).mockImplementation((url, config) => read(String(url).replace(prefix, sessionId), config));
-    expect(await admission.effects.resolveSessionTarget?.({ serverId: 'srv_workflow_home', sessionId: prefix })).toBeNull();
+    await expect(admission.effects.resolveSessionTarget?.({ serverId: 'srv_workflow_home', sessionId: prefix }))
+      .rejects.toBeInstanceOf(SessionDetailInvalidResponseError);
   });
 
   it('admits the full accepted model target on its Run Machine and refuses a foreign Home or Machine', async () => {

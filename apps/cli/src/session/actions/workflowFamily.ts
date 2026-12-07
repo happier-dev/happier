@@ -220,7 +220,7 @@ export function createCliWorkflowFamily(
       readHostActionContract: createWorkflowHostActionContractReader({ ...params, credentials: params.credentials }, host.readLocalActionSpec),
       readWorkflowDefinition: (ref, signal) => resolveWorkflowDefinitionRefV1(formatWorkflowDefinitionRefV1(ref), {
         readPluginWorkflows: workflowDefinitions.readPluginWorkflows,
-        readArtifact: (definitionId, readSignal) => workflowDefinitions.get({ definitionId, ...(readSignal ? { signal: readSignal } : {}) }),
+        readArtifact: (definitionId, readSignal) => workflowDefinitions.read({ definitionId, ...(readSignal ? { signal: readSignal } : {}) }),
         ...(signal ? { signal } : {}),
       }),
     }) : null;
@@ -270,7 +270,7 @@ export function createCliWorkflowFamily(
       resolveWorkflow: async (ref) => {
         const resolved = await resolveWorkflowDefinitionRefV1(ref, {
           readPluginWorkflows: workflowDefinitions.readPluginWorkflows,
-          readArtifact: (definitionId, signal) => workflowDefinitions.get({ definitionId, ...(signal ? { signal } : {}) }),
+          readArtifact: (definitionId, signal) => workflowDefinitions.read({ definitionId, ...(signal ? { signal } : {}) }),
         });
         if (!resolved) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
         return resolved;
@@ -538,7 +538,7 @@ export function createCliWorkflowFamily(
       const execute = createWorkflowActionExecutor({
         repositoryDefinitions: {
           list: async (caller, ingress) => (await openAddressedRepository(caller, ingress)).list(),
-          get: async (workflow, caller, ingress) => (await openAddressedRepository(caller, ingress)).get(workflow),
+          get: async (workflow, caller, ingress) => (await openAddressedRepository(caller, ingress)).getEditable(workflow),
           update: async (input, caller, ingress) => (await openAddressedRepository(caller, ingress)).update(input),
         },
         onFailureDiagnostic: diagnostic => logger.infoFile(JSON.stringify(diagnostic)),

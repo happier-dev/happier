@@ -15,7 +15,7 @@ import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { inTx } from "@/storage/inTx";
-import { readWorkflowRunKeyProjectionsInTx, resolveWorkflowRunAdmissionVisibilityInTx } from "./workflowRunAccess";
+import { readWorkflowRunKeyProjectionsInTx, readWorkflowRunRecipientCensusInTx, resolveWorkflowRunAdmissionVisibilityInTx } from "./workflowRunAccess";
 import { readTeamSummaryForActorInTx } from "@/app/teams/lifecycle";
 import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
 import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
@@ -716,6 +716,131 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                 .toEqual([f.owner.id, f.viewer.id].sort());
         });
         expect(await db.workflowRunDataKeyEnvelope.count({ where: { runId: f.runId } })).toBe(0);
+    });
+
+    it("admits replay within the readable source Workflow and its live Team, and keeps seeded Test Step private", async () => {
+        const f = await fixture();
+        const another = await fixture();
+        const otherDefinition = await db.artifact.create({ data: {
+            id: crypto.randomUUID(), accountId: f.owner.id, header: f.artifact.header, body: f.artifact.body,
+            dataEncryptionKey: f.artifact.dataEncryptionKey,
+        } });
+        await db.automationRun.update({ where: { id: f.runId }, data: { visibleTeamId: null } });
+        await db.artifactGrant.deleteMany({ where: { artifactId: f.artifact.id } });
+        const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: "plain",
+            binding: { v: 1, purpose: "accepted_snapshot", accountId: f.owner.id, runId: f.runId },
+            envelope: parseWorkflowStoredContentEnvelopeV1(f.acceptedEnvelope) });
+        if (accepted.kind !== "available") throw new Error(accepted.kind);
+        const attemptId = crypto.randomUUID();
+        await db.workflowRunInvocation.create({ data: {
+            id: attemptId, runId: f.runId, sequence: 1n, memberOrdinal: 0n, lifecycle: "failed", contentEnvelope: "test-cut",
+        } });
+        const input = {
+            accountId: f.owner.id, origin: { kind: "direct" as const }, machineId: f.machine.id,
+            accountCurrentness: { mode: "plain" as const, version: f.owner.seq, contentKeyFingerprint: null },
+            sourceArtifactId: f.artifact.id,
+        };
+        const peerSnapshot = await materializeWorkflowAcceptedSnapshotFixture({ definition: accepted.content.authoredDefinition, context: {
+            source: { kind: "inline", sourceArtifactId: f.artifact.id }, inputs: {}, machineId: another.machine.id, executionTarget: { kind: "session" },
+            workspaceTarget: { project: { machineId: another.machine.id, directory: "/repo", checkoutRootPath: "/repo" } },
+            origin: { kind: "direct" }, authorization: { principal: { kind: "host" } },
+        } });
+        const start = (overrides: { sourceArtifactId?: string; visibleTeamId?: string; seededFromRunId?: string;
+            sourceAttemptId?: string; kind?: "replay" | "test_step";
+            targetRevision?: Pick<typeof f.artifact, "headerVersion" | "bodyVersion"> } = {}, requester = f) => {
+            const { seededFromRunId = f.runId, sourceAttemptId = attemptId, kind = "replay", targetRevision, ...rest } = overrides;
+            const runId = crypto.randomUUID();
+            const seed = { seededFromRunId, sourceAttemptId };
+            const executionAdmission = kind === "replay" ? { kind, ...seed, targetRevision } : { kind, seed };
+            const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: "plain",
+                binding: { v: 1, purpose: "accepted_snapshot", accountId: requester.owner.id, runId },
+                acceptedSnapshot: requester === f ? accepted.content : peerSnapshot }));
+            return { ...input, accountId: requester.owner.id, machineId: requester.machine.id,
+                accountCurrentness: { ...input.accountCurrentness, version: requester.owner.seq },
+                runId, ...rest, executionAdmission, acceptedEnvelope };
+        };
+        await expect(getWorkflowRun({ accountId: f.owner.id, runId: f.runId })).resolves.toMatchObject({ run: { id: f.runId } });
+        await expect(admitWorkflowRun(start())).resolves.toMatchObject({ kind: "created", run: { visibleTeamId: null } });
+        await expect(admitWorkflowRun(start({ sourceArtifactId: otherDefinition.id }))).rejects.toMatchObject({ code: "invalid_input" });
+        await expect(admitWorkflowRun(start({ seededFromRunId: another.runId }))).rejects.toMatchObject({ code: "run_not_found" });
+        await expect(admitWorkflowRun(start({ sourceAttemptId: crypto.randomUUID() }))).rejects.toMatchObject({ code: "invalid_input" });
+        await db.automationRun.update({ where: { id: f.runId }, data: { visibleTeamId: another.team.id } });
+        await db.artifactGrant.create({ data: { principalKind: "team", artifactId: f.artifact.id, teamId: another.team.id,
+            accessLevel: "edit", createdByAccountId: f.owner.id } });
+        await expect(admitWorkflowRun(start())).rejects.toMatchObject({ code: "run_access_denied" });
+        const replayMembership = await db.teamMembership.create({ data: { teamId: another.team.id, accountId: f.owner.id, role: "member" } });
+        await expect(admitWorkflowRun(start())).resolves.toMatchObject({ kind: "created", run: { visibleTeamId: another.team.id } });
+        await expect(admitWorkflowRun(start({ visibleTeamId: f.team.id }))).rejects.toMatchObject({ code: "run_access_denied" });
+        await db.teamMembership.update({ where: { id: replayMembership.id }, data: { status: "suspended" } });
+        await expect(admitWorkflowRun(start())).rejects.toMatchObject({ code: "run_access_denied" });
+        const peerReplay = start({}, another);
+        await expect(admitWorkflowRun(peerReplay)).rejects.toMatchObject({ code: "run_not_found" });
+        const peerMembership = await db.teamMembership.create({ data: { teamId: another.team.id, accountId: another.owner.id, role: "member" } });
+        await expect(admitWorkflowRun(peerReplay)).resolves.toMatchObject({
+            kind: "created", run: { ownerAccountId: another.owner.id, visibleTeamId: another.team.id },
+        });
+        await db.team.update({ where: { id: another.team.id }, data: {
+            authenticationPolicy: { v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "email_password" }] },
+        } });
+        await db.accountIdentity.create({ data: { accountId: another.owner.id, provider: "email", providerUserId: "workflow-replay@example.test", profile: {} } });
+        await db.accountPasswordCredential.create({ data: { accountId: another.owner.id, credential: {
+            v: 1, kind: "plain_password_hash", hash: await hashPasswordMaterial(new TextEncoder().encode("workflow replay password factor")),
+        } } });
+        const authentication = {
+            env: { HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: "1", HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" },
+            authenticationAuthority: "present_user",
+            authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }],
+        } satisfies TeamOperationAuthenticationContext;
+        const replay = start({}, another);
+        const census = { actorAccountId: replay.accountId, runId: replay.runId, sourceArtifactId: replay.sourceArtifactId,
+            executionAdmission: replay.executionAdmission };
+        await expect(inTx(tx => readWorkflowRunRecipientCensusInTx(tx, { ...census, authentication })))
+            .resolves.toMatchObject({ visibleTeamId: another.team.id });
+        await expect(admitWorkflowRun({ ...replay, authentication })).resolves.toMatchObject({
+            kind: "created", run: { visibleTeamId: another.team.id },
+        });
+        const refused = start({}, another);
+        const unqualified = { ...authentication, authenticationEvidence: [] };
+        const unqualifiedCensus = inTx(tx => readWorkflowRunRecipientCensusInTx(tx, {
+            ...census, runId: refused.runId, authentication: unqualified,
+        }));
+        await expect(Promise.allSettled([unqualifiedCensus, admitWorkflowRun({ ...refused, authentication: unqualified })]))
+            .resolves.toMatchObject([
+                { status: "rejected", reason: { code: "run_access_denied" } },
+                { status: "rejected", reason: { code: "run_access_denied" } },
+            ]);
+        await db.teamMembership.delete({ where: { id: peerMembership.id } });
+        await expect(admitWorkflowRun(start({}, another))).rejects.toMatchObject({ code: "run_not_found" });
+        await expect(admitWorkflowRun(start({ kind: "test_step", visibleTeamId: another.team.id })))
+            .rejects.toMatchObject({ code: "run_access_denied" });
+        const draft = start({ kind: "test_step" });
+        await withAuthenticatedTestApp(app => registerWorkflowRunStorageRoutes(app, {
+            // Publisher proof verification is the credential boundary. The HTTP handler still resolves and admits the real Run.
+            verifyPublisher: async () => ({ machineId: f.machine.id, installationId: f.machine.installationId!,
+                requestNonce: crypto.randomUUID(), proofExpiresAt: new Date(Date.now() + 60_000) }),
+        }), async app => {
+            const response = await app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage",
+                headers: { "x-test-user-id": f.owner.id },
+                payload: { operation: "admit", publisherMachineId: f.machine.id, runId: draft.runId, machineId: draft.machineId,
+                    origin: draft.origin, sourceArtifactId: draft.sourceArtifactId, executionAdmission: draft.executionAdmission,
+                    acceptedEnvelope: draft.acceptedEnvelope, accountCurrentness: draft.accountCurrentness } });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ kind: "created", run: { visibleTeamId: null } });
+        });
+        await expect(getWorkflowRun({ accountId: another.viewer.id, runId: draft.runId })).rejects.toMatchObject({ code: "run_not_found" });
+        await db.automationRun.update({ where: { id: f.runId }, data: { visibleTeamId: null } });
+        const { headerVersion, bodyVersion } = await db.artifact.update({
+            where: { id: f.artifact.id }, data: { accountId: another.owner.id, bodyVersion: { increment: 1 } },
+        });
+        await db.artifactGrant.create({ data: { principalKind: "account", artifactId: f.artifact.id, accountId: f.owner.id,
+            accessLevel: "view", createdByAccountId: another.owner.id } });
+        await expect(getWorkflowRun({ accountId: f.owner.id, runId: f.runId })).resolves.toMatchObject({ run: { id: f.runId } });
+        await expect(admitWorkflowRun(start())).rejects.toMatchObject({ code: "run_access_denied" });
+        await expect(admitWorkflowRun(start({ targetRevision: { headerVersion, bodyVersion: bodyVersion - 1 } })))
+            .rejects.toMatchObject({ code: "currentness_conflict" });
+        await expect(admitWorkflowRun(start({ targetRevision: { headerVersion, bodyVersion } })))
+            .resolves.toMatchObject({ kind: "created", run: { visibleTeamId: null } });
     });
 
     it("a key holder prepares a late joiner, skips changed recipient bindings and loses access on live revocation", async () => {

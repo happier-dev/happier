@@ -7,7 +7,7 @@ import { openWorkflowProgressStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvel
 import { AutomationRunState, AutomationTargetType, db, initDbPostgres } from "@/storage/db";
 import { getAutomation } from "@/app/automations/automationCrudService";
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
-import { encodeAutomationSessionLifecycleConfiguration } from "@/app/automations/automationSessionLifecycleConfigurationCodec";
+import { createAutomationSessionLifecycleFixtureFields } from "@/testkit/automationSessionLifecycleFixture";
 import { encodeAutomationRunCause } from "@/app/automations/automationRunCauseCodec";
 import { deriveAutomationOccurrenceKeyV1 } from "@happier-dev/protocol/automations/automationOccurrenceV1";
 import { AutomationTriggerIdSchema } from "@happier-dev/protocol/automations/automationTriggerIdentity";
@@ -470,7 +470,10 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
             expect(changed).toMatchObject({ lifecycle: "waiting_for_review", contentRevision: "1" });
             expect(changedEmissions).toBe(1);
             expect(repeated).toEqual(changed);
-            expect(repeatedCosts.statements).toBe(22);
+            expect(repeatedCosts.statements).toBeLessThanOrEqual(11);
+            expect(repeatedCosts.invocationSelects).toBe(2);
+            expect(statements.filter(({ query }) => /^\s*(INSERT|UPDATE|DELETE)\b/i.test(query)
+                && query.includes('"WorkflowRunInvocation"'))).toEqual([]);
             const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({ mode: "plain",
                 binding: { v: 1, purpose: "checkpoint", accountId: ownerId, runId },
                 checkpoint: { kind: "happier.workflow-checkpoint.v1", rootRecordId: rootId, nextSequence: "503",
@@ -574,9 +577,9 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Workflow narrow
             await db.automationAssignment.createMany({ data: automationIds.map(automationId => ({
                 automationId, machineId, enabled: true,
             })) });
-            const createTrigger = (automationId: string, recurring: boolean, enabled = true) => db.automationTrigger.create({ data: {
+            const createTrigger = async (automationId: string, recurring: boolean, enabled = true) => db.automationTrigger.create({ data: {
                 automationId, kind: "sessionLifecycle", enabled, revision: 1,
-                ...encodeAutomationSessionLifecycleConfiguration({
+                ...await createAutomationSessionLifecycleFixtureFields({ automationId: automationId,
                     kind: "sessionLifecycle", sourceSessionId: sourceSession.id, events: ["parentTurnCompleted"],
                     policy: recurring ? { kind: "everyMatch" } : { kind: "currentTurn", sourceTurnId },
                 }),

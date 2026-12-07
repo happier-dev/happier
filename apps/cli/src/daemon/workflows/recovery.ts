@@ -79,6 +79,7 @@ type ReconciledInvocationCustody = Readonly<{
   invocationTransitions: readonly ReconciledInvocationTransition[];
   cancellationRequested: boolean;
   publicationFailed: boolean;
+  prefetchedRunBody?: Readonly<Record<string, unknown>>;
 }>;
 
 function parseRunPage(value: unknown): Readonly<{ candidates: readonly RecoveryCandidate[]; nextCursor?: string }> {
@@ -128,20 +129,52 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     });
     return opened.kind === 'available' ? { index, progress: opened.content, contentEnvelope } : undefined;
   };
-  const readInvocation = async (recordId: string) => {
-    const detailBody = record(await params.storage.execute({
-      operation: 'invocations.get', runId: params.run.id, invocationId: recordId,
-    }, params.signal ? { signal: params.signal } : {}));
-    const invocation = record(detailBody?.invocation);
-    const index = WorkflowRunInvocationIndexV1Schema.safeParse(invocation?.index);
-    if (!index.success || index.data.id !== recordId) return undefined;
-    return openInvocationRow(index.data, invocation?.contentEnvelope, invocation?.destinationEnvelopes);
+  type OpenedInvocationRow = Readonly<{
+    index: WorkflowRunInvocationIndexV1;
+    progress: WorkflowProgressEnvelopeV1;
+    contentEnvelope: string;
+  }>;
+  const invocationCache = new Map<string, Promise<OpenedInvocationRow | undefined>>();
+  const readInvocation = async (recordId: string, options?: Readonly<{ fresh?: boolean }>): Promise<OpenedInvocationRow | undefined> => {
+    if (!options?.fresh) {
+      const cached = invocationCache.get(recordId);
+      if (cached) return await cached;
+    } else {
+      invocationCache.delete(recordId);
+    }
+    const fetchPromise = (async (): Promise<OpenedInvocationRow | undefined> => {
+      const detailBody = record(await params.storage.execute({
+        operation: 'invocations.get', runId: params.run.id, invocationId: recordId,
+      }, params.signal ? { signal: params.signal } : {}));
+      const invocation = record(detailBody?.invocation);
+      const index = WorkflowRunInvocationIndexV1Schema.safeParse(invocation?.index);
+      if (!index.success || index.data.id !== recordId) return undefined;
+      return openInvocationRow(index.data, invocation?.contentEnvelope, invocation?.destinationEnvelopes);
+    })();
+    invocationCache.set(recordId, fetchPromise);
+    try {
+      const result = await fetchPromise;
+      if (result === undefined) invocationCache.delete(recordId);
+      return result;
+    } catch (error) {
+      invocationCache.delete(recordId);
+      throw error;
+    }
+  };
+  let latestRunBody: Readonly<Record<string, unknown>> | undefined = params.initialRunBody ?? undefined;
+  let rootTerminalObserved = false;
+  let cachedRootRow: OpenedInvocationRow | undefined;
+  const readRunBody = async (options?: Readonly<{ fresh?: boolean }>): Promise<Readonly<Record<string, unknown>> | undefined> => {
+    if (!options?.fresh && latestRunBody !== undefined) return latestRunBody;
+    const fetched = record(await params.storage.execute({ operation: 'get', runId: params.run.id },
+      params.signal ? { signal: params.signal } : {}));
+    if (fetched) latestRunBody = fetched;
+    return fetched;
   };
   let acceptedSnapshot: Promise<WorkflowAcceptedSnapshotV1 | undefined> | undefined;
   const readAcceptedSnapshot = async () => {
     acceptedSnapshot ??= (async () => {
-      const body = params.initialRunBody
-        ?? record(await params.storage.execute({ operation: 'get', runId: params.run.id }, params.signal ? { signal: params.signal } : {}));
+      const body = await readRunBody();
       if (params.requireActiveCustody) {
         const run = WorkflowRunSummaryV1Schema.safeParse(body?.run);
         if (!run.success || run.data.id !== params.run.id || !hasActiveWorkflowRunCustody(run.data)) return undefined;
@@ -154,19 +187,23 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     })();
     return await acceptedSnapshot;
   };
-  const loadProjectionStore = async (includeTerminalRoot = false) => {
+  const loadProjectionStore = async (includeTerminalRoot = false, options?: Readonly<{ fresh?: boolean }>) => {
+    if (!includeTerminalRoot && rootTerminalObserved && !options?.fresh) return;
     const accepted = await readAcceptedSnapshot();
     if (!accepted) return;
-    const body = record(await params.storage.execute({ operation: 'get', runId: params.run.id },
-      params.signal ? { signal: params.signal } : {}));
+    const body = await readRunBody({ fresh: options?.fresh });
     if (typeof body?.checkpointEnvelope !== 'string') return;
     const opened = openWorkflowCheckpointStoredEnvelopeV1({ ...openMode(params.encryption),
       binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: params.run.id },
       envelope: parseWorkflowStoredContentEnvelopeV1(body.checkpointEnvelope) });
     if (opened.kind !== 'available') return;
-    const root = await readInvocation(opened.content.rootRecordId);
+    const root = await readInvocation(opened.content.rootRecordId, { fresh: options?.fresh });
     if (!root || root.progress.blockKind !== 'root') return;
-    if (!includeTerminalRoot && isTerminalWorkflowInvocationLifecycleV1(root.index.lifecycle)) return;
+    cachedRootRow = root;
+    if (isTerminalWorkflowInvocationLifecycleV1(root.index.lifecycle)) {
+      rootTerminalObserved = true;
+      if (!includeTerminalRoot) return;
+    }
     const currentRun = WorkflowRunSummaryV1Schema.parse(body.run);
     // Reuse the executing owner's stored invocation projection and publisher;
     // reattach never acquires a coordinator claim or changes root lifecycle.
@@ -183,15 +220,20 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       storage: { execute: async (operation, options) => await params.storage.execute(operation,
         { ...options, ...(params.signal ? { signal: params.signal } : {}) }) },
     });
-    return { store, accepted, run: currentRun };
+    return { store, accepted, run: currentRun, root, body };
   };
-  const refreshRootStepProgress = async () => {
-    const loaded = await loadProjectionStore();
-    await loaded?.store.refreshStepProgress();
+  type LoadedProjectionStore = NonNullable<Awaited<ReturnType<typeof loadProjectionStore>>>;
+  const refreshRootStepProgress = async (options?: Readonly<{ fresh?: boolean }>): Promise<LoadedProjectionStore | undefined> => {
+    const loaded = await loadProjectionStore(false, options);
+    if (loaded) {
+      await loaded.store.refreshStepProgress();
+      invocationCache.delete(loaded.root.index.id);
+    }
+    return loaded;
   };
-  const publishSettledInvocations = async () => {
+  const publishSettledInvocations = async (reused?: LoadedProjectionStore) => {
     if ((await readAcceptedSnapshot())?.resultDelivery?.kind !== 'originating_discussion') return;
-    const loaded = await loadProjectionStore(true);
+    const loaded = reused ?? await loadProjectionStore(true);
     if (!loaded) throw new Error('workflow_invocation_content_unavailable');
     const terminal = await loaded.store.listByLifecycle({ runId: params.run.id, lifecycles: ['completed', 'failed', 'cancelled'] });
     let terminalFailure: WorkflowDiscussionPublicationUnavailable | undefined;
@@ -223,8 +265,8 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     }
     return terminalFailure;
   };
-  const failRootPublication = async (failure: WorkflowDiscussionPublicationUnavailable): Promise<ReconciledInvocationTransition | undefined> => {
-    const loaded = await loadProjectionStore(true);
+  const failRootPublication = async (failure: WorkflowDiscussionPublicationUnavailable, reused?: LoadedProjectionStore): Promise<ReconciledInvocationTransition | undefined> => {
+    const loaded = reused ?? await loadProjectionStore(true);
     const rootId = loaded?.store.rootIndex?.id;
     if (!loaded || !rootId || loaded.run.state !== 'interrupted') return;
     // Review holds are intentionally absent from the native recovery index.
@@ -234,6 +276,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     const settled = root.lifecycle === 'failed' ? root : await loaded.store.commitFact({ key: root.key,
       lifecycle: 'failed', reason: failure.code,
       reasonMessage: 'The accepted result is saved, but its Discussion return was refused. The native execution result is unchanged.' });
+    invocationCache.delete(rootId);
     return { id: settled.recordId, expectedLifecycle: 'failed', lifecycle: 'failed',
       ...(settled.contentRevision ? { expectedContentRevision: settled.contentRevision } : {}) };
   };
@@ -245,8 +288,11 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
         row.index.lifecycle !== 'cancel_requested' && !isTerminalWorkflowInvocationLifecycleV1(row.index.lifecycle) } : {}),
       keyOfInvocation: (row) => row.index.id }) : undefined;
   };
-  const resolveFrozenActionContract = async (invocation: NonNullable<Awaited<ReturnType<typeof readInvocation>>>) => {
-    const resolved = await resolveFrozenLeaf(invocation);
+  type ResolvedFrozenLeaf = Awaited<ReturnType<typeof resolveFrozenLeaf>>;
+  const actionContractFromResolved = async (
+    invocation: NonNullable<Awaited<ReturnType<typeof readInvocation>>>,
+    resolved: ResolvedFrozenLeaf,
+  ) => {
     const accepted = await readAcceptedSnapshot();
     if (resolved?.leaf.kind !== 'action' || invocation.progress.execution?.kind !== 'action'
       || resolved.leaf.actionId !== invocation.progress.execution.actionId) return undefined;
@@ -254,15 +300,25 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     return accepted?.materializedLeaves.find((leaf) => leaf.sourceKey === resolved.sourceKey
       && leaf.blockId === actionLeaf.id && leaf.kind === 'action' && leaf.actionId === actionLeaf.actionId)?.actionContract;
   };
+  const resolveFrozenActionContract = async (invocation: NonNullable<Awaited<ReturnType<typeof readInvocation>>>) => {
+    const resolved = await resolveFrozenLeaf(invocation);
+    return await actionContractFromResolved(invocation, resolved);
+  };
   const adaptCompletion = async (
     invocation: NonNullable<Awaited<ReturnType<typeof readInvocation>>>,
     observation: Extract<WorkflowInvocationRecoveryObservation, { kind: 'completed' }>,
+    preResolved?: Readonly<{ ok: true; value: ResolvedFrozenLeaf } | { ok: false }>,
   ): Promise<Exclude<WorkflowInvocationRecoveryObservation, { kind: 'stopped' }>> => {
-    let resolved: Awaited<ReturnType<typeof resolveFrozenLeaf>>;
-    try {
-      resolved = await resolveFrozenLeaf(invocation);
-    } catch {
-      return { kind: 'unresolved', code: 'workflow_invocation_binding_unavailable' };
+    let resolved: ResolvedFrozenLeaf;
+    if (preResolved !== undefined) {
+      if (!preResolved.ok) return { kind: 'unresolved', code: 'workflow_invocation_binding_unavailable' };
+      resolved = preResolved.value;
+    } else {
+      try {
+        resolved = await resolveFrozenLeaf(invocation);
+      } catch {
+        return { kind: 'unresolved', code: 'workflow_invocation_binding_unavailable' };
+      }
     }
     const step = resolved?.leaf;
     if (!step || (step.kind !== 'step' && step.kind !== 'action')) return { kind: 'unresolved', code: 'workflow_invocation_binding_unavailable' };
@@ -270,7 +326,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     if (step.kind === 'action') {
       const consent = readWorkflowProjectSetupConsentHold(step.actionId, observation.result);
       if (consent) return { kind: 'unresolved', code: consent.code };
-      const contract = await resolveFrozenActionContract(invocation);
+      const contract = await actionContractFromResolved(invocation, resolved);
       const schema = readWorkflowActionOutputSchemaV1(contract);
       if (!isWorkflowJsonObject(schema)) {
         return { kind: 'unresolved', code: 'workflow_invocation_binding_unavailable' };
@@ -315,8 +371,18 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
         ...(resolution ? { resolution } : {}),
       }, params.signal ? { signal: params.signal } : {});
       const parsed = WorkflowInvocationFactResultV1Schema.safeParse(result);
+      invocationCache.delete(index.id);
+      if (index.parentRecordId === null && isTerminalWorkflowInvocationLifecycleV1(lifecycle)) {
+        rootTerminalObserved = true;
+      }
       if (parsed.success) {
-        const { parentRevision: _parentRevision, frontierCommitted: _frontierCommitted, rootProgressCommitted: _rootProgressCommitted, ...updated } = parsed.data;
+        const { parentRevision, frontierCommitted: _frontierCommitted, rootProgressCommitted: _rootProgressCommitted, ...updated } = parsed.data;
+        if (parentRevision !== undefined && latestRunBody) {
+          const existingRun = record(latestRunBody.run);
+          if (existingRun) {
+            latestRunBody = { ...latestRunBody, run: { ...existingRun, revision: parentRevision } };
+          }
+        }
         return updated;
       }
       return { ...index, lifecycle, contentRevision: (BigInt(index.contentRevision) + 1n).toString() };
@@ -339,6 +405,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
   const commitObservation = async (
     invocation: NonNullable<Awaited<ReturnType<typeof readInvocation>>>,
     observed: WorkflowInvocationRecoveryObservation,
+    options?: Readonly<{ deferRootRefresh?: boolean; preResolvedLeaf?: Readonly<{ ok: true; value: ResolvedFrozenLeaf } | { ok: false }> }>,
   ): Promise<ReconciledInvocationTransition | null> => {
     const { index: exactIndex, progress } = invocation;
     const currentLifecycle = exactIndex.lifecycle;
@@ -353,10 +420,18 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     if (observed.kind === 'stopped' && !isTerminalAutomationRunStateV3(params.run.state)) return null;
     const prior = progress.previousAttemptRecordId ? await readInvocation(progress.previousAttemptRecordId) : undefined;
     const generation = prior?.progress.review?.decision?.kind === 'generate';
-    const step = observed.kind === 'completed' || generation ? (await resolveFrozenLeaf(invocation).catch(() => undefined))?.leaf : undefined;
+    let resolvedLeafEntry = options?.preResolvedLeaf;
+    if (resolvedLeafEntry === undefined && (observed.kind === 'completed' || generation)) {
+      try {
+        resolvedLeafEntry = { ok: true, value: await resolveFrozenLeaf(invocation) };
+      } catch {
+        resolvedLeafEntry = { ok: false };
+      }
+    }
+    const step = resolvedLeafEntry?.ok ? resolvedLeafEntry.value?.leaf : undefined;
     const observation = observed.kind === 'stopped'
       ? { kind: 'cancelled' as const, code: observed.code }
-      : observed.kind === 'completed' ? await adaptCompletion(invocation, observed) : observed;
+      : observed.kind === 'completed' ? await adaptCompletion(invocation, observed, resolvedLeafEntry) : observed;
     const lostActionOperation = observation.kind === 'outcome_uncertain'
       && observation.code === LOST_ACTION_OPERATION_CODE && hasRetainedWorkflowActionOperation(progress);
     const setupConsent = observation.kind === 'unresolved' && observation.setupConsentOutput
@@ -435,20 +510,26 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       throw Object.assign(new Error('workflow_outcome_unresolved'), { code: 'workflow_outcome_unresolved' });
     });
     if (!updatedIndex) {
-      const fresh = await readInvocation(exactIndex.id);
+      const fresh = await readInvocation(exactIndex.id, { fresh: true });
       if (fresh && fresh.index.attempt === exactIndex.attempt && fresh.index.lifecycle === currentLifecycle
-        && fresh.index.contentRevision !== exactIndex.contentRevision) return await commitObservation(fresh, observed);
+        && fresh.index.contentRevision !== exactIndex.contentRevision) return await commitObservation(fresh, observed, options);
       if (params.expectedRevision !== undefined) {
         throw Object.assign(new Error('workflow_outcome_unresolved'), { code: 'workflow_outcome_unresolved' });
       }
       return null;
     }
-    await refreshRootStepProgress();
+    if (!options?.deferRootRefresh) await refreshRootStepProgress({ fresh: true });
     if (reviewRequired) await params.onReviewEntered?.({ runId: params.run.id });
     return { id: exactIndex.id, expectedLifecycle: lifecycle, lifecycle,
       ...(updatedIndex.lifecycle === lifecycle ? { expectedContentRevision: updatedIndex.contentRevision } : {}) };
   };
-  return { openInvocationRow, readInvocation, readAcceptedSnapshot, resolveFrozenLeaf, commitFact, commitObservation, resolveFrozenActionContract, refreshRootStepProgress, publishSettledInvocations, failRootPublication };
+  return {
+    openInvocationRow, readInvocation, readAcceptedSnapshot, resolveFrozenLeaf, actionContractFromResolved,
+    commitFact, commitObservation, resolveFrozenActionContract, refreshRootStepProgress,
+    publishSettledInvocations, failRootPublication,
+    getCachedRunBody: () => latestRunBody,
+    getCachedRootRow: () => cachedRootRow,
+  };
 }
 
 export type WorkflowDiscussionModelReservationReplay = Readonly<{
@@ -555,13 +636,18 @@ async function recoverInvocationCustody(params: Readonly<{
   let allResolved = true;
   let cancellationRequested = false;
   const { parentAttempt, ...writerParams } = params;
-  const { openInvocationRow, readInvocation, commitObservation, commitFact, resolveFrozenActionContract, refreshRootStepProgress, publishSettledInvocations, failRootPublication } = createWorkflowInvocationRecoveryFactWriter({
+  const {
+    openInvocationRow, readInvocation, resolveFrozenLeaf, actionContractFromResolved,
+    commitObservation, commitFact, refreshRootStepProgress,
+    publishSettledInvocations, failRootPublication, getCachedRunBody, getCachedRootRow,
+  } = createWorkflowInvocationRecoveryFactWriter({
     ...writerParams, parentAttempt, ...(params.run.state === 'interrupted' ? { expectedRevision: params.run.revision } : {}),
     // A new daemon must also retry a prior daemon's retained transient failure.
     // Ordinary equal control hints still cannot re-fire failed publications.
     retryFailedPublications: params.trigger !== 'control',
   });
   let cursor: string | undefined;
+  let deferredRootRefreshPending = false;
   do {
     const pageBody = record(await params.storage.execute({
       operation: 'invocations.list', runId: params.run.id,
@@ -596,9 +682,11 @@ async function recoverInvocationCustody(params: Readonly<{
         }
         const lifecycle = params.run.state === 'cancelled' ? 'cancelled' : 'skipped';
         if (lifecycle === 'cancelled') {
-          const transition = await commitObservation(invocation, { kind: 'cancelled' });
-          if (transition) reconciled.push(transition);
-          else allResolved = false;
+          const transition = await commitObservation(invocation, { kind: 'cancelled' }, { deferRootRefresh: true });
+          if (transition) {
+            reconciled.push(transition);
+            deferredRootRefreshPending = true;
+          } else allResolved = false;
           continue;
         }
         const updated = await commitFact(exactIndex, lifecycle, storedContentEnvelope);
@@ -631,12 +719,13 @@ async function recoverInvocationCustody(params: Readonly<{
           continue;
         }
         if (currentLifecycle === 'cancel_requested') {
-          const transition = await commitObservation(invocation, { kind: 'cancelled' });
+          const transition = await commitObservation(invocation, { kind: 'cancelled' }, { deferRootRefresh: true });
           if (!transition) {
             allResolved = false;
             continue;
           }
           reconciled.push(transition);
+          deferredRootRefreshPending = true;
           continue;
         }
         if (currentLifecycle === 'outcome_uncertain') {
@@ -651,16 +740,30 @@ async function recoverInvocationCustody(params: Readonly<{
         allResolved = false;
         continue;
       }
+      let preResolvedActionLeaf: Readonly<{ ok: true; value: Awaited<ReturnType<typeof resolveFrozenLeaf>> } | { ok: false }> | undefined;
+      let frozenActionContract: WorkflowMaterializedLeafV1['actionContract'] | undefined;
+      if (progress.blockKind === 'action') {
+        try {
+          const resolved = await resolveFrozenLeaf(invocation);
+          preResolvedActionLeaf = { ok: true, value: resolved };
+          frozenActionContract = await actionContractFromResolved(invocation, resolved);
+        } catch {
+          preResolvedActionLeaf = { ok: false };
+        }
+      }
       const observed = await params.reconcileInvocation({
         run: params.run, index: exactIndex,
         progress,
-        ...(progress.blockKind === 'action' ? { frozenActionContract: await resolveFrozenActionContract(invocation) } : {}),
+        ...(progress.blockKind === 'action' ? { frozenActionContract } : {}),
         terminalParent: isTerminalAutomationRunStateV3(params.run.state),
         cancellationRequested: currentLifecycle === 'cancel_requested',
         parentAttempt: params.parentAttempt, trigger: params.trigger,
         ...(params.signal ? { signal: params.signal } : {}),
       });
-      const transition = await commitObservation(invocation, observed);
+      const transition = await commitObservation(invocation, observed, {
+        deferRootRefresh: true,
+        ...(preResolvedActionLeaf !== undefined ? { preResolvedLeaf: preResolvedActionLeaf } : {}),
+      });
       if (!transition) {
         allResolved = false;
         if (observed.kind === 'unresolved' && observed.waitForCompletion) {
@@ -669,6 +772,7 @@ async function recoverInvocationCustody(params: Readonly<{
         continue;
       }
       reconciled.push(transition);
+      deferredRootRefreshPending = true;
       // Attention is an observable fact, not terminal custody. The server's
       // existing settlement contract keeps this original input recoverable.
       if (transition.lifecycle === 'needs_attention') allResolved = false;
@@ -678,34 +782,44 @@ async function recoverInvocationCustody(params: Readonly<{
   // A child fact and its root projection are separate row writes. A prior
   // publication failure leaves the terminal child outside the recovery index;
   // rebuild from current slots even when this pass observed no active leaf.
-  if (!params.signal?.aborted) await refreshRootStepProgress();
+  const refreshedLoaded = !params.signal?.aborted || deferredRootRefreshPending
+    ? await refreshRootStepProgress({
+        fresh: deferredRootRefreshPending && !isTerminalAutomationRunStateV3(params.run.state),
+      })
+    : undefined;
   // Native completion may arrive after Stop has ended the parent. Publish its
   // committed leaf before retiring custody; a lost ACK reuses this same pass.
-  const publicationFailure = !params.signal?.aborted ? await publishSettledInvocations() : undefined;
+  const publicationFailure = !params.signal?.aborted ? await publishSettledInvocations(refreshedLoaded) : undefined;
   let publicationFailed = false;
   if (allResolved && publicationFailure) {
-    const transition = await failRootPublication(publicationFailure);
+    const transition = await failRootPublication(publicationFailure, refreshedLoaded);
     if (transition) { reconciled.push(transition); publicationFailed = true; }
     else allResolved = false;
   }
   if (allResolved && !params.signal?.aborted && !cancellationRequested && !isTerminalAutomationRunStateV3(params.run.state)) {
     // An earlier pass may have settled the cancelled root before its child
     // reached terminal. That durable root fact is no longer in the active index.
-    const body = record(await params.storage.execute({ operation: 'get', runId: params.run.id },
-      params.signal ? { signal: params.signal } : {}));
-    const envelope = parseWorkflowStoredContentEnvelopeV1(body?.checkpointEnvelope);
-    if (envelope) {
-      const opened = openWorkflowCheckpointStoredEnvelopeV1({ ...openMode(params.encryption),
-        binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: params.run.id }, envelope });
-      if (opened.kind === 'available') {
-        const root = await readInvocation(opened.content.rootRecordId);
-        cancellationRequested = root?.index.parentRecordId === null && root.index.lifecycle === 'cancelled'
-          && root.progress.blockKind === 'root';
+    const cachedRoot = refreshedLoaded?.root ?? getCachedRootRow();
+    if (cachedRoot) {
+      cancellationRequested = cachedRoot.index.parentRecordId === null && cachedRoot.index.lifecycle === 'cancelled'
+        && cachedRoot.progress.blockKind === 'root';
+    } else {
+      const body = getCachedRunBody() ?? record(await params.storage.execute({ operation: 'get', runId: params.run.id },
+        params.signal ? { signal: params.signal } : {}));
+      const envelope = parseWorkflowStoredContentEnvelopeV1(body?.checkpointEnvelope);
+      if (envelope) {
+        const opened = openWorkflowCheckpointStoredEnvelopeV1({ ...openMode(params.encryption),
+          binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: params.run.id }, envelope });
+        if (opened.kind === 'available') {
+          const root = await readInvocation(opened.content.rootRecordId);
+          cancellationRequested = root?.index.parentRecordId === null && root.index.lifecycle === 'cancelled'
+            && root.progress.blockKind === 'root';
+        }
       }
     }
   }
   return allResolved && !params.signal?.aborted
-    ? { invocationTransitions: reconciled, cancellationRequested, publicationFailed }
+    ? { invocationTransitions: reconciled, cancellationRequested, publicationFailed, prefetchedRunBody: getCachedRunBody() }
     : null;
 }
 
@@ -717,6 +831,7 @@ async function settleRecoveredRun(params: Readonly<{
   invocationTransitions: readonly ReconciledInvocationTransition[];
   cancellationRequested: boolean;
   publicationFailed: boolean;
+  prefetchedRunBody?: Readonly<Record<string, unknown>>;
   signal?: AbortSignal;
 }>): Promise<void> {
   const readTransitions = async (forceRead = false) => {
@@ -734,7 +849,7 @@ async function settleRecoveredRun(params: Readonly<{
     }
     return transitions;
   };
-  const body = record(await params.storage.execute(
+  const body = params.prefetchedRunBody ?? record(await params.storage.execute(
     { operation: 'get', runId: params.runId },
     params.signal ? { signal: params.signal } : {},
   ));
@@ -879,6 +994,7 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
         invocationTransitions: reconciledCustody.invocationTransitions,
         cancellationRequested: reconciledCustody.cancellationRequested,
         publicationFailed: reconciledCustody.publicationFailed,
+        ...(reconciledCustody.prefetchedRunBody ? { prefetchedRunBody: reconciledCustody.prefetchedRunBody } : {}),
         ...(signal ? { signal } : {}),
       });
     }

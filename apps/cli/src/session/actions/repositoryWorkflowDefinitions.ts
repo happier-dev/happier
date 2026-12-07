@@ -17,6 +17,7 @@ import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/worksp
 type ManagedWorkspaceAddressV2 = Extract<WorkspaceAddressV2, { kind: 'managed' }>;
 import { PROJECT_WORKFLOW_TRUST_PURPOSE_V1, type QualifiedProjectTrustProjectV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { createProjectSetupTrustClient } from '@/workspaces/projectSetup/projectSetupTrust';
+import { prepareEditableWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRunWhenV1';
 
 function refuse(code: string, details?: unknown): never {
   throw Object.assign(new Error(code), { code, ...(details === undefined ? {} : { details }) });
@@ -72,16 +73,23 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
     try { yaml = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); }
     catch { return { ...identity, digest, failure: { ok: false as const, code: 'workflow_document_invalid_yaml' as const, issues: [] } }; }
     const parsed = await parseWorkflowDocumentYamlIngressV1(yaml, params.ingress);
-    return parsed.ok ? { ...identity, digest, document: parsed.document, yaml } : { ...identity, digest, failure: parsed };
+    return parsed.ok ? { ...identity, digest, document: parsed.document, yaml } : { ...identity, digest, yaml, failure: parsed };
   };
   const get = async (workflow: string): Promise<WorkflowRepositoryDefinitionGetResultV1> => {
     const file = await read(workflow);
-    if ('failure' in file) return refuse('invalid_input', { code: file.failure.code, issues: file.failure.issues });
+    if ('failure' in file) return refuse('invalid_input', {
+      code: file.failure.code, issues: file.failure.issues, ...('yaml' in file ? { yaml: file.yaml } : {}),
+    });
     const trust = await readTrust();
     return { ...file, consent: readConsent(trust.digestsByPath, file.path, file.digest) };
   };
   return {
     get,
+    async getEditable(workflow: string) {
+      const file = await get(workflow);
+      const { definition, editability } = prepareEditableWorkflowDefinitionV1(file.document.definition);
+      return { ...file, document: { ...file.document, definition }, ...(editability ? { editability } : {}) };
+    },
     captureTrust: readTrust,
     async list() {
       const listed = FilesystemListDirectoryOutputSchema.parse(await execute('daemon.filesystem.listDirectory', {
@@ -136,7 +144,10 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
       const parsed = 'yaml' in input ? await parseWorkflowDocumentYamlIngressV1(input.yaml, params.ingress)
         : parseWorkflowDocumentIngressV1({ kind: 'happier.workflow', version: 1, definition: input.definition }, params.ingress);
       if (!parsed.ok) return refuse('invalid_input', { code: parsed.code, issues: parsed.issues });
-      const bytes = Buffer.from('yaml' in input ? input.yaml : await serializeWorkflowDocumentYamlV1(parsed.document), 'utf8');
+      const { definition, editability } = prepareEditableWorkflowDefinitionV1(parsed.document.definition, 'save');
+      if (editability) return refuse('invalid_input', { issues: [editability.issue] });
+      const bytes = Buffer.from('yaml' in input && definition === parsed.document.definition
+        ? input.yaml : await serializeWorkflowDocumentYamlV1({ ...parsed.document, definition }), 'utf8');
       // Grant refresh belongs to the present user's Workflow authoring Action.
       // A delegated effect retains its original authority even after a write approval.
       const author = isPresentUserHostInvocation(context)

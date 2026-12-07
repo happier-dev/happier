@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Prisma } from '@prisma/client';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
-import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
+import { sealWorkflowRunAcceptedEnvelopesV1 } from '@happier-dev/protocol/workflows';
 import { decodeBase64 } from 'privacy-kit';
 import { db, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -48,10 +48,11 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Workflow live m
         return {
             membership: selects.filter(event => /FROM\s+"public"\."TeamMembership"(?:\s|$)/.test(event.query)).length,
             effectiveness: selects.filter(event => /FROM\s+"public"\."(?:TeamMembership|Team|Account)"(?:\s|$)/.test(event.query)).length,
+            runs: selects.filter(event => /FROM\s+"public"\."AutomationRun"(?:\s|$)/.test(event.query)).length,
         };
     }
 
-    async function fixture(teamCount: number) {
+    async function fixture(teamCount: number, { displaySummary = false } = {}) {
         const [owner, actor, other] = await Promise.all([0, 1, 2].map(() => db.account.create({ data: { encryptionMode: 'plain' } })));
         const teamIds = Array.from({ length: teamCount }, () => randomUUID());
         const foreignTeamId = randomUUID();
@@ -77,13 +78,15 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Workflow live m
                 workspaceTarget: { project: { machineId: machine.id, directory: '/repo', checkoutRootPath: '/repo' } },
                 origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
         });
-        await db.automationRun.createMany({ data: runIds.map((id, index) => ({ id, accountId: owner.id,
-            originKind: 'direct' as const, causeKind: null, sourceArtifactId: artifact.id, visibleTeamId: teamIds[index]!,
-            state: 'succeeded' as const, workflowCustodyState: 'settled' as const,
-            workflowAcceptedSnapshotEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-                mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: owner.id, runId: id }, acceptedSnapshot,
-            })),
-            scheduledAt: new Date(), dueAt: new Date(), finishedAt: new Date() })) });
+        await db.automationRun.createMany({ data: runIds.map((id, index) => {
+            const sealed = sealWorkflowRunAcceptedEnvelopesV1({ mode: 'plain', accountId: owner.id, runId: id, acceptedSnapshot });
+            return { id, accountId: owner.id,
+                originKind: 'direct' as const, causeKind: null, sourceArtifactId: artifact.id, visibleTeamId: teamIds[index]!,
+                state: 'succeeded' as const, workflowCustodyState: 'settled' as const,
+                workflowAcceptedSnapshotEnvelope: sealed.acceptedEnvelope,
+                workflowDisplaySummaryEnvelope: displaySummary ? sealed.displayEnvelope : null,
+                scheduledAt: new Date(), dueAt: new Date(), finishedAt: new Date() };
+        }) });
         await db.automationRunAssignment.createMany({ data: runIds.map(runId => ({ runId, machineId: machine.id, priority: 0 })) });
         return { owner, actor, other, teamIds, foreignTeamId, artifact, runIds };
     }
@@ -95,7 +98,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Workflow live m
         const measurements = [];
         try {
             for (const teamCount of [5, 25]) {
-                const f = await fixture(teamCount);
+                const f = await fixture(teamCount, { displaySummary: true });
                 const read = async () => {
                     queries.length = 0;
                     const response = await app.inject({ method: 'POST', url: '/v3/automations/runs/workflow-storage',
@@ -107,6 +110,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Workflow live m
                 };
                 const initial = await read();
                 expect(initial.ids).toEqual([...f.runIds].sort());
+                expect(initial.costs.runs).toBe(1);
                 measurements.push({ teamCount, ...initial.costs });
                 const scopes = await inTx(tx => resolveWorkflowRunVisibilityScopesInTx(tx, {
                     actorAccountId: f.actor.id, sourceArtifactIds: [f.artifact.id],
