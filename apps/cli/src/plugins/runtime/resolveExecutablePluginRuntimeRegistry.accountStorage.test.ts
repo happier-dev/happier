@@ -920,6 +920,11 @@ describe('executable plugin Account Collections binding', () => {
             const ungrantedRead = await invoke('cli', false, 'projected');
             const noCustody = await invoke('agent', true, 'signed');
             const unknown = await invoke('agent', true, 'missing');
+            // A background wake carries no requester (here: the runtime's own call with no
+            // approval context). It reaches only the installed Account's own Collection,
+            // so every binding it can act on is that Account's.
+            const backgroundWake = { result: await invocations.invoke({ pluginId: PLUGIN_ID, localId: 'read-channel-state',
+                input: { edit: false }, surface: 'cli' }), requests: collectionRequests.splice(0) };
 
             const request = (path: string, ceiling?: string) => ({ url: requesterHome + path, principal: 'requester', ceiling });
             const executed = (marker: string) => ({ status: 'executed', value: { marker, requesterAccountId: 'requester' } });
@@ -930,6 +935,8 @@ describe('executable plugin Account Collections binding', () => {
             expect(ungrantedRead).toMatchObject({
                 result: { status: 'failed', code: 'collection_access_forbidden' }, requests: [request(getPath)],
             });
+            expect(backgroundWake).toMatchObject({ result: { status: 'executed', value: { marker: 'installed-row' } },
+                requests: [{ url: installedHome + getPath, principal: 'installed' }] });
             for (const refusal of [noCustody, unknown]) {
                 expect(refusal).toMatchObject({
                     result: { status: 'failed', code: 'plugin_account_storage_unavailable' }, requests: [],

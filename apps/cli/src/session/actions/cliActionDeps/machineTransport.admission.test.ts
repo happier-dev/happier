@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { createCliMachineActionTransport } from './machineTransport';
 import type { MachineActionDirectTargetTransport } from '../createCliActionDeps';
@@ -177,4 +178,60 @@ describe('isolation and admin-access Machine admission', () => {
       expect(local).not.toHaveBeenCalled();
       expect(admitted).toHaveBeenCalledOnce();
     });
+});
+
+describe('an Account\'s own local automation of a requester-isolation method', () => {
+  const daemonToken = `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.sig`;
+  const method = RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE;
+  const run = async (context: RpcActionExecutorContext) => {
+    // The daemon's real receiver: an unadmitted in-process hop is refused here by design.
+    const rpc = new RpcHandlerManager({ scopePrefix: 'machine-1', encryptionMode: 'plain', logger: () => {},
+      authorizeRequest: async input => input.machineAdmission?.actorAccountId === 'owner'
+        ? { ok: true } : { ok: false, error: 'not admitted', errorCode: 'RPC_FORBIDDEN' } });
+    const effects: Array<string | undefined> = [];
+    rpc.registerHandler(method, (_request: unknown, handlerContext) => {
+      effects.push(handlerContext?.machineAdmission?.actorAccountId);
+      return { ok: true };
+    });
+    // Home's Machine ingress is the boundary: it admits the sign-in's own Account
+    // and the receiver runs with that admission.
+    const home = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async input => rpc.handleRequest({
+      method: `machine-1:${input.method}`, params: input.request, requestId: 'own-account-ingress',
+      callerAuthority: 'account_automation', machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner',
+        machineId: 'machine-1', installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
+    }));
+    const transport = createCliMachineActionTransport({
+      credentials: { token: daemonToken, encryption: null, credentialProvenance: 'stored_session' },
+      serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.example.test',
+      machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: (name, input, options) => rpc.invokeLocal(name, input, options) },
+    });
+    const result = await transport.callMachineAction({ machineId: 'machine-1', serverId: 'home', method, request: { directory: { kind: 'managed' } },
+      effectActionId: 'session.spawn_new', exactMachine: true, context }).catch((error: unknown) => error);
+    return { result, effects, homeCalls: home.mock.calls.length };
+  };
+  const plugin = { kind: 'plugin', pluginId: 'acme.channel-wake' } as unknown as NonNullable<RpcActionExecutorContext['actionCaller']>;
+
+  it.each([
+    ['a background plugin wake', { surface: 'plugin', authority: 'account_automation', actionCaller: plugin }],
+    ['host automation', { surface: 'cli', authority: 'account_automation' }],
+  ] as const)('sends %s through Home Machine ingress as its own Account', async (_name, context) => {
+    const { result, effects, homeCalls } = await run({ ...context, actionRequestId: 'wake-1' });
+    expect(result).toEqual({ ok: true });
+    expect(homeCalls).toBe(1);
+    expect(effects).toEqual(['owner']);
+  });
+
+  it.each([
+    ['an agent Session caller', { surface: 'agent', authority: 'account_automation',
+      actionCaller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 } }],
+    ['work attributed to another Account', { surface: 'plugin', authority: 'account_automation', actionCaller: plugin,
+      runtimeAccountId: 'another-person' }],
+    ['a Session-originated plugin call', { surface: 'plugin', authority: 'account_automation', actionCaller: plugin,
+      sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 } } }],
+  ] as const)('keeps refusing %s without reaching Home or the receiver', async (_name, context) => {
+    const { result, effects, homeCalls } = await run({ ...context, actionRequestId: 'wake-2' } as RpcActionExecutorContext);
+    expect(result).toMatchObject({ errorCode: 'agent_isolation_unavailable' });
+    expect(homeCalls).toBe(0);
+    expect(effects).toEqual([]);
+  });
 });

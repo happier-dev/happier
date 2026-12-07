@@ -377,7 +377,21 @@ export function createCliMachineActionTransport(
     // the ordinary Home Stop admission with the starter's credentials.
     const requiresWorkflowStopIngress = input.method === RPC_METHODS.STOP_SESSION
       && input.context?.actionCaller?.kind === 'workflowRun';
-    if (!requiresScmSessionIngress && !requiresWorkflowStopIngress
+    // An original host or plugin caller's automation (a background plugin wake)
+    // carries no admitted requester to forward, and this daemon's receiver refuses
+    // such an in-process hop for a requester-isolation method. It is the runtime
+    // Account's own work, so it enters authenticated Machine ingress with this host's
+    // sign-in, exactly as it does for any other Machine.
+    const ownAccountAutomationCaller = input.context?.actionCaller?.kind ?? 'host';
+    const requiresOwnAccountIngress = direct?.machineId === input.machineId && !externalRequest && params.credentials !== undefined
+      && resolveMachineRpcRoutePolicy(input.method).requesterExecutionIsolationRequired === true
+      && (input.authority ?? input.context?.authority) === 'account_automation'
+      && (ownAccountAutomationCaller === 'host' || ownAccountAutomationCaller === 'plugin')
+      && !input.context?.machineAdmission && !retainedLocalRequester && !admittedLocalAction
+      && !(input.context?.authenticatedLocalRootCustody?.machineId === input.machineId && canUseAuthenticatedLocalRequesterForScmRpc(input.method))
+      && await (await import('@/daemon/lifecycle/requesterWorkAttribution')).canUseLocalRuntimeAccount(input.context,
+        readAccountIdFromToken(params.credentials.token), input.serverId ?? input.context?.serverId ?? undefined);
+    if (!requiresScmSessionIngress && !requiresWorkflowStopIngress && !requiresOwnAccountIngress
       && direct?.machineId === input.machineId && (!externalRequest || retainedLocalRequester || admittedLocalRequesterAction || admittedProcessRead || admittedLocalManaged || admittedLocalDiscovery || admittedLocalAction)
       && (!authenticatedMachineIngressMethods.has(input.method) || admittedProcessRead || admittedLocalCommand || admittedLocalAction)) {
       const localExecutionAuthorization = retainedLocalRequester

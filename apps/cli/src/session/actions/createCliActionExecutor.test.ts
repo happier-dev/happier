@@ -6,6 +6,8 @@ import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@hap
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { ACTION_AUTOMATION_MATCHING_UNAVAILABLE_V1, type ActionAutomationNoticeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
+import { createPluginInvocationActionsService } from '@/plugins/runtime/invocation/services/actions';
+import { createPluginActionCallerMaterializationFixture } from '@/plugins/runtime/invocation/services/actionCaller.testkit';
 import { buildAgentsById } from '@/plugins/projection/registry/projection/v2';
 import { TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { createCompactSessionListRowFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -188,6 +190,8 @@ import {
   computeExternalActionRequestEnvelopeDigestV1,
 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { createPluginStateStore, writeCommittedLocalPathPluginFixture } from '@/plugins/store/state.testkit';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -2044,6 +2048,65 @@ describe('createCliActionExecutor', () => {
         },
       },
     });
+  });
+
+  it.each([true, false])('starts a background plugin\'s Session on this daemon through authenticated Machine ingress, never the unadmitted local hop (granted: %s)', async granted => {
+    // This daemon's own sign-in: the runtime Account whose collection holds the wake's binding.
+    const daemonToken = `e30.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.sig`;
+    // The Account's Action policy for plugin callers is the plugin's grant.
+    publishActionsSettings(granted ? { v: 1, approvalWaivedSurfaces: { 'session.spawn_new': ['plugin'] } }
+      : { v: 1, actions: { 'session.spawn_new': { enabled: true, disabledSurfaces: ['plugin'], disabledPlacements: [] } } }, 1, daemonToken);
+    mockMachineSpawnSuccess('sess-background');
+    // This daemon's own receiver: the same receiver model as remote Machine
+    // ingress, behind the real local admission, which refuses unadmitted
+    // local automation of a requester-isolation method by design.
+    const receiver = callMachineRpc.getMockImplementation()!;
+    const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger: () => {},
+      authorizeRequest: () => { throw new Error('An unadmitted local hop must not reach receiver admission'); } });
+    const localEffects: string[] = [];
+    const registered = new Set<string>();
+    const executor = createPlainExecutor({ token: daemonToken,
+      credentials: { token: daemonToken, credentialProvenance: 'stored_session', encryption: null },
+      machineActionDirectTargetTransport: { machineId: 'machine-1',
+      invoke: (method, request, options) => {
+        if (!registered.has(method)) {
+          registered.add(method);
+          rpc.registerHandler(method, async (params: unknown) => {
+            localEffects.push(method);
+            return await receiver({ machineId: 'machine-1', method, request: params } as MachineRpcCall);
+          });
+        }
+        return rpc.invokeLocal(method, request, options);
+      } } });
+    const callerMaterialization = createPluginActionCallerMaterializationFixture('acme.channel-wake', { machineId: 'machine-1' });
+    const service = createPluginInvocationActionsService({
+      seed: { plugin: { id: 'acme.channel-wake', version: '1.0.0' },
+        contribution: { id: 'ingress', qualifiedId: 'acme.channel-wake/backgroundServices/ingress' },
+        occurrenceId: 'background-wake-occurrence', sourceCustody: { kind: 'development', registeredRootId: 'background-wake-root' },
+        correlationId: 'background-wake', surface: 'background',
+        resolveCurrentPluginMaterializationRef: callerMaterialization.resolveCurrentPluginMaterializationRef,
+        signal: new AbortController().signal, isOccurrenceCurrent: () => true },
+      actionExecutor: executor,
+      invokeContributedAction: async () => { throw new Error('Native Session start must use its built-in Action owner'); },
+    });
+
+    const result = await service.execute('session.spawn_new', createSessionSpawnInput({
+      agentTarget: SESSION_SPAWN_AGENT_TARGETS.claude,
+    })).catch((error: unknown) => error);
+
+    expect(localEffects.filter(method => resolveMachineRpcRoutePolicy(method).requesterExecutionIsolationRequired)).toEqual([]);
+    if (!granted) {
+      // Without the plugin's grant the Action stops at its own approval gate:
+      // the transport change makes nothing new reachable.
+      expect(result).toMatchObject({ code: 'action_disabled' });
+      expect(spawnMachineSession).not.toHaveBeenCalled();
+      expect(callMachineRpc).not.toHaveBeenCalledWith(expect.objectContaining({ method: RPC_METHODS.SPAWN_HAPPY_SESSION }));
+      return;
+    }
+    expect(result).toMatchObject({ type: 'success', disposition: 'created', sessionId: 'sess-background' });
+    expect(callMachineRpc).toHaveBeenCalledWith(expect.objectContaining({
+      machineId: 'machine-1', method: RPC_METHODS.SPAWN_HAPPY_SESSION,
+    }));
   });
 
   it('refuses an unavailable initial-trigger target before Session birth', async () => {
