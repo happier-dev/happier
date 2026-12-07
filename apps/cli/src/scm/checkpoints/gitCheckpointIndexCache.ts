@@ -1,0 +1,344 @@
+import { randomUUID } from 'node:crypto';
+import { dirname, join, resolve } from 'node:path';
+
+import { currentWorkspaceSource, type WorkspaceSource } from '@/workspaces/source/workspaceSource';
+import {
+    createScmTemporaryIndex,
+    runGitCheckpointCommand,
+    type GitCheckpointTemporaryIndex,
+} from './gitCheckpointCommands';
+
+const CACHE_INDEX_FILENAME = 'happier-checkpoint-index';
+const CACHE_META_FILENAME = 'happier-checkpoint-index.meta.json';
+
+type FileStatFingerprint = Readonly<{
+    ino: number;
+    size: number;
+    mtimeMs: number;
+    ctimeMs: number;
+}>;
+
+type CacheFileIdentity = Readonly<{
+    ino: number;
+    size: number;
+    mtimeMs: number;
+}>;
+
+type CheckpointIndexCacheMetaV1 = Readonly<{
+    v: 1;
+    sourceIndex: FileStatFingerprint | null;
+    cacheIndex: CacheFileIdentity;
+    watchedFiles: Readonly<Record<string, FileStatFingerprint | null>>;
+    anchorRef: string;
+    anchorCommitSha: string;
+    anchorTreeSha: string;
+}>;
+
+export type CheckpointIndexCacheSeed = Readonly<{
+    tempIndex: GitCheckpointTemporaryIndex;
+    anchorTreeSha: string;
+}>;
+
+function isEnoent(error: unknown): boolean {
+    return Boolean(error && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'ENOENT');
+}
+
+async function statFingerprint(source: WorkspaceSource, filePath: string): Promise<FileStatFingerprint | null> {
+    try {
+        const stats = await source.stat(filePath);
+        return {
+            ino: stats.ino,
+            size: stats.size,
+            mtimeMs: stats.mtimeMs,
+            ctimeMs: stats.ctimeMs,
+        };
+    } catch (error) {
+        if (isEnoent(error)) return null;
+        throw error;
+    }
+}
+
+function fingerprintsEqual(left: FileStatFingerprint | null, right: FileStatFingerprint | null): boolean {
+    if (left === null || right === null) return left === right;
+    return left.ino === right.ino
+        && left.size === right.size
+        && left.mtimeMs === right.mtimeMs
+        && left.ctimeMs === right.ctimeMs;
+}
+
+function cacheIdentitiesEqual(left: CacheFileIdentity, right: CacheFileIdentity): boolean {
+    return left.ino === right.ino
+        && left.size === right.size
+        && left.mtimeMs === right.mtimeMs;
+}
+
+function isValidCacheIdentity(value: unknown): value is CacheFileIdentity {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    const record = value as Record<string, unknown>;
+    return typeof record.ino === 'number' && Number.isFinite(record.ino)
+        && typeof record.size === 'number' && Number.isFinite(record.size)
+        && typeof record.mtimeMs === 'number' && Number.isFinite(record.mtimeMs);
+}
+
+function isValidFingerprint(value: unknown): value is FileStatFingerprint {
+    if (!isValidCacheIdentity(value)) return false;
+    const record = value as Record<string, unknown>;
+    return typeof record.ctimeMs === 'number' && Number.isFinite(record.ctimeMs);
+}
+
+function parseCacheMeta(raw: string): CheckpointIndexCacheMetaV1 | null {
+    try {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.v !== 1) return null;
+        if (parsed.sourceIndex !== null && !isValidFingerprint(parsed.sourceIndex)) return null;
+        if (!isValidCacheIdentity(parsed.cacheIndex)) return null;
+        if (typeof parsed.anchorRef !== 'string' || !parsed.anchorRef.startsWith('refs/happier/checkpoints/')) return null;
+        if (typeof parsed.anchorCommitSha !== 'string' || !/^[a-f0-9]{40,64}$/.test(parsed.anchorCommitSha)) return null;
+        if (typeof parsed.anchorTreeSha !== 'string' || !/^[a-f0-9]{40,64}$/.test(parsed.anchorTreeSha)) return null;
+        if (!parsed.watchedFiles || typeof parsed.watchedFiles !== 'object' || Array.isArray(parsed.watchedFiles)) return null;
+        const watchedEntries = Object.entries(parsed.watchedFiles as Record<string, unknown>);
+        const watchedFiles: Record<string, FileStatFingerprint | null> = {};
+        for (const [filePath, fp] of watchedEntries) {
+            if (fp !== null && !isValidFingerprint(fp)) return null;
+            watchedFiles[filePath] = fp;
+        }
+        return {
+            v: 1,
+            sourceIndex: parsed.sourceIndex as FileStatFingerprint | null,
+            cacheIndex: parsed.cacheIndex,
+            watchedFiles,
+            anchorRef: parsed.anchorRef,
+            anchorCommitSha: parsed.anchorCommitSha,
+            anchorTreeSha: parsed.anchorTreeSha,
+        };
+    } catch {
+        return null;
+    }
+}
+
+async function resolveCommonGitDir(source: WorkspaceSource, gitDir: string): Promise<string> {
+    try {
+        const raw = (await source.readFile(join(gitDir, 'commondir'))).toString('utf8').trim();
+        return raw ? resolve(gitDir, raw) : gitDir;
+    } catch {
+        return gitDir;
+    }
+}
+
+function listWatchedIgnoreAndConfigPaths(repoRoot: string, gitDir: string, commonGitDir: string): readonly string[] {
+    const paths = new Set<string>([
+        join(gitDir, 'info', 'exclude'),
+        join(gitDir, 'info', 'attributes'),
+        join(gitDir, 'config'),
+        join(commonGitDir, 'info', 'exclude'),
+        join(commonGitDir, 'info', 'attributes'),
+        join(commonGitDir, 'config'),
+        join(repoRoot, '.gitignore'),
+        join(repoRoot, '.gitattributes'),
+    ]);
+    return [...paths];
+}
+
+async function readWatchedFingerprints(
+    source: WorkspaceSource,
+    paths: readonly string[],
+): Promise<Readonly<Record<string, FileStatFingerprint | null>>> {
+    const entries = await Promise.all(paths.map(async (filePath) => [filePath, await statFingerprint(source, filePath)] as const));
+    return Object.fromEntries(entries);
+}
+
+async function verifyAnchorRefMatchesCommit(input: Readonly<{
+    source: WorkspaceSource;
+    repoRoot: string;
+    gitDir: string;
+    commonGitDir: string;
+    anchorRef: string;
+    anchorCommitSha: string;
+}>): Promise<boolean> {
+    // Fast path: check loose ref file directly without spawning Git.
+    const candidateDirs = input.commonGitDir === input.gitDir ? [input.gitDir] : [input.gitDir, input.commonGitDir];
+    for (const dir of candidateDirs) {
+        try {
+            const raw = (await input.source.readFile(join(dir, input.anchorRef))).toString('utf8').trim();
+            if (raw === input.anchorCommitSha) return true;
+            if (raw.length > 0 && !raw.startsWith('ref:')) return false;
+        } catch (error) {
+            if (!isEnoent(error)) return false;
+        }
+    }
+    // Fallback for packed refs (`packed-refs`).
+    const verified = await runGitCheckpointCommand({
+        cwd: input.repoRoot,
+        args: ['rev-parse', '--verify', `${input.anchorRef}^{commit}`],
+    });
+    return verified.success && verified.stdout.trim() === input.anchorCommitSha;
+}
+
+/**
+ * Attempts to seed a temporary checkpoint index from this worktree's validated
+ * cached checkpoint index (`happier-checkpoint-index`). Returns `null` on any
+ * cache miss, stale `.git/index`, changed ignore/config file, or pruned anchor.
+ */
+export async function trySeedTemporaryIndexFromCheckpointCache(input: Readonly<{
+    repoRoot: string;
+    sourceIndexPath: string;
+}>): Promise<CheckpointIndexCacheSeed | null> {
+    const source = currentWorkspaceSource();
+    if (!source.filePublication) return null;
+    const gitDir = dirname(input.sourceIndexPath);
+    const cacheIndexPath = join(gitDir, CACHE_INDEX_FILENAME);
+    const cacheMetaPath = join(gitDir, CACHE_META_FILENAME);
+
+    let metaRaw: string;
+    try {
+        metaRaw = (await source.readFile(cacheMetaPath)).toString('utf8');
+    } catch {
+        return null;
+    }
+    const meta = parseCacheMeta(metaRaw);
+    if (!meta) return null;
+
+    try {
+        const commonGitDir = await resolveCommonGitDir(source, gitDir);
+        const expectedWatchedPaths = listWatchedIgnoreAndConfigPaths(input.repoRoot, gitDir, commonGitDir);
+        const metaWatchedKeys = Object.keys(meta.watchedFiles);
+        if (metaWatchedKeys.length !== expectedWatchedPaths.length
+            || expectedWatchedPaths.some((filePath) => !(filePath in meta.watchedFiles))) {
+            return null;
+        }
+
+        const [currentSourceIndex, currentCacheIndex, currentWatched] = await Promise.all([
+            statFingerprint(source, input.sourceIndexPath),
+            statFingerprint(source, cacheIndexPath),
+            readWatchedFingerprints(source, expectedWatchedPaths),
+        ]);
+
+        if (!currentCacheIndex) return null;
+        if (!fingerprintsEqual(currentSourceIndex, meta.sourceIndex)) return null;
+        if (!cacheIdentitiesEqual(currentCacheIndex, meta.cacheIndex)) return null;
+        for (const filePath of expectedWatchedPaths) {
+            if (!fingerprintsEqual(currentWatched[filePath] ?? null, meta.watchedFiles[filePath] ?? null)) {
+                return null;
+            }
+        }
+
+        const anchorValid = await verifyAnchorRefMatchesCommit({
+            source,
+            repoRoot: input.repoRoot,
+            gitDir,
+            commonGitDir,
+            anchorRef: meta.anchorRef,
+            anchorCommitSha: meta.anchorCommitSha,
+        });
+        if (!anchorValid) return null;
+
+        const seeded = await createScmTemporaryIndex({
+            cwd: input.repoRoot,
+            seed: { kind: 'current-index', expandSplitIndex: false },
+            indexPath: cacheIndexPath,
+        });
+        if (!seeded.success) return null;
+
+        return {
+            tempIndex: seeded.tempIndex,
+            anchorTreeSha: meta.anchorTreeSha,
+        };
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Checks whether any `.gitignore` or `.gitattributes` file changed between two
+ * checkpoint trees. `git diff-tree` skips unchanged subtrees in O(changed dirs).
+ * Returns `true` if a rule file changed (or if inspection failed, failing closed).
+ */
+export async function hasIgnoreOrAttributeRuleChangeBetweenTrees(input: Readonly<{
+    repoRoot: string;
+    previousTreeSha: string;
+    nextTreeSha: string;
+}>): Promise<boolean> {
+    if (input.previousTreeSha === input.nextTreeSha) return false;
+    const diff = await runGitCheckpointCommand({
+        cwd: input.repoRoot,
+        args: ['diff-tree', '--no-commit-id', '--name-only', '-r', '-z', input.previousTreeSha, input.nextTreeSha],
+    });
+    if (!diff.success) return true;
+    for (const entry of diff.stdout.split('\0')) {
+        if (!entry) continue;
+        if (
+            entry === '.gitignore'
+            || entry.endsWith('/.gitignore')
+            || entry === '.gitattributes'
+            || entry.endsWith('/.gitattributes')
+        ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Best-effort atomic persistence of the expanded temporary checkpoint index
+ * and its validation stamp beside `.git/index`. Never throws or alters capture outcome.
+ */
+export async function persistCheckpointIndexCacheBestEffort(input: Readonly<{
+    repoRoot: string;
+    sourceIndexPath: string;
+    tempIndexPath: string;
+    addStartedAtMs: number;
+    anchorRef: string;
+    anchorCommitSha: string;
+    anchorTreeSha: string;
+}>): Promise<void> {
+    const source = currentWorkspaceSource();
+    if (!source.filePublication) return;
+    const gitDir = dirname(input.sourceIndexPath);
+    const cacheIndexPath = join(gitDir, CACHE_INDEX_FILENAME);
+    const cacheMetaPath = join(gitDir, CACHE_META_FILENAME);
+    const metaTempPath = join(gitDir, `${CACHE_META_FILENAME}.${randomUUID()}.tmp`);
+
+    try {
+        const commonGitDir = await resolveCommonGitDir(source, gitDir);
+        const watchedPaths = listWatchedIgnoreAndConfigPaths(input.repoRoot, gitDir, commonGitDir);
+        const [sourceIndexFp, tempStat, watchedFiles] = await Promise.all([
+            statFingerprint(source, input.sourceIndexPath),
+            source.stat(input.tempIndexPath),
+            readWatchedFingerprints(source, watchedPaths),
+        ]);
+
+        // Clamp the cached index mtime to no newer than when `git add` started so any file
+        // edited during or in the same second as staging stays racy-clean on the next capture.
+        const clampedMs = Math.min(input.addStartedAtMs, tempStat.mtimeMs);
+        const clampedDate = new Date(clampedMs);
+        await source.filePublication.setFileTimes(input.tempIndexPath, clampedDate, clampedDate);
+
+        // Re-stat after clamping to capture the exact persisted fingerprint paired with the renamed file.
+        const cacheIndexFp = await statFingerprint(source, input.tempIndexPath);
+        if (!cacheIndexFp) return;
+
+        const meta: CheckpointIndexCacheMetaV1 = {
+            v: 1,
+            sourceIndex: sourceIndexFp,
+            cacheIndex: {
+                ino: cacheIndexFp.ino,
+                size: cacheIndexFp.size,
+                mtimeMs: cacheIndexFp.mtimeMs,
+            },
+            watchedFiles,
+            anchorRef: input.anchorRef,
+            anchorCommitSha: input.anchorCommitSha,
+            anchorTreeSha: input.anchorTreeSha,
+        };
+
+        await source.rename(input.tempIndexPath, cacheIndexPath);
+        await source.writeFile(metaTempPath, Buffer.from(JSON.stringify(meta), 'utf8'));
+        await source.rename(metaTempPath, cacheMetaPath);
+    } catch {
+        try {
+            await source.rm(metaTempPath, { force: true });
+        } catch {
+            // Best-effort cleanup.
+        }
+    }
+}

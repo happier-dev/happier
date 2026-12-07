@@ -1,7 +1,7 @@
 import { compareNumericProcessGenerationIdentities, processGenerationMatches, processGenerationProvesReuse } from '@happier-dev/cli-common/processInstance';
 
 import { parseProcessCustodyStartIdentity } from '@/subprocess/supervision/processCustody';
-import { createProcessCensusReader, readProcessCensus, type ProcessCensusDependencies, type ProcessCensusSnapshot, type ProcessStartIdentity } from '@/processes/census/processCensus';
+import { createProcessCensusReader, readProcessCensus, type ProcessCensusDependencies, type ProcessCensusField, type ProcessCensusSnapshot, type ProcessStartIdentity } from '@/processes/census/processCensus';
 import { censusRowToProcessFact } from '@/processes/census/processFacts';
 import { equalProcessStart } from './processes/ownership/types';
 import type { LocalServiceProcessFact } from './local/services/inventory/provenance';
@@ -42,7 +42,10 @@ export async function inspectProcessGeneration(
 type SupportedProcessIdentityPlatform = 'darwin' | 'linux' | 'win32';
 
 export type ReadProcessIdentityByPidDependencies = Pick<ProcessCensusDependencies,
-    'platform' | 'linuxBoundary' | 'execFile' | 'helperExecutablePath'>;
+    'platform' | 'linuxBoundary' | 'execFile' | 'helperExecutablePath'> & Readonly<{
+    /** Optional narrow field projection forwarded to the process census owner. */
+    fields?: readonly ProcessCensusField[];
+}>;
 
 export { ProcessBirthWitnessSchema } from '@/processes/census/decodeHelperCensus';
 export type ProcessBirthWitness = Readonly<{ pid: number; start: ProcessStartIdentity }>;
@@ -187,9 +190,15 @@ export async function readProcessIdentitiesByPid(
 ): Promise<ReadonlyMap<number, LocalServiceProcessFact>> {
     const requested = [...new Set(pids.filter(pid => Number.isInteger(pid) && pid > 0))];
     if (!requested.length || !isSupportedPlatform(dependencies.platform ?? process.platform)) return new Map();
+    const { fields, ...readerDependencies } = dependencies;
     try {
-        const read = Object.keys(dependencies).length ? createProcessCensusReader(dependencies) : readProcessCensus;
-        const snapshot = await read({ freshness: 'fresh', pids: [...new Set([...requested, process.pid])], scope: 'all' });
+        const read = Object.keys(readerDependencies).length ? createProcessCensusReader(readerDependencies) : readProcessCensus;
+        const snapshot = await read({
+            freshness: 'fresh',
+            pids: [...new Set([...requested, process.pid])],
+            scope: 'all',
+            ...(fields !== undefined ? { fields } : {}),
+        });
         if (snapshot.status !== 'ok') return new Map();
         const selfPrincipal = snapshot.rows.find(candidate => candidate.pid === process.pid)?.principal ?? null;
         return new Map(snapshot.rows.map(row => [row.pid, censusRowToProcessFact(row, selfPrincipal)]));
@@ -203,19 +212,37 @@ export async function readProcessIdentityByPid(
     return (await readProcessIdentitiesByPid([pid], dependencies)).get(pid) ?? null;
 }
 
-let currentProcessStartTime: number | undefined;
-let currentProcessStartRead: Promise<number | undefined> | undefined;
+export type CurrentProcessIdentity = Readonly<{
+    pid: number;
+    processStartTimeMs?: number;
+    command: string;
+}>;
+
+let currentProcessIdentity: CurrentProcessIdentity | undefined;
+let currentProcessIdentityRead: Promise<CurrentProcessIdentity | null> | undefined;
+
+/** A successful observation of this process's birth and argv is valid for its lifetime. */
+export async function readCurrentProcessIdentity(): Promise<CurrentProcessIdentity | null> {
+    if (currentProcessIdentity !== undefined) return currentProcessIdentity;
+    currentProcessIdentityRead ??= readProcessIdentityByPid(process.pid, { fields: ['argv'] })
+        .then(identity => {
+            if (!identity || identity.pid !== process.pid || identity.processStartTimeMs === undefined) {
+                return null;
+            }
+            currentProcessIdentity = Object.freeze({
+                pid: identity.pid,
+                processStartTimeMs: identity.processStartTimeMs,
+                command: identity.command,
+            });
+            return currentProcessIdentity;
+        })
+        .finally(() => { currentProcessIdentityRead = undefined; });
+    return await currentProcessIdentityRead;
+}
 
 /** A successful observation of this process's birth is valid for its lifetime. */
 export async function readCurrentProcessStartTimeMs(): Promise<number | undefined> {
-    if (currentProcessStartTime !== undefined) return currentProcessStartTime;
-    currentProcessStartRead ??= readProcessIdentityByPid(process.pid)
-        .then(identity => {
-            currentProcessStartTime = identity?.processStartTimeMs;
-            return currentProcessStartTime;
-        })
-        .finally(() => { currentProcessStartRead = undefined; });
-    return await currentProcessStartRead;
+    return (await readCurrentProcessIdentity())?.processStartTimeMs;
 }
 
 

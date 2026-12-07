@@ -41,9 +41,9 @@ export async function persistAcceptedSpawnMarker(params: Readonly<{
     && trackedSession.happySessionId.trim().length > 0
     ? trackedSession.happySessionId.trim()
     : null;
-  const processIdentity = await (
-    params.readProcessIdentityByPidFn ?? readProcessIdentityByPid
-  )(processPid);
+  const processIdentity = params.readProcessIdentityByPidFn
+    ? await params.readProcessIdentityByPidFn(processPid)
+    : await readProcessIdentityByPid(processPid, { fields: ['argv'] });
   if (
     processIdentity?.pid !== processPid
     || !Number.isInteger(processIdentity.processStartTimeMs)

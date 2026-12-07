@@ -12,6 +12,7 @@ import { ensureProtectedLocalStateDirectory } from '@/utils/fs/protectedLocalSta
 import {
   processGenerationMatches,
   processGenerationProvesReuse,
+  readCurrentProcessIdentity,
   readProcessIdentityByPid,
 } from './processIdentity';
 import { readProcessRunState as readProcessRunStateDefault, type ProcessRunState } from './processRunState';
@@ -305,7 +306,14 @@ export async function acquireSessionRunnerLock(params: Readonly<{
   }
 
   const readProcessIdentity = params.readProcessIdentityByPid ?? readProcessIdentityByPid;
-  const processIdentity = await readProcessIdentity(pid).catch(() => null);
+  const usesCurrentProcessIdentity = !params.readProcessIdentityByPid && pid === process.pid;
+  const observedSelfProcessIdentity = usesCurrentProcessIdentity
+    ? await readCurrentProcessIdentity().catch(() => null)
+    : null;
+  const observedTargetProcessIdentity = usesCurrentProcessIdentity
+    ? null
+    : await readProcessIdentity(pid).catch(() => null);
+  const processIdentity = observedSelfProcessIdentity ?? observedTargetProcessIdentity;
   const getCurrentProcessCommandHash = params.getCurrentProcessCommandHash ?? (async (pidToRead: number) => {
     const identity = await readProcessIdentity(pidToRead);
     return identity?.pid === pidToRead && identity.command ? hashProcessCommand(identity.command) : null;
@@ -382,7 +390,8 @@ export async function acquireSessionRunnerLock(params: Readonly<{
   }
 
   if (existing?.pid) {
-    const observedIdentity = existing.pid === pid ? processIdentity
+    const observedIdentity = existing.pid === pid && observedTargetProcessIdentity
+      ? observedTargetProcessIdentity
       : await readProcessIdentity(existing.pid).catch(() => null);
     const holderState = params.readProcessRunState
       ? await readHolderRunState(existing.pid)
