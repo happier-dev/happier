@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { redactFailureDiagnostic } from '../../apps/stack/scripts/utils/proc/proc.mjs';
+import { SOURCE_UI_ASSET_RECORD_FILENAME } from '../../apps/ui/scripts/sourceUiAssetPaths.mjs';
 import { readWorkspacePackages } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { installTestHomeEnvironment } from '../testing/testHomeEnvironment.mjs';
 import { mountCapturedWorkspaceDependencies } from './buildInputConvergence.mjs';
@@ -97,6 +98,7 @@ async function runFiles(worktree, dirs, files, tree) {
   const load = path => import(pathToFileURL(join(worktree, 'scripts/testing', path)).href);
   const rows = [];
   let lanes;
+  let uiPreparation;
   const unitPreparation = new Map();
   for (const file of files) {
     process.stderr.write(`[rolling-changed-tests] ${tree} ${file}\n`);
@@ -126,6 +128,16 @@ async function runFiles(worktree, dirs, files, tree) {
           ? [existsSync(packageConfig) ? packageConfig : join(worktree, 'vitest.config.ts')]
           : integrationConfigs(workspace, INTEGRATION_SCRIPTS.get(lane)).map(config => join(root, config));
         try {
+          if (ownerDir === 'apps/ui') {
+            const producer = join(root, 'scripts', 'prepareSourceUiAssets.mjs');
+            // Older judged trees may predate the source asset producer.
+            if (existsSync(producer)) {
+              const outputDir = join(root, '.expo', 'hstack', 'source-assets');
+              uiPreparation ??= import(pathToFileURL(producer).href).then(({ prepareSourceUiAssets }) =>
+                prepareSourceUiAssets({ uiPackageDir: root, outputDir, recordPath: join(outputDir, SOURCE_UI_ASSET_RECORD_FILENAME) }));
+              await uiPreparation;
+            }
+          }
           if (isUnit && workspace.scripts['test:unit:prepare'] !== undefined) {
             if (!unitPreparation.has(ownerDir)) {
               const { runPnpmCommand } = await load('lib/runPnpmCommand.ts');
