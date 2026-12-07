@@ -92,9 +92,14 @@ it.each(['own gateway', 'catalog refusal'] as const)('personal source projection
     const signal = new AbortController().signal;
     if (scenario === 'catalog refusal') {
       projectionKind = 'failed';
+      consumerAdmitted = false;
+      await expect(open({ authority, signal })).resolves.toBeNull();
+      expect(projectionReads).toBe(0);
+      expect(consumerAdmissions).toBe(1);
+      consumerAdmitted = true;
       await expect(open({ authority, signal })).rejects.toMatchObject({ failure: { reasonCode: 'provider_endpoint_rate_limited' } });
       expect(projectionReads).toBe(1);
-      expect(consumerAdmissions).toBe(0);
+      expect(consumerAdmissions).toBe(2);
       return;
     }
     const positive = await open({ authority, signal });
@@ -106,7 +111,8 @@ it.each(['own gateway', 'catalog refusal'] as const)('personal source projection
     expect(consumerAdmissions).toBe(1);
     expect(await positive.revalidate(signal)).toBe(true);
     expect(await positive.revalidate(signal)).toBe(true);
-    expect(consumerAdmissions).toBe(1);
+    expect(consumerAdmissions).toBe(3);
+    expect(projectionReads).toBe(1);
     for (const denied of ['unauthorized', 'foreign'] as const) {
       projectionKind = denied;
       const deniedAccess = await open({ authority: { ...authority, payload: { ...authority.payload,
@@ -123,11 +129,12 @@ it.each(['own gateway', 'catalog refusal'] as const)('personal source projection
     expect(await positive.revalidate(signal)).toBe(false);
     snapshot = { ...snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken('account') };
     expect(await positive.revalidate(signal)).toBe(true);
-    // Pushed withdrawal still retires an admitted operation; a later request
-    // cannot recover its old permission by reacquiring the shared gateway.
+    // Missing Home liveness refuses the request. The source handle owns its lifetime.
     consumerAdmitted = false;
-    await custody.revalidateRetainedClaims(signal);
+    expect(await positive.revalidate(signal)).toBe(false);
+    await positive.retire();
     const admissionsAfterWithdrawal = consumerAdmissions;
+    consumerAdmitted = true;
     expect(await positive.revalidate(signal)).toBe(false);
     expect(await positive.revalidate(signal)).toBe(false);
     expect(consumerAdmissions).toBe(admissionsAfterWithdrawal);
