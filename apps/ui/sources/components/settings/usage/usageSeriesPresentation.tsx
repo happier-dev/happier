@@ -327,11 +327,12 @@ export function usageHourRhythmTooltip(accentColor: string, triggerTestID: strin
     return (bucket, visual, _select, renderControl) => {
         const count = bucket.values[0]?.value;
         const value = count == null ? t('common.unavailable') : formatUsageEventCount(count);
-        const title = `${label} · ${bucket.label}`;
+        // The tooltip's header is the datum ("12 AM"): its card already names the chart, and the longer header broke
+        // after a separator ("Weekday × hour · Monday · / 12 AM", D309-6). A screen reader still hears the chart.
         return <ChartTooltip
-            title={title} placement="top"
+            title={bucket.label} placement="top"
             renderTrigger={interaction => renderControl({ interaction, testID: triggerTestID,
-                accessibilityLabel: `${title} · ${value}` })}
+                accessibilityLabel: `${label} · ${bucket.label} · ${value}` })}
             value={value}
             accentColor={accentColor} triggerStyle={{ flex: 1 }}>
             {visual}

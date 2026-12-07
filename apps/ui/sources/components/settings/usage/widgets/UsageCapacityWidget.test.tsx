@@ -698,7 +698,9 @@ it.each([['loaded_data', true], ['loaded_empty', false], ['not_loaded', false]] 
     const cell = screen.findHostByTestId('capacity.cell.mail');
     expect(cell?.props.accessibilityLabel).toContain(t('usage.board.plans.cellNoAllowance'));
     expect(cell?.props.accessibilityLabel).not.toContain(t('usage.board.plans.cellUnknown'));
-    expect(screen.getTextContent()).toContain(t('usage.board.plans.cellNoAllowance'));
+    // Standing in a figure's place the state reads as a sentence ("No allowance reported", C93-14), wrapping, not cut.
+    const sentence = t('usage.board.plans.cellNoAllowance');
+    expect(screen.getTextContent()).toContain(`${sentence.charAt(0).toLocaleUpperCase()}${sentence.slice(1)}`);
     expect(screen.findHostByTestId('capacity.unread')).toBeNull();
   } else {
     expect(screen.findHostByTestId('capacity.cell.mail')).toBeNull();

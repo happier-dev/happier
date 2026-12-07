@@ -1926,11 +1926,12 @@ describe('Work and Coach widget bodies', () => {
         accounting: { ...slice.accounting!, totals: { ...slice.accounting!.totals, eventCount: 3, cost: cost(0.009) }, contributions: rows },
         work: allocateFixtureWork({ contributions: rows, evidence: [] }) })}
       id="usage_session_value" testID="value" />);
-    const phrase = usageCostKindPhrase(basis);
     const text = screen.getTextContent();
-    expect(text.split(phrase)).toHaveLength(2);
+    // Said once, as the basis chip Period summary also shows (D308-10): one chip, on the total, and no caption words.
     const hero = screen.findAllByType(HappierDataMetric).find(node => node.props.label === usagePeriodPhrase(sessionQuery));
-    expect(hero?.props.caption).toContain(phrase);
+    expect(hero?.props.basis).toBeTruthy();
+    expect(hero?.props.caption).toBeUndefined();
+    expect(screen.findAllHostsByTestId('value.autopsy.cost.basis')).toHaveLength(1);
     const largest = screen.findAllByType(HappierDataMetric).find(node => node.props.label === t('usage.board.work.largestTurn'));
     expect(largest?.props.valueFormatter(largest.props.value)).toMatch(/^\$0\.005\d*$/);
     // A reported cost is never called API-equivalent.
@@ -3175,7 +3176,8 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
         work: allocateFixtureWork({ contributions: rows, evidence: [] }) })}
       id="usage_session_value" testID="value" />);
     const costFact = screen.findAllByType(HappierDataMetric).find(node => node.props.label === t('usage.cost'));
-    expect(costFact?.props.caption).toContain(usageCostKindPhrase('api_equivalent'));
+    expect(costFact?.props.basis).toBeTruthy();
+    expect(screen.findAllHostsByTestId('value.autopsy.cost.basis')).toHaveLength(1);
     const timeline = screen.findAllByType(UsageWorkSectionTitle).find(node => node.props.children === t('usage.board.work.costOverTime'));
     expect(timeline?.props.caption).toBe(`USD · ${t('usage.board.work.costElapsedCaption')}`);
   });

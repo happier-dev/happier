@@ -1023,15 +1023,20 @@ function CapacityCell(
               address under it keep the whole width (acceptance 11-21 #4). */}
           {/* A full cell keeps its figure's line, so the names in one row stay on one line. */}
           {/* The badge follows the figure it ranks ("69% ①"), never the far end of a wide cell (C93-15). */}
+          {/* Beside metered neighbours an unreported cell says its state in the figure's place, as a sentence that wraps
+              rather than "no allowance report…" (C93-10, C93-14); its badge then rides with the name, as when the line
+              above says the state once (C93-15). */}
           {props.lone ? null : <View style={[styles.cellHead, { minHeight: text.title.lineHeight }]}>
-            {figureShown ?? (qualifierAsFigure
-              ? <Text style={[styles.cellDetail, text.detail, styles.cellQualifier]} numberOfLines={1}>{statusDetail}</Text>
-              : null)}{rank}</View>}
+            {figureShown ?? (qualifierAsFigure && statusDetail !== null
+              ? <Text style={[styles.cellDetail, text.detail, styles.cellQualifier]} numberOfLines={2}>
+                {`${statusDetail.charAt(0).toLocaleUpperCase()}${statusDetail.slice(1)}`}</Text>
+              : null)}{qualifierAsFigure ? null : rank}</View>}
           {/* The only account is named by the headline above the bar (lab p2pool A6: "Max 20× 36% left · resets"),
               so the bar is never followed by a name that reads as a second fact (review 77B V16). */}
           {props.lone ? rank : (
             <View style={styles.cellHead}>
               <View style={styles.cellIdentity}><UsagePlanIdentity name={props.name} compact column /></View>
+              {qualifierAsFigure ? rank : null}
             </View>
           )}
           {/* The caption's line is held for every account from the first frame, the one that never answers

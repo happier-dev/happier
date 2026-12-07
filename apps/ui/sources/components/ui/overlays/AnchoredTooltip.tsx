@@ -37,10 +37,17 @@ export default function AnchoredTooltip(props: Readonly<{
     testID?: string;
     placement?: 'top' | 'bottom' | 'left' | 'right';
 }>) {
+    // Help belongs to its control: once a scroll takes the control out of view, the bubble goes too, instead of
+    // staying pinned at the viewport's edge over the page's header (D309-7). The next hover or focus shows it again.
+    const [anchorHidden, setAnchorHidden] = React.useState(false);
+    const hide = React.useCallback(() => setAnchorHidden(true), []);
+    if (anchorHidden) return null;
     return (
         <Popover
             open
             passive
+            dismissWhenAnchorHidden
+            onRequestClose={hide}
             anchorRef={props.anchorRef}
             backdrop={false}
             boundaryRef={null}

@@ -31,6 +31,7 @@ import {
   usageDimensionLabel,
   usagePeriodPhrase,
   useUsageSessionRecipient,
+  useUsageSessionPageHost,
   usageQuerySingleSession,
   useUsageAnalyticsView,
   useUsagePluginTheme,
@@ -39,6 +40,8 @@ import {
 import { useUsageWork } from './useUsageWork';
 import { useUsageChartDetails } from './usageMountedControls';
 import { usageCostKindPhrase, usagePageCostCaption } from '../usageCostPresentation';
+import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
+import { UsageCostBasisChip } from './UsageModelPrices';
 import { useSessionMetadata } from '@/sync/store/hooks';
 import { findModelOptionForEffectiveModelId, getModelOptionsForSession } from '@/sync/domains/models/modelOptions';
 import { summarizeUsageWorkSession, type UsageWorkMoneyBasis, type UsageWorkTurnRow } from './usageWorkPresentation';
@@ -115,6 +118,9 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
   // A viewer given access to this Session sees their own account's usage in it: its label says so, and zero is the
   // answer, never the dashboard's empty state (acceptance r226 #62).
   const viewerOwn = useUsageSessionRecipient(selected, props.serverId);
+  // On a Session's own page its total leads at the Period summary's hero size, on its own line (lab uledger-A "$38",
+  // D309-9); embedded in Work beside other Sessions it stays one stat among its neighbours.
+  const leadsPage = useUsageSessionPageHost() !== null;
   const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
   const linksNotice = usageWorkLinksNotice(props.slice, pageHasDetail);
   const { metric, costBasis } = props.query;
@@ -261,6 +267,11 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
   const amountText = (value: number | null, basis: { kind: string; currency: string } | null = summary?.moneyBasis ?? null) =>
     value !== null && saidOnce(basis) ? formatUsageCost(value, basis!.currency) : format(value, basis);
   const metricLabel = metric === 'cost' ? t('usage.cost') : t('usage.tokens');
+  const costChip = cost && cost.unavailableReason === null && cost.selection && cost.amountUsd !== null
+    ? (figure: number | null) => <UsageCostBasisChip slice={props.slice} kind={cost.selection!.kind}
+      appCalls={readUsageAppCallsEnvironmentIds(props.query.sources) !== null}
+      figure={figure === null ? '' : qualifyUsageRecapTotal(formatUsageCost(figure, costCurrency), recapTotals?.costQualifier)}
+      testID={`${props.testID}.cost.basis`} /> : null;
   const outcomes = autopsy?.outcomes ?? [];
   // The answer to "why is this Session expensive": where it went, largest first; the timeline above keeps the order.
   const ranked = [...turns].sort((left, right) => compareUsageMeasurementsDescending(left.amount, right.amount));
@@ -290,9 +301,11 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
       ) : accounting || autopsy && turns.length > 0 ? (
         <View style={styles.summary} testID={`${props.testID}.summary`}>
           <View style={styles.facts}>
-            <HappierDataMetric
+            {/* The money's basis is the same chip Period summary shows beside its cost, never plain words in one card and
+                a chip in the next (D308-10). A cost the owner could not total keeps its reason as the caption. */}
+            <View style={leadsPage ? styles.heroFact : null}><HappierDataMetric
               theme={theme}
-              size="stat"
+              size={leadsPage ? 'hero' : 'stat'}
               showLabel
               label={usagePeriodPhrase(props.query, { viewerOwn })}
               // Unknown is never the headline: a quiet dash, with the reason in the caption.
@@ -300,8 +313,9 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
               valueFormatter={value => metric === 'cost'
                 ? qualifyUsageRecapTotal(formatUsageCost(value, costCurrency), recapTotals?.costQualifier)
                 : qualifyUsageRecapTotal(format(value), recapTotals?.tokensQualifier)}
-              caption={metric === 'cost' && cost ? usagePageCostCaption(cost, props.query.sources) : undefined}
-            />
+              {...(metric === 'cost' && costChip ? { basis: costChip(amount) } : {
+                caption: metric === 'cost' && cost ? usagePageCostCaption(cost, props.query.sources) : undefined })}
+            /></View>
             {metric !== 'cost' && cost ? (
               <HappierDataMetric
                 theme={theme}
@@ -310,7 +324,7 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
                 label={t('usage.cost')}
                 value={cost.amountUsd ?? '—'}
                 valueFormatter={value => qualifyUsageRecapTotal(formatUsageCost(value, costCurrency), recapTotals?.costQualifier)}
-                caption={usagePageCostCaption(cost, props.query.sources)}
+                {...(costChip ? { basis: costChip(cost.amountUsd) } : { caption: usagePageCostCaption(cost, props.query.sources) })}
               />
             ) : null}
             <HappierDataMetric
@@ -493,6 +507,7 @@ const styles = StyleSheet.create((theme) => ({
   body: { gap: 14, minWidth: 0 },
   summary: { gap: theme.space.s10, minWidth: 0 },
   facts: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s32, rowGap: theme.space.s12 },
+  heroFact: { flexBasis: '100%' },
   outcome: { flexDirection: 'row', alignItems: 'flex-start', columnGap: theme.space.s8 },
   outcomeMarks: { flexDirection: 'row', alignItems: 'center', flexShrink: 0 },
   outcomeText: { ...Typography.default(), color: theme.colors.text.secondary, flex: 1, minWidth: 0 },

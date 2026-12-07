@@ -88,7 +88,8 @@ export function usageActivityGridPresentation(activity: readonly UsageSummaryAct
 export function usageGridTooltip(accentColor: string, triggerTestID: string, label: string): NonNullable<HeatmapProps['renderCell']> {
     const renderCell: NonNullable<HeatmapProps['renderCell']> = (cell, visual, _select, renderControl) => {
         const value = cell.value === null || !Number.isFinite(cell.value) ? t('usage.noData.title') : cell.valueLabel ?? formatHappierDataValue(cell.value);
-        return <ChartTooltip title={`${label} · ${cell.label}`} value={value} accentColor={accentColor} placement="top"
+        // The header is the datum ("Monday · 12 AM"); the card names the chart, and the screen reader hears it (D309-6).
+        return <ChartTooltip title={cell.label} value={value} accentColor={accentColor} placement="top"
             renderTrigger={interaction => renderControl({ interaction, accessibilityLabel: `${label} · ${cell.label}: ${value}`, testID: triggerTestID })}
             triggerStyle={{ flex: 1 }}>{visual}</ChartTooltip>;
     };
