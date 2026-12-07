@@ -1,4 +1,5 @@
 import { z } from 'zod/mini';
+import type { QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { PROVIDER_OFFER_KINDS_V1, PROVIDER_OFFER_PLATFORM_MODES_V1, type PublicProviderOfferV1 } from '@happier-dev/protocol/plans/providerOffersV1';
 
 const httpsUrl = z.string().check(z.url(), z.refine(value => {
@@ -62,18 +63,22 @@ export function normalizeProviderOffersConfig(raw: string): string | null {
 
 export type PublicProviderOffer = Readonly<PublicProviderOfferV1>;
 
-export function resolveProviderOffers(offers: readonly ProviderOfferV1[], context: Readonly<{
+export async function resolveProviderOffers(offers: readonly ProviderOfferV1[], context: Readonly<{
     region: string;
     platformMode: ProviderOfferV1['platformModes'][number];
-    connectedServices: readonly Readonly<{ pluginId: string; descriptorId: string }>[];
+    readConnectedServices: (services: readonly QualifiedConnectedAccountServiceRef[]) => Promise<readonly QualifiedConnectedAccountServiceRef[]>;
     now: Date;
-}>): PublicProviderOffer[] {
-    return offers.filter(offer => new Date(offer.approvedAt) <= context.now
+}>): Promise<PublicProviderOffer[]> {
+    const eligible = offers.filter(offer => new Date(offer.approvedAt) <= context.now
         && offer.platformModes.includes(context.platformMode)
         && (!offer.regions || offer.regions.includes(context.region))
-        && new Date(offer.validUntil) > context.now
-        && (offer.audience === 'all' || !context.connectedServices.some(service =>
-            service.pluginId === offer.pluginId && service.descriptorId === offer.descriptorId)))
+        && new Date(offer.validUntil) > context.now);
+    const conditionalServices = eligible.filter(offer => offer.audience === 'no_connected_account')
+        .map(offer => ({ pluginId: offer.pluginId, localId: offer.descriptorId }));
+    const connectedServices = conditionalServices.length ? await context.readConnectedServices(conditionalServices) : [];
+
+    return eligible.filter(offer => offer.audience === 'all' || !connectedServices.some(service =>
+        service.pluginId === offer.pluginId && service.localId === offer.descriptorId))
         .sort((a, b) => a.pluginId.localeCompare(b.pluginId) || a.descriptorId.localeCompare(b.descriptorId))
         .map(({ pluginId, descriptorId, kind, url, userBenefit, validUntil }) => ({
             pluginId, descriptorId, kind, url, ...(userBenefit ? { userBenefit } : {}), validUntil,

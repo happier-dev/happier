@@ -9,6 +9,7 @@ import { buildUsageJourney, usageJourneys } from './usage.mjs';
 import providersMinimum from './providers.minimum.json' with { type: 'json' };
 import providersIdleMinimum from './providersIdle.minimum.json' with { type: 'json' };
 import providerEditorMinimum from './providerEditor.minimum.json' with { type: 'json' };
+import providerOffersMinimum from './providerOffers.minimum.json' with { type: 'json' };
 import providerModelContextWindowMinimum from './providerModelContextWindow.minimum.json' with { type: 'json' };
 import newSessionBorrowedModelPickerMinimum from './newSessionBorrowedModelPicker.minimum.json' with { type: 'json' };
 import connectedAccountsMinimum from './connectedAccounts.minimum.json' with { type: 'json' };
@@ -321,7 +322,7 @@ export const journeys = Object.freeze({
   teamSeatRequest: { steps: ['attempt a seated role for a disposable guest when Team seats are full', 'read pending seat request as Team admin'] },
   teamUsage: { browser: { definition: true, fixtureOverride: true },
     steps: ['POST /v1/teams/usage with teamId as Team admin', 'observe aggregate usage'] },
-  providerOffers: { browser: route('/settings/plan/funded', '[data-testid="plan-funding-screen"]'),
+  providerOffers: { justification: providerOffersMinimum, browser: route('/settings/plan/funded', '[data-testid="plan-funding-screen"]'),
     steps: ['GET /v1/provider-offers', 'observe available offers'] },
   referralClaim: { steps: ['POST /v1/account/referral-attribution with a disposable referral code', 'observe attribution result'] },
   homePlansPreview: { steps: ['read Home Plans Editor state', 'preview a change without applying it', 'observe account impact'] },

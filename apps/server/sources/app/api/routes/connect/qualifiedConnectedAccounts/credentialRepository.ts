@@ -2171,6 +2171,36 @@ export async function listAllQualifiedConnectedAccountsInTx(
     return await listQualifiedConnectedAccountsByFilterInTx(tx, params);
 }
 
+/** Identify which requested services already have a credential owned by this Account. */
+export async function listPresentQualifiedConnectedAccountServices(params: Readonly<{
+    accountId: string;
+    services: readonly QualifiedConnectedAccountServiceRef[];
+}>): Promise<QualifiedConnectedAccountServiceRef[]> {
+    const servicesByDigest = new Map<string, QualifiedConnectedAccountServiceRef>();
+    for (const service of params.services) {
+        const parsed = QualifiedConnectedAccountServiceRefSchema.safeParse(service);
+        if (parsed.success) servicesByDigest.set(createQualifiedConnectedAccountServiceDigest(parsed.data), parsed.data);
+    }
+    const chunks = portableQueryChunks({ values: [...servicesByDigest.keys()], bindingsPerValue: 1, fixedBindings: 1 });
+    if (chunks.length === 0) return [];
+
+    return await inReadSnapshot(async tx => {
+        const present: QualifiedConnectedAccountServiceRef[] = [];
+        for (const chunk of chunks) {
+            // The Account/service index answers existence without loading any credential profiles.
+            const rows = await tx.serviceAccountToken.groupBy({
+                by: ['qualifiedServiceDigest'],
+                where: { accountId: params.accountId, qualifiedServiceDigest: { in: [...chunk] } },
+            });
+            for (const { qualifiedServiceDigest } of rows) {
+                const service = servicesByDigest.get(qualifiedServiceDigest);
+                if (service) present.push(service);
+            }
+        }
+        return present;
+    }, { singleStatementRead: chunks.length === 1 });
+}
+
 export async function listAllQualifiedConnectedAccountsForLegacyProjectionInTx(
     tx: QualifiedConnectedAccountListStorage,
     params: Readonly<{ accountId: string }>,

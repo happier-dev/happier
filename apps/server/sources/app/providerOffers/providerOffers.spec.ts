@@ -23,19 +23,23 @@ describe('Provider offers', () => {
         expect(readProviderOffers({ HAPPIER_PROVIDER_OFFERS__CONFIG: JSON.stringify({ v: 1, offers: [offer] }) }).ok).toBe(true);
     });
 
-    it('filters eligibility and projects no private deal terms in deterministic provider order', () => {
+    it('filters eligibility and projects no private deal terms in deterministic provider order', async () => {
         const second = { ...offer, pluginId: 'happier.machine.railway', descriptorId: 'railway-account', url: 'https://railway.com/', audience: 'all' } as const;
         const parsed = readProviderOffers({ HAPPIER_PROVIDER_OFFERS__CONFIG: JSON.stringify({ v: 1, offers: [offer, second] }) });
         expect(parsed.ok).toBe(true);
         if (!parsed.ok) return;
-        const resolved = resolveProviderOffers(parsed.offers, { region: 'NL', platformMode: 'web', connectedServices: [], now: new Date('2026-02-01T00:00:00.000Z') });
+        const context = {
+            region: 'NL', platformMode: 'web' as const, readConnectedServices: async () => [],
+            now: new Date('2026-02-01T00:00:00.000Z'),
+        };
+        const resolved = await resolveProviderOffers(parsed.offers, context);
         expect(resolved.map(entry => entry.pluginId)).toEqual(['happier.machine.railway', 'happier.machine.vercel']);
         expect(JSON.stringify(resolved)).not.toContain('commission');
-        expect(resolveProviderOffers(parsed.offers, { region: 'NL', platformMode: 'web', connectedServices: [
-            { pluginId: offer.pluginId, descriptorId: offer.descriptorId },
-        ], now: new Date('2026-02-01T00:00:00.000Z') })).toHaveLength(1);
-        expect(resolveProviderOffers(parsed.offers, { region: 'US', platformMode: 'ios', connectedServices: [], now: new Date('2026-02-01T00:00:00.000Z') })).toEqual([]);
-        expect(resolveProviderOffers(parsed.offers, { region: 'NL', platformMode: 'web', connectedServices: [], now: new Date('2025-12-01T00:00:00.000Z') })).toEqual([]);
+        expect(await resolveProviderOffers(parsed.offers, {
+            ...context, readConnectedServices: async () => [{ pluginId: offer.pluginId, localId: offer.descriptorId }],
+        })).toHaveLength(1);
+        expect(await resolveProviderOffers(parsed.offers, { ...context, region: 'US', platformMode: 'ios' })).toEqual([]);
+        expect(await resolveProviderOffers(parsed.offers, { ...context, now: new Date('2025-12-01T00:00:00.000Z') })).toEqual([]);
     });
 
     it('defaults to empty and permits a valid long-lived offer', () => {
