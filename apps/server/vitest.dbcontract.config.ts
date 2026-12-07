@@ -43,7 +43,7 @@ export default defineConfig({
                 resolve(__dirname, '../cli/src/deployments/deploymentComposeJourney.composed.integration.spec.ts'),
             ] : []),
             ...(process.env.HAPPIER_DB_PROVIDER === 'postgres' ? [
-                'sources/app/plans/managedServerUsage.sqlite.integration.spec.ts',
+                'sources/app/plans/managedServerUsage.sqlite.composed.integration.spec.ts',
                 'sources/app/machines/managed/hostedPresetController.composed.integration.spec.ts',
                 'sources/app/workers/homeMonitorWorker.sqlite.integration.spec.ts',
                 'sources/app/api/routes/connect/connectRoutes.externalAuthParams.core.integration.spec.ts',
