@@ -109,13 +109,16 @@ function useSourceRead<TResult>(source: Source, operation: PluginUiTargetedContr
           try {
             while (requested && !signal.aborted) {
               requested = false;
-              const raw = await host.executeAction(sourceReadAction, {
-                ...draft, role: operation.role, sourceSelection: selected.selection,
-              }, { signal, selectedActionInput });
-              if (!signal.aborted) setState({ kind: 'result', result: parse(raw), selection: selected.selection });
+              try {
+                const raw = await host.executeAction(sourceReadAction, {
+                  ...draft, role: operation.role, sourceSelection: selected.selection,
+                }, { signal, selectedActionInput });
+                if (!signal.aborted) setState({ kind: 'result', result: parse(raw), selection: selected.selection });
+              } catch (error) {
+                // A notification received during this read still owns a follow-up read.
+                if (!signal.aborted && !requested) setState({ kind: 'failed', error });
+              }
             }
-          } catch (error) {
-            if (!signal.aborted) setState({ kind: 'failed', error });
           } finally { reading = false; }
         };
         const refreshRead = () => {

@@ -975,9 +975,24 @@ describe('Database Insights surfaces', () => {
       expect(sourceRead.mock.calls[0]?.[0].input).toEqual({
         target: descriptor.target, role: 'list', sourceSelection: (await selectedList)?.selection,
       });
+      if (watchKind === 'live') {
+        let failRead!: (error: PluginError) => void;
+        const heldRead = new Promise<JsonValue>((_resolve, reject) => { failRead = reject; });
+        sourceRead.mockImplementationOnce(() => heldRead);
+        await page.press(await page.getByRole('button', { name: 'Refresh' }));
+        expect(sourceRead).toHaveBeenCalledTimes(2);
+        await act(async () => { page.invalidateResource({ pluginId: contributorPluginId, localId: 'changes' }, `sha256:${'d'.repeat(64)}`); });
+        expect(sourceRead).toHaveBeenCalledTimes(2);
+        findingTitle = 'Finding from the newer source update';
+        failRead(new PluginError({ code: 'plugin_resource_transport_unavailable' }));
+        await settle();
+        expect(await page.queryByRole('button', { name: findingTitle })).toBeTruthy();
+        expect(sourceRead).toHaveBeenCalledTimes(3);
+      }
       await page.press(await page.getByRole('button', { name: findingTitle }));
       await settle();
-      expect(sourceRead).toHaveBeenCalledTimes(2);
+      const selectedReads = watchKind === 'live' ? 4 : 2;
+      expect(sourceRead).toHaveBeenCalledTimes(selectedReads);
       expect(sourceWatches.mock.calls.filter(([call]) => typeof call.resource === 'object'
         && 'pluginId' in call.resource && call.resource.pluginId === contributorPluginId)).toHaveLength(1);
       const selectedDetail = await pick.mock.results.at(-1)?.value;
@@ -1002,7 +1017,7 @@ describe('Database Insights surfaces', () => {
       await act(async () => { await actionControl.press('Ask for investigation'); });
       expect(prepare).toHaveBeenCalledOnce();
       expect(pick).toHaveBeenCalledTimes(selectionsOnOpen);
-      expect(sourceRead).toHaveBeenCalledTimes(2);
+      expect(sourceRead).toHaveBeenCalledTimes(selectedReads);
       expect(prepare.mock.lastCall?.[0].input).toEqual({ target: descriptor.target, recordKey: 'n-plus-one-17',
         sourceSelection: { target: { pluginId, sourceCustody: target.sourceCustody }, point: { pointId, protocol }, contributor: {
           pluginId: contributorPluginId, contributionId: sourceRef.localId, sourceCustody: { kind: 'development', registeredRootId: 'source-root' },
