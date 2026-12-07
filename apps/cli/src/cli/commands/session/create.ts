@@ -6,8 +6,8 @@ import { buildBackendTargetKey, parseBackendTargetKey } from '@happier-dev/proto
 import { hasFlag } from '@/cli/commands/shared/argvFlags';
 import { wantsJson, printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { mapUnknownErrorToControlError } from '@/cli/control/controlErrorMapping';
-import { DEFAULT_CATALOG_AGENT_ID } from '@/backends/types';
-import { resolveProfileRoutedBackendTargetFromSettings } from '@/cli/profileDefaultAgentRouting';
+import { fetchCustomProfilesForProfileRouting, resolveProfileDefaultBackendTarget } from '@/cli/profileDefaultAgentRouting';
+import { resolveProfileByQuery } from '@/settings/profiles/resolveProfileForAgent';
 import type { Credentials } from '@/persistence';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { normalizeActionExecuteResult } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
@@ -27,6 +27,9 @@ async function resolveSessionCreateConnectedServices(params: Readonly<{
   executor: ReturnType<typeof createCliActionExecutorFromCredentials>;
   parsedOptions: ReturnType<typeof parseSessionCreateSpawnOptions>;
 }>): Promise<Record<string, unknown>> {
+  // Resume-only settles a submitted nonce. Current auth inventory cannot change that launch.
+  if (params.parsedOptions.resumeSpawnAttempt) return params.parsedOptions.actionInput;
+
   const intent = params.parsedOptions.connectedServicesAuthIntent;
   if (!intent || intent.kind === 'default') return params.parsedOptions.actionInput;
 
@@ -90,33 +93,29 @@ export async function cmdSessionCreate(
     throw new Error(`Usage: ${SESSION_CREATE_USAGE}`);
   }
 
-  // A launch profile with a default backend routes the agent when the caller did not
-  // choose one explicitly; the parser emits `agentId` only for that no-choice case.
-  const profileIdForRouting = typeof parsedOptions.actionInput.profileId === 'string'
-    ? parsedOptions.actionInput.profileId.trim()
-    : '';
-  const shouldRouteProfileDefault = profileIdForRouting.length > 0
-    && parsedOptions.actionInput.agentId === DEFAULT_CATALOG_AGENT_ID;
-  const routedTarget = shouldRouteProfileDefault
-    ? await resolveProfileRoutedBackendTargetFromSettings({
-      profileQuery: profileIdForRouting,
-      credentials,
-    })
-    : null;
-  const effectiveParsedOptions = routedTarget
-    ? {
-      ...parsedOptions,
-      backendTargetKey: buildBackendTargetKey(routedTarget),
-      actionInput: (() => {
-        const { agentId: _implicitAgentId, ...input } = parsedOptions.actionInput;
-        return { ...input, backendTargetKey: buildBackendTargetKey(routedTarget) };
-      })(),
-    }
-    : parsedOptions;
-
   const executor = createCliActionExecutorFromCredentials({ credentials });
   let actionRes;
   try {
+    let effectiveParsedOptions = parsedOptions;
+    if (parsedOptions.profileQuery && !parsedOptions.resumeSpawnAttempt) {
+      const profile = resolveProfileByQuery({
+        query: parsedOptions.profileQuery,
+        customProfiles: await fetchCustomProfilesForProfileRouting(credentials),
+      });
+      effectiveParsedOptions = { ...parsedOptions, actionInput: { ...parsedOptions.actionInput, profileId: profile.id } };
+      if (!parsedOptions.backendTargetKey) {
+        const defaultTarget = resolveProfileDefaultBackendTarget(profile);
+        if (defaultTarget) {
+          const backendTargetKey = buildBackendTargetKey(defaultTarget);
+          const { agentId: _implicitAgentId, ...actionInput } = effectiveParsedOptions.actionInput;
+          effectiveParsedOptions = {
+            ...effectiveParsedOptions,
+            backendTargetKey,
+            actionInput: { ...actionInput, backendTargetKey },
+          };
+        }
+      }
+    }
     const actionInput = await resolveSessionCreateConnectedServices({
       executor,
       parsedOptions: effectiveParsedOptions,

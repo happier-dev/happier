@@ -18,17 +18,22 @@ export function resolveProfileForBackendTarget(params: Readonly<{
   query: string;
   customProfiles: ReadonlyArray<AIBackendProfile>;
 }>): AIBackendProfile {
+  const profile = resolveProfileByQuery(params);
+  assertProfileCompatibleWithBackendTarget(profile, params.backendTarget);
+  return profile;
+}
+
+export function resolveProfileByQuery(params: Readonly<{
+  query: string;
+  customProfiles: ReadonlyArray<AIBackendProfile>;
+}>): AIBackendProfile {
   const resolved = resolveBackendProfile({ query: params.query, customProfiles: params.customProfiles });
   if (!resolved.ok) {
-    if (resolved.reason === 'ambiguous_name') {
-      throw new Error(
-        `Ambiguous profile name "${params.query}". Matches: ${formatCandidatesList(resolved.candidates)}. Use --profile <id>.`,
-      );
-    }
-    throw new Error(`Unknown profile "${params.query}". Run "happier profiles list" to see available profiles.`);
+    const message = resolved.reason === 'ambiguous_name'
+      ? `Ambiguous profile name "${params.query}". Matches: ${formatCandidatesList(resolved.candidates)}. Use --profile <id>.`
+      : `Unknown profile "${params.query}". Run "happier profiles list" to see available profiles.`;
+    throw Object.assign(new Error(message), { code: 'invalid_arguments' });
   }
-
-  assertProfileCompatibleWithBackendTarget(resolved.profile, params.backendTarget);
   return resolved.profile;
 }
 

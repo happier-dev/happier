@@ -138,7 +138,7 @@ happier codex --profile "Work Codex"
 happier gemini --profile gemini-vertex
 ```
 
-In unreleased development builds, a bare `happier --profile <profile>` (without an agent subcommand) starts the profile's **default backend**, including a configured ACP backend. For example, `happier --profile openai` starts Codex. A custom profile is resolved after sign-in when authentication is needed. `happier session create --launch-profile <profile>` without `--backend` uses the same default; scripted session creation requires an existing login.
+In unreleased development builds, a bare `happier --profile <profile>` (without an agent subcommand) starts the profile's **default backend**, including a configured ACP backend. For example, `happier --profile openai` starts Codex. A custom profile is resolved after sign-in when authentication is needed. `happier session create --launch-profile <id-or-name>` accepts the same profile selector and uses the profile's default backend when you omit `--backend`. Scripted session creation requires an existing login.
 
 An explicit agent subcommand or `session create --backend` takes precedence over the profile default. If the profile has no default backend, the existing default backend runs and reports any profile compatibility error as before. Use `--refresh-settings` to select and apply the profile from refreshed account settings.
 
