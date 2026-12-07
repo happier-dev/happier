@@ -48,6 +48,7 @@ import { SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/se
 import { materializeWorkflowDefinitionAuthorityV1, type MaterializeWorkflowAcceptedSnapshotV1Input } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { isWorkflowTriggerAgentCallerV1 } from './workflowTriggerActions.js';
 import { collectWorkflowTriggerEventReferencesV1 } from '../../workflows/workflowTriggerEventReferenceV1.js';
+import { prepareEditableWorkflowDefinitionV1 } from '../../workflows/workflowDefinitionRunWhenV1.js';
 
 export type WorkflowDefinitionArtifactHeaderRow = Readonly<{
   artifactId: string; header: Readonly<Record<string, unknown>>; headerVersion: number; updatedAt: number;
@@ -155,7 +156,10 @@ export function createWorkflowDefinitionActions(params: Readonly<{
 }>) {
   const normalizeForSave = async (input: Readonly<{ definitionId: string; definition: unknown;
     intendedTriggers?: CreateInput['intendedTriggers'] }>, context?: WorkflowIngressContextV1) => {
-    const definition = normalize(input.definition, context);
+    const { definition, editability } = prepareEditableWorkflowDefinitionV1(normalize(input.definition, context), 'save');
+    if (editability) throw Object.assign(new Error('workflow_definition_invalid'), {
+      code: 'invalid_input', details: { issues: [editability.issue] },
+    });
     if (collectWorkflowTriggerEventReferencesV1(definition).length === 0) return definition;
     if (!params.readWorkflowTriggerEvents) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
     const triggerEvents = await params.readWorkflowTriggerEvents({ workflow: input.definitionId,
@@ -259,7 +263,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
     });
     const actor = savedBy(caller);
     return { definitionId: input.definitionId, revision: result.revision, definition,
-      destinations: deriveWorkflowDestinationsV1({ definition }), metadata: input.metadata, access: existing.access,
+      destinations: deriveWorkflowDestinationsV1({ definition }), metadata, access: existing.access,
       ...(actor ? { savedBy: actor } : {}) };
   };
   return {
@@ -268,8 +272,12 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       const input = WorkflowDefinitionImportRequestV1Schema.parse(raw);
       const parsed = 'yaml' in input ? await parseWorkflowDocumentYamlIngressV1(input.yaml, context)
         : parseWorkflowDocumentJsonIngressV1(input.json, context);
-      return WorkflowDefinitionImportResultV1Schema.parse(parsed.ok
-        ? { ...parsed, classification: 'unsaved_definition' } : parsed);
+      if (!parsed.ok) return WorkflowDefinitionImportResultV1Schema.parse(parsed);
+      const { definition, editability } = prepareEditableWorkflowDefinitionV1(parsed.document.definition);
+      return WorkflowDefinitionImportResultV1Schema.parse({
+        ...parsed, document: { ...parsed.document, definition }, classification: 'unsaved_definition',
+        ...(editability ? { editability } : {}),
+      });
     },
     exportDocument: async (raw: z.infer<typeof WorkflowDefinitionExportRequestV1Schema>, context?: WorkflowIngressContextV1, signal?: AbortSignal) => {
       const input = WorkflowDefinitionExportRequestV1Schema.parse(raw);
@@ -575,7 +583,11 @@ export function createWorkflowDefinitionActions(params: Readonly<{
     edit: async (input: WorkflowDefinitionEditRequestV1, context?: WorkflowIngressContextV1, caller?: DefinitionCaller) => {
       const existing = await read({ definitionId: input.definitionId });
       assertRevisionMatches(existing.revision, input.expectedRevision);
-      const edited = applyWorkflowDefinitionEditsV1({ ...existing.definition, name: existing.metadata.title }, input.ops);
+      const { definition: editable, editability } = prepareEditableWorkflowDefinitionV1(existing.definition);
+      if (editability) throw Object.assign(new Error('workflow_definition_edit_invalid'), {
+        code: 'invalid_input', details: { issues: [editability.issue] },
+      });
+      const edited = applyWorkflowDefinitionEditsV1({ ...editable, name: existing.metadata.title }, input.ops);
       if (!edited.ok) {
         throw Object.assign(new Error('workflow_definition_edit_invalid'), {
           code: 'invalid_input', details: { issues: [{ code: edited.issue.code, path: ['ops', edited.issue.opIndex] }] },

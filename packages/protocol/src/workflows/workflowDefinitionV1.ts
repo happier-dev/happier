@@ -21,7 +21,9 @@ import {
   WorkflowParticipantBindingV1Schema,
   WorkflowLeafExecutionTargetV1Schema as WorkflowRunExecutionTargetV1Schema,
 } from './workflowV1.js';
-import { WorkflowDefinitionIdV1Schema, WorkflowRunIdV1Schema } from './workflowIdsV1.js';
+import { WorkflowArtifactRevisionV1Schema, WorkflowDefinitionIdV1Schema, WorkflowRunIdV1Schema, WorkflowRunSeedAddressV1Schema, type WorkflowArtifactRevisionV1 } from './workflowIdsV1.js';
+export { WorkflowArtifactRevisionV1Schema, type WorkflowArtifactRevisionV1 } from './workflowIdsV1.js';
+import { WorkflowInvocationPathV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema } from './workflowProgressV1.js';
 import { DiscussionAddressV1Schema, DiscussionMessageRefV1Schema } from '../discussions/references.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import { StrictJsonValueSchema, sameStrictJsonValue } from '../json/strictJsonValue.js';
@@ -31,7 +33,11 @@ import { resolvePermissionPrivilegeOrdinal } from '../actions/permissionPrivileg
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { AutomationIdV1Schema } from '../automations/automationIdV1.js';
 import { SessionInputSourceAuthorityV1Schema } from '../sessions/messages/sessionInputAdmission.js';
-import { WorkflowBlockIdSchema, WorkflowInputNameSchema, WorkflowTriggerEventReferenceV1Schema } from './workflowReferenceV1.js';
+import { WorkflowBlockIdSchema, WorkflowInputNameSchema, WorkflowResolvedInputsV1Schema, WorkflowTriggerEventReferenceV1Schema } from './workflowReferenceV1.js';
+export { WorkflowResolvedInputsV1Schema, type WorkflowResolvedInputsV1 } from './workflowReferenceV1.js';
+export { WorkflowDefinitionContentUnavailableReasonV1Schema, type WorkflowDefinitionContentUnavailableReasonV1 } from './workflowDefinitionRefV1.js';
+import { WorkflowRunStartedByV1Schema } from './workflowRunStateV1.js';
+export { WorkflowRunStartedByV1Schema, type WorkflowRunStartedByV1 } from './workflowRunStateV1.js';
 import { WorkflowAcceptedWorkspaceTargetV1Schema, WorkflowCommittedRevisionV1Schema } from './workflowWorkspaceV1.js';
 import { resolveWorkflowStepSelectionV1 } from './workflowStepSelectionV1.js';
 import { RoleOverrideV1Schema, ResolvedRoleV1Schema } from '../prompts/roles/rolesV1.js';
@@ -85,12 +91,6 @@ export const WorkflowRoleOverridesV1Schema = lazyZodSchema(() => z.array(RoleOve
 })));
 export type WorkflowRoleOverridesV1 = z.infer<typeof WorkflowRoleOverridesV1Schema>;
 
-export const WorkflowArtifactRevisionV1Schema = lazyZodSchema(() => z.strictObject({
-  headerVersion: z.number().check(z.int(), z.nonnegative(), z.int()),
-  bodyVersion: z.number().check(z.int(), z.nonnegative(), z.int()),
-}));
-export type WorkflowArtifactRevisionV1 = z.infer<typeof WorkflowArtifactRevisionV1Schema>;
-
 /** Descriptive source lineage, never execution identity, source access or trusted actor authority. */
 export const WorkflowDefinitionCaptureProvenanceV1Schema = lazyZodSchema(() => z.strictObject({
   discussion: DiscussionAddressV1Schema,
@@ -131,11 +131,6 @@ export const WorkflowDefinitionArtifactHeaderV1Schema = lazyZodSchema(() => z.st
 export type WorkflowDefinitionArtifactHeaderV1 = z.infer<typeof WorkflowDefinitionArtifactHeaderV1Schema>;
 export const WorkflowDefinitionArtifactHeaderV1ReadSchema = createStoredReadSchema(WorkflowDefinitionArtifactHeaderV1Schema);
 
-export const WorkflowDefinitionContentUnavailableReasonV1Schema = lazyZodSchema(() => z.enum([
-  'invalid_header', 'revision_mismatch', 'missing_body', 'invalid_body', 'not_found', 'history_not_readable',
-]));
-export type WorkflowDefinitionContentUnavailableReasonV1 = z.infer<typeof WorkflowDefinitionContentUnavailableReasonV1Schema>;
-
 /** A restored body is a new physical revision, not a rewrite of its historical row. */
 export function retargetWorkflowDefinitionArtifactHeaderV1(input: Readonly<{
   artifactId: string;
@@ -158,19 +153,6 @@ export const WorkflowDefinitionArtifactBodyV1Schema = lazyZodSchema(() => z.stri
 }));
 export type WorkflowDefinitionArtifactBodyV1 = z.infer<typeof WorkflowDefinitionArtifactBodyV1Schema>;
 export const WorkflowDefinitionArtifactBodyV1ReadSchema = createStoredReadSchema(WorkflowDefinitionArtifactBodyV1Schema);
-
-export const WorkflowResolvedInputsV1Schema = lazyZodSchema(() => z.record(z.string(), StrictJsonValueSchema).check(z.superRefine((inputs, context) => {
-    for (const inputName of Object.keys(inputs)) {
-      if (!WorkflowInputNameSchema.safeParse(inputName).success) {
-        context.addIssue({
-          code: "custom",
-          path: [inputName],
-          message: 'Invalid Workflow input name',
-        });
-      }
-    }
-  })));
-export type WorkflowResolvedInputsV1 = z.infer<typeof WorkflowResolvedInputsV1Schema>;
 
 /**
  * Default execution class frozen for the admitted Run. Workflow-only attached
@@ -234,18 +216,46 @@ export const WorkflowMaterializedLeafV1Schema = lazyZodSchema(() => z.strictObje
   actionInput: z.optional(z.record(z.string(), StrictJsonValueSchema)),
 }));
 export type WorkflowMaterializedLeafV1 = z.infer<typeof WorkflowMaterializedLeafV1Schema>;
-export const WorkflowRunStartedByV1Schema = lazyZodSchema(() => z.enum(['user', 'agent', 'trigger']));
-export type WorkflowRunStartedByV1 = z.infer<typeof WorkflowRunStartedByV1Schema>;
 export const WorkflowFrozenChildrenV1Schema = lazyZodSchema(() => z.record(WorkflowDefinitionRefV1StringSchema, WorkflowDefinitionV1Schema));
 
 
 /** Private relation frozen by admission, inside the existing Run envelope. */
 const WorkflowAcceptedTargetSessionIdsV1Schema = lazyZodSchema(() => z.optional(z.array(preservedBoundedNfcString(191, 'Session ids'))));
 
+const WorkflowTriggerEventValuesV1Schema = lazyZodSchema(() => z.array(z.strictObject({
+  event: WorkflowTriggerEventReferenceV1Schema.shape.event, path: WorkflowTriggerEventReferenceV1Schema.shape.path, value: StrictJsonValueSchema,
+})));
+
+export const WorkflowRunMockOutputsV1Schema = lazyZodSchema(() => z.array(z.strictObject({
+  occurrencePath: WorkflowInvocationPathV1Schema,
+  output: StrictJsonValueSchema,
+})));
+
+const WorkflowRunOpenedSeedV1Schema = lazyZodSchema(() => {
+  const { invocationPath, attempt, blockKind, frame, container, result } = WorkflowProgressEnvelopeV1Schema.shape;
+  return z.strictObject({
+    ...WorkflowRunSeedAddressV1Schema.shape,
+    definition: WorkflowDefinitionV1Schema,
+    frozenChildren: WorkflowFrozenChildrenV1Schema,
+    inputs: WorkflowResolvedInputsV1Schema,
+    triggerEventValues: z.optional(WorkflowTriggerEventValuesV1Schema),
+    facts: z.array(z.strictObject({
+      index: WorkflowRunInvocationIndexV1Schema,
+      progress: z.strictObject({ invocationPath, attempt, blockKind, frame, container, result }),
+    })),
+  });
+});
+
+/** Reclaim uses the admitted requester's read-only facts inside the destination Run envelope. */
+export const WorkflowRunExecutionSeedV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('replay'), fromOccurrencePath: WorkflowInvocationPathV1Schema, source: WorkflowRunOpenedSeedV1Schema }),
+  z.strictObject({ kind: z.literal('test_step'), fromOccurrencePath: WorkflowInvocationPathV1Schema,
+    source: z.optional(WorkflowRunOpenedSeedV1Schema), mockOutputs: z.optional(WorkflowRunMockOutputsV1Schema) }),
+]));
+export type WorkflowRunExecutionSeedV1 = z.infer<typeof WorkflowRunExecutionSeedV1Schema>;
+
 const workflowMaterializationFields = () => ({
-  triggerEventValues: z.optional(z.array(z.strictObject({
-    event: WorkflowTriggerEventReferenceV1Schema.shape.event, path: WorkflowTriggerEventReferenceV1Schema.shape.path, value: StrictJsonValueSchema,
-  }))),
+  triggerEventValues: z.optional(WorkflowTriggerEventValuesV1Schema),
   approvedOperation: z.optional(WorkflowApprovedOperationV1Schema),
   targetSessionIds: WorkflowAcceptedTargetSessionIdsV1Schema,
   requiresMachineStartCapacity: z.optional(z.boolean()),
@@ -462,6 +472,7 @@ const WorkflowAcceptedSnapshotDirectV1Schema = lazyZodSchema(() => z.strictObjec
   origin: WorkflowAcceptedOriginV1Schema,
   authorization: WorkflowAcceptedAuthorizationV1Schema,
   resultDelivery: z.optional(WorkflowResultDeliveryV1Schema),
+  executionSeed: z.optional(WorkflowRunExecutionSeedV1Schema),
 }).check(z.superRefine((value, context) => {
   if (value.workspaceTarget.project.machineId !== value.machineId) {
     context.addIssue({
@@ -476,6 +487,10 @@ const WorkflowAcceptedSnapshotDirectV1Schema = lazyZodSchema(() => z.strictObjec
       path: ['resultDelivery', 'originSessionId'],
       message: 'Result delivery must target the frozen originating Session',
     });
+  }
+  if (value.executionSeed && (value.resultDelivery || value.origin.discussion
+    || (value.source.kind !== 'inline' && (value.executionSeed.kind !== 'replay' || value.source.kind !== 'saved')))) {
+    context.addIssue({ code: 'custom', path: ['executionSeed'], message: 'A seeded start needs a private Workflow draft or saved replay' });
   }
   if (value.resultDelivery?.kind === 'originating_discussion' && !sameStrictJsonValue(value.origin.discussion,
     { discussion: value.resultDelivery.discussion, messageId: value.resultDelivery.messageId, throughSeq: value.resultDelivery.throughSeq })) {

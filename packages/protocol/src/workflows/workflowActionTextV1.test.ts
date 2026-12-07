@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { formatInlineReferenceTokenV1 } from '../runtime/input/inlineReferenceTokenV1.js';
 import { MENTION_KIND_V1 } from '../runtime/input/mentionRefV1.js';
+import { zodSchemaToJsonSchemaObject } from '../actions/actionInputJsonSchema.js';
+import { InternalTaskTransitionInputSchema } from '../actions/internalTaskActions.js';
 import {
   normalizeWorkflowActionTextBindingV1,
   readWorkflowActionFieldTextEncodingV1,
@@ -136,6 +138,17 @@ describe('workflow Action text substitution', () => {
     } };
     expect(['title', 'link', 'tags', 'loop'].map(field => readWorkflowActionFieldTextEncodingV1(frozen, field)))
       .toEqual(['plain', 'url', 'json', 'plain']);
+  });
+
+  it('passes a structured Task claim through its frozen Action field', () => {
+    const schema = zodSchemaToJsonSchemaObject(InternalTaskTransitionInputSchema, { target: 'draft-7', reused: 'ref' });
+    const pr = 'https://github.com/example/repository/pull/1';
+    const binding = documentOf(['{"kind":"result","finish":{"kind":"leave_in_review","prRef":{"url":', run, '}}}']);
+    const claim = renderWorkflowActionTextV1(binding, readWorkflowActionFieldTextEncodingV1(schema, 'claim'), () => pr);
+    expect(claim).toEqual({ ok: true, value: { kind: 'result', finish: { kind: 'leave_in_review', prRef: { url: pr } } } });
+    if (!claim.ok) throw new Error('invalid_claim');
+    expect(InternalTaskTransitionInputSchema.safeParse({ taskId: 'task', expectedVersion: 1, state: 'ready_for_review', claim: claim.value }).success)
+      .toBe(true);
   });
 
   it('normalizes an edited field to the narrowest binding and renumbers only the values its text uses', () => {

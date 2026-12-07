@@ -15,7 +15,7 @@ import { LegacyAutomationWorkflowConversionReasonV1Schema } from '../automations
 
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
-import { WorkflowRunStateV1Schema, type WorkflowRunStateV1 } from './workflowRunStateV1.js';
+import { WorkflowRunStartedByV1Schema, WorkflowRunStateV1Schema, type WorkflowRunStateV1 } from './workflowRunStateV1.js';
 export { WORKFLOW_RUN_STATES_V1, WorkflowRunStateV1Schema, type WorkflowRunStateV1 } from './workflowRunStateV1.js';
 import { AutomationRunCauseSchema } from '../automations/automationRunCause.js';
 import { AutomationIdV1Schema } from '../automations/automationIdV1.js';
@@ -35,6 +35,7 @@ import {
   WorkflowBlockIdSchema,
   WorkflowInputNameSchema,
   WorkflowInputReferenceV1Schema,
+  WorkflowResolvedInputsV1Schema,
   WorkflowResultPathSchema,
 } from './workflowReferenceV1.js';
 import { WorkflowStepComposerDocumentSchema } from './workflowComposerDocumentV1.js';
@@ -47,7 +48,8 @@ import {
   type WorkflowStepExecutionSelection,
 } from './workflowV1.js';
 import { WorkflowProjectTargetV1Schema, WorkflowWorkspaceProgressV1Schema } from './workflowWorkspaceV1.js';
-import { WorkflowResolvedInputsV1Schema, WorkflowRunStartedByV1Schema, WorkflowDefinitionContentUnavailableReasonV1Schema, WorkflowDefinitionSavedByV1Schema } from './workflowDefinitionV1.js';
+import { WorkflowDefinitionContentUnavailableReasonV1Schema } from './workflowDefinitionRefV1.js';
+import { ArtifactSavedByV1Schema } from '../artifacts/artifactBinaryV1.js';
 import { WorkflowDestinationsV1Schema } from './workflowDestinationsV1.js';
 import { SessionRuntimeIssueV1Schema } from '../sessions/control/runtimeIssueV1.js';
 import { StoredPluginJsonSchemaValueIssueSchema } from '../plugins/actions/jsonSchemaValidationIssue.js';
@@ -91,7 +93,7 @@ export const WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1 = [
   'pending', 'waiting_for_capacity', 'admitting', 'running', 'waiting_for_approval',
   'needs_attention', 'cancel_requested', 'outcome_uncertain', 'waiting_for_review',
 ] as const satisfies readonly WorkflowInvocationLifecycleV1[];
-export const WorkflowInvocationBlockKindV1Schema = lazyZodSchema(() => z.enum(['root', 'step', 'action', 'wait', 'workflow', 'parallel', 'loop', 'if']));
+export const WorkflowInvocationBlockKindV1Schema = lazyZodSchema(() => z.enum(['root', 'step', 'action', 'wait', 'workflow', 'parallel', 'loop', 'if', 'group']));
 
 /** Lifecycle eligibility only; the authorized host validates exact initial-input and frozen leaf evidence. */
 export function isWorkflowDraftPublicationLifecycleV1(lifecycle: WorkflowInvocationLifecycleV1): boolean {
@@ -226,11 +228,12 @@ export const WorkflowRunStepProgressCurrentnessV1Schema = lazyZodSchema(() => z.
 export type WorkflowRunStepProgressCurrentnessV1 = z.infer<typeof WorkflowRunStepProgressCurrentnessV1Schema>;
 
 export const WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1 = 'machine_start_capacity';
+export const WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1 = 'workflow_cleanup_machine_offline';
 export const WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1 = 'stopped_by_machine_owner';
 
 export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   /** Display-only attribution from this occurrence's opened, frozen accepted source. */
-  sourceSavedBy: z.optional(WorkflowDefinitionSavedByV1Schema),
+  sourceSavedBy: z.optional(ArtifactSavedByV1Schema),
   startedBy: zMini.optional(zMini.nullable(WorkflowRunStartedByV1Schema)),
   stepProgress: z.optional(z.nullable(WorkflowRunStepProgressV1Schema)),
   stepProgressCurrentness: z.optional(z.nullable(WorkflowRunStepProgressCurrentnessV1Schema)),
@@ -253,6 +256,8 @@ export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
       sessionId: preservedBoundedNfcString(191, 'Session ids'),
     }),
   ]))),
+  /** Whether the accepted definition has cleanup handlers. Older Runs may omit this fact. */
+  hasCleanup: z.optional(z.boolean()),
   /** Server-indexed current review holds; omission means the operation did not read the count. */
   heldCount: z.optional(z.number().check(z.int(), z.nonnegative(), z.int())),
   /** Pre-aggregated usage across invocations when server-readable (`plain` mode on `get`); omitted for E2EE or unread summaries. */
@@ -1229,8 +1234,17 @@ export const WorkflowFinalResultV1Schema = lazyZodSchema(() => z.strictObject({
   result: WorkflowResultRefV1Schema,
   /** Exact persisted producer selected by the authored final-output binding. */
   producerInvocation: WorkflowInvocationRefV1Schema,
+  /** Present when the producer belongs to a seeded source Run. */
+  producerRunId: z.optional(WorkflowRunIdV1Schema),
 }));
 export type WorkflowFinalResultV1 = z.infer<typeof WorkflowFinalResultV1Schema>;
+
+export function projectWorkflowFinalResultProducerV1(finalResult: WorkflowFinalResultV1, runId: string) {
+  const { producerRunId, producerInvocation: { recordId } } = finalResult;
+  return producerRunId !== undefined && producerRunId !== runId
+    ? { kind: 'source_run' as const, runId: producerRunId, recordId }
+    : { kind: 'same_run' as const, recordId };
+}
 
 /** The sole direct-delivery projection for an exact persisted Workflow result. */
 export function projectWorkflowFinalResultDeliverableTextV1(

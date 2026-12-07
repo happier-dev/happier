@@ -10,7 +10,7 @@ import {
   WorkflowDefinitionEditOpV1Schema, WorkflowInsertBlockV1Schema,
   type WorkflowDefinitionDraftV1, type WorkflowDefinitionEditOpV1,
 } from './workflowDefinitionEditV1.js';
-import { WorkflowBlockSchema } from './workflowV1.js';
+import { WorkflowBlockSchema, type WorkflowBlock } from './workflowV1.js';
 
 function fixture(): WorkflowDefinitionDraftV1 {
   const first = createWorkflowBlock('step', new Set());
@@ -20,6 +20,55 @@ function fixture(): WorkflowDefinitionDraftV1 {
 }
 
 describe('typed workflow definition edits', () => {
+  it('moves an existing step to the exact slot in a Group Always list', () => {
+    const base = fixture();
+    const [step, sibling] = base.blocks;
+    const draft: WorkflowDefinitionDraftV1 = { ...base, blocks: [step!, {
+      kind: 'group', id: 'group', body: [], always: [sibling!],
+    }] };
+    const move = (index: number) => applyWorkflowDefinitionEditsV1(draft, [WorkflowDefinitionEditOpV1Schema.parse({
+      kind: 'move_block', blockId: step!.id, slot: { list: { kind: 'groupAlways', groupId: 'group' }, index },
+    })]);
+    expect(move(0)).toMatchObject({
+      ok: true, draft: { blocks: [{ id: 'group', always: [step, sibling] }] }, changedBlockIds: [step!.id],
+    });
+    expect(move(2)).toEqual({ ok: false, issue: { opIndex: 0, code: 'invalid_target' } });
+  });
+  it('inserts a Group with Always, step recovery, and a workflow end handler through typed edit slots', () => {
+    const base = fixture();
+    const first = base.blocks[0]!;
+    if (first.kind !== 'step') throw new Error('Expected the editable fixture to contain a step');
+    const group: WorkflowBlock = {
+      kind: 'group', id: 'group', body: [{
+        ...first, id: 'work', onFailure: { then: 'continue', steps: [] },
+      }],
+    };
+    const clean = { ...base.blocks[1]!, id: 'clean' };
+    const explain = { ...base.blocks[1]!, id: 'explain' };
+    const close = { ...base.blocks[1]!, id: 'close' };
+    const result = applyWorkflowDefinitionEditsV1(base, [
+      { kind: 'insert_block', list: { kind: 'root' }, block: group },
+      { kind: 'insert_block', list: { kind: 'groupAlways', groupId: 'group' }, block: clean },
+      { kind: 'insert_block', list: { kind: 'stepFailure', stepId: 'work' }, block: explain },
+      { kind: 'insert_block', list: { kind: 'alwaysAtEnd' }, block: close },
+    ]);
+    expect(result).toMatchObject({ ok: true, draft: {
+      blocks: expect.arrayContaining([{
+        kind: 'group', id: 'group', always: [clean], body: [expect.objectContaining({
+          onFailure: { then: 'continue', steps: [explain] },
+        })],
+      }]),
+      alwaysAtEnd: [close],
+    } });
+  });
+  it('keeps a legacy cleanup attached to its original sibling when list edits are attempted', () => {
+    const base = fixture();
+    const cleanup = { ...base.blocks[1]!, runWhen: 'always' as const };
+    const draft: WorkflowDefinitionDraftV1 = { ...base, blocks: [base.blocks[0]!, cleanup] };
+    expect(moveWorkflowBlock(draft, cleanup.id, 'up')).toBe(draft);
+    expect(removeWorkflowBlock(draft, base.blocks[0]!.id).removed).toBeNull();
+  });
+
   it('does not traverse unrelated blocks for a role-only edit', () => {
     let traversals = 0;
     const blocks = new Proxy(fixture().blocks, { get(target, key, receiver) {

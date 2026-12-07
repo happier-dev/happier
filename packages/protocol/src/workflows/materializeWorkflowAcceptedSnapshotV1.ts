@@ -24,10 +24,12 @@ import { WorkflowAcceptedSnapshotV1Schema, WorkflowMaterializedLeafV1Schema, Wor
 import { listWorkflowAcceptedLeafSelectionsV1, parseWorkflowLiteralEngineSelectionV1, readWorkflowEngineChoiceV1, resolveWorkflowAcceptedStepSelectionV1, resolveWorkflowEngineSelectionV1, resolveWorkflowStepSelectionV1, workflowActionSelectionOverridesEngineV1, WorkflowStepSelectionErrorV1, type ResolveWorkflowStepSelectionV1Input, type WorkflowResolvedStepSelectionV1, type WorkflowStepSelectionRefusalV1, type WorkflowRoleSelectionContextV1 } from './workflowStepSelectionV1.js';
 import { validateWorkflowDefinition } from './workflowValidationV1.js';
 import { WorkflowStepExecutionSelectionSchema, WORKFLOW_AGENT_STEP_ONLY_SELECTION_FIELD_IDS, findWorkflowUnsupportedSelectionFieldV1, type WorkflowBlock, type WorkflowDefinitionV1,
+  walkWorkflowBlocks, workflowChildLists, workflowDefinitionInvocationBlocksV1,
   type WorkflowIngressContextV1, type WorkflowLeafV1, type WorkflowStepSelectionV1,
   type WorkflowActionValueReferenceV1, type WorkflowActionFieldBindingV1,
   type WorkflowValidationIssue } from './workflowV1.js';
 import type { WorkflowAcceptedWorkspaceTargetV1 } from './workflowWorkspaceV1.js';
+import type { WorkflowActionAdmissionContractV1 } from './workflowRetryV1.js';
 import { collectWorkflowConditionValueReferences, readWorkflowValuePathV1, type WorkflowValueReference } from './workflowReferenceV1.js';
 import { listWorkflowActionFieldReferencesV1, listWorkflowActionTextInputIndexesV1, readWorkflowActionFieldTextEncodingV1,
   renderWorkflowActionTextV1, type WorkflowActionTextEncodingV1 } from './workflowActionTextV1.js';
@@ -80,7 +82,7 @@ export type WorkflowMaterializationEffectsV1 = Readonly<{
     executionTarget: WorkflowRunExecutionTargetV1; actionId?: string; kind?: WorkflowMaterializedLeafV1['kind'];
     participant?: WorkflowMaterializedLeafV1['participant'];
   }>, context: Readonly<{ sessionIds: readonly string[] }>) => Promise<boolean | WorkflowTargetUnavailableDetailsV1>;
-  readActionContract?: (actionId: string) => Promise<NonNullable<WorkflowMaterializedLeafV1['actionContract']> | null>;
+  readActionContract?: (actionId: string) => Promise<WorkflowActionAdmissionContractV1 | null>;
 }>;
 type WorkflowStartAdmissionV1 = AgentStartAdmissionV1
   | Readonly<{ ok: false; refusal: WorkflowTargetUnavailableDetailsV1 }>;
@@ -119,12 +121,10 @@ function invalidInput(blockId?: string, issues?: readonly WorkflowValidationIssu
 }
 
 function usesWorkflowContext(definition: WorkflowDefinitionV1, origin: 'session' | 'discussion'): boolean {
-  const pending = [...definition.blocks];
   const isContext = (reference: WorkflowValueReference) => origin === 'discussion'
     ? reference.kind === 'discussion_context'
     : reference.kind === 'session_context' || reference.kind === 'session_context_field';
-  while (pending.length > 0) {
-    const block = pending.pop()!;
+  for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
     if ('onlyWhen' in block && block.onlyWhen && collectWorkflowConditionValueReferences(block.onlyWhen).some(isContext)) return true;
     if ((block.kind === 'step' || block.kind === 'wait') && block.input?.some(isContext)) return true;
     if (block.kind === 'action' || block.kind === 'workflow') {
@@ -132,14 +132,10 @@ function usesWorkflowContext(definition: WorkflowDefinitionV1, origin: 'session'
         if (listWorkflowActionFieldReferencesV1(binding)
           .some((reference) => reference.kind !== 'origin_session_id' && isContext(reference))) return true;
       }
-    } else if (block.kind === 'parallel') pending.push(...block.branches.flatMap((branch) => branch.blocks));
-    else if (block.kind === 'if') {
+    } else if (block.kind === 'if') {
       if (collectWorkflowConditionValueReferences(block.when).some(isContext)) return true;
-      pending.push(...block.then, ...block.otherwise);
     } else if (block.kind === 'loop') {
-      pending.push(...block.body);
       if (block.repetition.kind === 'until' && collectWorkflowConditionValueReferences(block.repetition.stopWhen).some(isContext)) return true;
-      if (block.repetition.kind === 'evaluate') pending.push(block.repetition.evaluator);
     }
   }
   return false;
@@ -343,15 +339,13 @@ type WorkflowBindingContext = Pick<WorkflowMaterializationContextV1, 'inputs' | 
 /** Enumerate only items already frozen in Run inputs, never future result choices. */
 function actionItemContexts(definition: WorkflowDefinitionV1, blockId: string, context: WorkflowBindingContext): readonly (WorkflowBoundItem | undefined)[] | null {
   const pending: { blocks: readonly WorkflowBlock[]; items: readonly (WorkflowBoundItem | undefined)[] | null }[] = [
-    { blocks: definition.blocks, items: [undefined] },
+    { blocks: workflowDefinitionInvocationBlocksV1(definition), items: [undefined] },
   ];
   while (pending.length > 0) {
     const { blocks, items } = pending.pop()!;
     for (const block of blocks) {
       if (block.id === blockId) return items;
-      if (block.kind === 'parallel') pending.push(...block.branches.map((branch) => ({ blocks: branch.blocks, items })));
-      else if (block.kind === 'if') pending.push({ blocks: block.then, items }, { blocks: block.otherwise, items });
-      else if (block.kind === 'loop') {
+      if (block.kind === 'loop') {
         let bodyItems = items;
         if (block.repetition.kind === 'items') {
           const expanded: WorkflowBoundItem[] = [];
@@ -368,7 +362,7 @@ function actionItemContexts(definition: WorkflowDefinitionV1, blockId: string, c
         }
         pending.push({ blocks: block.body, items: bodyItems });
         if (block.repetition.kind === 'evaluate') pending.push({ blocks: [block.repetition.evaluator], items });
-      }
+      } else for (const { blocks: children } of workflowChildLists(block)) pending.push({ blocks: children, items });
     }
   }
   return null;
@@ -501,13 +495,8 @@ export function freezeWorkflowLoopLimitsV1(
   inputs: WorkflowResolvedInputsV1,
 ): WorkflowDefinitionV1 | null {
   const definition = structuredClone(authored);
-  const pending = [...definition.blocks];
-  while (pending.length > 0) {
-    const block = pending.pop()!;
-    if (block.kind === 'parallel') pending.push(...block.branches.flatMap((branch) => branch.blocks));
-    else if (block.kind === 'if') pending.push(...block.then, ...block.otherwise);
-    else if (block.kind === 'loop') {
-      pending.push(...block.body);
+  for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
+    if (block.kind === 'loop') {
       const repetition = block.repetition;
       if ((repetition.kind === 'until' || repetition.kind === 'evaluate') && typeof repetition.maxIterations !== 'number') {
         const name = repetition.maxIterations.name;
@@ -723,6 +712,9 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     for (const leaf of leaves) {
       const frozen = replay?.snapshot.materializedLeaves.find(entry => entry.sourceKey === sourceKey && entry.blockId === leaf.id);
       if (replay && (!frozen || frozen.kind !== leaf.kind)) return invalidInput(leaf.id);
+      if (!replay && leaf.kind === 'step' && leaf.retry && leaf.retry.maxAttempts > 1 && !leaf.retry.allowSideEffects) {
+        return invalidInput(leaf.id);
+      }
       const agentOverride = replay?.agentOverride?.sourceKey === sourceKey && replay.agentOverride.blockId === leaf.id
         ? replay.agentOverride : undefined;
       let resolved: ReturnType<typeof resolveWorkflowStepSelectionV1>;
@@ -1043,8 +1035,13 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         sidecar.engineBindings = boundEngines;
       }
       if (leaf.kind === 'action') {
-        const contract = frozen ? frozen.actionContract : await input.effects.readActionContract?.(leaf.actionId);
-        if (!contract) return unavailable(leaf.id);
+        const admissionContract: WorkflowActionAdmissionContractV1 | undefined | null = frozen
+          ? frozen.actionContract : await input.effects.readActionContract?.(leaf.actionId);
+        if (!admissionContract) return unavailable(leaf.id);
+        const { retrySafe, ...contract } = admissionContract;
+        if (!replay && leaf.retry && leaf.retry.maxAttempts > 1 && !leaf.retry.allowSideEffects && !retrySafe) {
+          return invalidInput(leaf.id);
+        }
         sidecar.actionId = leaf.actionId;
         sidecar.actionContract = structuredClone(contract);
         const bindingContext = sourceKey === '$root' ? input.context : { ...input.context, inputs: {} };

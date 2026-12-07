@@ -1,5 +1,3 @@
-import { REVIEW_START_ACTION_ID_V1 } from '../actions/actionIds.js';
-import { ReviewScopeSchema, type ReviewScope } from '../reviews/scope.js';
 import type { WorkflowBlock, WorkflowDefinitionV1, WorkflowStep } from './workflowV1.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
 import { walkWorkflowBlocks } from './workflowV1.js';
@@ -7,6 +5,8 @@ import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 
 import { resolveWorkflowStepSelectionV1 } from './workflowStepSelectionV1.js';
 import type { TriggerTargetV1 } from './triggers/triggerTargetV1.js';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
+import { ReviewScopeSchema, type ReviewScope } from '../reviews/scope.js';
+import { REVIEW_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 
 /** Executable trigger sets retain this storage label; it is never an authored display name. */
 export const WORKFLOW_TRIGGER_SET_STORAGE_NAME = 'Workflow triggers';
@@ -54,6 +54,7 @@ export function workflowTriggerDisplayNameV1(input: Readonly<{ name?: string; ta
     case 'action':
     case 'workflow': return workflowExecutableLeafDefaultLabel(first.kind, labels);
     case 'parallel': return 'Side by side';
+    case 'group': return 'Group';
     case 'if': return 'If';
     case 'loop': return first.repetition.kind === 'items' ? 'Once for each item'
       : first.repetition.kind === 'until' ? 'Until a result says stop' : 'Repeat';
@@ -71,7 +72,7 @@ export function workflowDefinitionPreviewStepsV1(blocks: readonly WorkflowBlock[
 /** Explicit authored Review scopes only; dynamic inputs and nested Workflow references stay unknown. */
 export function workflowDefinitionPreviewReviewScopesV1(blocks: readonly WorkflowBlock[]): readonly ReviewScope[] {
   const scopes = new Set<ReviewScope>();
-  for (const block of walkWorkflowBlocks(blocks)) {
+  for (const block of walkWorkflowBlocks(blocks, 'execution')) {
     if (block.kind !== 'action' || block.actionId !== REVIEW_START_ACTION_ID_V1 || block.input.scope?.kind !== 'literal') continue;
     const scope = ReviewScopeSchema.safeParse(block.input.scope.value);
     if (scope.success) scopes.add(scope.data);
@@ -206,31 +207,9 @@ export function readWorkflowSetupInstallPackagesV1(block: unknown): Readonly<{
  */
 export function listWorkflowBlockOrdinalsV1(blocks: readonly WorkflowBlock[]): ReadonlyMap<string, string> {
   const ordinals = new Map<string, string>();
-  const pending = [...blocks].reverse();
-  while (pending.length > 0) {
-    const block = pending.pop()!;
-    switch (block.kind) {
-      case 'step':
-      case 'wait':
-      case 'action':
-      case 'workflow':
-        ordinals.set(block.id, String(ordinals.size + 1));
-        break;
-      case 'parallel':
-        for (let branchIndex = block.branches.length - 1; branchIndex >= 0; branchIndex -= 1) {
-          const list = block.branches[branchIndex]!.blocks;
-          for (let index = list.length - 1; index >= 0; index -= 1) pending.push(list[index]!);
-        }
-        break;
-      case 'loop':
-        // LIFO: the body precedes its deciding step in visible execution order.
-        if (block.repetition.kind === 'evaluate') pending.push(block.repetition.evaluator);
-        for (let index = block.body.length - 1; index >= 0; index -= 1) pending.push(block.body[index]!);
-        break;
-      case 'if':
-        for (let index = block.otherwise.length - 1; index >= 0; index -= 1) pending.push(block.otherwise[index]!);
-        for (let index = block.then.length - 1; index >= 0; index -= 1) pending.push(block.then[index]!);
-        break;
+  for (const block of walkWorkflowBlocks(blocks)) {
+    if (block.kind === 'step' || block.kind === 'wait' || block.kind === 'action' || block.kind === 'workflow') {
+      ordinals.set(block.id, String(ordinals.size + 1));
     }
   }
   return ordinals;

@@ -729,6 +729,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     const approvalProfileId = input.approvalProfileId === undefined && caller?.approvalProfileId === undefined
       ? undefined : resolveInheritedApprovalProfileIdV1(input.approvalProfileId, caller?.approvalProfileId);
     return AutomationStoredWorkflowDefinitionV2Schema.parse({ ...(targetProject && { workspace }), executionTarget: input.executionTarget ?? { kind: 'session' },
+      ...(input.display === undefined ? {} : { display: input.display }),
       ...(input.inputs === undefined ? {} : { inputs: input.inputs }),
       ...(input.roleOverrides === undefined ? {} : { roleOverrides: input.roleOverrides }),
       ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
@@ -999,7 +1000,10 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     targetProject: WorkflowProjectTargetV1 | undefined, changes: Pick<AutomationDefinitionReconcileRequest, 'triggers' | 'removedTriggers' | 'priority' | 'maxConcurrentRuns'>
       & Partial<Pick<AutomationDefinitionReconcileRequest, 'cloudGrowth'>>,
     enabled = row.enabled, preserveAssignments = false, storedContext?: unknown, caller?: Caller) => deps.automations.reconcile(row.id, {
-      expectedTemplateVersion: row.templateVersion, name: row.name, description: row.description, enabled,
+      expectedTemplateVersion: row.templateVersion,
+      name: context.display?.name ?? row.name,
+      description: context.display !== undefined ? context.display.description : row.description,
+      enabled,
       workflowDefinitionId: target.kind === 'workflow' ? target.ref : null,
       ...(storedContext !== undefined && sameStrictJsonValue(storedContext, context)
         && (row.executionRecipe?.v !== 2 || (row.executionRecipe.visibleTeamId ?? null) === (context.visibleTeamId ?? null)) ? {} : {
@@ -1453,6 +1457,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         if (subjectProject && (row.assignments[0]?.machineId !== subjectProject.machineId
           || !sameStrictJsonValue(current.context.workspace, context.workspace))) continue;
         const mergedContext = AutomationStoredWorkflowDefinitionV2Schema.parse({ ...current.context, ...(context.workspace && { workspace: context.workspace }),
+          ...(input.display === undefined ? {} : { display: input.display }),
           ...(input.executionTarget === undefined ? {} : { executionTarget: input.executionTarget }),
           ...(input.inputs === undefined ? {} : { inputs: input.inputs }),
           ...(input.visibleTeamId === undefined ? {} : { visibleTeamId: input.visibleTeamId }),
@@ -1499,7 +1504,10 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const deploymentEnvironment = 'deploymentEnvironment' in input ? input.deploymentEnvironment : undefined;
       const executionRecipe = await deps.sealContext({ automationId, templateVersion: 1, context, caller,
         ...(deploymentEnvironment === undefined ? {} : { deploymentEnvironment }) });
-      const row = await deps.automations.create({ automationId, name: WORKFLOW_TRIGGER_SET_STORAGE_NAME, description: null, enabled: true,
+      const row = await deps.automations.create({ automationId,
+        name: context.display?.name ?? WORKFLOW_TRIGGER_SET_STORAGE_NAME,
+        description: context.display?.description ?? null,
+        enabled: true,
         workflowDefinitionId: target.kind === 'workflow' ? target.ref : null, scopeSessionId: scope?.sessionId ?? null,
         executionRecipe, ...dispatchSettings(input),
         ...(input.cloudGrowth ? { cloudGrowth: input.cloudGrowth } : {}),
@@ -1782,7 +1790,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         if (trigger.kind === 'sessionLifecycle' && !deps.prepareBirthTrigger) refuse('target_unavailable');
         const admittedTrigger = deps.prepareBirthTrigger
           ? await deps.prepareBirthTrigger(automationId, triggerId, trigger) : trigger;
-        prepared.push(SessionInitialTriggerAdmissionV1Schema.parse({ automationId, name: WORKFLOW_TRIGGER_SET_STORAGE_NAME, description: null,
+        prepared.push(SessionInitialTriggerAdmissionV1Schema.parse({ automationId,
+          name: context.display?.name ?? WORKFLOW_TRIGGER_SET_STORAGE_NAME,
+          description: context.display?.description ?? null,
           enabled: true, workflowDefinitionId: draft.target.kind === 'workflow' ? draft.target.ref : null,
           executionRecipe: await deps.sealContext({ automationId, templateVersion: 1, context, caller: input.caller }),
           assignments: [{ machineId: input.project.machineId, enabled: true }],

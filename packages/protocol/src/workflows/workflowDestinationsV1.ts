@@ -1,7 +1,8 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import type { WorkflowMaterializedLeafV1 } from './workflowDefinitionV1.js';
-import type { WorkflowBlock, WorkflowDefinitionV1, WorkflowLeafV1, WorkflowStepExecutionSelection } from './workflowV1.js';
-import { listWorkflowBlockOrdinalsV1, workflowBlockReferenceLabel } from './workflowStepLabel.js';
+import type { WorkflowDefinitionV1, WorkflowLeafV1, WorkflowStepExecutionSelection } from './workflowV1.js';
+import { workflowBlockReferenceLabel } from './workflowStepLabel.js';
+import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1 } from './workflowV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { listWorkflowAcceptedLeafSelectionsV1 } from './workflowStepSelectionV1.js';
 import { ActionSessionAddressV1Schema } from '../actions/sessionTargetV1.js';
@@ -35,23 +36,16 @@ export const WorkflowResultDeliveryV1Schema = lazyZodSchema(() => z.discriminate
 ]));
 
 /** Authored structure has one leaf traversal for admission and destination projections. */
-export function collectWorkflowLeavesV1(definition: WorkflowDefinitionV1): WorkflowLeafV1[] {
+export function collectWorkflowLeavesV1(definition: Parameters<typeof workflowDefinitionInvocationBlocksV1>[0]): WorkflowLeafV1[] {
   return collectWorkflowLeafPositionsV1(definition).map(entry => entry.leaf);
 }
 
-function collectWorkflowLeafPositionsV1(definition: WorkflowDefinitionV1): Array<{ leaf: WorkflowLeafV1; ordinal: number }> {
+function collectWorkflowLeafPositionsV1(definition: Parameters<typeof workflowDefinitionInvocationBlocksV1>[0]): Array<{ leaf: WorkflowLeafV1; ordinal: number }> {
   const leaves: Array<{ leaf: WorkflowLeafV1; ordinal: number }> = [];
-  const ordinals = listWorkflowBlockOrdinalsV1(definition.blocks);
-  const siblings = (blocks: readonly WorkflowBlock[]) => [...blocks].reverse();
-  const pending = siblings(definition.blocks);
-  while (pending.length > 0) {
-    const block = pending.pop()!;
-    if (block.kind === 'parallel') pending.push(...block.branches.slice().reverse().flatMap(branch => siblings(branch.blocks)));
-    else if (block.kind === 'if') pending.push(...siblings(block.otherwise), ...siblings(block.then));
-    else if (block.kind === 'loop') {
-      if (block.repetition.kind === 'evaluate') pending.push(block.repetition.evaluator);
-      pending.push(...siblings(block.body));
-    } else leaves.push({ leaf: block, ordinal: Number(ordinals.get(block.id)) });
+  for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition), 'execution')) {
+    if (block.kind === 'step' || block.kind === 'wait' || block.kind === 'action' || block.kind === 'workflow') {
+      leaves.push({ leaf: block, ordinal: leaves.length + 1 });
+    }
   }
   return leaves;
 }

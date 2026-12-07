@@ -1,5 +1,6 @@
 import type { WorkflowLexicalScope } from './workflowReferenceV1.js';
 import type { WorkflowBlock, WorkflowDefinitionV1, WorkflowLeafV1 } from './workflowV1.js';
+import { workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1 } from './workflowV1.js';
 import type { WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1 } from './workflowProgressV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
@@ -102,7 +103,7 @@ export async function resolveWorkflowInvocationStructureV1(params: WorkflowInvoc
   const root = ancestry.shift();
   if (root?.progress.blockKind !== 'root' || root.progress.invocationPath.blockId !== '$root') return undefined;
   if (!root) return undefined;
-  let frame: WorkflowScopeFrameV1 = { blocks: params.definition.blocks, scope: root.progress.invocationPath.scope };
+  let frame: WorkflowScopeFrameV1 = { blocks: workflowDefinitionInvocationBlocksV1(params.definition), scope: root.progress.invocationPath.scope };
   let definition = params.definition;
   let sourceKey = '$root';
   let inheritedConversationOwnerRecordId = root.index.id;
@@ -153,7 +154,17 @@ export async function resolveWorkflowInvocationStructureV1(params: WorkflowInvoc
     if (position === ancestry.length - 1) return params.includeStructuralFrames
       || block.kind === 'step' || block.kind === 'action' || block.kind === 'wait' || block.kind === 'workflow'
       ? { leaf: block, definition, sourceKey, frame, inheritedConversationOwnerRecordId, rootConversationOwnerRecordId, inputs } : undefined;
-    if (block.kind === 'if') {
+    const next = ancestry[position + 1]!;
+    const handler = 'onFailure' in block ? block.onFailure?.steps : undefined;
+    if (handler?.[Number(next.index.memberOrdinal)]?.id === next.progress.invocationPath.blockId
+      && sameStrictJsonValue(progress.invocationPath.scope, next.progress.invocationPath.scope)) {
+      frame = { parent: frame, structuralKey: params.keyOfInvocation(ancestry[position]!),
+        blocks: handler, scope: progress.invocationPath.scope, ...(frame.item ? { item: frame.item } : {}) };
+    } else if (block.kind === 'group') {
+      frame = { parent: frame, structuralKey: params.keyOfInvocation(ancestry[position]!),
+        blocks: workflowGroupInvocationBlocksV1(block), scope: progress.invocationPath.scope,
+        ...(frame.item ? { item: frame.item } : {}) };
+    } else if (block.kind === 'if') {
       if (progress.container?.kind !== 'if') return undefined;
       frame = { parent: frame, structuralKey: params.keyOfInvocation(ancestry[position]!),
         blocks: progress.container.selected === 'then' ? block.then : block.otherwise,
@@ -179,11 +190,106 @@ export async function resolveWorkflowInvocationStructureV1(params: WorkflowInvoc
       sourceKey = block.workflowRef;
       inputs = progress.container?.kind === 'body' ? progress.container.frameInputs ?? {} : {};
       // A called definition has its own lexical root and conversation owner.
-      frame = { structuralKey: params.keyOfInvocation(ancestry[position]!), blocks: child.blocks,
+      frame = { structuralKey: params.keyOfInvocation(ancestry[position]!), blocks: workflowDefinitionInvocationBlocksV1(child),
         scope: [...progress.invocationPath.scope, { kind: 'workflow', blockId: block.id }] };
       inheritedConversationOwnerRecordId = index.id;
       rootConversationOwnerRecordId = index.id;
     } else return undefined;
   }
   return undefined;
+}
+
+type Address = WorkflowProgressEnvelopeV1['invocationPath'];
+type Scope = Address['scope'];
+export type WorkflowAuthoredOccurrencePositionV1 = 'before' | 'enclosing' | 'selected' | 'inside' | 'after';
+
+export type WorkflowAuthoredOccurrenceV1 = Readonly<{
+  block: WorkflowBlock;
+  definition: WorkflowDefinitionV1;
+  order: readonly number[];
+  parent: Address;
+  ordinal: string;
+}>;
+
+export function compareWorkflowAuthoredOccurrenceOrderV1(left: readonly number[], right: readonly number[]): WorkflowAuthoredOccurrencePositionV1 {
+  const size = Math.min(left.length, right.length);
+  for (let index = 0; index < size; index++) {
+    if (left[index] !== right[index]) return left[index]! < right[index]! ? 'before' : 'after';
+  }
+  return left.length === right.length ? 'selected' : left.length < right.length ? 'enclosing' : 'inside';
+}
+
+const rootPath: Address = { blockId: '$root', scope: [] };
+
+/** Find any reached or authored occurrence without expanding loops or executing the definition. */
+export function createWorkflowAuthoredOccurrenceLocatorV1(
+  definition: WorkflowDefinitionV1,
+  children: Readonly<Record<string, WorkflowDefinitionV1>>,
+) {
+  type ScopeIndex = Readonly<{
+    entries: ReadonlyMap<string, WorkflowAuthoredOccurrenceV1>;
+    frame?: WorkflowAuthoredOccurrenceV1 & { block: Extract<WorkflowBlock, { kind: 'loop' | 'parallel' }> };
+  }>;
+  const scopes = new Map<string, ScopeIndex | undefined>();
+  const indexScope = (scope: Scope): ScopeIndex | undefined => {
+    const key = JSON.stringify(scope.map(marker => marker.kind === 'branch' ? [marker.kind, marker.blockId, marker.branchId]
+      : marker.kind === 'iteration' ? [marker.kind, marker.blockId, marker.index] : [marker.kind, marker.blockId]));
+    if (scopes.has(key)) return scopes.get(key);
+    const entries = new Map<string, WorkflowAuthoredOccurrenceV1>();
+    const visit = (blocks: readonly WorkflowBlock[], ownerDefinition: WorkflowDefinitionV1, prefix: readonly number[], parent: Address) => {
+      blocks.forEach((block, ordinal) => {
+        const order = [...prefix, ordinal];
+        entries.set(block.id, { block, definition: ownerDefinition, order, parent, ordinal: String(ordinal) });
+        const nestedParent = { blockId: block.id, scope };
+        if (block.kind === 'if') {
+          visit(block.then, ownerDefinition, [...order, 0], nestedParent);
+          visit(block.otherwise, ownerDefinition, [...order, 1], nestedParent);
+        } else if (block.kind === 'group') {
+          visit(workflowGroupInvocationBlocksV1(block), ownerDefinition, [...order, 0], nestedParent);
+        }
+        if ('onFailure' in block && block.onFailure?.steps) {
+          visit(block.onFailure.steps, ownerDefinition, [...order, 2], nestedParent);
+        }
+      });
+    };
+    let frame: ScopeIndex['frame'];
+    const marker = scope.at(-1);
+    if (!marker) {
+      visit(workflowDefinitionInvocationBlocksV1(definition), definition, [], rootPath);
+    } else {
+      const parentScope = scope.slice(0, -1);
+      const owner = indexScope(parentScope)?.entries.get(marker.blockId);
+      if (!owner) {
+        scopes.set(key, undefined);
+        return undefined;
+      }
+      const { block } = owner;
+      const ownerPath = { blockId: block.id, scope: parentScope };
+      const framePath = { blockId: block.id, scope };
+      if (marker.kind === 'workflow' && block.kind === 'workflow') {
+        const child = children[block.workflowRef];
+        if (child) visit(workflowDefinitionInvocationBlocksV1(child), child, [...owner.order, 0], ownerPath);
+      } else if (marker.kind === 'iteration' && block.kind === 'loop') {
+        const order = [...owner.order, marker.index];
+        frame = { ...owner, block, order, parent: ownerPath, ordinal: String(marker.index) };
+        visit(block.repetition.kind === 'evaluate' ? [...block.body, block.repetition.evaluator] : block.body,
+          owner.definition, order, framePath);
+      } else if (marker.kind === 'branch' && block.kind === 'parallel') {
+        const branch = block.branches.findIndex(branch => branch.id === marker.branchId);
+        if (branch >= 0) {
+          const order = [...owner.order, branch];
+          frame = { ...owner, block, order, parent: ownerPath, ordinal: String(branch) };
+          visit(block.branches[branch]!.blocks, owner.definition, order, framePath);
+        }
+      }
+    }
+    const index = { entries, frame };
+    scopes.set(key, index);
+    return index;
+  };
+  return (path: Address): WorkflowAuthoredOccurrenceV1 | undefined => {
+    const found = indexScope(path.scope);
+    if (found?.frame?.block.id === path.blockId) return found.frame;
+    return found?.entries.get(path.blockId);
+  };
 }

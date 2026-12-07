@@ -906,6 +906,19 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
       snapshot: { materializedLeaves: original.snapshot.materializedLeaves } });
   });
 
+  it('requires an explicit side-effect opt-in to retry an Action without a retry-safe contract', async () => {
+    const published = actionSpecToActionDefinitionV1(getActionSpec('session.goal.set'));
+    const contract = { inputSchema: published.inputSchema, outputSchema: published.outputSchema ?? {} };
+    const block = { kind: 'action', id: 'goal', actionId: published.id,
+      input: { sessionId: { kind: 'literal', value: 'origin' }, objective: { kind: 'literal', value: 'Finish' } } };
+    const effects = { resolveTargetAvailability: available, readActionContract: async () => contract };
+    await expect(materialize({ definition: { version: 1, blocks: [{ ...block, retry: { maxAttempts: 2 } }] }, effects }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'goal' } });
+    await expect(materialize({ definition: { version: 1, blocks: [
+      { ...block, retry: { maxAttempts: 2, allowSideEffects: true } },
+    ] }, effects })).resolves.toMatchObject({ ok: true });
+  });
+
   it('refuses a native-invalid goal against its published Action contract', async () => {
     const spec = getActionSpec('session.goal.set');
     const published = actionSpecToActionDefinitionV1(spec);

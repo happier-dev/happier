@@ -9,6 +9,10 @@ export type WorkflowDefinitionRefV1 =
   | Readonly<{ kind: 'repo'; path: string }>;
 
 export const WORKFLOW_REPOSITORY_DIRECTORY_V1 = '.happier/workflows' as const;
+export const WorkflowDefinitionContentUnavailableReasonV1Schema = lazyZodSchema(() => z.enum([
+  'invalid_header', 'revision_mismatch', 'missing_body', 'invalid_body', 'not_found', 'history_not_readable',
+]));
+export type WorkflowDefinitionContentUnavailableReasonV1 = z.infer<typeof WorkflowDefinitionContentUnavailableReasonV1Schema>;
 const REPOSITORY_REF_PREFIX = 'repo:';
 /** A canonical cross-platform file name within the checkout's Workflow directory. */
 const repositoryWorkflowPath = String.raw`\.happier/workflows/[^/\\:\x00-\x1f]+\.ya?ml$(?![\s\S])`;

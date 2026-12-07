@@ -8,6 +8,7 @@ import type { SessionModelSelection } from '../providers/selection/v2.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
 import { readWorkflowValuePathV1 } from './workflowReferenceV1.js';
 import { WorkflowLiteralEngineSelectionV1Schema, type WorkflowLiteralEngineSelectionV1, type WorkflowSelectionBindingV1 } from './workflowV1.js';
+import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import type { WorkflowMaterializedLeafV1 } from './workflowDefinitionV1.js';
 import { normalizeExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
@@ -148,6 +149,23 @@ export function listWorkflowAcceptedLeafSelectionsV1(leaf: WorkflowMaterializedL
       sessionId: target.address.sessionId, machineId: target.machineId } } }))) : engines;
 }
 
+const bindingLookupIndexCache = new WeakMap<readonly unknown[], ReadonlyMap<string, unknown>>();
+
+function getOrBuildBindingLookupIndex<T>(
+  entries: readonly T[],
+  keyOf: (entry: T) => unknown,
+): ReadonlyMap<string, T> {
+  const cached = bindingLookupIndexCache.get(entries);
+  if (cached !== undefined) return cached as ReadonlyMap<string, T>;
+  const index = new Map<string, T>();
+  for (const entry of entries) {
+    const key = createCanonicalJsonSigningInput(keyOf(entry));
+    if (!index.has(key)) index.set(key, entry);
+  }
+  bindingLookupIndexCache.set(entries, index);
+  return index;
+}
+
 /** Resolve the current lexical value without consulting a mutable catalog or role default. */
 export function resolveWorkflowAcceptedStepSelectionV1(leaf: WorkflowMaterializedLeafV1, itemValue?: JsonValue,
   inputs?: Readonly<Record<string, JsonValue>>): WorkflowMaterializedLeafV1 {
@@ -156,14 +174,20 @@ export function resolveWorkflowAcceptedStepSelectionV1(leaf: WorkflowMaterialize
     const raw = reference.kind === 'item' ? itemValue : inputs?.[reference.name];
     const selectedValue = raw === undefined ? undefined : readWorkflowValuePathV1(raw, reference.path ?? []);
     const participant = normalizeExecutableParticipantSelectionV1(selectedValue);
-    const selected = participant && leaf.participantBindings.selections.find(candidate => sameStrictJsonValue(candidate.value, participant));
+    const selected = participant
+      ? getOrBuildBindingLookupIndex(leaf.participantBindings.selections, candidate => candidate.value)
+        .get(createCanonicalJsonSigningInput(participant))
+      : undefined;
     if (!selected) throw new WorkflowStepSelectionErrorV1({ code: 'invalid_input' });
     leaf = { ...leaf, participant: selected.participant, selection: selected.selection,
       executionTarget: selected.executionTarget, role: selected.role };
   }
   if (leaf.sessionBindings) {
     const value = inputs?.[leaf.sessionBindings.inputName];
-    const target = leaf.sessionBindings.targets.find(target => sameStrictJsonValue(target.address, value));
+    const target = value !== undefined
+      ? getOrBuildBindingLookupIndex(leaf.sessionBindings.targets, entry => entry.address)
+        .get(createCanonicalJsonSigningInput(value))
+      : undefined;
     if (!target) throw new WorkflowStepSelectionErrorV1({ code: 'invalid_input' });
     leaf = { ...leaf, selection: { ...leaf.selection, conversation: { kind: 'existing_session',
       sessionId: target.address.sessionId, machineId: target.machineId } } };
@@ -173,7 +197,10 @@ export function resolveWorkflowAcceptedStepSelectionV1(leaf: WorkflowMaterialize
   const raw = reference.kind === 'item' ? itemValue : inputs?.[reference.name];
   const value = raw === undefined ? undefined : readWorkflowValuePathV1(raw, reference.path ?? []);
   const parsed = parseWorkflowLiteralEngineSelectionV1(value);
-  const selected = parsed.success ? leaf.engineBindings.selections.find(candidate => sameStrictJsonValue(candidate.value, parsed.data)) : undefined;
+  const selected = parsed.success
+    ? getOrBuildBindingLookupIndex(leaf.engineBindings.selections, candidate => candidate.value)
+      .get(createCanonicalJsonSigningInput(parsed.data))
+    : undefined;
   if (!selected) throw new WorkflowStepSelectionErrorV1({ code: 'invalid_input' });
   return { ...leaf, selection: { ...selected.selection,
     ...(leaf.sessionBindings ? { conversation: leaf.selection.conversation } : {}) }, executionTarget: selected.executionTarget, role: selected.role };

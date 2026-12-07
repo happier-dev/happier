@@ -1,4 +1,4 @@
-import { lazyZodSchema } from '../lazyZodSchema.js';
+import { lazyZodSchema  } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { sha256 } from '@noble/hashes/sha2';
 import { bytesToHex } from '@noble/hashes/utils';
@@ -12,7 +12,7 @@ import { StoredContentEnvelopeV1Schema } from '../automations/automationStoredCo
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import { WorkflowAcceptedSnapshotListingV1Schema, WorkflowAcceptedSnapshotV1Schema, WorkflowRunDisplaySummaryV1Schema, workflowRunStepNameKeyV1, type WorkflowAcceptedSnapshotListingV1, type WorkflowAcceptedSnapshotV1, type WorkflowRunDisplaySummaryV1 } from './workflowDefinitionV1.js';
 import { deriveWorkflowDestinationsV1 } from './workflowDestinationsV1.js';
-import { walkWorkflowBlocks, type WorkflowBlock } from './workflowV1.js';
+import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowBlock } from './workflowV1.js';
 import {
   WorkflowCheckpointEnvelopeV1Schema,
   WorkflowDecimalV1Schema,
@@ -386,9 +386,14 @@ export function openWorkflowRunDisplaySummaryStoredEnvelopeV1(params: Readonly<{
  */
 export function sealWorkflowRunAcceptedEnvelopesV1(params: Readonly<{
   accountId: string; runId: string; acceptedSnapshot: WorkflowAcceptedSnapshotV1;
-}> & WorkflowStoredEnvelopeSealModeV1): Readonly<{ acceptedEnvelope: string; displayEnvelope: string }> {
-  const { accountId, runId } = params;
+}> & WorkflowStoredEnvelopeSealModeV1): Readonly<{ acceptedEnvelope: string; displayEnvelope: string; hasCleanup: boolean }> {
+  const { accountId, runId, acceptedSnapshot } = params;
+  const hasCleanup = [acceptedSnapshot.authoredDefinition, ...Object.values(acceptedSnapshot.frozenChildren)]
+    .some(definition => Boolean(definition.alwaysAtEnd?.length)
+      || walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))
+        .some(block => block.kind === 'group' && Boolean(block.always?.length)));
   return {
+    hasCleanup,
     acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
       ...params, binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
     })),

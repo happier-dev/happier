@@ -1,4 +1,5 @@
 import {
+  workflowDefinitionInvocationBlocksV1,
   type WorkflowBlock,
   type WorkflowResultContract,
   type WorkflowDefinitionV1,
@@ -15,12 +16,17 @@ export type WorkMapProjectionNodeKind =
   | 'workflow'
   | 'wait'
   | 'parallel'
+  | 'group'
   | 'branch'
   | 'loop'
   | 'if'
   | 'thenBranch'
   | 'otherwiseBranch'
-  | 'evaluator';
+  | 'evaluator'
+  | 'groupAlways'
+  | 'stepFailure'
+  | 'onRunFailure'
+  | 'alwaysAtEnd';
 
 export type WorkMapProjectionRepetitionSummary = Readonly<{
   kind: WorkflowRepetition['kind'];
@@ -80,6 +86,10 @@ export type WorkMapProjectionLabelsV1 = Readonly<{
   yes: string;
   otherwise: string;
   evaluator: string;
+  groupAlways?: string;
+  stepFailure?: string;
+  onRunFailure?: string;
+  alwaysAtEnd?: string;
 }>;
 
 /** Labels for English read-only surfaces without an application translation context. */
@@ -94,6 +104,7 @@ export const ENGLISH_WORK_MAP_LABELS_V1: WorkMapProjectionLabelsV1 = {
       case 'wait': return 'Wait for you';
       case 'workflow': return 'Run a Workflow';
       case 'parallel': return 'Side by side';
+      case 'group': return 'Group';
       case 'if': return 'If';
       case 'loop': return block.repetition.kind === 'items' ? 'For each item' : 'Repeat';
     }
@@ -104,6 +115,10 @@ export const ENGLISH_WORK_MAP_LABELS_V1: WorkMapProjectionLabelsV1 = {
   yes: 'Yes',
   otherwise: 'Otherwise',
   evaluator: 'Evaluator',
+  groupAlways: 'Always',
+  stepFailure: 'If it fails',
+  onRunFailure: 'If the Workflow fails',
+  alwaysAtEnd: 'Always at the end',
 };
 
 /** Child definitions may reuse ids; the call path, not the invocation occurrence, identifies a node. */
@@ -155,7 +170,8 @@ export function projectWorkMapV1(
   const { frozenChildren = {}, blockLabels = {} } = options;
   const declarations: WorkMapProjectionNodeV1[] = [];
   const finalOutputBlockId = definition.finalOutput?.producer.blockId ?? null;
-  const rootOrdinals = listWorkflowBlockOrdinalsV1(definition.blocks);
+  const rootBlocks = workflowDefinitionInvocationBlocksV1(definition);
+  const rootOrdinals = listWorkflowBlockOrdinalsV1(rootBlocks);
   const resultFacts = (block: WorkflowBlock, workflowPath: readonly string[], ordinals: ReadonlyMap<string, string>) => {
     const stepOrdinal = ordinals.get(block.id);
     const returns = block.kind === 'step' || block.kind === 'wait' ? listWorkflowDeclaredResultFields(block.result) : undefined;
@@ -167,6 +183,65 @@ export function projectWorkMapV1(
       ...(workflowPath.length === 0 && block.id === finalOutputBlockId
         && !(block.kind === 'action' && block.actionId === WORKFLOW_DISCUSSION_ROUND_PROJECT_ACTION_ID_V1) ? { finalOutput: true } : {}),
     };
+  };
+
+  const visitStepFailure = (
+    owner: Extract<WorkflowBlock, { kind: 'step' | 'action' | 'wait' | 'workflow' }>,
+    ownerNodeId: string,
+    ownerEditTarget: WorkMapProjectionEditTarget,
+    workflowPath: readonly string[],
+    childEditTarget: WorkMapProjectionEditTarget | null,
+    refs: readonly string[],
+    ordinals: ReadonlyMap<string, string>,
+    referenceContext: Pick<WorkflowDefinitionV1, 'blocks'>,
+  ): void => {
+    const steps = owner.onFailure?.steps;
+    if (!steps || steps.length === 0) return;
+    const failureNodeId = resolveWorkflowFlowScopedNodeId(`${owner.id}#onFailure`, workflowPath);
+    declarations.push({
+      nodeId: failureNodeId,
+      blockId: owner.id,
+      kind: 'stepFailure',
+      editTarget: ownerEditTarget,
+      label: labels.stepFailure ?? ENGLISH_WORK_MAP_LABELS_V1.stepFailure!,
+      parentNodeId: ownerNodeId,
+    });
+    visitList(steps, failureNodeId, workflowPath, childEditTarget, refs, ordinals, referenceContext);
+  };
+
+  const visitDefinitionLists = (
+    target: Pick<WorkflowDefinitionV1, 'blocks' | 'onRunFailure' | 'alwaysAtEnd'>,
+    parentNodeId: string | null,
+    workflowPath: readonly string[] = [],
+    childEditTarget: WorkMapProjectionEditTarget | null = null,
+    refs: readonly string[] = [],
+    ordinals: ReadonlyMap<string, string> = rootOrdinals,
+  ): void => {
+    visitList(target.blocks, parentNodeId, workflowPath, childEditTarget, refs, ordinals, target);
+    if (target.onRunFailure && target.onRunFailure.length > 0) {
+      const onRunFailureNodeId = resolveWorkflowFlowScopedNodeId('#onRunFailure', workflowPath);
+      declarations.push({
+        nodeId: onRunFailureNodeId,
+        blockId: '#onRunFailure',
+        kind: 'onRunFailure',
+        editTarget: childEditTarget ?? { kind: 'block', blockId: target.onRunFailure[0]!.id },
+        label: labels.onRunFailure ?? ENGLISH_WORK_MAP_LABELS_V1.onRunFailure!,
+        parentNodeId,
+      });
+      visitList(target.onRunFailure, onRunFailureNodeId, workflowPath, childEditTarget, refs, ordinals, target);
+    }
+    if (target.alwaysAtEnd && target.alwaysAtEnd.length > 0) {
+      const alwaysAtEndNodeId = resolveWorkflowFlowScopedNodeId('#alwaysAtEnd', workflowPath);
+      declarations.push({
+        nodeId: alwaysAtEndNodeId,
+        blockId: '#alwaysAtEnd',
+        kind: 'alwaysAtEnd',
+        editTarget: childEditTarget ?? { kind: 'block', blockId: target.alwaysAtEnd[0]!.id },
+        label: labels.alwaysAtEnd ?? ENGLISH_WORK_MAP_LABELS_V1.alwaysAtEnd!,
+        parentNodeId,
+      });
+      visitList(target.alwaysAtEnd, alwaysAtEndNodeId, workflowPath, childEditTarget, refs, ordinals, target);
+    }
   };
 
   const visitList = (
@@ -202,10 +277,12 @@ export function projectWorkMapV1(
             const child = frozenChildren[block.workflowRef];
             // Drafts may contain cycles; accepted definitions are admission-validated.
             if (child !== undefined && !refs.includes(block.workflowRef)) {
-              visitList(child.blocks, nodeId, [...workflowPath, block.id], editTarget, [...refs, block.workflowRef],
-                listWorkflowBlockOrdinalsV1(child.blocks), child);
+              const childBlocks = workflowDefinitionInvocationBlocksV1(child);
+              visitDefinitionLists(child, nodeId, [...workflowPath, block.id], editTarget, [...refs, block.workflowRef],
+                listWorkflowBlockOrdinalsV1(childBlocks));
             }
           }
+          visitStepFailure(block, nodeId, editTarget, workflowPath, childEditTarget, refs, ordinals, referenceContext);
           break;
         }
         case 'step':
@@ -220,6 +297,23 @@ export function projectWorkMapV1(
             ...failureOnly,
             ...resultFacts(block, workflowPath, ordinals),
           });
+          visitStepFailure(block, nodeId, editTarget, workflowPath, childEditTarget, refs, ordinals, referenceContext);
+          break;
+        case 'group':
+          declarations.push({ nodeId, blockId: block.id, kind: 'group', editTarget, label: labels.block(block), parentNodeId });
+          visitList(block.body, nodeId, workflowPath, childEditTarget, refs, ordinals, referenceContext);
+          if (block.always && block.always.length > 0) {
+            const alwaysNodeId = resolveWorkflowFlowScopedNodeId(`${block.id}#always`, workflowPath);
+            declarations.push({
+              nodeId: alwaysNodeId,
+              blockId: block.id,
+              kind: 'groupAlways',
+              editTarget,
+              label: labels.groupAlways ?? ENGLISH_WORK_MAP_LABELS_V1.groupAlways!,
+              parentNodeId: nodeId,
+            });
+            visitList(block.always, alwaysNodeId, workflowPath, childEditTarget, refs, ordinals, referenceContext);
+          }
           break;
         case 'parallel': {
           declarations.push({
@@ -287,6 +381,8 @@ export function projectWorkMapV1(
               parentNodeId: nodeId,
               ...(ordinals.get(evaluator.id) === undefined ? {} : { stepOrdinal: ordinals.get(evaluator.id)! }),
             });
+            visitStepFailure(evaluator, evaluatorNodeId, childEditTarget ?? { kind: 'block', blockId: evaluator.id },
+              workflowPath, childEditTarget, refs, ordinals, referenceContext);
           }
           break;
         }
@@ -331,7 +427,7 @@ export function projectWorkMapV1(
     });
   };
 
-  visitList(definition.blocks, null);
+  visitDefinitionLists(definition, null);
 
   return declarations;
 }

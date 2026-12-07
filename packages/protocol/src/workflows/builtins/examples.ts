@@ -202,8 +202,12 @@ function example<const CopyKey extends string>(key: WorkflowStarterExampleKeyV1,
   titleKey: `workflows.examples.${CopyKey}.title`;
   descriptionKey: `workflows.examples.${CopyKey}.description`;
 }> {
+  let cachedDefinition: WorkflowDefinitionV1 | undefined;
   return { key, titleKey: `workflows.examples.${copyKey}.title`, descriptionKey: `workflows.examples.${copyKey}.description`,
-    get definition() { return typeof definition === 'function' ? definition() : definition; },
+    get definition() {
+      if (typeof definition !== 'function') return definition;
+      return cachedDefinition ??= definition();
+    },
     ...(seed === undefined ? {} : 'eventRef' in seed ? { eventSeed: seed } : { triggerSeed: seed }) };
 }
 
@@ -298,12 +302,20 @@ export const WORKFLOW_STARTER_EXAMPLES_V1 = Object.freeze([
   example('fix-an-incident', 'fixAnIncident', FIX_AN_INCIDENT_EXAMPLE_V1),
 ]);
 
+let cachedBotMemoryUpkeepEnabled: SessionInitialTriggerV1 | undefined;
+let cachedBotMemoryUpkeepDisabled: SessionInitialTriggerV1 | undefined;
+
 /** Both Bot birth paths use the same definition and schedule for weekly upkeep. */
 export function buildBotMemoryUpkeepInitialTriggerV1(enabled: boolean): SessionInitialTriggerV1 {
+  const cached = enabled ? cachedBotMemoryUpkeepEnabled : cachedBotMemoryUpkeepDisabled;
+  if (cached !== undefined) return cached;
   const upkeep = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === 'memory-upkeep-in-session');
   if (upkeep?.triggerSeed?.kind !== 'schedule') throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
-  return SessionInitialTriggerV1Schema.parse({ target: { kind: 'inline', definition: upkeep.definition },
+  const parsed = SessionInitialTriggerV1Schema.parse({ target: { kind: 'inline', definition: upkeep.definition },
     executionTarget: { kind: 'session' }, trigger: { ...upkeep.triggerSeed, enabled } });
+  if (enabled) cachedBotMemoryUpkeepEnabled = parsed;
+  else cachedBotMemoryUpkeepDisabled = parsed;
+  return parsed;
 }
 
 export function applyBotMemoryUpkeepDefaultV1(
@@ -314,7 +326,8 @@ export function applyBotMemoryUpkeepDefaultV1(
     && sameStrictJsonValue({ ...item.trigger, enabled: enabledByDefault }, upkeep.trigger));
   if (authored.length === 0) return enabledByDefault ? [...initial, upkeep] : [...initial];
   const existing = authored.find(item => item.trigger.enabled) ?? authored[0]!;
-  return initial.flatMap(item => !authored.includes(item) ? [item]
+  const authoredSet = new Set(authored);
+  return initial.flatMap(item => !authoredSet.has(item) ? [item]
     : item === authored[0] ? [enabledByDefault ? upkeep : existing] : []);
 }
 
@@ -332,9 +345,11 @@ export type WorkflowStarterExampleSelection = WorkflowStarterExampleV1 & Readonl
 export function workflowStarterRequiresSession(example: WorkflowStarterExampleV1): boolean {
   const seed = example.triggerSeed;
   if (seed === undefined) return false;
-  return seed.kind === 'sessionLifecycle' || walkWorkflowBlocks(example.definition.blocks).some((block) => {
+  if (seed.kind === 'sessionLifecycle') return true;
+  const definition = example.definition;
+  return walkWorkflowBlocks(definition.blocks).some((block) => {
     if (block.kind !== 'step') return false;
-    const conversation = block.execution?.conversation ?? example.definition.defaults.conversation;
+    const conversation = block.execution?.conversation ?? definition.defaults.conversation;
     return conversation === undefined || conversation.kind === 'origin_session';
   });
 }
@@ -360,18 +375,19 @@ export function materializeWorkflowStarterExample(example: WorkflowStarterExampl
   const trigger: AutomationTriggerDefinitionInput | undefined = seed === undefined ? undefined : seed.kind === 'sessionLifecycle'
     ? { ...seed, subject: { kind: 'session', serverId: session.serverId!, sessionId: session.sessionId } }
     : scheduleTrigger;
-  let draft = { name: '', ...example.definition };
+  const definition = example.definition;
+  let draft = { name: '', ...definition };
   const conversation = { kind: 'existing_session' as const, sessionId: session.sessionId, machineId: session.machineId };
   if (draft.defaults.conversation === undefined || draft.defaults.conversation.kind === 'origin_session') {
     draft = setWorkflowDefaultField(draft, 'conversation', conversation);
   }
-  for (const block of walkWorkflowBlocks(example.definition.blocks)) {
-    const selectedConversation = block.kind === 'step' ? block.execution?.conversation ?? example.definition.defaults.conversation : undefined;
+  for (const block of walkWorkflowBlocks(definition.blocks)) {
+    const selectedConversation = block.kind === 'step' ? block.execution?.conversation ?? definition.defaults.conversation : undefined;
     if (block.kind === 'step' && (selectedConversation === undefined || selectedConversation.kind === 'origin_session')) {
       // Inline insertion keeps the receiving draft's defaults, so bind the leaf too.
       draft = setWorkflowStepExecutionField(draft, block.id, 'conversation', conversation);
     }
   }
   return { status: 'ready', example: { ...example, ...(trigger === undefined ? {} : { trigger }), sessionTarget,
-    definition: { ...example.definition, defaults: draft.defaults, blocks: draft.blocks } } };
+    definition: { ...definition, defaults: draft.defaults, blocks: draft.blocks } } };
 }

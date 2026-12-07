@@ -27,7 +27,7 @@ import { AutomationTriggerDetailSchema, AutomationScheduleTriggerProjectionSchem
   AutomationActionTriggerProjectionSchema, AutomationEventSourceCatalogStatusSchema, AutomationPullRequestWatchProjectionV1Schema,
   AutomationCheckpointedPullObservationSchema } from '../../automations/automationTriggerProjectionV1.js';
 import { AutomationRunLifecycleTriggerSchema } from '../../automations/automationRunLifecycle.js';
-import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
+import { asProtocolZod, type ProtocolZodSchema } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { AutomationDeploymentTriggerFilterV1Schema, AutomationManagedTargetV1Schema, AutomationObservationOnlyDefinitionV1Schema, AutomationStoredWorkflowDefinitionV2Schema } from '../../automations/automationWorkflowRecipeSchemaV2.js';
 import { WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1 } from '../workflowWorkspaceV1.js';
 import { WorkflowAutomationDefinitionRefV1StringSchema } from '../workflowDefinitionRefV1.js';
@@ -282,7 +282,25 @@ const workflowTriggerDispatchFields = () => ({
   maxActiveRuns: z.optional(z.nullable(AutomationV3RuleMaxConcurrentRunsSchema)),
 });
 
-const WorkflowTriggerExecutableAddRequestV1Schema = lazyZodSchema(() => z.strictObject({
+const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
+  {
+    trigger: typeof SessionTriggerDefinitionInputV1Schema;
+    managedGithubRepositoryId: z.ZodMiniOptional<typeof ManagedGithubRepositoryIdV1Schema>;
+    deployment: z.ZodMiniOptional<typeof AutomationDeploymentTriggerFilterV1Schema>;
+    deploymentEnvironment: z.ZodMiniOptional<z.ZodMiniObject<Omit<(typeof DeploymentEnvironmentRefV1Schema)['shape'], 'previewRole'>, z.core.$strict>>;
+    actionApproval: z.ZodMiniOptional<z.ZodMiniEnum<{ automatic: 'automatic'; ask: 'ask' }>>;
+  } & ReturnType<typeof zMini.partial<typeof ContextFields>>['shape'] & {
+    workflow: zMini.ZodMiniOptional<typeof WorkflowAutomationDefinitionRefV1StringSchema>;
+    target: zMini.ZodMiniOptional<typeof TriggerTargetV1Schema>;
+    project: z.ZodMiniOptional<typeof WorkflowProjectTargetV1Schema>;
+    cloudGrowth: z.ZodMiniOptional<typeof AutomationCloudGrowthTargetSchema>;
+    lifetimeSession: z.ZodMiniOptional<typeof WorkflowTriggerLifetimeSessionV1Schema>;
+    observationOnly: z.ZodMiniOptional<z.ZodMiniNever>;
+    priority: z.ZodMiniOptional<typeof AutomationV3RulePrioritySchema>;
+    maxActiveRuns: z.ZodMiniOptional<z.ZodMiniNullable<typeof AutomationV3RuleMaxConcurrentRunsSchema>>;
+  },
+  z.core.$strict
+> = lazyZodSchema(() => z.strictObject({
   ...workflowTriggerDispatchFields(),
   workflow: zMini.optional(WorkflowAutomationDefinitionRefV1StringSchema),
   target: zMini.optional(TriggerTargetV1Schema),
@@ -399,7 +417,50 @@ const OpenedActionTriggerDetailSchema = lazyZodSchema(() => z.extend(AutomationA
   z.pick(AutomationActionTriggerProjectionSchema, {
     id: true, revision: true, enabled: true, createdAt: true, updatedAt: true, reachesOthers: true,
   }).shape));
-export const WorkflowTriggerSetV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
+  name: z.ZodMiniOptional<z.ZodMiniString<string>>;
+  updatedAt: z.ZodMiniOptional<z.ZodMiniNumber<number>>;
+  missedSchedules: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniObject<{
+    triggerId: typeof AutomationTriggerIdSchema;
+    dueAt: z.ZodMiniNumber<number>;
+    lastRunAt: z.ZodMiniNullable<z.ZodMiniNumber<number>>;
+  }, z.core.$strict>>>;
+  scheduleHolds: z.ZodMiniOptional<z.ZodMiniArray<typeof AutomationScheduleHoldV1Schema>>;
+  sourceSavedBy: z.ZodMiniOptional<typeof WorkflowDefinitionSavedByV1Schema>;
+  sourceSavedAt: z.ZodMiniOptional<z.ZodMiniNumber<number>>;
+  automationId: ProtocolZodSchema<string, string>;
+  revision: typeof Revision;
+  enabled: z.ZodMiniBoolean<boolean>;
+  scopeSessionId: zMini.ZodMiniOptional<zMini.ZodMiniNullable<ProtocolZodSchema<string, string>>>;
+  health: z.ZodMiniEnum<{ available: 'available'; source_unavailable: 'source_unavailable' }>;
+  observationOnly: z.ZodMiniOptional<typeof AutomationObservationOnlyDefinitionV1Schema>;
+  legacy: z.ZodMiniOptional<z.ZodMiniObject<{
+    editable: z.ZodMiniLiteral<false>;
+    reason: z.ZodMiniLiteral<'created_in_0_2'>;
+    lockedReason: z.ZodMiniOptional<z.ZodMiniEnum<{ session_key_required: 'session_key_required'; migration_required: 'migration_required'; decryption_failed: 'decryption_failed'; review_required: 'review_required' }>>;
+    placements: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniObject<Pick<(typeof WorkflowProjectTargetV1Schema)['shape'], 'machineId' | 'directory'>, z.core.$strict>>>;
+  }, z.core.$strict>>;
+  target: zMini.ZodMiniOptional<typeof TriggerTargetV1Schema>;
+  project: zMini.ZodMiniOptional<typeof WorkflowProjectTargetV1Schema>;
+  context: zMini.ZodMiniOptional<typeof AutomationStoredWorkflowDefinitionV2Schema>;
+  destinations: zMini.ZodMiniOptional<typeof WorkflowDestinationsV1Schema>;
+  placements: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniObject<Pick<(typeof WorkflowProjectTargetV1Schema)['shape'], 'machineId' | 'directory'>, z.core.$strict>>>;
+  triggers: z.ZodMiniArray<z.ZodMiniUnion<readonly [
+    ReturnType<typeof zMini.extend<(typeof AutomationTriggerDetailSchema)['_zod']['def']['options'][2], {
+      spentOnceRun: z.ZodMiniOptional<z.ZodMiniObject<{ runState: typeof AutomationRunStateV3Schema; startedAt: z.ZodMiniNullable<z.ZodMiniNumber<number>> }, z.core.$strict>>;
+    }>>,
+    ReturnType<typeof zMini.extend<(typeof AutomationTriggerDetailSchema)['_zod']['def']['options'][3], {
+      subject: z.ZodMiniOptional<typeof HealthCheckSubjectV1Schema>;
+    }>>,
+    typeof OpenedSessionLifecycleTriggerDetailSchema,
+    (typeof AutomationTriggerDetailSchema)['_zod']['def']['options'][5],
+    typeof OpenedPullRequestTriggerDetailSchema,
+    typeof OpenedActionTriggerDetailSchema,
+    (typeof AutomationTriggerDetailSchema)['_zod']['def']['options'][7],
+  ]>>;
+  priority: z.ZodMiniOptional<typeof AutomationV3RulePrioritySchema>;
+  maxActiveRuns: z.ZodMiniOptional<z.ZodMiniNullable<typeof AutomationV3RuleMaxConcurrentRunsSchema>>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   ...workflowTriggerDispatchFields(),
   /** Display facts from the already-admitted Account record, not another lookup. */
   name: z.optional(z.string()),

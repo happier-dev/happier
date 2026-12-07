@@ -44,9 +44,24 @@ export function removeWorkflowStepInputV1(step: WorkflowStep, removedIndex: numb
     return { ...mention, ref, token };
   });
   let text = step.document.text;
-  for (const token of scanInlineReferenceTokensV1(text).reverse()) {
-    const replacement = rewrittenTokens.get(text.slice(token.start, token.end));
-    if (replacement !== undefined) text = text.slice(0, token.start) + replacement + text.slice(token.end);
+  if (rewrittenTokens.size > 0) {
+    const tokens = scanInlineReferenceTokensV1(text);
+    const parts: string[] = [];
+    let cursor = 0;
+    let changed = false;
+    for (const token of tokens) {
+      const replacement = rewrittenTokens.get(text.slice(token.start, token.end));
+      if (replacement !== undefined) {
+        if (token.start > cursor) parts.push(text.slice(cursor, token.start));
+        parts.push(replacement);
+        cursor = token.end;
+        changed = true;
+      }
+    }
+    if (changed) {
+      if (cursor < text.length) parts.push(text.slice(cursor));
+      text = parts.join('');
+    }
   }
   return { ...step, input: step.input.filter((_input, index) => index !== removedIndex),
     document: { ...step.document, text, references } };

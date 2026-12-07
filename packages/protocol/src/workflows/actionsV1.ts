@@ -46,6 +46,7 @@ import {
   WorkflowAcceptedInlineSourceV1Schema,
   WorkflowAcceptedDirectSourceV1Schema,
   WorkflowAcceptedSnapshotV1Schema,
+  WorkflowRunMockOutputsV1Schema,
 } from './workflowDefinitionV1.js';
 import { WorkflowAcceptedWorkspaceTargetV1Schema } from './workflowWorkspaceV1.js';
 import {
@@ -54,6 +55,7 @@ import {
   WorkflowValidationIssueV1Schema,
 } from './workflowV1.js';
 export { WorkflowValidationIssueV1Schema } from './workflowV1.js';
+import { WorkflowDefinitionEditabilityV1Schema } from './workflowValidationIssueV1.js';
 import {
   WorkflowCheckpointEnvelopeV1Schema,
   WorkflowDecimalV1Schema,
@@ -62,6 +64,7 @@ import {
   WorkflowInvocationDetailV1Schema,
   WorkflowInvocationLifecycleV1Schema,
   WorkflowInvocationRecordIdSchema,
+  WorkflowInvocationPathV1Schema,
   WorkflowInvocationRetryInputV1Schema,
   WorkflowMachineIdV1Schema,
   WorkflowResumeInputV1Schema,
@@ -79,6 +82,7 @@ import {
 import {
   WorkflowDefinitionIdV1Schema,
   WorkflowDirectRunAdmissionIdV1Schema,
+  WorkflowRunSeedAddressV1Schema,
 } from './workflowIdsV1.js';
 import { WorkflowInputNameSchema } from './workflowReferenceV1.js';
 import { WorkflowDefinitionEditRequestV1Schema, WorkflowDefinitionEditResultV1Schema } from './workflowDefinitionEditV1.js';
@@ -115,6 +119,8 @@ const WorkflowIngressCarrierV1Schema = lazyZodSchema(() => {
     defaults: z.optional(z.unknown()),
     roles: z.optional(z.unknown()),
     blocks: z.array(z.unknown()).check(z.minLength(1)),
+    onRunFailure: z.optional(z.array(z.unknown())),
+    alwaysAtEnd: z.optional(z.array(z.unknown())),
     finalOutput: z.optional(z.unknown()),
   });
   // Transport remains shallow so the iterative validator owns deep diagnostics.
@@ -161,17 +167,34 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
     /** Replay reopens this Run at the owner; the reviewed carrier cannot replace its frozen graph. */
     replay: z.optional(z.strictObject({ runId: WorkflowRunIdV1Schema,
       /** Explicit new-run continuation; the owner reads prior outcomes into the declared previousRoundContext input. */
-      intent: z.optional(z.literal('another_round')),
+      intent: z.optional(z.enum(['another_round', 'from_occurrence'])),
+      fromOccurrencePath: z.optional(WorkflowInvocationPathV1Schema),
+      sourceAttemptId: z.optional(WorkflowInvocationRecordIdSchema),
+      targetRevision: z.optional(WorkflowArtifactRevisionV1Schema),
       costConsent: z.optional(z.boolean()),
       /** Another round of a Review that retries only these reviewers. */
       reviewerIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
       agentOverride: zMini.optional(WorkflowReplayAgentOverrideV1Schema) })),
+    testStep: z.optional(z.strictObject({ fromOccurrencePath: WorkflowInvocationPathV1Schema,
+      seed: z.optional(WorkflowRunSeedAddressV1Schema), mockOutputs: z.optional(WorkflowRunMockOutputsV1Schema) })),
   })).check(zMini.superRefine((source, context) => {
     if (source.visibleTeamId !== undefined && source.sourceArtifactId === undefined) {
       context.addIssue({ code: 'custom', path: ['visibleTeamId'], message: 'Team visibility requires an Artifact source binding' });
     }
-    if (source.replay && (source.sourceArtifactId !== undefined || source.visibleTeamId !== undefined)) {
+    const replay = source.replay;
+    if (replay?.intent === 'from_occurrence') {
+      if (!replay.fromOccurrencePath || replay.fromOccurrencePath.blockId === '$root' || !replay.sourceAttemptId
+        || !source.sourceArtifactId || source.visibleTeamId !== undefined || source.testStep
+        || replay.costConsent !== undefined || replay.reviewerIds !== undefined || replay.agentOverride !== undefined) {
+        context.addIssue({ code: 'custom', path: ['replay'], message: 'A partial replay needs a Workflow and exact source occurrence and attempt' });
+      }
+    } else if (replay && (source.sourceArtifactId !== undefined || source.visibleTeamId !== undefined
+      || replay.fromOccurrencePath !== undefined || replay.sourceAttemptId !== undefined || replay.targetRevision !== undefined)) {
       context.addIssue({ code: 'custom', path: ['replay'], message: 'Replay retains the accepted source and Team visibility' });
+    }
+    if (source.testStep && ((source.testStep.seed && !source.sourceArtifactId) || source.visibleTeamId !== undefined || replay
+      || source.testStep.fromOccurrencePath.blockId === '$root')) {
+      context.addIssue({ code: 'custom', path: ['testStep'], message: 'Test Step needs a private draft and an exact occurrence; using a Run also requires the same Workflow' });
     }
     if (source.replay?.reviewerIds !== undefined && source.replay.intent !== 'another_round') {
       context.addIssue({ code: 'custom', path: ['replay', 'reviewerIds'], message: 'Retrying reviewers starts another round' });
@@ -587,7 +610,21 @@ export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
   }
 })));
 export type WorkflowRunAcceptedContextV1 = z.infer<typeof WorkflowRunAcceptedContextV1Schema>;
-export const WorkflowRunGetResultV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkflowRunGetResultV1Schema: z.ZodMiniObject<{
+    run: typeof WorkflowRunSummaryV1Schema;
+    callerAccess: typeof WorkflowRunCallerAccessV1Schema;
+    definition: typeof WorkflowDefinitionV1Schema;
+    acceptedContext: typeof WorkflowRunAcceptedContextV1Schema;
+    authoredDefinition: typeof WorkflowDefinitionV1Schema;
+    checkpoint: zMini.ZodMiniNullable<typeof WorkflowCheckpointEnvelopeV1Schema>;
+    result: zMini.ZodMiniOptional<typeof StrictJsonValueSchema>;
+    usage: zMini.ZodMiniOptional<typeof WorkflowUsageV1Schema>;
+    finalOutputInvocationId: zMini.ZodMiniOptional<typeof WorkflowInvocationRecordIdSchema>;
+    finalOutputSource: z.ZodMiniOptional<z.ZodMiniObject<{
+        runId: typeof WorkflowRunIdV1Schema;
+        recordId: typeof WorkflowInvocationRecordIdSchema;
+    }, z.core.$strict>>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   run: WorkflowRunSummaryV1Schema,
   /** Effective caller capabilities from the server's live Run access owner. */
   callerAccess: WorkflowRunCallerAccessV1Schema,
@@ -597,17 +634,20 @@ export const WorkflowRunGetResultV1Schema = lazyZodSchema(() => z.strictObject({
   authoredDefinition: WorkflowDefinitionV1Schema,
   checkpoint: zMini.nullable(WorkflowCheckpointEnvelopeV1Schema),
   result: zMini.optional(StrictJsonValueSchema), usage: zMini.optional(WorkflowUsageV1Schema),
-  /** Authenticated exact producer record of `result`; neither field exists without the other. */
+  /** Authenticated producer in this Run. */
   finalOutputInvocationId: zMini.optional(WorkflowInvocationRecordIdSchema),
+  /** Authenticated producer in the Run that seeded this result. */
+  finalOutputSource: z.optional(z.strictObject({ runId: WorkflowRunIdV1Schema, recordId: WorkflowInvocationRecordIdSchema })),
 }).check(z.superRefine((value, context) => {
   const hasResult = value.result !== undefined;
-  const hasProducer = value.finalOutputInvocationId !== undefined;
-  if (hasResult === hasProducer) return;
+  const hasLocalProducer = value.finalOutputInvocationId !== undefined;
+  const hasSourceProducer = value.finalOutputSource !== undefined;
+  if (hasResult ? hasLocalProducer !== hasSourceProducer : !hasLocalProducer && !hasSourceProducer) return;
   context.addIssue({
     code: "custom",
-    path: [hasResult ? 'finalOutputInvocationId' : 'result'],
+    path: [hasResult ? (hasSourceProducer ? 'finalOutputSource' : 'finalOutputInvocationId') : 'result'],
     message: hasResult
-      ? 'Workflow Run result requires its exact producer invocation'
+      ? 'Workflow Run result requires exactly one producer invocation'
       : 'Workflow Run producer invocation requires a result',
   });
 })));
@@ -797,10 +837,10 @@ export const WorkflowDefinitionListResultV1Schema = lazyZodSchema(() => z.strict
 ])), pluginWorkflows: z.optional(z.array(WorkflowPluginSourceV1Schema)), repoWorkflows: z.optional(z.array(WorkflowRepositoryDefinitionSummaryV1Schema)),
   repoWorkflowsTruncated: z.optional(z.literal(true)), nextCursor: zMini.optional(CursorSchema) }));
 export const WorkflowDefinitionGetRequestV1Schema = lazyZodSchema(() => z.strictObject({ definitionId: WorkflowDefinitionIdV1Schema }));
-export const WorkflowDefinitionGetResultV1Schema = lazyZodSchema(() => z.strictObject({ definitionId: WorkflowDefinitionIdV1Schema, revision: WorkflowArtifactRevisionV1Schema, definition: WorkflowDefinitionV1Schema, destinations: zMini.optional(WorkflowDestinationsV1Schema), metadata: WorkflowDefinitionMetadataV1Schema, access: ArtifactCallerAccessV1Schema, savedBy: zMini.optional(WorkflowDefinitionSavedByV1Schema), savedAt: z.optional(z.number().check(z.int(), z.nonnegative())) }));
+export const WorkflowDefinitionGetResultV1Schema = lazyZodSchema(() => z.strictObject({ definitionId: WorkflowDefinitionIdV1Schema, revision: WorkflowArtifactRevisionV1Schema, definition: WorkflowDefinitionV1Schema, editability: z.optional(WorkflowDefinitionEditabilityV1Schema), destinations: zMini.optional(WorkflowDestinationsV1Schema), metadata: WorkflowDefinitionMetadataV1Schema, access: ArtifactCallerAccessV1Schema, savedBy: zMini.optional(WorkflowDefinitionSavedByV1Schema), savedAt: z.optional(z.number().check(z.int(), z.nonnegative())) }));
 export const WorkflowRepositoryDefinitionGetRequestV1Schema = lazyZodSchema(() => z.strictObject({ workflow: WorkflowRepositoryRefV1Schema }));
 export const WorkflowRepositoryDefinitionGetResultV1Schema = lazyZodSchema(() => z.strictObject({ ...workflowRepositoryReceiptFields(),
-  document: WorkflowDocumentV1Schema, yaml: z.string() }));
+  document: WorkflowDocumentV1Schema, yaml: z.string(), editability: z.optional(WorkflowDefinitionEditabilityV1Schema) }));
 export const WorkflowDefinitionGetActionRequestV1Schema = lazyZodSchema(() => z.union([WorkflowDefinitionGetRequestV1Schema, WorkflowRepositoryDefinitionGetRequestV1Schema]));
 export const WorkflowDefinitionGetActionResultV1Schema = lazyZodSchema(() => z.union([WorkflowDefinitionGetResultV1Schema, WorkflowRepositoryDefinitionGetResultV1Schema]));
 // New definitions use the Artifact creation identity contract; readers retain the broader stored-id schema.
@@ -845,7 +885,8 @@ export const WorkflowDefinitionImportRequestV1Schema = lazyZodSchema(() => z.uni
   z.strictObject({ json: z.string() }), z.strictObject({ yaml: z.string() }),
 ]));
 export const WorkflowDefinitionImportResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
-  z.strictObject({ ok: z.literal(true), classification: z.literal('unsaved_definition'), document: WorkflowDocumentV1Schema }),
+  z.strictObject({ ok: z.literal(true), classification: z.literal('unsaved_definition'), document: WorkflowDocumentV1Schema,
+    editability: z.optional(WorkflowDefinitionEditabilityV1Schema) }),
   WorkflowDocumentParseFailureV1Schema,
 ]));
 export const WorkflowDefinitionExportRequestV1Schema = lazyZodSchema(() => z.union([

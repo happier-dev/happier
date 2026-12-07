@@ -36,7 +36,21 @@ export const WorkflowDraftGetInputV1Schema = lazyZodSchema(() => z.strictObject(
   scope: EntityDragScopeV1Schema, draftId: z.optional(draftAddress.draftId),
 }));
 /** The desired trigger rows read by the mounted editor, not a persisted trigger writer. */
-export const WorkflowDraftTriggerSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkflowDraftTriggerSnapshotV1Schema: z.ZodMiniObject<{
+  rows: z.ZodMiniArray<z.ZodMiniObject<{
+    identity: z.ZodMiniObject<{ clientId: z.ZodMiniString<string>; triggerId: zMini.ZodMiniOptional<typeof AutomationTriggerIdSchema> }, z.core.$strict>;
+    trigger: zMini.ZodMiniNullable<typeof AutomationTriggerDefinitionInputSchema>;
+    enabled: z.ZodMiniBoolean<boolean>;
+    payloadSchema: z.ZodMiniOptional<z.ZodMiniNullable<typeof PluginJsonSchemaV2Schema>>;
+  }, z.core.$strict>>;
+  project: zMini.ZodMiniNullable<typeof WorkflowProjectTargetV1Schema>;
+  inputs: z.ZodMiniRecord<z.ZodMiniString<string>, typeof StrictJsonValueSchema>;
+  roleOverrides: z.ZodMiniOptional<typeof WorkflowRoleOverridesV1Schema>;
+  visibleTeamId: z.ZodMiniOptional<z.ZodMiniNullable<typeof WorkflowVisibleTeamIdV1Schema>>;
+  priority: z.ZodMiniOptional<typeof AutomationV3RulePrioritySchema>;
+  maxActiveRuns: z.ZodMiniOptional<z.ZodMiniNullable<typeof AutomationV3RuleMaxConcurrentRunsSchema>>;
+  postSummaryToSource: z.ZodMiniOptional<z.ZodMiniBoolean<boolean>>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   rows: z.array(z.strictObject({
     identity: z.strictObject({ clientId: z.string().check(z.minLength(1)), triggerId: zMini.optional(AutomationTriggerIdSchema) }),
     trigger: zMini.nullable(AutomationTriggerDefinitionInputSchema), enabled: z.boolean(),
@@ -57,11 +71,21 @@ export const WorkflowDraftTriggerSnapshotV1Schema = lazyZodSchema(() => z.strict
   /** Q11: opt-in summary posting to an authorized connected source (default off). */
   postSummaryToSource: z.optional(z.boolean()),
 }));
-export const WorkflowDraftSettingsV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkflowDraftSettingsV1Schema: z.ZodMiniObject<{
+  description: z.ZodMiniString<string>;
+  projectTarget: zMini.ZodMiniNullable<typeof WorkflowProjectTargetV1Schema>;
+  executionTarget: z.ZodMiniEnum<{ session: 'session'; detached_run: 'detached_run' }>;
+  triggers: typeof WorkflowDraftTriggerSnapshotV1Schema;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   description: z.string(), projectTarget: zMini.nullable(WorkflowProjectTargetV1Schema),
   executionTarget: z.enum(['session', 'detached_run']), triggers: WorkflowDraftTriggerSnapshotV1Schema,
 }));
-export const WorkflowDraftSettingsPatchV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.partial(WorkflowDraftSettingsV1Schema)));
+export const WorkflowDraftSettingsPatchV1Schema: z.ZodMiniObject<{
+  description: z.ZodMiniOptional<z.ZodMiniString<string>>;
+  projectTarget: z.ZodMiniOptional<zMini.ZodMiniNullable<typeof WorkflowProjectTargetV1Schema>>;
+  executionTarget: z.ZodMiniOptional<z.ZodMiniEnum<{ session: 'session'; detached_run: 'detached_run' }>>;
+  triggers: z.ZodMiniOptional<typeof WorkflowDraftTriggerSnapshotV1Schema>;
+}, z.core.$strict> = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.partial(WorkflowDraftSettingsV1Schema)));
 const WorkflowDraftMachineEventSeedV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('machine'), key: z.string().check(z.minLength(1)), machineId: z.string().check(z.minLength(1)),
   event: z.enum(['online', 'offline']), sourceRevision: z.number().check(z.int(), z.nonnegative()),
@@ -79,7 +103,14 @@ const WorkflowDraftTriggerEditV1Schema = lazyZodSchema(() => {
     z.strictObject({ kind: z.literal('removeAdded'), clientId }),
   ]);
 });
-export const WorkflowDraftEditInputV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkflowDraftEditInputV1Schema: z.ZodMiniObject<{
+  expectedDraftRevision: z.ZodMiniNumber<number>;
+  ops: z.ZodMiniOptional<z.ZodMiniArray<typeof WorkflowDefinitionEditOpV1Schema>>;
+  settings: z.ZodMiniOptional<typeof WorkflowDraftSettingsPatchV1Schema>;
+  triggerEdit: z.ZodMiniOptional<typeof WorkflowDraftTriggerEditV1Schema>;
+  scope: typeof EntityDragScopeV1Schema;
+  draftId: z.ZodMiniString<string>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   ...draftAddress, expectedDraftRevision: z.number().check(z.int(), z.nonnegative()),
   ops: z.optional(z.array(WorkflowDefinitionEditOpV1Schema)), settings: z.optional(WorkflowDraftSettingsPatchV1Schema),
   triggerEdit: z.optional(WorkflowDraftTriggerEditV1Schema),
@@ -102,7 +133,33 @@ export const WorkflowDraftMutationResultV1Schema = lazyZodSchema(() => z.discrim
 ]));
 // A draft can contain incomplete groups and invalid settings. This read is raw JSON,
 // not saved-definition admission; the existing validator supplies its repair issues.
-export const WorkflowMountedDraftV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkflowMountedDraftV1Schema: z.ZodMiniObject<{
+  scope: typeof EntityDragScopeV1Schema;
+  draftId: z.ZodMiniString<string>;
+  name: z.ZodMiniString<string>;
+  definition: typeof StrictJsonValueSchema;
+  blockLabels: z.ZodMiniArray<z.ZodMiniObject<{ id: z.ZodMiniString<string>; label: z.ZodMiniString<string> }, z.core.$strict>>;
+  settings: typeof WorkflowDraftSettingsV1Schema;
+  incompleteTriggers: z.ZodMiniOptional<z.ZodMiniObject<{
+    pending: z.ZodMiniArray<z.ZodMiniObject<{
+      clientId: z.ZodMiniString<string>;
+      when: typeof StrictJsonValueSchema;
+      enabled: z.ZodMiniBoolean<boolean>;
+      nativeEvent: z.ZodMiniOptional<typeof WorkflowDraftMachineEventSeedV1Schema>;
+      eventRef: z.ZodMiniOptional<(typeof PluginUiOpenAutomationEventRequestV1Schema)['shape']['eventRef']>;
+      initialFilter: (typeof PluginUiOpenAutomationEventRequestV1Schema)['shape']['initialFilter'];
+      deploymentEvent: z.ZodMiniOptional<typeof WorkflowDraftDeploymentEventSeedV1Schema>;
+    }, z.core.$strict>>;
+    edits: z.ZodMiniRecord<z.ZodMiniString<string>, typeof StrictJsonValueSchema>;
+  }, z.core.$strict>>;
+  saveConflict: z.ZodMiniOptional<z.ZodMiniObject<{
+    currentRevision: zMini.ZodMiniNullable<typeof WorkflowArtifactRevisionV1Schema>;
+    currentDraft: zMini.ZodMiniNullable<z.ZodMiniObject<{ name: z.ZodMiniString<string>; definition: typeof StrictJsonValueSchema }, z.core.$strict>>;
+  }, z.core.$strict>>;
+  validationIssues: z.ZodMiniArray<typeof WorkflowValidationIssueV1Schema>;
+  dirty: z.ZodMiniBoolean<boolean>;
+  draftRevision: z.ZodMiniNumber<number>;
+}, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   scope: EntityDragScopeV1Schema, draftId: draftAddress.draftId, name: z.string(),
   definition: StrictJsonValueSchema,
   blockLabels: z.array(z.strictObject({ id: z.string(), label: z.string() })),
@@ -123,7 +180,10 @@ export const WorkflowMountedDraftV1Schema = lazyZodSchema(() => z.strictObject({
   })),
   validationIssues: z.array(WorkflowValidationIssueV1Schema), dirty: z.boolean(), draftRevision: z.number().check(z.int(), z.nonnegative()),
 }));
-export const WorkflowDraftGetResultV1Schema = lazyZodSchema(() => z.union([
+export const WorkflowDraftGetResultV1Schema: z.ZodMiniUnion<readonly [
+  z.ZodMiniObject<{ status: z.ZodMiniLiteral<'available'>; drafts: z.ZodMiniArray<typeof WorkflowMountedDraftV1Schema> }, z.core.$strict>,
+  typeof WorkflowDraftMutationResultV1Schema,
+]> = lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal('available'), drafts: z.array(WorkflowMountedDraftV1Schema) }),
   WorkflowDraftMutationResultV1Schema,
 ]));

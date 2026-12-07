@@ -23,7 +23,9 @@ import {
 import {
   parseWorkflowDocumentJsonIngressV1,
   parseWorkflowDocumentJsonV1,
+  parseWorkflowDocumentYamlIngressV1,
   serializeWorkflowDocumentJsonV1,
+  serializeWorkflowDocumentYamlV1,
 } from './workflowDocumentV1.js';
 import { WorkflowBlockIdProtocolSchema } from './workflowBlockIdProtocol.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
@@ -48,6 +50,27 @@ function textStep(id: string, text: string, extra: Record<string, unknown> = {})
 function codesOf(result: ReturnType<typeof validateWorkflowDefinition>): string[] {
   return result.issues.map((issue) => issue.code);
 }
+
+describe('Workflow failure and cleanup documents', () => {
+  it('round-trips explicit handlers in JSON and YAML and refuses a finally alias', async () => {
+    const wait = (id: string) => ({
+      kind: 'wait', id, document: { text: id, references: [], attachments: [] },
+    });
+    const document = { kind: 'happier.workflow', version: 1, definition: {
+      version: 1, inputs: [], defaults: {},
+      blocks: [{ kind: 'group', id: 'check', body: [
+        { ...wait('check-state'), onFailure: { then: 'continue', steps: [wait('explain')] } },
+      ], always: [wait('release')] }],
+      onRunFailure: [wait('notify')], alwaysAtEnd: [wait('close')],
+    } };
+    const json = serializeWorkflowDocumentJsonV1(document);
+    expect(parseWorkflowDocumentJsonV1(json)).toEqual(document);
+    const yaml = await serializeWorkflowDocumentYamlV1(document);
+    expect(await parseWorkflowDocumentYamlIngressV1(yaml)).toEqual({ ok: true, document });
+    expect(await parseWorkflowDocumentYamlIngressV1(yaml.replace('alwaysAtEnd:', 'finally:')))
+      .toMatchObject({ ok: false, code: 'workflow_document_invalid_definition' });
+  });
+});
 
 describe('workflow input option sources', () => {
   it.each(['session', 'detached_run'] as const)('retains qualified Project context in saved Workflow %s launches', (kind) => {

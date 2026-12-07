@@ -11,7 +11,7 @@ import {
     createPluginListFilterFieldRegistryV1, type AdmittedPluginListFilterFieldV1, type PluginListFilterFactsV1,
 } from '../../collections/filter/pluginListFilterFieldV1.js';
 
-const FACETS = ['workflows', 'results', 'startedBy', 'projects'] as const;
+const FACETS = ['workflows', 'results', 'startedBy', 'projects', 'machineId'] as const;
 type Facet = typeof FACETS[number];
 
 export const WorkflowRunListFilterV1Schema = lazyZodSchema(() => z.strictObject({
@@ -19,6 +19,7 @@ export const WorkflowRunListFilterV1Schema = lazyZodSchema(() => z.strictObject(
     results: z.optional(StringSetSelectionV1Schema),
     startedBy: z.optional(StringSetSelectionV1Schema),
     projects: z.optional(StringSetSelectionV1Schema),
+    machineId: z.optional(StringSetSelectionV1Schema),
     extensions: z.optional(z.record(z.string(), ExtensionSelectionV1Schema)),
 }));
 export type WorkflowRunListFilterV1 = z.infer<typeof WorkflowRunListFilterV1Schema>;

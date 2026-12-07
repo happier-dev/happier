@@ -11,6 +11,23 @@ import { buildReviewStepsWorkflowV1 } from './builtins/reviewAndConverge.js';
 import { ReviewStartInputSchema } from '../reviews/reviewStart.js';
 import { ActionIdSchema } from '../actions/actionIds.js';
 
+it.each(['report', 'fix'] as const)('reads the settled Review only when the next action needs findings (%s)', then => {
+  const reviewers = [{ kind: 'engine' as const, engineId: 'codex' }];
+  const review = ReviewStartInputSchema.parse({ scope: 'repository', then, reviewers,
+    instructions: 'Review this repository.', steps: [
+      { kind: 'review', reviewers, instructions: 'Find defects.' },
+      { kind: 'verify', reviewers, instructions: 'Verify the findings.' },
+    ] });
+  const built = buildReviewStepsWorkflowV1(review, { reviewId: 'review', roundOrdinal: 1 });
+  const reads = built.definition.blocks.filter(block => block.kind === 'action' && block.actionId === 'review.get');
+  // The intermediate read supplies the verification stage; the trailing read
+  // has a consumer only when Apply needs the settled finding count.
+  expect(reads.map(block => block.id)).toEqual(then === 'fix'
+    ? ['step-1-result', 'review-result'] : ['step-1-result']);
+  expect(built.definition.finalOutput?.producer.blockId).toBe(then === 'fix' ? 'review-result' : 'settle');
+  expect(validateWorkflowDefinition(built.definition)).toMatchObject({ valid: true });
+});
+
 it.each([undefined, 'paid-profile'])('previews each accepted Review participant with its actual profile (%s)', async profileId => {
   const review = ReviewStartInputSchema.parse({ scope: 'repository', instructions: 'Review this repository.',
     ...(profileId ? { profileId, profileSourceCustody: { kind: 'development', registeredRootId: '/private/plugin-root' } } : {}), reviewers: [

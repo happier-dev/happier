@@ -13,6 +13,9 @@ import {
   WorkflowInputDefinitionSchema,
   WorkflowStepSelectionV1Schema,
   WORKFLOW_AGENT_STEP_ONLY_SELECTION_FIELD_IDS,
+  workflowChildLists,
+  workflowDefinitionInvocationBlocksV1,
+  workflowGroupInvocationBlocksV1,
   type WorkflowActionFieldBindingV1,
   type WorkflowBlock,
   type WorkflowInputDefinition,
@@ -66,8 +69,19 @@ const WorkflowIngressEnvelopeSchema = lazyZodSchema(() => z.strictObject({
   defaults: z.optional(z.unknown()),
   roles: z.optional(z.array(WorkflowRoleV1Schema)),
   blocks: z.array(z.unknown()).check(z.minLength(1)),
+  onRunFailure: z.optional(z.array(z.unknown())),
+  alwaysAtEnd: z.optional(z.array(z.unknown())),
   finalOutput: z.optional(WorkflowAuthoredResultReferenceSchema),
 }));
+
+const WorkflowIngressBlocksSchema = lazyZodSchema(() => {
+  const blockList = z.array(WorkflowBlockSchema);
+  return z.strictObject({
+    blocks: blockList,
+    onRunFailure: z.optional(blockList),
+    alwaysAtEnd: z.optional(blockList),
+  });
+});
 
 function issue(
   code: WorkflowValidationIssueCode,
@@ -141,15 +155,22 @@ function collectAuthoredIngressIds(value: unknown, into: Set<string>): void {
  * position, assigning each a deterministic scoped id. Structured blocks are
  * returned untouched — an authored id is never rewritten.
  */
-function expandIngressStringBlocks(rootBlocks: readonly unknown[]): readonly unknown[] {
+function expandIngressStringBlocks(envelope: z.infer<typeof WorkflowIngressEnvelopeSchema>) {
   const takenIds = new Set<string>();
-  collectAuthoredIngressIds(rootBlocks, takenIds);
-  const expandedRoot: unknown[] = new Array(rootBlocks.length);
+  collectAuthoredIngressIds([envelope.blocks, envelope.onRunFailure, envelope.alwaysAtEnd], takenIds);
+  const expanded = { ...envelope };
   const pending: Array<Readonly<{
     source: readonly unknown[];
     target: unknown[];
     parentPath: string;
-  }>> = [{ source: rootBlocks, target: expandedRoot, parentPath: '' }];
+  }>> = [];
+  for (const key of ['blocks', 'onRunFailure', 'alwaysAtEnd'] as const) {
+    const source = envelope[key];
+    if (source === undefined) continue;
+    const target: unknown[] = new Array(source.length);
+    expanded[key] = target;
+    pending.push({ source, target, parentPath: key === 'blocks' ? '' : key });
+  }
 
   while (pending.length > 0) {
     const { source, target, parentPath } = pending.pop()!;
@@ -184,36 +205,25 @@ function expandIngressStringBlocks(rootBlocks: readonly unknown[]): readonly unk
         target[index] = { ...entry, branches };
         continue;
       }
-      if (entry['kind'] === 'loop' && Array.isArray(entry['body'])) {
-        const body: unknown[] = new Array(entry['body'].length);
-        target[index] = { ...entry, body };
-        pending.push({ source: entry['body'], target: body, parentPath: `${ownId}.body` });
-        continue;
-      }
-      if (entry['kind'] === 'if') {
-        const next: Record<string, unknown> = { ...entry };
-        if (Array.isArray(entry['then'])) {
-          const thenBlocks: unknown[] = new Array(entry['then'].length);
-          next['then'] = thenBlocks;
-          pending.push({ source: entry['then'], target: thenBlocks, parentPath: `${ownId}.then` });
+      const next = { ...entry };
+      for (const { blocks: source, path } of workflowChildLists(entry, true)) {
+        const children: unknown[] = new Array(source.length);
+        let targetOwner: Record<string, unknown> = next;
+        const [last, ...parents] = path.map(String).reverse();
+        for (const segment of parents.reverse()) {
+          const owner = targetOwner[segment];
+          const copy = isRecord(owner) ? { ...owner } : {};
+          targetOwner[segment] = copy;
+          targetOwner = copy;
         }
-        if (Array.isArray(entry['otherwise'])) {
-          const otherwiseBlocks: unknown[] = new Array(entry['otherwise'].length);
-          next['otherwise'] = otherwiseBlocks;
-          pending.push({
-            source: entry['otherwise'],
-            target: otherwiseBlocks,
-            parentPath: `${ownId}.otherwise`,
-          });
-        }
-        target[index] = next;
-        continue;
+        targetOwner[last!] = children;
+        pending.push({ source, target: children, parentPath: `${ownId}.${path.join('.')}` });
       }
-      target[index] = entry;
+      target[index] = next;
     }
   }
 
-  return expandedRoot;
+  return expanded;
 }
 
 type IngressNormalizationOutcome =
@@ -320,16 +330,18 @@ function normalizeIngressShape(
 
   // Strings are expanded everywhere a block may appear, before any strict parse,
   // so the canonical schema only ever sees structured blocks with real ids.
-  const expandedBlocks = expandIngressStringBlocks(envelope.blocks);
+  const expanded = expandIngressStringBlocks(envelope);
 
   // Canonical parsing and normalization share one stack-safe structural owner.
-  const parsedStructural = z.array(WorkflowBlockSchema).safeParse(expandedBlocks);
-  if (!parsedStructural.success) memberIssues.push(...issuesFromZodError(parsedStructural.error, '/blocks'));
+  const parsedStructural = WorkflowIngressBlocksSchema.safeParse({
+    blocks: expanded.blocks, onRunFailure: expanded.onRunFailure, alwaysAtEnd: expanded.alwaysAtEnd,
+  });
+  if (!parsedStructural.success) memberIssues.push(...issuesFromZodError(parsedStructural.error));
 
   if (memberIssues.length > 0) return { kind: 'issues', issues: memberIssues };
 
   if (!parsedStructural.success) return { kind: 'issues', issues: memberIssues };
-  const blocks: readonly WorkflowBlock[] = parsedStructural.data;
+  const { blocks, onRunFailure, alwaysAtEnd } = parsedStructural.data;
 
   const defaults = parsedDefaults.success ? parsedDefaults.data : {};
   const effectiveDefaults = defaults.agentTarget === undefined && readWorkflowEngineChoiceV1(defaults) === undefined && context?.agentTarget !== undefined
@@ -345,6 +357,8 @@ function normalizeIngressShape(
     defaults: effectiveDefaults,
     ...(envelope.roles === undefined ? {} : { roles: envelope.roles }),
     blocks,
+    ...(onRunFailure === undefined ? {} : { onRunFailure }),
+    ...(alwaysAtEnd === undefined ? {} : { alwaysAtEnd }),
     ...(envelope.finalOutput === undefined ? {} : { finalOutput: envelope.finalOutput }),
   };
 
@@ -388,6 +402,7 @@ type WalkState = {
   readonly levels: ScopeLevel[];
   /** Index currently being visited at each level; parallel to `levels`. */
   readonly positions: number[];
+  readonly handlerStarts: Map<ScopeLevel, number>;
   /** Producers whose closed named-field result declares exactly these first path segments. */
   readonly closedResultFields: ReadonlyMap<string, ReadonlySet<string>>;
   readonly locateResultField: ReturnType<typeof createWorkflowResultFieldLocator>;
@@ -574,6 +589,12 @@ function validateValueReference(
         return;
       }
       if (reference.kind === 'result') validateClosedResultField(state, reference, path, blockId);
+      const sourcePosition = producerPositionsByLevel.get(resolved.level)?.get(reference.producer.blockId);
+      const handlerStart = state.handlerStarts.get(resolved.level);
+      if (sourcePosition !== undefined && handlerStart !== undefined && sourcePosition < handlerStart) {
+        state.issues.push({ ...issue('referenced_step_did_not_run', path,
+          'This handler can run before the referenced step has run.', blockId), severity: 'warning' });
+      }
       return;
     }
   }
@@ -981,6 +1002,11 @@ function collectDeclaredIds(state: WalkState, blocks: readonly WorkflowBlock[], 
     }
     const { block, path: blockPath } = task;
     recordId(state, block.id, joinPath(blockPath, 'id'));
+    if ('onFailure' in block && block.onFailure?.steps) {
+      for (let index = block.onFailure.steps.length - 1; index >= 0; index -= 1) {
+        pending.push({ kind: 'block', block: block.onFailure.steps[index]!, path: joinPath(blockPath, 'onFailure', 'steps', index) });
+      }
+    }
     switch (block.kind) {
       case 'step':
       case 'action':
@@ -995,11 +1021,7 @@ function collectDeclaredIds(state: WalkState, blocks: readonly WorkflowBlock[], 
         break;
       case 'loop':
         if (block.repetition.kind === 'evaluate') {
-          recordId(
-            state,
-            block.repetition.evaluator.id,
-            joinPath(blockPath, 'repetition', 'evaluator', 'id'),
-          );
+          pending.push({ kind: 'block', block: block.repetition.evaluator, path: joinPath(blockPath, 'repetition', 'evaluator') });
         }
         for (let index = block.body.length - 1; index >= 0; index -= 1) {
           pending.push({ kind: 'block', block: block.body[index]!, path: joinPath(blockPath, 'body', index) });
@@ -1013,13 +1035,20 @@ function collectDeclaredIds(state: WalkState, blocks: readonly WorkflowBlock[], 
           pending.push({ kind: 'block', block: block.then[index]!, path: joinPath(blockPath, 'then', index) });
         }
         break;
+      case 'group':
+        for (const { blocks, path } of workflowChildLists(block).reverse()) {
+          for (let index = blocks.length - 1; index >= 0; index -= 1) {
+            pending.push({ kind: 'block', block: blocks[index]!, path: joinPath(blockPath, ...path, index) });
+          }
+        }
+        break;
     }
   }
 }
 
 type ValidationWalkTask =
-  | Readonly<{ kind: 'enter'; level: ScopeLevel; path: string }>
-  | Readonly<{ kind: 'leave' }>
+  | Readonly<{ kind: 'enter'; level: ScopeLevel; path: string; first?: number; end?: number }>
+  | Readonly<{ kind: 'leave'; handlerLevel?: ScopeLevel }>
   | Readonly<{ kind: 'block'; block: WorkflowBlock; path: string; position: number }>
   | Readonly<{
     kind: 'loop_continuation';
@@ -1028,24 +1057,27 @@ type ValidationWalkTask =
     repetitionPath: string;
   }>;
 
-function validateBlockList(state: WalkState, initialLevel: ScopeLevel, initialPath: string): void {
-  const pending: ValidationWalkTask[] = [{ kind: 'enter', level: initialLevel, path: initialPath }];
+function validateBlockList(state: WalkState, initialLevel: ScopeLevel, initialPath: string, range?: Readonly<{ first: number; end: number }>): void {
+  const pending: ValidationWalkTask[] = [{ kind: 'enter', level: initialLevel, path: initialPath, ...range }];
   while (pending.length > 0) {
     const task = pending.pop()!;
     if (task.kind === 'leave') {
       state.levels.pop();
       state.positions.pop();
+      if (task.handlerLevel !== undefined) state.handlerStarts.delete(task.handlerLevel);
       continue;
     }
     if (task.kind === 'enter') {
       state.levels.push(task.level);
       state.positions.push(0);
-      pending.push({ kind: 'leave' });
-      for (let index = task.level.blocks.length - 1; index >= 0; index -= 1) {
+      const first = task.first ?? 0;
+      if (first > 0) state.handlerStarts.set(task.level, first);
+      pending.push({ kind: 'leave', ...(first > 0 ? { handlerLevel: task.level } : {}) });
+      for (let index = (task.end ?? task.level.blocks.length) - 1; index >= first; index -= 1) {
         pending.push({
           kind: 'block',
           block: task.level.blocks[index]!,
-          path: joinPath(task.path, index),
+          path: joinPath(task.path, index - first),
           position: index,
         });
       }
@@ -1054,33 +1086,31 @@ function validateBlockList(state: WalkState, initialLevel: ScopeLevel, initialPa
     if (task.kind === 'loop_continuation') {
       state.levels.push(task.level);
       state.positions.push(task.level.blocks.length);
-      try {
-        const repetition = task.block.repetition;
-        if (repetition.kind === 'until') {
-          validateCondition(
-            state,
-            repetition.stopWhen,
-            joinPath(task.repetitionPath, 'stopWhen'),
-            task.block.id,
-            true,
-          );
-        } else if (repetition.kind === 'evaluate') {
-          if (repetition.evaluator.kind === 'step') {
-            validateStep(state, repetition.evaluator, joinPath(task.repetitionPath, 'evaluator'),
-              { requireDecisionResult: true });
-          } else {
-            validateNonAgentLeaf(state, repetition.evaluator, joinPath(task.repetitionPath, 'evaluator'), true);
-          }
+      pending.push({ kind: 'leave' });
+      const repetition = task.block.repetition;
+      if (repetition.kind === 'until') {
+        validateCondition(state, repetition.stopWhen, joinPath(task.repetitionPath, 'stopWhen'), task.block.id, true);
+      } else if (repetition.kind === 'evaluate') {
+        const path = joinPath(task.repetitionPath, 'evaluator');
+        if (repetition.evaluator.kind === 'step') {
+          validateStep(state, repetition.evaluator, path, { requireDecisionResult: true });
+        } else {
+          validateNonAgentLeaf(state, repetition.evaluator, path, true);
         }
-      } finally {
-        state.levels.pop();
-        state.positions.pop();
+        if (repetition.evaluator.onFailure?.steps?.length) {
+          pending.push({ kind: 'enter', level: buildScopeLevel(repetition.evaluator.onFailure.steps, null),
+            path: joinPath(path, 'onFailure', 'steps') });
+        }
       }
       continue;
     }
 
     state.positions[state.positions.length - 1] = task.position;
     const { block, path: blockPath } = task;
+    if ('onFailure' in block && block.onFailure?.steps?.length) {
+      pending.push({ kind: 'enter', level: buildScopeLevel(block.onFailure.steps, null),
+        path: joinPath(blockPath, 'onFailure', 'steps') });
+    }
     switch (block.kind) {
       case 'step':
         validateStep(state, block, blockPath);
@@ -1173,6 +1203,15 @@ function validateBlockList(state: WalkState, initialLevel: ScopeLevel, initialPa
           level: buildScopeLevel(block.then, null),
           path: joinPath(blockPath, 'then'),
         });
+        break;
+      }
+      case 'group': {
+        if (block.onlyWhen) validateCondition(state, block.onlyWhen, joinPath(blockPath, 'onlyWhen'), block.id);
+        const members = workflowGroupInvocationBlocksV1(block);
+        const level = buildScopeLevel(members, null);
+        if (members.length > block.body.length) pending.push({ kind: 'enter', level,
+          path: joinPath(blockPath, 'always'), first: block.body.length });
+        pending.push({ kind: 'enter', level, path: joinPath(blockPath, 'body'), end: block.body.length });
         break;
       }
     }
@@ -1302,6 +1341,7 @@ export function validateWorkflowDefinition(
 
 /** The canonical semantic walk over a parsed definition: inputs, ids, blocks, final output. */
 function collectSemanticIssues(definition: WorkflowDefinitionV1, triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[]): WorkflowValidationIssue[] {
+  const invocationBlocks = workflowDefinitionInvocationBlocksV1(definition);
   const state: WalkState = {
     triggerEvents,
     issues: [],
@@ -1312,15 +1352,25 @@ function collectSemanticIssues(definition: WorkflowDefinitionV1, triggerEvents?:
     workflowDefaults: definition.defaults,
     levels: [],
     positions: [],
-    locateResultField: createWorkflowResultFieldLocator(definition.blocks),
-    closedResultFields: new Map(walkWorkflowBlocks(definition.blocks).flatMap((block) => {
+    handlerStarts: new Map(),
+    locateResultField: createWorkflowResultFieldLocator(invocationBlocks),
+    closedResultFields: new Map(walkWorkflowBlocks(invocationBlocks).flatMap((block) => {
       const fields = block.kind === 'step' || block.kind === 'wait' ? readWorkflowClosedResultFieldNames(block.result) : null;
       return fields === null ? [] : [[block.id, fields] as const];
     })),
   };
   validateInputs(state, definition);
   collectDeclaredIds(state, definition.blocks, '/blocks');
-  validateBlockList(state, buildScopeLevel(definition.blocks, null), '/blocks');
+  const level = buildScopeLevel(invocationBlocks, null);
+  validateBlockList(state, level, '/blocks', { first: 0, end: definition.blocks.length });
+  let first = definition.blocks.length;
+  for (const key of ['onRunFailure', 'alwaysAtEnd'] as const) {
+    const handler = definition[key];
+    if (!handler?.length) continue;
+    collectDeclaredIds(state, handler, `/${key}`);
+    validateBlockList(state, level, `/${key}`, { first, end: first + handler.length });
+    first += handler.length;
+  }
   validateFinalOutput(state, definition);
   return state.issues;
 }

@@ -166,8 +166,9 @@ export function projectWorkflowResultFields(
     return { kind: 'advanced' };
   const properties = schema.properties ?? {};
   const required = schema.required ?? [];
+  const requiredSet = new Set(required);
   if (
-    new Set(required).size !== required.length ||
+    requiredSet.size !== required.length ||
     required.some((name) => !Object.hasOwn(properties, name))
   ) {
     return { kind: 'advanced' };
@@ -175,7 +176,7 @@ export function projectWorkflowResultFields(
   const fields: WorkflowResultField[] = [];
   for (const [name, property] of Object.entries(properties)) {
     if (!isWorkflowResultFieldNameValid(name)) return { kind: 'advanced' };
-    const field = projectField(name, property, required.includes(name));
+    const field = projectField(name, property, requiredSet.has(name));
     if (field === null) return { kind: 'advanced' };
     fields.push(field);
   }

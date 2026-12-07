@@ -1,5 +1,6 @@
 import { classifyWorkerUpdateEventV1, composeWorkflowRunWorkerUpdateHeadlineV1, resolveWorkerUpdateWakeV1, WorkerUpdateV1Schema, type WorkerUpdateV1 } from '../sessions/relations/workerUpdateV1.js';
-import type { WorkflowFinalResultV1, WorkflowProgressEnvelopeV1, WorkflowReviewV1, WorkflowRunSummaryV1 } from './workflowProgressV1.js';
+import { projectWorkflowFinalResultProducerV1, type WorkflowFinalResultV1, type WorkflowProgressEnvelopeV1,
+  type WorkflowReviewV1, type WorkflowRunSummaryV1 } from './workflowProgressV1.js';
 import { EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH } from '../execution/runs/completionInputV1.js';
 import type { WorkflowRunFollowEventV1 } from '../sessions/follow/sessionFollowInputV1.js';
 
@@ -38,6 +39,8 @@ export function composeWorkflowRunWorkerUpdateV1(input: Readonly<{
   const result = text === undefined && !suffix ? undefined : `${text ?? ''}${suffix}`;
   const maxResultLength = EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH;
   const truncated = result !== undefined && result.length > maxResultLength;
+  const producer = input.finalResult && projectWorkflowFinalResultProducerV1(input.finalResult, input.run.id);
+  const invocationRecordId = failure?.recordId ?? (producer?.kind === 'same_run' ? producer.recordId : undefined);
   return WorkerUpdateV1Schema.parse({
     v: 1, workerKind: 'workflow_run', workerId: input.run.id, ownerState: input.run.state,
     wake: resolveWorkerUpdateWakeV1(event),
@@ -48,9 +51,7 @@ export function composeWorkflowRunWorkerUpdateV1(input: Readonly<{
     ...(result === undefined ? {} : { result: truncated
       ? `${(text ?? '').slice(0, maxResultLength - suffix.length)}${suffix}` : result }),
     ...(truncated ? { truncated: true } : {}),
-    transcriptPointer: { kind: 'workflow_run', runId: input.run.id,
-      ...(failure ? { invocationRecordId: failure.recordId }
-        : input.finalResult ? { invocationRecordId: input.finalResult.producerInvocation.recordId } : {}) },
+    transcriptPointer: { kind: 'workflow_run', runId: input.run.id, ...(invocationRecordId === undefined ? {} : { invocationRecordId }) },
     canInspect: true,
   });
 }

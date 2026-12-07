@@ -119,12 +119,25 @@ export function captureWorkflowDiscussionV1(request: WorkflowDefinitionCaptureRe
   const references = new Map<string, WorkflowValueReference>();
   steps.forEach(step => { if (step.inputName) references.set(step.messageId, { kind: 'input', name: step.inputName }); });
   const depths = new Map<string, number>();
-  executable.forEach(step => depths.set(step.messageId, Math.max(0, ...step.dependsOnMessageIds.map(id =>
-    depths.has(id) ? depths.get(id)! + 1 : 0))));
-  const levels = [...new Set(depths.values())].sort((a, b) => a - b);
+  const siblingsByLevel = new Map<number, typeof executable>();
+  const executableIndexByMessageId = new Map<string, number>();
+  for (let i = 0; i < executable.length; i += 1) {
+    const step = executable[i]!;
+    executableIndexByMessageId.set(step.messageId, i + 1);
+    let depth = 0;
+    for (const id of step.dependsOnMessageIds) {
+      const parentDepth = depths.get(id);
+      if (parentDepth !== undefined && parentDepth + 1 > depth) depth = parentDepth + 1;
+    }
+    depths.set(step.messageId, depth);
+    const bucket = siblingsByLevel.get(depth);
+    if (bucket) bucket.push(step);
+    else siblingsByLevel.set(depth, [step]);
+  }
+  const levels = [...siblingsByLevel.keys()].sort((a, b) => a - b);
   let participantGroupIndex = 0;
   for (const level of levels) {
-    const siblings = executable.filter(step => depths.get(step.messageId) === level);
+    const siblings = siblingsByLevel.get(level)!;
     // The same authored role uses one roster. A parallel item body consumes
     // every chosen participant, including a roster edited before a later run.
     // Different instructions, dependencies or fixed/per-run choices remain distinct roles.
@@ -140,7 +153,7 @@ export function captureWorkflowDiscussionV1(request: WorkflowDefinitionCaptureRe
     const groupId = `exchange_${level + 1}`;
     const leaves = roles.map((role, branchIndex): WorkflowBlock => {
       const step = role[0]!;
-      const index = executable.indexOf(step) + 1;
+      const index = executableIndexByMessageId.get(step.messageId)!;
       const id = `step_${index}`;
       const multiple = role.length > 1;
       const participantName = multiple ? ++participantGroupIndex === 1 ? 'participants' : `participants_${participantGroupIndex}` : `participant_${index}`;

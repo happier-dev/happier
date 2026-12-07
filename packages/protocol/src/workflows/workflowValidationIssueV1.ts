@@ -1,12 +1,18 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
+const LEGACY_WORKFLOW_RUN_WHEN_ISSUE_CODES_V1 = [
+  'legacy_run_when_requires_save',
+  'legacy_run_when_requires_manual_migration',
+] as const;
+
 export const WORKFLOW_VALIDATION_ISSUE_CODES = [
   'invalid_version',
   'unknown_field',
   'invalid_id',
   'duplicate_id',
   'missing_reference',
+  'referenced_step_did_not_run',
   'invalid_reference_scope',
   'invalid_input',
   'missing_required_input',
@@ -17,6 +23,7 @@ export const WORKFLOW_VALIDATION_ISSUE_CODES = [
   'unsupported_persisted_attachment',
   'conversation_workspace_mismatch',
   'target_unavailable',
+  ...LEGACY_WORKFLOW_RUN_WHEN_ISSUE_CODES_V1,
 ] as const;
 export type WorkflowValidationIssueCode = (typeof WORKFLOW_VALIDATION_ISSUE_CODES)[number];
 
@@ -25,6 +32,15 @@ export const WorkflowValidationIssueV1Schema = lazyZodSchema(() => z.strictObjec
   path: z.string(), message: z.string(), blockId: z.optional(z.string()),
   severity: z.enum(['error', 'warning']),
 }));
+
+export const WorkflowDefinitionEditabilityV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('read_only'),
+  issue: z.strictObject({ ...WorkflowValidationIssueV1Schema.shape,
+    code: z.enum(LEGACY_WORKFLOW_RUN_WHEN_ISSUE_CODES_V1),
+    blockId: z.string(), severity: z.literal('error'),
+  }),
+}));
+export type WorkflowDefinitionEditabilityV1 = z.infer<typeof WorkflowDefinitionEditabilityV1Schema>;
 
 export type WorkflowValidationIssue = Readonly<{
   code: WorkflowValidationIssueCode;

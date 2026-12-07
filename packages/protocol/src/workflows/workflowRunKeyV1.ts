@@ -7,7 +7,15 @@ import {
 } from '../artifacts/artifactAccessV1.js';
 import { SessionDataKeyEnvelopeBytesV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
 import { AutomationAccountCurrentnessWitnessV1Schema } from '../automations/automationAccountCurrentnessV1.js';
-import { WorkflowRunIdV1Schema, WorkflowDefinitionIdV1Schema } from './workflowIdsV1.js';
+import { WorkflowArtifactRevisionV1Schema, WorkflowRunIdV1Schema, WorkflowDefinitionIdV1Schema, WorkflowRunSeedAddressV1Schema } from './workflowIdsV1.js';
+
+/** Storage admits source and destination scope without opening the accepted Run envelope. */
+export const WorkflowRunExecutionAdmissionV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('replay'), ...WorkflowRunSeedAddressV1Schema.shape,
+    targetRevision: z.optional(WorkflowArtifactRevisionV1Schema) }),
+  z.strictObject({ kind: z.literal('test_step'), seed: z.optional(WorkflowRunSeedAddressV1Schema) }),
+]));
+export type WorkflowRunExecutionAdmissionV1 = z.infer<typeof WorkflowRunExecutionAdmissionV1Schema>;
 
 /** Run-key wire epoch V1: authority, mutation and all nested objects are closed. */
 export const WorkflowRunRecipientKeyEnvelopeV1Schema = lazyZodSchema(() => ArtifactRecipientKeyEnvelopeInputV1Schema);
@@ -17,6 +25,7 @@ export const WorkflowRunRecipientCensusInputV1Schema = lazyZodSchema(() => z.str
   runId: WorkflowRunIdV1Schema,
   sourceArtifactId: z.optional(z.nullable(WorkflowDefinitionIdV1Schema)),
   visibleTeamId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
+  executionAdmission: z.optional(WorkflowRunExecutionAdmissionV1Schema),
 }));
 export type WorkflowRunRecipientCensusInputV1 = z.infer<typeof WorkflowRunRecipientCensusInputV1Schema>;
 export const WorkflowRunRecipientCensusResponseV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(ArtifactAccessRecipientCensusResponseV1Schema, { artifactId: true }), {

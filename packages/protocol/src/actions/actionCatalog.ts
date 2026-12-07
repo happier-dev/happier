@@ -4,6 +4,7 @@ import type { JsonValue } from '../json/strictJsonValue.js';
 import { pluginJsonValuesEqual } from '../plugins/contributions/jsonSchemaValues.js';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1 } from '../pagination/keysetCursorV1.js';
 import {
+  findActionSpec,
   getActionSpec,
   SecretRequestPublicInputV1Schema,
   isActionEffectHookableV1,
@@ -34,6 +35,7 @@ import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { readActionSecretInputPaths } from './actionInputHintsRuntime.js';
 import type { InputHintsDescriptor } from '../inputs/inputFields.js';
 import type { WorkflowMaterializedLeafV1 } from '../workflows/workflowDefinitionV1.js';
+import type { WorkflowActionAdmissionContractV1 } from '../workflows/workflowRetryV1.js';
 import { readDatabaseActionAutomationMetadataV1 } from './databaseActionMetadata.js';
 export { ActionCatalogUnavailableError } from './actionCatalogFailure.js';
 import { rankToolCatalogSearchV1 } from '../tools/toolCatalogSearchV1.js';
@@ -284,8 +286,8 @@ export function resolveWorkflowActionInputV1(spec: ActionSpec): Readonly<Pick<Ac
 /** One projection for native and contributed Workflow Action admission. */
 export function freezeWorkflowActionContractV1(
   definition: Readonly<{ id?: string; inputSchema?: unknown; outputSchema?: unknown; completion?: unknown;
-    inputHints?: InputHintsDescriptor<unknown> | null }>,
-): NonNullable<WorkflowMaterializedLeafV1['actionContract']> | null {
+    inputHints?: InputHintsDescriptor<unknown> | null; retrySafe?: boolean }>,
+): WorkflowActionAdmissionContractV1 | null {
   const inputSchema = definition.id === SECRET_REQUEST_ACTION_ID_V1
     ? zodSchemaToJsonSchemaObject(resolveWorkflowActionInputV1(getActionSpec(SECRET_REQUEST_ACTION_ID_V1)).inputSchema, { target: 'draft-7', reused: 'ref' })
     : definition.inputSchema ?? {};
@@ -296,8 +298,11 @@ export function freezeWorkflowActionContractV1(
   const output = StrictJsonValueSchema.safeParse(completion?.success
     ? { $ref: '#/completion/terminalOutputSchema' } : definition.outputSchema);
   if (!output.success) return null;
+  const retrySafe = definition.id === undefined ? definition.retrySafe
+    : findActionSpec(definition.id)?.retrySafe ?? definition.retrySafe;
   return { inputSchema: input.data, outputSchema: output.data,
     secretInputPaths: [...readActionSecretInputPaths(definition, {}, { includeInactive: true })],
+    ...(retrySafe === true ? { retrySafe } : {}),
     ...(completion?.success ? { completion: StrictJsonValueSchema.parse(completion.data) } : {}) };
 }
 

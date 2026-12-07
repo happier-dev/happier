@@ -34,7 +34,9 @@ import { getActionSpec } from '../actionSpecs.js';
 import { resolveActionApprovalRouting } from '../actionApprovalPolicy.js';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1, readWorkflowActionOutputSchemaV1 } from '../actionCatalog.js';
 import { resolveActionCurrentSessionScopeFailure } from './sessionListAccess.js';
-import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from '../../automations/automationWorkflowRecipeV2.js';
+import { AutomationStoredWorkflowDefinitionRecipeV2Schema, openAutomationStoredWorkflowDefinitionV2 } from '../../automations/automationWorkflowRecipeV2.js';
+import { readAutomationDefinitionDisplayV1 } from '../../automations/automationDefinitionDisplayReaderV1.js';
+import { AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema } from '../../automations/automationApiV3.js';
 import { SessionInitialTriggerAdmissionV1Schema } from '../../sessions/creation/sessionInitialTriggerAdmissionV1.js';
 import { normalizeWorkflowActionThrownError } from './workflowAccountActions.js';
 import { createAccountHealthCheckSourceReaderV1, createAccountWorkflowTriggerActions, readAccountStoredPluginEventTriggerV1 } from './workflowTriggerAccountHost.js';
@@ -49,7 +51,6 @@ import type { ArtifactRevisionProvenanceV1, ArtifactSavedByV1 } from '../../arti
 import { createNightlyBackupsWorkflowV1 } from '../../workflows/builtins/backupExamples.js';
 import { prepareActionCompletionV1 } from '../actionCompletion.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
-import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema } from '../../automations/automationApiV3.js';
 import { normalizePluginJsonSchema } from '../../plugins/actions/protocolComposableSchema.js';
 import { validateExecutionRunProfileResult } from '../../execution/runs/resultContract.js';
 
@@ -82,6 +83,16 @@ it('accepts authored dispatch settings on trigger creation and clears the cap on
   expect(WorkflowTriggerUpdateRequestV1Schema.parse({
     automationId: 'automation-one', expectedRevision: 1, patch: { priority: 'normal', maxActiveRuns: null },
   }).patch).toEqual({ priority: 'normal', maxActiveRuns: null });
+});
+
+it('keeps Cloud Social placement on the Automation while authoring from a Machine project', async () => {
+  const f = fixture();
+  const create = vi.fn(f.deps.automations.create);
+  const actions = createWorkflowTriggerActions({ ...f.deps, automations: { ...f.deps.automations, create } });
+  const cloudGrowth = { siteId: 'site-one', jobKind: 'social_publish', scheduledPostId: 'post-one', teamId: null } as const;
+  await actions.add({ target: { kind: 'inline', definition }, project, cloudGrowth,
+    trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: Date.now() + 60_000 } } });
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ cloudGrowth, assignments: [] }), undefined, undefined);
 });
 
 const capturedBackup = () => WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {},
@@ -385,6 +396,45 @@ function fixture(savedDefinition = definition) {
   };
 }
 
+describe('server-owned Action subject reach', () => {
+  it.each(['before', 'after'] as const)('writes an explicit Machine subject for %s without a host reach resolver', async phase => {
+    const f = fixture();
+    const subject = { kind: 'machine' as const, serverId: 'home-one', machineId: project.machineId };
+    const host = createAccountWorkflowTriggerActions({
+      automations: { ...f.deps.automations,
+        create: async input => {
+          const submitted = input.triggers[0]!;
+          expect(submitted.trigger).not.toHaveProperty('reachesOthers');
+          if (submitted.trigger.kind !== 'action' || !('triggerDefinitionEnvelope' in submitted.trigger)) {
+            throw new Error('Expected the private Action definition at the Automation transport');
+          }
+          const opened = openAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
+            binding: { v: 1, automationId: input.automationId, triggerId: AutomationTriggerIdSchema.parse(submitted.triggerId),
+              triggerRevision: 0, triggerKind: 'action' }, envelope: submitted.trigger.triggerDefinitionEnvelope });
+          expect(opened).toMatchObject({ kind: 'available', definition: { subject } });
+          // The genuine Home HTTP/persistence boundary returns its admitted reach fact.
+          const row = await f.deps.automations.create(input);
+          const committed = { ...row, triggers: [AutomationTriggerDetailSchema.parse({
+            ...submitted.trigger, id: submitted.triggerId, revision: 0, createdAt: 1, updatedAt: 1,
+            reachesOthers: true, triggerDefinitionEnvelope: JSON.stringify(submitted.trigger.triggerDefinitionEnvelope),
+          })] };
+          f.rows.set(row.id, committed);
+          return committed;
+        } },
+      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      randomBytes: length => new Uint8Array(length).fill(3), resolveWorkflow: f.deps.resolveWorkflow,
+      newId: () => crypto.randomUUID(),
+    });
+    const authored = { kind: 'action' as const, enabled: true, phase, actionIds: ['scm.commit.create'], subject,
+      ...(phase === 'before' ? { mode: 'notify' as const } : {}) };
+    const saved = await host.add({ target: { kind: 'inline', definition }, project, trigger: authored });
+    expect(f.rows.get(saved.set.automationId)?.triggers[0]).toMatchObject({
+      ...projectAutomationActionTriggerStructuralV1(authored), reachesOthers: true,
+    });
+    expect(saved.set.triggers[0]).toMatchObject({ kind: 'action', phase, actionIds: authored.actionIds, subject });
+  });
+});
+
 describe.each(['add', 'update'] as const)('Action trigger condition admission via %s', method => {
   it.each([
     ['before', '/input/definitionId', '/actionId', 'workflow.definition.update'],
@@ -473,7 +523,7 @@ describe('profile subject mutation admission', () => {
       let reads = 0;
       const owner = createWorkflowTriggerActions({ ...f.deps, automations: { ...f.deps.automations,
         get: async id => { reads++; return f.rows.get(id) ?? null; },
-      }, resolveSubjectActionReach: async () => false });
+      } });
       let featureReads = 0;
       const executor = createActionExecutor({ workflowAction: createWorkflowActionExecutor({ definitions: f.definitions,
         triggers: owner, isWorkflowFeatureEnabled: () => { featureReads++; return true; },
@@ -502,7 +552,7 @@ describe('profile subject mutation admission', () => {
     'asks when %s introduces a profile subject and keeps ordinary schedule edits available', async actionId => {
       const f = fixture();
       const saved = await f.actions.add({ workflow, project, trigger });
-      const owner = createWorkflowTriggerActions({ ...f.deps, resolveSubjectActionReach: async () => false });
+      const owner = createWorkflowTriggerActions(f.deps);
       const executor = f.executor(owner);
       const context = { surface: 'mcp' as const, authority: 'account_automation' as const,
         actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: ['mcp'] } }),
@@ -620,6 +670,15 @@ describe('inline Event reference authoring', () => {
 });
 
 describe('trigger source display provenance', () => {
+  it.each(['before', 'after'] as const)('declares the safe %s Action payload for intended trigger membership', async phase => {
+    const f = fixture();
+    const declarations = await f.actions.readWorkflowTriggerEvents({ workflow,
+      intendedTriggers: [{ kind: 'action', phase, actionIds: ['scm.commit.create'] }] });
+    expect(declarations).toEqual([{ event: { kind: 'action', phase }, payloadSchema: expect.objectContaining({
+      properties: expect.objectContaining({ actionId: expect.any(Object), requestId: expect.any(Object) }),
+    }) }]);
+    expect(declarations[0]?.payloadSchema?.properties).not.toHaveProperty('input');
+  });
   it('reads declared Event schemas from stored identity or intended current source without trusting authored schemas', async () => {
     const f = fixture();
     const saved = await f.actions.add({ workflow, project, trigger: deploymentEventTrigger });
@@ -1887,9 +1946,10 @@ describe('person-saved deployment trigger consent', () => {
     const f = fixture(deploymentWorkflowDefinition());
     const header = DeploymentEnvironmentHeaderV1Schema.parse({ v: 1, id: 'staging', serverId: 'home', projectSourceId: 'source', revision: 1,
       owner: { kind: 'account', accountId: 'owner' }, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+      dataEditorMode: 'managers', dataAgentAccess: 'none',
       controllerMachineId: project.machineId, runtimeTargetLinkId: 'runtime', contentArtifactId: 'environment-content',
       contentHeaderVersion: 1, contentBodyVersion: 1, createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 1,
-      capabilities: { role: 'manager', read: true, deploy: true, manage: true, manageBindings: true, manageTargets: true, delete: true } });
+      capabilities: { editData: false, role: 'manager', read: true, deploy: true, manage: true, manageBindings: true, manageTargets: true, delete: true } });
     const reads: unknown[] = [];
     const actions = createWorkflowTriggerActions(Object.assign({}, f.deps, {
       nativeAccount: { accountId: 'owner', serverId: 'home', isCurrent: async () => true },
@@ -3444,6 +3504,54 @@ describe('workflow trigger Automation composition', () => {
     }
   });
 
+  it('reuses the Run Now lifetime Session verdict for a typed leaf on the same Home', async () => {
+    const { deps } = fixture();
+    const sessionId = 'led-session';
+    const address = { serverId: 'home', sessionId };
+    const authored = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, inputs: [{ name: 'reviewSession',
+      valueType: 'json', required: true, inputType: { hostType: 'session' } }], blocks: [{ kind: 'action', id: 'comments',
+      actionId: 'reviews.comments.list', input: { sessionId: { kind: 'input', name: 'reviewSession', path: ['sessionId'] } } }] });
+    let membershipReads = 0;
+    let policyReads = 0;
+    let readable = true;
+    let resolvedServerId = address.serverId;
+    const admitted: string[] = [];
+    const actions = createWorkflowTriggerActions({ ...deps,
+      sessionRead: async ({ sessionIds }) => {
+        membershipReads++;
+        return createSessionMembershipReadFixture(sessionIds, readable ? [sessionId] : []);
+      },
+      automations: { ...deps.automations, runNow: async automationId => {
+        admitted.push(automationId);
+        return manualReceipt(automationId);
+      } },
+      resolveSession: async () => ({ project, nativeGoalOwner: false }),
+      resolveMaterializer: async () => ({ effects: {
+        resolveTargetAvailability: async () => true,
+        resolveSessionTarget: async () => ({ address: { ...address, serverId: resolvedServerId }, machineId: project.machineId }),
+        readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+      } }),
+    });
+    const caller: ActionExecutorContext = { ...ownCaller, serverId: address.serverId, defaultSessionId: 'session-one',
+      sessionListAccess: 'led_subtree', actionCaller: ownCaller.agentStartContext.caller,
+      get sessionAgentSpawnPolicyV1() { policyReads++; return DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1; } };
+    const { set: { automationId } } = await actions.add({ lifetimeSession: { sessionId },
+      target: { kind: 'inline', definition: authored }, trigger, inputs: { reviewSession: address } });
+    await expect(actions.runNow({ automationId }, caller)).resolves.toEqual(manualReceipt(automationId));
+    expect(membershipReads).toBe(1);
+    // One read each for membership context, lifetime admission, and Workflow leaf policy.
+    expect(policyReads).toBe(3);
+    resolvedServerId = 'other-home';
+    const { set: foreign } = await actions.add({ lifetimeSession: { sessionId },
+      target: { kind: 'inline', definition: authored }, trigger: { ...trigger, schedule: { ...trigger.schedule, everyMs: 120_000 } },
+      inputs: { reviewSession: { ...address, serverId: resolvedServerId } } });
+    await expect(actions.runNow({ automationId: foreign.automationId }, caller)).rejects.toMatchObject({ code: 'subtree_denied' });
+    resolvedServerId = address.serverId;
+    readable = false;
+    await expect(actions.runNow({ automationId }, caller)).rejects.toMatchObject({ code: 'subtree_denied' });
+    expect(admitted).toEqual([automationId]);
+  });
+
   it.each(['current_only', 'birth', 'nested', 'plugin', 'mcp', 'own', 'led', 'birth_own', 'birth_led', 'human', 'wrong_caller', 'foreign_home', 'cross_machine', 'cross_machine_lifetime'] as const)(
     'admits typed trigger targets with starter authority rather than readable-child authority: %s', async scenario => {
       const f = fixture();
@@ -4315,5 +4423,54 @@ describe('declared plugin Action subject authoring', () => {
     available = false;
     await expect(owner.add(WorkflowTriggerAddRequestV1Schema.parse(authored({ ticketId: 'one' }))))
       .rejects.toMatchObject({ code: 'target_unavailable' });
+  });
+});
+
+describe('inline workflow trigger display persistence', () => {
+  it('retains authored display metadata across E2EE creation, update, and subsequent toggle', async () => {
+    const f = fixture();
+    const encryption = { kind: 'available' as const,
+      witness: { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'fp-display' },
+      material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) };
+    let nextId = 0;
+    const host = createAccountWorkflowTriggerActions({ automations: f.deps.automations,
+      resolveEncryption: async () => encryption, randomBytes: length => new Uint8Array(length).fill(3),
+      resolveWorkflow: f.deps.resolveWorkflow,
+      newId: () => `00000000-0000-4000-8000-${String(++nextId).padStart(12, '0')}` });
+    const caller = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+    const added = await host.add(WorkflowTriggerAddRequestV1Schema.parse({
+      display: { name: 'Any health check fails → message #ops', description: null },
+      target: { kind: 'inline', definition }, project, trigger,
+    }), caller);
+    expect(added.set.name).toBe('Any health check fails → message #ops');
+    const stored = f.rows.get(added.set.automationId);
+    expect(stored?.name).toBe(AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1);
+    expect(stored?.description).toBeNull();
+    expect(readAutomationDefinitionDisplayV1({ definition: stored!, encryption })).toMatchObject({
+      kind: 'available', source: 'workflowDefinition',
+      display: { name: 'Any health check fails → message #ops', description: null },
+    });
+    if (stored?.executionRecipe?.v !== 2) throw new Error('Expected v2 workflow recipe');
+    const opened = openAutomationStoredWorkflowDefinitionV2({ workflow: stored.executionRecipe.workflow, encryption });
+    expect(opened).toMatchObject({ kind: 'available',
+      definition: { display: { name: 'Any health check fails → message #ops', description: null } } });
+
+    const renamed = await host.update({
+      automationId: added.set.automationId, triggerId: added.triggerId, expectedRevision: added.set.revision,
+      patch: { display: { name: 'Renamed inline check', description: 'Updated note' } },
+    }, caller);
+    expect(renamed.set.name).toBe('Renamed inline check');
+    const renamedStored = f.rows.get(added.set.automationId)!;
+    expect(readAutomationDefinitionDisplayV1({ definition: renamedStored, encryption })).toMatchObject({
+      kind: 'available', source: 'workflowDefinition',
+      display: { name: 'Renamed inline check', description: 'Updated note' },
+    });
+
+    const toggled = await host.update({
+      automationId: added.set.automationId, triggerId: added.triggerId, expectedRevision: renamed.set.revision,
+      patch: { enabled: false },
+    }, caller);
+    expect(toggled.set.name).toBe('Renamed inline check');
   });
 });

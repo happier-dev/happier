@@ -33,6 +33,15 @@ export const WorkflowBlockIdSchema = asProtocolZod(WorkflowBlockIdProtocolSchema
 /** Declared workflow input names use identifier syntax so they can be named in evidence bindings. */
 export const WorkflowInputNameSchema = lazyZodSchema(() => z.string().check(z.regex(/^[A-Za-z][A-Za-z0-9_]*$/)));
 
+export const WorkflowResolvedInputsV1Schema = lazyZodSchema(() => z.record(z.string(), StrictJsonValueSchema).check(z.superRefine((inputs, context) => {
+  for (const inputName of Object.keys(inputs)) {
+    if (!WorkflowInputNameSchema.safeParse(inputName).success) {
+      context.addIssue({ code: 'custom', path: [inputName], message: 'Invalid Workflow input name' });
+    }
+  }
+})));
+export type WorkflowResolvedInputsV1 = z.infer<typeof WorkflowResolvedInputsV1Schema>;
+
 export const WorkflowReferenceScopeSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('current') }),
   z.strictObject({ kind: z.literal('previous_iteration'), loopBlockId: WorkflowBlockIdSchema }),
@@ -168,7 +177,7 @@ export const WorkflowInputReferenceV1Schema = z.strictObject({
   kind: z.literal('input'), name: WorkflowInputNameSchema, path: z.optional(WorkflowResultPathSchema),
 });
 
-export const WorkflowValueReferenceSchema: z.ZodMiniType<WorkflowValueReference> = lazyZodSchema(() => z.discriminatedUnion('kind', [
+export const WorkflowValueReferenceSchema: z.ZodMiniType<WorkflowValueReference> = lazyZodSchema(() => (z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('literal'), value: StrictJsonValueSchema }),
   WorkflowInputReferenceV1Schema,
   WorkflowTriggerEventReferenceV1Schema,
@@ -185,7 +194,7 @@ export const WorkflowValueReferenceSchema: z.ZodMiniType<WorkflowValueReference>
       }
     })),
   z.strictObject({ kind: z.literal('iteration'), field: z.enum(['index', 'position', 'count', 'stopReason']) }),
-]) as unknown as z.ZodMiniType<WorkflowValueReference>);
+]) as unknown as z.ZodMiniType<WorkflowValueReference>));
 
 export const WORKFLOW_COMPARE_OPERATORS = ['eq', 'neq', 'lt', 'lte', 'gt', 'gte'] as const;
 export type WorkflowCompareOperator = (typeof WORKFLOW_COMPARE_OPERATORS)[number];

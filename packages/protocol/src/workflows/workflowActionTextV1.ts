@@ -95,16 +95,20 @@ const JSON_SOURCE_TYPES = new Set([
 /**
  * The one encoding decision, from the field's declared JSON Schema: a URL
  * string (the same `uri`/`url` formats the field hint presents as a URL)
- * percent-encodes each value, a declared non-string type reads the text as
- * JSON source, and everything else is plain text.
+ * percent-encodes each value, a declared non-string type or union of object
+ * variants reads the text as JSON source, and everything else is plain text.
  */
 export function readWorkflowActionFieldTextEncodingV1(inputSchema: unknown, field: string): WorkflowActionTextEncodingV1 {
-  const properties = isRecord(inputSchema) && isRecord(inputSchema.properties) ? inputSchema.properties : null;
+  if (!isRecord(inputSchema)) return 'plain';
+  const properties = isRecord(inputSchema.properties) ? inputSchema.properties : null;
   const node = properties && Object.hasOwn(properties, field)
-    ? readLocalSchemaNode(inputSchema as Readonly<Record<string, unknown>>, properties[field]) : null;
+    ? readLocalSchemaNode(inputSchema, properties[field]) : null;
   if (!node) return 'plain';
   if (node.type === 'string') return isUrlJsonSchemaFormat(node.format) ? 'url' : 'plain';
-  return typeof node.type === 'string' && JSON_SOURCE_TYPES.has(node.type) ? 'json' : 'plain';
+  if (typeof node.type === 'string') return JSON_SOURCE_TYPES.has(node.type) ? 'json' : 'plain';
+  const variants = node.anyOf ?? node.oneOf;
+  return Array.isArray(variants) && variants.length > 0
+    && variants.every(variant => readLocalSchemaNode(inputSchema, variant)?.type === 'object') ? 'json' : 'plain';
 }
 
 /** Frozen contracts share subschemas through local `#/definitions` or `#/$defs` pointers; sibling keywords still apply. */
