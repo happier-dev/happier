@@ -582,6 +582,7 @@ describe('useInSessionAgentPickerControls', () => {
     it('arms a target Agent on the Account default model for that Agent, not a hard-coded default', async () => {
         const { getStorage } = await import('@/sync/domains/state/storageStore');
         const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const modelRef = { agentTargetKey, providerConnectionId: null, modelId: 'gpt-5.5' };
         const hook = await renderControls();
         await openPicker(hook);
         const previous = getStorage().getState().settings;
@@ -589,14 +590,14 @@ describe('useInSessionAgentPickerControls', () => {
             // The Account's settings change after the restored Account has loaded them.
             await act(async () => {
                 getStorage().setState((state) => ({ settings: { ...state.settings, providerDefaultModelSelectionsByAgentTargetKeyV1: {
-                    [agentTargetKey]: { v: 1, updatedAt: 5, ref: { agentTargetKey, providerConnectionId: null, modelId: 'gpt-5.5' } },
+                    [agentTargetKey]: { v: 1, updatedAt: 5, ref: modelRef },
                 } } }));
             });
             await act(async () => {
                 await optionsOf(hook.getCurrent())[1]?.onSelectImmediate?.();
             });
 
-            expect(hook.getCurrent().armedContinuation?.selection).toEqual({ v: 1, agentId: 'codex', modelId: 'gpt-5.5' });
+            expect(hook.getCurrent().armedContinuation?.selection).toEqual({ v: 1, agentId: 'codex', modelSelection: modelRef });
         } finally {
             getStorage().setState({ settings: previous });
         }
@@ -650,6 +651,11 @@ describe('useInSessionAgentPickerControls', () => {
     });
 
     it('waits for inspection of the exact model, provider, mode and config before re-arming', async () => {
+        const modelRef = {
+            agentTargetKey: 'backend:codex',
+            providerConnectionId: ProviderConnectionIdSchema.parse('provider-1'),
+            modelId: 'opus-5',
+        };
         const hook = await renderControls();
         await openPicker(hook);
         await act(async () => {
@@ -659,21 +665,7 @@ describe('useInSessionAgentPickerControls', () => {
 
         let resolveChangedSelection: ((value: unknown) => void) | null = null;
         machineRpcWithServerScope.mockClear();
-        machineRpcWithServerScope.mockImplementation((params: {
-            payload: { selections: readonly Record<string, unknown>[] };
-        }) => {
-            expect(params.payload.selections[0]).toMatchObject({
-                v: 1,
-                agentId: 'codex',
-                modelId: 'opus-5',
-                providerConnectionId: 'provider-1',
-                acpSessionModeId: 'plan',
-                sessionConfigOptionOverrides: {
-                    overrides: { reasoning: { value: 'high' } },
-                },
-            });
-            return new Promise((resolve) => { resolveChangedSelection = resolve; });
-        });
+        machineRpcWithServerScope.mockImplementation(() => new Promise((resolve) => { resolveChangedSelection = resolve; }));
 
         await act(async () => {
             detailPropsOf(hook.getCurrent()).onSelectionChange({
@@ -681,11 +673,7 @@ describe('useInSessionAgentPickerControls', () => {
                 modelSelection: {
                     v: 1,
                     updatedAt: 7,
-                    ref: {
-                        agentTargetKey: 'backend:codex',
-                        providerConnectionId: ProviderConnectionIdSchema.parse('provider-1'),
-                        modelId: 'opus-5',
-                    },
+                    ref: modelRef,
                 },
                 sessionModeId: 'plan',
                 configOverrides: { reasoning: 'high' },
@@ -696,6 +684,15 @@ describe('useInSessionAgentPickerControls', () => {
         // The default-selection answer is not a proxy for this choice. While
         // the exact selection is unanswered, the old arm cannot redirect a send.
         await vi.waitFor(() => expect(machineRpcWithServerScope).toHaveBeenCalledTimes(1));
+        expect(machineRpcWithServerScope.mock.calls[0]?.[0].payload.selections[0]).toMatchObject({
+            v: 1,
+            agentId: 'codex',
+            modelSelection: modelRef,
+            acpSessionModeId: 'plan',
+            sessionConfigOptionOverrides: {
+                overrides: { reasoning: { value: 'high' } },
+            },
+        });
         expect(hook.getCurrent().armedContinuation).toBeNull();
 
         await act(async () => {
@@ -705,8 +702,7 @@ describe('useInSessionAgentPickerControls', () => {
         await act(async () => { await Promise.resolve(); });
 
         expect(hook.getCurrent().armedContinuation?.selection).toMatchObject({
-            modelId: 'opus-5',
-            providerConnectionId: 'provider-1',
+            modelSelection: modelRef,
             acpSessionModeId: 'plan',
             sessionConfigOptionOverrides: {
                 overrides: { reasoning: { value: 'high' } },
@@ -716,6 +712,11 @@ describe('useInSessionAgentPickerControls', () => {
     });
 
     it('keeps a Provider model literally named default as a real choice, not Automatic', async () => {
+        const modelRef = {
+            agentTargetKey: 'backend:codex',
+            providerConnectionId: ProviderConnectionIdSchema.parse('provider-1'),
+            modelId: 'default',
+        };
         const hook = await renderControls();
         await openPicker(hook);
         await act(async () => {
@@ -724,20 +725,7 @@ describe('useInSessionAgentPickerControls', () => {
 
         let resolveChangedSelection: ((value: unknown) => void) | null = null;
         machineRpcWithServerScope.mockClear();
-        machineRpcWithServerScope.mockImplementation((params: {
-            payload: { selections: readonly Record<string, unknown>[] };
-        }) => {
-            // The strict transition schema requires a modelId whenever a
-            // connection is set, so dropping `default` here makes the exact
-            // inspection unparseable and the row unarmable.
-            expect(params.payload.selections[0]).toMatchObject({
-                v: 1,
-                agentId: 'codex',
-                modelId: 'default',
-                providerConnectionId: 'provider-1',
-            });
-            return new Promise((resolve) => { resolveChangedSelection = resolve; });
-        });
+        machineRpcWithServerScope.mockImplementation(() => new Promise((resolve) => { resolveChangedSelection = resolve; }));
 
         await act(async () => {
             detailPropsOf(hook.getCurrent()).onSelectionChange({
@@ -746,11 +734,7 @@ describe('useInSessionAgentPickerControls', () => {
                 modelSelection: {
                     v: 1,
                     updatedAt: 7,
-                    ref: {
-                        agentTargetKey: 'backend:codex',
-                        providerConnectionId: ProviderConnectionIdSchema.parse('provider-1'),
-                        modelId: 'default',
-                    },
+                    ref: modelRef,
                 },
                 sessionModeId: null,
                 configOverrides: {},
@@ -759,6 +743,11 @@ describe('useInSessionAgentPickerControls', () => {
         });
 
         await vi.waitFor(() => expect(machineRpcWithServerScope).toHaveBeenCalledTimes(1));
+        expect(machineRpcWithServerScope.mock.calls[0]?.[0].payload.selections[0]).toMatchObject({
+            v: 1,
+            agentId: 'codex',
+            modelSelection: modelRef,
+        });
         await act(async () => {
             resolveChangedSelection?.({ v: 1, inspections: [AVAILABLE] });
             await Promise.resolve();
@@ -766,8 +755,7 @@ describe('useInSessionAgentPickerControls', () => {
         await act(async () => { await Promise.resolve(); });
 
         expect(hook.getCurrent().armedContinuation?.selection).toMatchObject({
-            modelId: 'default',
-            providerConnectionId: 'provider-1',
+            modelSelection: modelRef,
         });
         expect(hook.getCurrent().armedContinuationModelLabel).toBe('Gateway default');
     });
