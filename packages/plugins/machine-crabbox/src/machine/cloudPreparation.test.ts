@@ -84,6 +84,7 @@ function fixture(options: { loseCheckpointReply?: boolean; loseScriptReply?: boo
     return { finalUrl: request.url, status: response.status, headers: Object.fromEntries(response.headers.entries()), body: new Uint8Array(await response.arrayBuffer()) };
   } } } as unknown as PluginTestServicesFixture;
   return { client, clientAt, processes, requests, services, admissions, setImageState: (state: string) => { imageState = state; },
+    clearLease: () => { lease = undefined; },
     endSource: () => { lease = { ...lease, state: 'released', cleanupStatus: 'complete', cleanupCompletedAt: '2026-11-16T12:00:00Z', releaseDeletesServer: true }; } };
 }
 describe('Crabbox native clean cloud preparation', () => {
@@ -207,5 +208,18 @@ describe('Crabbox native clean cloud preparation', () => {
     const hetzner = { ...launch, backendId: 'hetzner' as const, location: 'fsn1' };
     expect(await h.client.build('cloud-hetzner', { ...input, launch: { ...input.launch, choices: hetzner } })).toMatchObject({ kind: 'refused', code: 'crabbox_preparation_not_supported' });
     expect(h.processes).toHaveLength(0);
+  });
+  it('keeps build() and inspect() aligned as pending when a ready checkpoint has a 404 lease and no local state', async () => {
+    const h = fixture({ loseCheckpointReply: true });
+    expect(await h.client.build('cloud-absent-lease', input)).toMatchObject({ kind: 'unknown' });
+    // Remove local native state and simulate coordinator returning 404 for the lease.
+    const warmup = h.processes.find(p => p.args?.[0] === 'warmup')!;
+    await rm(warmup.cwd!, { recursive: true, force: true });
+    h.clearLease();
+
+    const inspected = await h.client.inspect({ operationId: 'cloud-absent-lease', launch });
+    const rebuilt = await h.client.build('cloud-absent-lease', input);
+    expect(inspected).toMatchObject({ kind: 'pending' });
+    expect(rebuilt).toMatchObject({ kind: 'pending' });
   });
 });

@@ -271,4 +271,103 @@ describe('deployment Activity history read', () => {
         expect(openReceipts).toHaveBeenCalledTimes(0);
         expect(page.items.map((item) => item.id)).toEqual(['operation:machine-a:op-standalone']);
     });
+    it('reads full multi-deployment history per Environment via 1 batched header call and opens only the visible page', async () => {
+        const environments = Array.from({ length: 100 }, (_, index) =>
+            createDeploymentEnvironmentHeaderV1({ id: `env-batch-${index}`, projectSourceId: `src-batch-${index}` }),
+        );
+        // Each of the top 20 Environments has 2 deployments (newer + older) to prove older history is preserved.
+        const allReceiptsByEnv = new Map<string, ReturnType<typeof createDeploymentReceiptHeaderV1>[]>();
+        for (let index = 0; index < 20; index++) {
+            const env = environments[index]!;
+            const olderAt = 1_000 + index * 20;
+            const newerAt = olderAt + 10;
+            allReceiptsByEnv.set(env.id, [
+                createDeploymentReceiptHeaderV1({
+                    id: `dep-${index}-new`,
+                    environmentId: env.id,
+                    requestedAtMs: newerAt,
+                    startedAtMs: newerAt + 1,
+                    settledAtMs: newerAt + 2,
+                    actionOperationId: `op-${index}-new`,
+                }),
+                createDeploymentReceiptHeaderV1({
+                    id: `dep-${index}-old`,
+                    environmentId: env.id,
+                    requestedAtMs: olderAt,
+                    startedAtMs: olderAt + 1,
+                    settledAtMs: olderAt + 2,
+                    actionOperationId: `op-${index}-old`,
+                }),
+            ]);
+        }
+        const currentDeployments = [...allReceiptsByEnv.values()].map((rows) => rows[0]!);
+        const listReceiptHeadersBatch = vi.fn(async (environmentIds: readonly string[], filters?: { requestedAtToMs?: number; limitPerEnvironment?: number }) =>
+            environmentIds.map((environmentId) => {
+                const rows = (allReceiptsByEnv.get(environmentId) ?? []).filter(
+                    (row) => filters?.requestedAtToMs === undefined || row.requestedAtMs < filters.requestedAtToMs,
+                );
+                const limit = filters?.limitPerEnvironment ?? 100;
+                return {
+                    environmentId,
+                    items: rows.slice(0, limit),
+                    nextCursor: rows.length > limit ? rows[limit - 1]!.id : null,
+                };
+            }),
+        );
+        const openReceipts = vi.fn(async (headers: readonly ReturnType<typeof createDeploymentReceiptHeaderV1>[]) => ({
+            items: headers.map((header) => ({ ...header, machineIds: ['machine-a'] })),
+        }));
+        const listReceipts = vi.fn<DeploymentActivityReadOwnersV1['listReceipts']>(async () => ({
+            items: [],
+            nextCursor: null,
+        }));
+        const source = {
+            listEnvironments: vi.fn(async () => ({ items: environments, currentDeployments, nextCursor: null })),
+            listReceipts,
+            listReceiptHeadersBatch,
+            openReceipts,
+            listOperations: vi.fn<DeploymentActivityReadOwnersV1['listOperations']>(async () => ({
+                items: [
+                    // Operations corresponding to BOTH a current receipt AND an older historical receipt must be suppressed.
+                    operation('op-19-new', 1_390),
+                    operation('op-19-old', 1_380),
+                    operation('op-standalone', 1_385),
+                ],
+                nextCursor: null,
+            })),
+        };
+
+        const first = await readDeploymentActivityPageV1({
+            scope,
+            owners: source,
+            machineIds: ['machine-a'],
+            query: { limit: 30 },
+        });
+        expect(listReceipts).toHaveBeenCalledTimes(0);
+        expect(listReceiptHeadersBatch).toHaveBeenCalledTimes(1);
+        expect(openReceipts).toHaveBeenCalledTimes(1);
+        expect(openReceipts.mock.calls[0]?.[0]).toHaveLength(30);
+        expect(first.items).toHaveLength(30);
+        // Both newer AND older receipts of env-batch-19 appear, and their backing operations are suppressed.
+        expect(first.items.slice(0, 3).map((item) => item.id)).toEqual([
+            'receipt:dep-19-new',
+            'operation:machine-a:op-standalone',
+            'receipt:dep-19-old',
+        ]);
+        expect(first.nextCursor).not.toBeNull();
+
+        const second = await readDeploymentActivityPageV1({
+            scope,
+            owners: source,
+            machineIds: ['machine-a'],
+            query: { limit: 30, cursor: first.nextCursor! },
+        });
+        expect(listReceipts).toHaveBeenCalledTimes(0);
+        expect(listReceiptHeadersBatch).toHaveBeenCalledTimes(2);
+        expect(openReceipts).toHaveBeenCalledTimes(2);
+        // Remaining 11 receipts (40 total + 1 standalone op = 41 rows; page 1 had 30 -> page 2 has 11).
+        expect(second.items).toHaveLength(11);
+        expect(second.items.at(-1)?.id).toBe('receipt:dep-0-old');
+        expect(second.nextCursor).toBeNull();
+    });
 });

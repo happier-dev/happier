@@ -900,4 +900,42 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             expect(JSON.stringify(revoked)).not.toContain(own.directory);
         } finally { routes.dispose(); }
     });
+    it('refuses Storage effect operations cancelled during cold service startup before invoking the effect', async () => {
+        const trashEmpty = vi.fn(async () => ({ outcomes: [] }));
+        const dockerPrune = vi.fn(async () => ({ kind: 'unsupported' as const, reason: 'native_runtime_unavailable' as const, removed: [], kept: [] }));
+        const abortTrash = new AbortController();
+        const abortDocker = new AbortController();
+        const denials: string[] = [];
+        let activeAbort: AbortController = abortTrash;
+        const handlers: RpcHandlerMap = new Map();
+        const rpc: RpcHandlerRegistrar = { registerHandler(method, handler) { handlers.set(method, handler); } };
+        registerDaemonStorageRpcHandlers(rpc, {
+            target: () => identity,
+            getService: async () => {
+                activeAbort.abort();
+                return { trashEmpty, dockerPrune } as unknown as Awaited<ReturnType<ReturnType<typeof createDaemonStorageRoutes>['getService']>>;
+            },
+            readOwnSessionIds: () => new Set(),
+            reconcileTarget: () => {},
+            dispose: () => {},
+        });
+
+        const trashHandler = handlers.get(RPC_METHODS.DAEMON_STORAGE_TRASH_EMPTY)!;
+        await expect(trashHandler({ machineId: identity.machineId }, {
+            ...context('owner', 'manage'),
+            signal: abortTrash.signal,
+            reportAdmissionDenial: predicate => { denials.push(predicate); },
+        })).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN });
+        expect(trashEmpty).not.toHaveBeenCalled();
+
+        activeAbort = abortDocker;
+        const dockerHandler = handlers.get(RPC_METHODS.DAEMON_STORAGE_DOCKER_PRUNE)!;
+        await expect(dockerHandler({ machineId: identity.machineId, selection: { kind: 'unusedBuildCacheAndUnreferencedImages' } }, {
+            ...context('owner', 'manage'),
+            signal: abortDocker.signal,
+            reportAdmissionDenial: predicate => { denials.push(predicate); },
+        })).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN });
+        expect(dockerPrune).not.toHaveBeenCalled();
+        expect(denials).toEqual(['request_cancelled', 'request_cancelled']);
+    });
 });

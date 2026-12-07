@@ -179,7 +179,7 @@ it('stays O(1) on deployment receipt reads and artifacts/read across a 60-Enviro
   const receipts = Array.from({ length: deployedCount }, (_, index) => {
     const base = createDeploymentReceiptDetailV1();
     const env = details[index]!.environment;
-    const at = 1_700_000_000_000 + index * 1_000;
+    const at = 1_700_000_000_000 + index * 2_000;
     return {
       ...base,
       deployment: {
@@ -194,6 +194,24 @@ it('stays O(1) on deployment receipt reads and artifacts/read across a 60-Enviro
       },
     };
   });
+  // Add an older historical deployment on the newest Environment to verify multi-deployment history is preserved.
+  const newestEnv = details[deployedCount - 1]!.environment;
+  const newestAt = receipts[deployedCount - 1]!.deployment.requestedAtMs;
+  const historicalBase = createDeploymentReceiptDetailV1();
+  const historicalReceipt = {
+    ...historicalBase,
+    deployment: {
+      ...historicalBase.deployment,
+      id: `fleet-dep-${deployedCount - 1}-older`,
+      environmentId: newestEnv.id,
+      requestedAtMs: newestAt - 500,
+      startedAtMs: newestAt - 499,
+      settledAtMs: newestAt - 498,
+      actionOperationId: `fleet-op-${deployedCount - 1}-older`,
+      contentArtifactId: `fleet-dep-art-${deployedCount - 1}-older`,
+    },
+  };
+  const allReceipts = [...receipts, historicalReceipt];
 
   const account = await captureLazyActionAccountContext(serverId);
   try {
@@ -208,8 +226,8 @@ it('stays O(1) on deployment receipt reads and artifacts/read across a 60-Enviro
         body: JSON.stringify({ ...detail.content, name: `Service ${index}` }),
       });
     }
-    for (let index = 0; index < deployedCount; index++) {
-      const receipt = receipts[index]!;
+    for (let index = 0; index < allReceipts.length; index++) {
+      const receipt = allReceipts[index]!;
       await account.createArtifactDocument({
         artifactId: receipt.deployment.contentArtifactId!,
         header: {
@@ -248,6 +266,24 @@ it('stays O(1) on deployment receipt reads and artifacts/read across a 60-Enviro
       };
     },
   });
+  homes.answer(serverId, '/v1/deployments/environments/deployments/read-batch', {
+    select: (input) => {
+      const body = (input ?? {}) as { environmentIds?: readonly string[] };
+      const requestedIds = body.environmentIds ?? [];
+      return {
+        body: {
+          ok: true,
+          results: requestedIds.map((environmentId) => {
+            const items = allReceipts
+              .map((r) => r.deployment)
+              .filter((d) => d.environmentId === environmentId)
+              .sort((a, b) => b.requestedAtMs - a.requestedAtMs);
+            return { environmentId, items, nextCursor: null };
+          }),
+        },
+      };
+    },
+  });
   for (let index = 0; index < envCount; index++) {
     const env = details[index]!.environment;
     const receipt = receipts[index];
@@ -268,6 +304,7 @@ it('stays O(1) on deployment receipt reads and artifacts/read across a 60-Enviro
     const newestReceipt = receipts[deployedCount - 1]!;
     await vi.waitFor(() => {
       expect(screen.findByTestId(`machines.activity.receipt.${newestReceipt.deployment.id}`)).toBeTruthy();
+      expect(screen.findByTestId(`machines.activity.receipt.${historicalReceipt.deployment.id}`)).toBeTruthy();
       expect(screen.findByTestId('machines.activity.older')).toBeTruthy();
       // Wait for the scoped visible-row Environment title read to complete as well.
       const envReads = homes.requests.filter(
@@ -276,6 +313,11 @@ it('stays O(1) on deployment receipt reads and artifacts/read across a 60-Enviro
       expect(envReads).toHaveLength(2);
     });
 
+    const batchDeploymentReads = homes.requests.filter(
+      (request) =>
+        request.method === 'POST' &&
+        request.path.split('?')[0] === '/v1/deployments/environments/deployments/read-batch',
+    );
     const perEnvDeploymentReads = homes.requests.filter(
       (request) =>
         request.method === 'GET' &&
@@ -291,12 +333,13 @@ it('stays O(1) on deployment receipt reads and artifacts/read across a 60-Enviro
       ? new URL(titleEnvRead.path, 'https://fleet-activity-large-fleet.test').searchParams.getAll('environmentIds')
       : [];
 
-    // Zero per-Environment /deployments fan-out across the 60-Environment fleet!
+    // 1 batched history request and zero per-Environment /deployments fan-out across the 60-Environment fleet!
+    expect(batchDeploymentReads).toHaveLength(1);
     expect(perEnvDeploymentReads).toHaveLength(0);
     // Bounded O(1) batched artifact reads: 1 for <=30 visible receipts + 1 header-only read for visible Environment titles.
     expect(artifactReads.length).toBeLessThanOrEqual(2);
-    // Title inventory lookup is strictly scoped to the 30 visible receipt Environments, not the full 60-Environment fleet.
-    expect(titleEnvIds).toHaveLength(30);
+    // Title inventory lookup is strictly scoped to the 29 unique Environments among the 30 visible receipts, not the full 60-Environment fleet.
+    expect(titleEnvIds).toHaveLength(29);
   } finally {
     await screen.unmount();
   }

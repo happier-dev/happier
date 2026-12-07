@@ -36,6 +36,10 @@ export async function readDeploymentActivityPage(lifetime: ServerAccountScopeLif
                 return DeploymentReceiptHistoryV1Schema.parse(unwrap(await transport.listHistory(scope, environmentId,
                     { cursor, ...filters }, readOptions)));
             },
+            async listReceiptHeadersBatch(environmentIds, filters) {
+                return unwrap(await transport.listReceiptHeadersBatch(scope,
+                    { environmentIds: [...environmentIds], ...filters }, readOptions));
+            },
             async openReceipts(receipts) {
                 return DeploymentReceiptHistoryV1Schema.parse(unwrap(await transport.openReceiptHeaders(scope, receipts, readOptions)));
             },

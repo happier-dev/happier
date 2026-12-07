@@ -90,8 +90,9 @@ export async function readDeploymentReceiptsBatch(
         return { ok: true, results: answer.value.results };
     }
 
-    // Older server compatibility: HTTP 404 with no domain error code means the batch route is not present.
-    if (answer.failure.httpStatus === 404 && answer.failure.code === null) {
+    // Older server compatibility: HTTP 404 with no deployment domain error code (or generic route not_found)
+    // means the batch route is not present.
+    if (answer.failure.httpStatus === 404 && (answer.failure.code === null || answer.failure.code === 'not_found')) {
         const queryString = buildFallbackQuery(serverId, filters);
         const results: DeploymentReceiptReadBatchItemV1[] = [];
         for (const environmentId of environmentIds) {

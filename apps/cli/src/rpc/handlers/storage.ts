@@ -265,6 +265,7 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
             const result = await callStorageOwner(async () => {
                 const actor = await timeWebLatencyPhase('storage.rpc.actor', () => readActor(access, context, effect));
                 const service = await timeWebLatencyPhase('storage.rpc.service', () => options.getService(access.target));
+                if (effect) await access.assertCurrent();
                 // This dispatch accepts the daemon operation. Closing a sheet or transport
                 // cannot cancel an accepted cleanup; its owner keeps local safety and custody checks.
                 if (removalActionId && options.observeActionExecution && context) {
@@ -340,6 +341,7 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
         const result = await callStorageOwner(async () => {
             const actor = await readActor(access, context, true);
             const service = await options.getService(access.target);
+            await access.assertCurrent();
             const actionContext = buildActionExecutorContextForRpc({ ...context, actionId: 'machines.storage.docker.prune',
                 serverId: access.target.serverId });
             if (!options.observeActionExecution) return { kind: 'unsupported' as const, reason: 'native_runtime_unavailable' as const,

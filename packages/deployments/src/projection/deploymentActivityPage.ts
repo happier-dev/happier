@@ -11,10 +11,18 @@ type EnvironmentPage = Page<DeploymentEnvironmentHeaderV1> & Readonly<{
     currentDeployments?: readonly DeploymentReceiptHeaderV1[];
 }>;
 type Receipt = DeploymentReceiptHistoryV1['items'][number];
+type ReceiptHeaderBatchItem = Readonly<{
+    environmentId: string;
+    items: readonly DeploymentReceiptHeaderV1[];
+    nextCursor: string | null;
+}>;
 export type DeploymentActivityReadOwnersV1 = Readonly<{
     listEnvironments(cursor?: string): Promise<EnvironmentPage>;
     listReceipts(environmentId: string, cursor?: string,
         filters?: Pick<DeploymentActivityQueryV1, 'actorAccountId' | 'requestedAtFromMs' | 'requestedAtToMs'>): Promise<Page<Receipt>>;
+    listReceiptHeadersBatch?(environmentIds: readonly string[],
+        filters?: Pick<DeploymentActivityQueryV1, 'actorAccountId' | 'requestedAtFromMs' | 'requestedAtToMs'>
+            & Readonly<{ limitPerEnvironment?: number }>): Promise<readonly ReceiptHeaderBatchItem[]>;
     openReceipts?(receipts: readonly DeploymentReceiptHeaderV1[]): Promise<Readonly<{
         items: readonly Receipt[];
         coverage?: 'complete' | 'partial';
@@ -87,20 +95,9 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
             }
             cursor = page.nextCursor ?? undefined;
         } while (cursor);
-        // Fleet-wide reads consume the currentDeployments summary already returned by
-        // GET /v1/deployments/environments instead of fanning out 1 GET .../deployments
-        // per Environment across the entire fleet.
-        if (hasCurrentDeploymentsSummary) {
-            const candidates: DeploymentReceiptHeaderV1[] = [];
-            for (const receipt of currentDeploymentsByEnv.values()) {
-                representedOperations.add(receipt.actionOperationId);
-                if (query.kind === 'operation') continue;
-                if (receiptFilters.actorAccountId !== undefined && receipt.requestedByAccountId !== receiptFilters.actorAccountId) continue;
-                if (receiptFilters.requestedAtFromMs !== undefined && receipt.requestedAtMs < receiptFilters.requestedAtFromMs) continue;
-                if (receiptFilters.requestedAtToMs !== undefined && receipt.requestedAtMs >= receiptFilters.requestedAtToMs) continue;
-                if (!after({ id: `receipt:${receipt.id}`, requestedAtMs: receipt.requestedAtMs })) continue;
-                candidates.push(receipt);
-            }
+        if (environments.size === 0) return;
+
+        const consumeHeaderCandidates = async (candidates: DeploymentReceiptHeaderV1[]) => {
             if (query.kind === 'operation' || candidates.length === 0) return;
             candidates.sort((a, b) => b.requestedAtMs - a.requestedAtMs || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
             if (owners.openReceipts) {
@@ -143,10 +140,16 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
                 return;
             }
             // If openReceipts is not provided by the caller, restrict per-Environment reads to
-            // Environments that actually have a matching current deployment.
-            const activeEnvs = candidates.slice(0, query.machineId ? candidates.length : query.limit)
-                .map(receipt => environments.get(receipt.environmentId))
-                .filter((env): env is DeploymentEnvironmentHeaderV1 => env !== undefined);
+            // unique Environments that actually have matching receipt headers.
+            const seenEnvIds = new Set<string>();
+            const activeEnvs: DeploymentEnvironmentHeaderV1[] = [];
+            for (const receipt of candidates.slice(0, query.machineId ? candidates.length : query.limit)) {
+                if (seenEnvIds.has(receipt.environmentId)) continue;
+                const env = environments.get(receipt.environmentId);
+                if (!env) continue;
+                seenEnvIds.add(receipt.environmentId);
+                activeEnvs.push(env);
+            }
             if (!query.machineId && candidates.length > query.limit) more = true;
             await Promise.all(activeEnvs.map(async environment => {
                 let receiptCursor: string | undefined;
@@ -174,6 +177,59 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
                     } while (receiptCursor);
                 } catch (error) { failed('environment', environment.id, error); }
             }));
+        };
+
+        // Fleet-wide reads prefer the O(1) batched receipt-header route so full multi-deployment
+        // history per Environment is preserved without per-Environment HTTP fan-out.
+        if (query.environmentId === undefined && owners.listReceiptHeadersBatch) {
+            for (const receipt of currentDeploymentsByEnv.values()) {
+                representedOperations.add(receipt.actionOperationId);
+            }
+            const environmentIds = [...environments.keys()];
+            const batchFilters = {
+                ...(receiptFilters.actorAccountId !== undefined ? { actorAccountId: receiptFilters.actorAccountId } : {}),
+                ...(receiptFilters.requestedAtFromMs !== undefined ? { requestedAtFromMs: receiptFilters.requestedAtFromMs } : {}),
+                ...((query.kind === 'operation' ? query.requestedAtToMs : end) !== undefined
+                    ? { requestedAtToMs: query.kind === 'operation' ? query.requestedAtToMs : end } : {}),
+                limitPerEnvironment: query.limit + (query.cursor ? 1 : 0),
+            };
+            let batch: readonly ReceiptHeaderBatchItem[];
+            try {
+                signal?.throwIfAborted();
+                batch = await owners.listReceiptHeadersBatch(environmentIds, batchFilters);
+            } catch (error) {
+                for (const environmentId of environmentIds) failed('environment', environmentId, error);
+                return;
+            }
+            const candidates: DeploymentReceiptHeaderV1[] = [];
+            for (const entry of batch) {
+                if (!environments.has(entry.environmentId)) continue;
+                if (query.kind !== 'operation' && entry.nextCursor !== null) more = true;
+                for (const receipt of entry.items) {
+                    representedOperations.add(receipt.actionOperationId);
+                    if (query.kind === 'operation') continue;
+                    if (!after({ id: `receipt:${receipt.id}`, requestedAtMs: receipt.requestedAtMs })) continue;
+                    candidates.push(receipt);
+                }
+            }
+            await consumeHeaderCandidates(candidates);
+            return;
+        }
+
+        // Fallback when listReceiptHeadersBatch is not supplied by the caller: consume the
+        // currentDeployments summary already returned by GET /v1/deployments/environments.
+        if (hasCurrentDeploymentsSummary) {
+            const candidates: DeploymentReceiptHeaderV1[] = [];
+            for (const receipt of currentDeploymentsByEnv.values()) {
+                representedOperations.add(receipt.actionOperationId);
+                if (query.kind === 'operation') continue;
+                if (receiptFilters.actorAccountId !== undefined && receipt.requestedByAccountId !== receiptFilters.actorAccountId) continue;
+                if (receiptFilters.requestedAtFromMs !== undefined && receipt.requestedAtMs < receiptFilters.requestedAtFromMs) continue;
+                if (receiptFilters.requestedAtToMs !== undefined && receipt.requestedAtMs >= receiptFilters.requestedAtToMs) continue;
+                if (!after({ id: `receipt:${receipt.id}`, requestedAtMs: receipt.requestedAtMs })) continue;
+                candidates.push(receipt);
+            }
+            await consumeHeaderCandidates(candidates);
             return;
         }
         // Each stream contributes at most one visible page; deeper receipt pages are read only as needed.
