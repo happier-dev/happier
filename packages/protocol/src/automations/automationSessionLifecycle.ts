@@ -126,6 +126,8 @@ export type AutomationSessionLifecycleSubjectV1 = z.infer<typeof AutomationSessi
 /** The authoring choices are a projection of the same union arms accepted on Save. */
 export const AUTOMATION_SESSION_LIFECYCLE_SUBJECT_KINDS_V1 = lazyDefinition(() =>
   Object.freeze(AutomationSessionLifecycleSubjectV1Schema._zod.def.options.map(arm => arm.shape.kind._zod.def.values[0]!)));
+export const AUTOMATION_SESSION_LIFECYCLE_POLICY_KINDS_V1 = lazyDefinition(() =>
+  Object.freeze(AutomationSessionLifecyclePolicySchema._zod.def.options.map(arm => arm.shape.kind._zod.def.values[0]!)));
 
 /** Matching facts are published by the lifecycle producer, never recomputed per habit. */
 export const AutomationSessionLifecycleFactsSchema = lazyZodSchema(() => z.strictObject({
