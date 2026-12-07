@@ -109,7 +109,7 @@ function getOptionalErrorCode(value: unknown): string | undefined {
 }
 
 function pendingAuthenticationStatus(error: string): 403 | 503 | null {
-    if (error === "session_access_authentication_required") return 403;
+    if (error === "session_access_authentication_required" || error === "team_seat_required") return 403;
     if (error === "session_access_authentication_unavailable") return 503;
     return null;
 }

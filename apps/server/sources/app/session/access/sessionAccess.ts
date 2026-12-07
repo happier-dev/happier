@@ -1,4 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
+import { requiresPaidTeamSeat } from "@/app/teams/memberships/teamGrowth";
+import type { TeamRole } from "@/storage/enums.generated";
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { resolveResourceGrantMatchedContributionsFromFacts, projectResourceGrantRows, type ResourceGrantPrincipalFacts } from '@/app/teams/resourceGrantAccess';
 import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
@@ -27,6 +29,13 @@ export { SESSION_CAPABILITY_RULES, SESSION_ACCESS_LEVEL_ORDER };
 export type SessionAccessLevel = EffectiveSessionAccessLevelV1;
 export type SessionCapability = SessionCapabilityV1;
 export type SessionAccessSource = SessionAccessSourceV1;
+export const SESSION_GROUP_TEAM_SELECT = { authenticationPolicy: true, paidSeats: true, planEndsAt: true } as const;
+
+/** A paid Team guest retains the capabilities of a view grant. */
+export function sessionGroupCapabilityRequiresSeat(capability: SessionCapability): boolean {
+    return SESSION_CAPABILITY_RULES[capability].level !== "view";
+}
+
 export interface EffectiveSessionAccess {
     readonly accountId: string;
     readonly sessionId: string;
@@ -140,8 +149,8 @@ export function buildSessionAccessProjectionSelectForAccounts(accountIds: readon
                 account: { select: { status: true } },
                 team: { select: { authenticationPolicy: true, memberships: { where: teamMembership,
                     select: { accountId: true, role: true, sessionAccessStartsAt: true } } } },
-                teamGroup: { select: { teamId: true, team: { select: { authenticationPolicy: true } }, memberships: {
-                    where: groupMembership, select: { sessionAccessStartsAt: true, teamMembership: { select: { accountId: true } } },
+                teamGroup: { select: { teamId: true, team: { select: SESSION_GROUP_TEAM_SELECT }, memberships: {
+                    where: groupMembership, select: { sessionAccessStartsAt: true, teamMembership: { select: { accountId: true, role: true } } },
                 } } },
             },
         },
@@ -184,10 +193,10 @@ type PostgresSessionAccessGrantJson = Readonly<{
     }> | null;
     teamGroup: Readonly<{
         teamId: string;
-        team: Readonly<{ authenticationPolicy: Prisma.JsonValue | null }>;
+        team: Readonly<{ authenticationPolicy: Prisma.JsonValue | null; paidSeats: number; planEndsAt: string | null }>;
         memberships: readonly Readonly<{
             sessionAccessStartsAt: string | null;
-            teamMembership: Readonly<{ accountId: string }>;
+            teamMembership: Readonly<{ accountId: string; role: TeamRole }>;
         }>[];
     }> | null;
 }>;
@@ -306,7 +315,11 @@ LEFT JOIN LATERAL (
                 'team', NULL,
                 'teamGroup', jsonb_build_object(
                     'teamId', tg."teamId",
-                    'team', jsonb_build_object('authenticationPolicy', t."authenticationPolicy"),
+                    'team', jsonb_build_object(
+                        'authenticationPolicy', t."authenticationPolicy",
+                        'paidSeats', t."paidSeats",
+                        'planEndsAt', to_char(t."planEndsAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+                    ),
                     'memberships', tgm_agg."memberships"
                 )
             ) AS grant_row
@@ -316,7 +329,7 @@ LEFT JOIN LATERAL (
         INNER JOIN LATERAL (
             SELECT jsonb_agg(jsonb_build_object(
                 'sessionAccessStartsAt', to_char(tgm."sessionAccessStartsAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-                'teamMembership', jsonb_build_object('accountId', tm."accountId")
+                'teamMembership', jsonb_build_object('accountId', tm."accountId", 'role', CAST(tm."role" AS TEXT))
             )) AS "memberships"
             FROM "TeamGroupMembership" tgm
             INNER JOIN "TeamMembership" tm ON tm."id" = tgm."teamMembershipId" AND tm."teamId" = tgm."teamId"
@@ -374,10 +387,10 @@ function parseRawGrants(raw: PostgresSessionAccessRawRow["grants"]): SessionAcce
         } : null,
         teamGroup: grant.teamGroup ? {
             teamId: grant.teamGroup.teamId,
-            team: { authenticationPolicy: grant.teamGroup.team.authenticationPolicy },
+            team: { ...grant.teamGroup.team, planEndsAt: parseNullableDate(grant.teamGroup.team.planEndsAt) },
             memberships: grant.teamGroup.memberships.map(member => ({
                 sessionAccessStartsAt: parseNullableDate(member.sessionAccessStartsAt),
-                teamMembership: { accountId: member.teamMembership.accountId },
+                teamMembership: { ...member.teamMembership },
             })),
         } : null,
     }));
@@ -595,6 +608,7 @@ export function projectEffectiveSessionAccess(
 
 interface SessionGrantContribution {
     readonly grant: ApplicableSessionGrant;
+    readonly grantBeforeSeatRestriction?: ApplicableSessionGrant;
     readonly team?: Readonly<{ id: string; authenticationPolicy: unknown }>;
 }
 
@@ -617,16 +631,27 @@ function matchSessionGrantContributions(row: SessionAccessProjectionRow, account
                 accessLevel: grant.accessLevel, canApprovePermissions: grant.canApprovePermissions,
             } },
         });
-        for (const grant of projected.groupGrants) facts.push({
-            principal: { kind: 'group', memberships: grant.teamGroup.memberships.map(member => ({
-                accountId: member.teamMembership.accountId,
-                effective: isGrantAfterMembershipHorizon(grant.effectiveAt!, member.sessionAccessStartsAt),
-            })) },
-            contribution: { team: { id: grant.teamGroup.teamId, authenticationPolicy: grant.teamGroup.team.authenticationPolicy }, grant: {
-                source: { kind: 'group', teamId: grant.teamGroup.teamId, groupId: grant.teamGroupId },
+        let now: Date | undefined;
+        for (const grant of projected.groupGrants) {
+            const group = grant.teamGroup;
+            const member = group.memberships.find(({ teamMembership }) => teamMembership.accountId === accountId);
+            if (!member) continue;
+            const groupGrant: ApplicableSessionGrant = {
+                source: { kind: 'group', teamId: group.teamId, groupId: grant.teamGroupId },
                 accessLevel: grant.accessLevel, canApprovePermissions: grant.canApprovePermissions,
-            } },
-        });
+            };
+            const seatRestricted = groupGrant.accessLevel !== 'view' && requiresPaidTeamSeat(group.team, member.teamMembership.role, now ??= new Date());
+            facts.push({
+                principal: { kind: 'group', memberships: [{
+                    accountId, effective: isGrantAfterMembershipHorizon(grant.effectiveAt!, member.sessionAccessStartsAt),
+                }] },
+                contribution: {
+                    team: { id: group.teamId, authenticationPolicy: group.team.authenticationPolicy },
+                    grant: seatRestricted ? { ...groupGrant, accessLevel: 'view', canApprovePermissions: false } : groupGrant,
+                    ...(seatRestricted ? { grantBeforeSeatRestriction: groupGrant } : {}),
+                },
+            });
+        }
     }
     return resolveResourceGrantMatchedContributionsFromFacts(facts, accountId);
 }
@@ -644,6 +669,7 @@ export type SessionAccessOperationDecision =
     | Readonly<{ status: "allowed"; access: EffectiveSessionAccess }>
     | Readonly<{ status: "authentication_required"; signInTeamId: string }>
     | Readonly<{ status: "authentication_unavailable" }>
+    | Readonly<{ status: "team_seat_required" }>
     | Readonly<{ status: "forbidden" }>
     | Readonly<{ status: "unavailable" }>;
 
@@ -761,7 +787,8 @@ async function resolveSessionAccessCapabilityDecisionsFromRow(reader: Tx, actor:
         status: 'authentication_required' | 'unavailable';
         teamId: string;
     }[] = [];
-    for (const { team, grant } of contributions) {
+    let seatRestrictedGrants: ApplicableSessionGrant[] | undefined;
+    for (const { team, grant, grantBeforeSeatRestriction } of contributions) {
         const qualification = team ? qualifications.get(team.id) ?? { status: 'unavailable' as const } : null;
         if (team && qualification && qualification.status !== 'satisfied') {
             unqualified.push({
@@ -771,6 +798,7 @@ async function resolveSessionAccessCapabilityDecisionsFromRow(reader: Tx, actor:
             });
         } else {
             grants.push(grant);
+            if (grantBeforeSeatRestriction) (seatRestrictedGrants ??= []).push(grantBeforeSeatRestriction);
         }
     }
     const collectiveAccess = collective ? projectApplicableSessionGrants(actor.accountId, row.id, false, grants) : null;
@@ -784,6 +812,7 @@ async function resolveSessionAccessCapabilityDecisionsFromRow(reader: Tx, actor:
     };
     const cappedIndependent = independentAccess ? cap(independentAccess) : null;
     const cappedCollective = access ? cap(access) : null;
+    let seatRestrictedCapabilities: EffectiveSessionAccess['capabilities'] | undefined;
     const destinationSessionId = actor.authentication.contentDisclosureSessionId;
     // A Send refusal can disclose only the read access already established by this pass.
     const missingCapability = (request: SessionAccessCapabilityRequest, resolved: EffectiveSessionAccess | null,
@@ -818,9 +847,21 @@ async function resolveSessionAccessCapabilityDecisionsFromRow(reader: Tx, actor:
         }
         const relevant = unqualified.filter(({ capabilities }) => request.capability === undefined || capabilities[request.capability]);
         const signIn = relevant.find(item => item.status === 'authentication_required');
-        decisions.push(signIn ? { status: 'authentication_required', signInTeamId: signIn.teamId }
-            : relevant.some(item => item.status === 'unavailable') || (request.capability === undefined && contributions.some(item => item.team))
-                ? { status: 'authentication_unavailable' } : missingCapability(request, access, cappedCollective));
+        if (signIn) {
+            decisions.push({ status: 'authentication_required', signInTeamId: signIn.teamId });
+        } else if (relevant.some(item => item.status === 'unavailable') || (request.capability === undefined && contributions.some(item => item.team))) {
+            decisions.push({ status: 'authentication_unavailable' });
+        } else {
+            const capability = request.capability;
+            if (capability !== undefined && seatRestrictedGrants && (exactTokenAction || !ceiling || ceiling.has(capability))) {
+                seatRestrictedCapabilities ??= projectSessionAccessCapabilitiesV1({ owner: false, grants: seatRestrictedGrants });
+                if (seatRestrictedCapabilities[capability]) {
+                    decisions.push({ status: 'team_seat_required' });
+                    continue;
+                }
+            }
+            decisions.push(missingCapability(request, access, cappedCollective));
+        }
     }
     return decisions;
 }

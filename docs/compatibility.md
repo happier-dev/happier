@@ -15,8 +15,11 @@ hints, not authority. Stored formats, admission and encryption are unchanged.
 
 An effective guest of a paid Team receives `team_seat_required` (HTTP 403) when
 opening paid Team credentials, Machine Pools or managed Machine presets. The
-closed Protocol refusal unions and their server, SDK and client readers must
-load together under the unpublished 0.3 direct cut; older development readers
+same refusal covers edits and approvals that depend on a paid Team Group
+Session grant. That grant still supplies read access and independent grants
+continue to supply their own capabilities. The closed Protocol refusal unions
+and their server, SDK and client readers must load together under the
+unpublished 0.3 direct cut; older development readers
 do not recognize this refusal. Team Free guest collaboration and existing
 cross-person not-found responses retain their behavior. No stored format,
 migration, wire epoch or compatibility adapter changes.

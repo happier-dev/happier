@@ -1,5 +1,5 @@
-import { isSeatedTeamRole, SEATED_TEAM_ROLE_WHERE, resolveTeamMembershipContextsInTx, type TeamMembershipLifetimeContext } from "../memberships/effectiveMembership";
-import { hasActiveTeamPlan } from '../memberships/teamGrowth';
+import { SEATED_TEAM_ROLE_WHERE, resolveTeamMembershipContextsInTx, type TeamMembershipLifetimeContext } from "../memberships/effectiveMembership";
+import { requiresPaidTeamSeat } from '../memberships/teamGrowth';
 import { resolveTeamGroupMembershipsForAccountsInTx, type TeamGroupMembershipLifetimeContext } from "../groups/effectiveGroupMembership";
 import type { Tx } from "@/storage/inTx";
 import type { TeamRole } from '@/storage/enums.generated';
@@ -15,7 +15,7 @@ export type TeamCredentialMatchedGrant = ResourceGrantTeamPrincipal;
 export function requiresTeamCredentialSeat(
     team: Readonly<{ paidSeats: number; planEndsAt: Date | null }>, role: TeamRole,
 ): boolean {
-    return !isSeatedTeamRole(role) && hasActiveTeamPlan(team, new Date());
+    return requiresPaidTeamSeat(team, role, new Date());
 }
 
 /**

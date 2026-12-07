@@ -28,6 +28,13 @@ export function hasActiveTeamPlan(
     return team.paidSeats > 0 && (team.planEndsAt === null || team.planEndsAt > now);
 }
 
+/** Paid resources are available to roles that hold a seat. */
+export function requiresPaidTeamSeat(
+    team: Parameters<typeof hasActiveTeamPlan>[0], role: TeamRole, now: Date,
+): boolean {
+    return !isSeatedTeamRole(role) && hasActiveTeamPlan(team, now);
+}
+
 export async function assertTeamCanGrowInTx(
     tx: Tx,
     input: Readonly<{

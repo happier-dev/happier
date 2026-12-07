@@ -72,6 +72,7 @@ export type SessionAccessGrantErrorCode =
     | "session_access_team_policy_required"
     | "session_access_authentication_required"
     | "session_access_authentication_unavailable"
+    | "team_seat_required"
     | SessionExternalSharingPolicyError;
 
 export type SessionAccessGrantTransition = "inserted" | "replaced" | "unchanged";
@@ -177,7 +178,7 @@ async function assertMutationCapabilityInTx(
         capability: "manageAccess" | "managePermissionDelegation";
         authentication: SessionAccessAuthentication;
     }>,
-): Promise<"allowed" | "authentication_required" | "authentication_unavailable" | "forbidden"> {
+): Promise<"allowed" | "authentication_required" | "authentication_unavailable" | "team_seat_required" | "forbidden"> {
     const decision = await resolveSessionAccessForOperation(tx, {
         accountId: input.actorAccountId,
         sessionId: input.sessionId,
@@ -186,6 +187,7 @@ async function assertMutationCapabilityInTx(
     });
     if (decision.status === "authentication_required") return "authentication_required";
     if (decision.status === "authentication_unavailable") return "authentication_unavailable";
+    if (decision.status === "team_seat_required") return decision.status;
     return decision.status === "allowed" && decision.access.capabilities[input.capability]
         ? "allowed"
         : "forbidden";
@@ -196,6 +198,7 @@ function projectMutationAdmissionError(
 ): SessionAccessGrantErrorCode {
     if (admission === "authentication_required") return "session_access_authentication_required";
     if (admission === "authentication_unavailable") return "session_access_authentication_unavailable";
+    if (admission === "team_seat_required") return admission;
     return "session_access_forbidden";
 }
 
@@ -812,11 +815,9 @@ export async function putSessionAccessGrantInTx(
         if (delegation !== "allowed") {
             return {
                 ok: false,
-                error: delegation === "authentication_required"
-                    ? "session_access_authentication_required"
-                    : delegation === "authentication_unavailable"
-                        ? "session_access_authentication_unavailable"
-                        : "session_access_permission_delegation_forbidden",
+                error: delegation === "forbidden"
+                    ? "session_access_permission_delegation_forbidden"
+                    : projectMutationAdmissionError(delegation),
             };
         }
     }

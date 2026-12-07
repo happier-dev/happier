@@ -91,6 +91,7 @@ export function registerSessionPatchRoute(app: Fastify) {
                     z.object({ error: z.literal("Forbidden") }),
                     z.object({ error: z.literal(PRESENT_USER_REQUIRED_ERROR) }),
                     z.object({ error: z.literal("session_access_authentication_required") }),
+                    z.object({ error: z.literal("team_seat_required") }),
                 ]),
                 404: z.object({ error: z.literal("Session not found") }),
                 409: z.union([
@@ -177,6 +178,7 @@ export function registerSessionPatchRoute(app: Fastify) {
                 if (tupleResult.error === "session_access_authentication_unavailable") {
                     return reply.code(503).send({ error: "session_access_authentication_unavailable" });
                 }
+                if (tupleResult.error === "team_seat_required") return reply.code(403).send({ error: tupleResult.error });
                 if (tupleResult.error === "session-not-found") return reply.code(404).send({ error: "Session not found" });
                 if (tupleResult.error === "session_active") {
                     return reply.code(409).send({

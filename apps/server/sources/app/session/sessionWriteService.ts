@@ -17,6 +17,7 @@ import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmissionIssuer, S
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { assertSessionCapabilityInTx, assertSessionOwnerInTx, buildSessionDeliveryAccessSelect, isSessionCollaborationEnabled, readSessionAccessProjectionContextInTx, readSessionDeliveryAccessInTx, resolveSessionAccessForOperation, type SessionCapabilityAssertion, type EffectiveSessionAccess, type SessionCapability, type SessionDeliveryAccess, type SessionDeliveryAccessRow } from "@/app/session/access/sessionAccess";
 import { TEAM_PRINCIPAL_ROLES_V1 } from "@happier-dev/protocol/teams";
+import type { TeamRole } from "@/storage/enums.generated";
 import { isSessionTranscriptShareable } from "./sessionTranscriptPublicationPolicy";
 import { buildSessionAccessWhere } from "@/app/session/access/sessionAccessWhere";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
@@ -812,7 +813,7 @@ export type SessionMutationContextResult =
     | { ok: false; error: "session-not-found" | "forbidden" };
 
 type SessionMutationContextTypedResult = Exclude<SessionMutationContextResult, { ok: false }>
-    | { ok: false; error: "session-not-found" | "forbidden" | "authentication_required" | "authentication_unavailable" | "unavailable" };
+    | { ok: false; error: "session-not-found" | Extract<SessionCapabilityAssertion, { ok: false }>["reason"] };
 
 type SessionMutationContextInput =
     | Readonly<{ actorUserId: string; sessionId: string; kind: "owner"; admittedAccess?: EffectiveSessionAccess; includeFollowCandidates?: boolean }>
@@ -834,7 +835,7 @@ function isTypedSessionMutationContextInput(input: SessionMutationContextInput):
 function mapSessionMutationContextFailure(
     input: SessionMutationContextInput,
     reason: Extract<SessionCapabilityAssertion, { ok: false }>["reason"],
-): "forbidden" | "authentication_required" | "authentication_unavailable" | "unavailable" {
+): Extract<SessionCapabilityAssertion, { ok: false }>["reason"] {
     return isTypedSessionMutationContextInput(input) ? reason : "forbidden";
 }
 
@@ -886,10 +887,10 @@ type PostgresMutationContextGrantJson = Readonly<{
     }> | null;
     teamGroup: Readonly<{
         teamId: string;
-        team: Readonly<{ authenticationPolicy: Prisma.JsonValue | null }>;
+        team: Readonly<{ authenticationPolicy: Prisma.JsonValue | null; paidSeats: number; planEndsAt: string | null }>;
         memberships: readonly Readonly<{
             sessionAccessStartsAt: string | null;
-            teamMembership: Readonly<{ accountId: string }>;
+            teamMembership: Readonly<{ accountId: string; role: TeamRole }>;
         }>[];
     }> | null;
 }>;
@@ -1053,7 +1054,11 @@ LEFT JOIN LATERAL (
                 'team', NULL,
                 'teamGroup', jsonb_build_object(
                     'teamId', tg."teamId",
-                    'team', jsonb_build_object('authenticationPolicy', t."authenticationPolicy"),
+                    'team', jsonb_build_object(
+                        'authenticationPolicy', t."authenticationPolicy",
+                        'paidSeats', t."paidSeats",
+                        'planEndsAt', to_char(t."planEndsAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+                    ),
                     'memberships', COALESCE(tgm_agg."memberships", '[]'::jsonb)
                 )
             ) AS grant_row
@@ -1063,7 +1068,7 @@ LEFT JOIN LATERAL (
         LEFT JOIN LATERAL (
             SELECT jsonb_agg(jsonb_build_object(
                 'sessionAccessStartsAt', to_char(tgm."sessionAccessStartsAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-                'teamMembership', jsonb_build_object('accountId', tm."accountId")
+                'teamMembership', jsonb_build_object('accountId', tm."accountId", 'role', CAST(tm."role" AS TEXT))
             )) AS "memberships"
             FROM "public"."TeamGroupMembership" tgm
             INNER JOIN "public"."TeamMembership" tm ON tm."id" = tgm."teamMembershipId" AND tm."teamId" = tgm."teamId"
@@ -1210,10 +1215,10 @@ async function readSessionMutationContextInTx(
                         team: null,
                         teamGroup: {
                             teamId: grant.teamGroup.teamId,
-                            team: { authenticationPolicy: grant.teamGroup.team.authenticationPolicy },
+                            team: { ...grant.teamGroup.team, planEndsAt: parsePgNullableDate(grant.teamGroup.team.planEndsAt) },
                             memberships: grant.teamGroup.memberships.map((member) => ({
                                 sessionAccessStartsAt: parsePgNullableDate(member.sessionAccessStartsAt),
-                                teamMembership: { accountId: member.teamMembership.accountId },
+                                teamMembership: { ...member.teamMembership },
                             })),
                         },
                     });
@@ -1378,12 +1383,13 @@ export async function loadSessionInputMutationContextInTx(tx: Tx, params: { acto
 
 async function loadSessionInputWriteContextInTx(
     tx: Tx, params: { actorUserId: string; sessionId: string; authentication: SessionAccessAuthentication; includeFollowCandidates?: boolean },
-): Promise<SessionMutationContextResult | { ok: false; error: "forbidden"; code: "session_access_forbidden" }> {
+): Promise<SessionMutationContextResult | { ok: false; error: "forbidden"; code: "session_access_forbidden" | "team_seat_required" }> {
     const context = await loadSessionMutationContextPreservingAccessFailureInTx(tx, {
         ...params, kind: "capability", capability: "submitAgentInput", preserveAccessFailure: true,
     });
     if (context.ok) return context;
     if (context.error === "forbidden") return { ok: false, error: "forbidden", code: "session_access_forbidden" };
+    if (context.error === "team_seat_required") return { ok: false, error: "forbidden", code: context.error };
     return { ok: false, error: context.error === "unavailable" || context.error === "session-not-found" ? "session-not-found" : "forbidden" };
 }
 
@@ -1467,7 +1473,7 @@ export type CreateSessionMessageResult =
         recipientCursors: [];
       }
     | { ok: false; error: "invalid-params" | "forbidden" | "session-not-found" | "internal"; code?: SessionTranscriptWriteRejectionCode | SessionInputPermissionModesDisjointError["code"] }
-    | { ok: false; error: "forbidden"; code: "session_access_forbidden" }
+    | { ok: false; error: "forbidden"; code: "session_access_forbidden" | "team_seat_required" }
     | { ok: false; error: "forbidden"; code: "session_publisher_authority_lost" }
     | { ok: false; error: "local-id-conflict" };
 
@@ -4713,6 +4719,7 @@ export type UpdateSessionMetadataEnvelopeTupleResult =
             | "forbidden"
             | "session_access_authentication_required"
             | "session_access_authentication_unavailable"
+            | "team_seat_required"
             | "session-not-found"
             | "session_active"
             | "session_archived"

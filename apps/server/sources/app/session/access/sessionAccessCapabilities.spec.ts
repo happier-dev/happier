@@ -12,8 +12,8 @@ function row(): SessionAccessProjectionRow {
         grants: [{ principalKind: 'account', teamId: null, teamGroupId: null, effectiveAt: null, requiredByTeamPolicy: false, account: { status: 'active' }, team: null, teamGroup: null,  id: 'direct', accountId: 'reader', accessLevel: 'view', canApprovePermissions: false  }, { id: 'team-grant', principalKind: 'team', accountId: null, teamGroupId: null, account: null, teamGroup: null,  teamId: 'team', effectiveAt: new Date(2), accessLevel: 'admin', canApprovePermissions: false,
             requiredByTeamPolicy: false, team: { authenticationPolicy: null,
                 memberships: [{ accountId: 'reader', role: 'member', sessionAccessStartsAt: new Date(1) }] }  }, { id: 'group-grant', principalKind: 'group', accountId: null, teamId: null, requiredByTeamPolicy: false, account: null, team: null,  teamGroupId: 'group', effectiveAt: new Date(2), accessLevel: 'edit', canApprovePermissions: true,
-            teamGroup: { teamId: 'team', team: { authenticationPolicy: null }, memberships: [{ sessionAccessStartsAt: new Date(1),
-                teamMembership: { accountId: 'reader' } }] }  }],
+            teamGroup: { teamId: 'team', team: { authenticationPolicy: null, paidSeats: 0, planEndsAt: null }, memberships: [{ sessionAccessStartsAt: new Date(1),
+                teamMembership: { accountId: 'reader', role: 'member' } }] }  }],
         
          };
 }

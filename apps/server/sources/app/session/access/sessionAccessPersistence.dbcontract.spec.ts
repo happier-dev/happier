@@ -11,6 +11,7 @@ import {
     shutdownDbClient,
 } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { createSessionMessage } from "@/app/session/sessionWriteService";
 import {
     buildSessionAccessWhere,
     resolveEffectiveSessionAccessWhere,
@@ -19,6 +20,7 @@ import {
     buildSessionAccessProjectionSelect,
     projectEffectiveSessionAccess,
     resolveEffectiveSessionAccess,
+    resolveSessionAccessDecisionsForSessionsInTx,
     resolveSessionAccessForOperation,
 } from "./sessionAccess";
 import {
@@ -173,6 +175,7 @@ describe("Session access persistence provider contract", () => {
     });
 
     it("keeps the canonical grant writer, history horizons, and recipient expansion portable", async () => {
+        vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
         const suffix = randomUUID();
         const [owner, collaborator] = await Promise.all([
             db.account.create({
@@ -278,6 +281,27 @@ describe("Session access persistence provider contract", () => {
             await expect(inTx(tx => resolveCurrentSessionRecipientAccountIdsInTx(tx, { sessionId: session.id })))
                 .resolves.toEqual([owner.id, collaborator.id].sort());
 
+            await db.team.update({ where: { id: team.id }, data: { paidSeats: 2 } });
+            await db.teamMembership.update({ where: { id: collaboratorMembership.id }, data: { role: "guest" } });
+            const batchDecisions = await inTx(tx => resolveSessionAccessDecisionsForSessionsInTx(tx, {
+                sessionIds: [session.id], accountId: collaborator.id,
+                authentication: presentUserAuthentication, capability: "manageAccess",
+            }));
+            expect(batchDecisions.get(session.id)).toEqual({ status: "team_seat_required" });
+            await expect(resolveEffectiveSessionAccess(db, {
+                accountId: collaborator.id, sessionId: session.id, authentication: presentUserAuthentication,
+            })).resolves.toMatchObject({ level: "view" });
+            await expect(createSessionMessage({
+                actorUserId: collaborator.id,
+                sessionId: session.id,
+                content: { t: "plain", v: { role: "user", content: { type: "text", text: "guest input" } } },
+                inputAdmission: "authenticatedAccount",
+                authentication: presentUserAuthentication,
+            })).resolves.toEqual({ ok: false, error: "forbidden", code: "team_seat_required" });
+            await expect(db.sessionMessage.count({ where: { sessionId: session.id } })).resolves.toBe(0);
+            await db.teamMembership.update({ where: { id: collaboratorMembership.id }, data: { role: "member" } });
+            await db.team.update({ where: { id: team.id }, data: { paidSeats: 0 } });
+
             // Team and Group cutoffs are independent and equality fails closed.
             await db.teamMembership.update({
                 where: { id: collaboratorMembership.id },
@@ -344,7 +368,10 @@ describe("Session access persistence provider contract", () => {
                 authentication: presentUserAuthentication,
             })).resolves.toMatchObject({ level: "edit" });
         } finally {
-            if (sessionId) await db.session.deleteMany({ where: { id: sessionId } });
+            if (sessionId) {
+                await db.sessionMessage.deleteMany({ where: { sessionId } });
+                await db.session.deleteMany({ where: { id: sessionId } });
+            }
             if (teamId) await db.team.deleteMany({ where: { id: teamId } });
             await db.account.deleteMany({ where: { id: { in: [owner.id, collaborator.id] } } });
         }

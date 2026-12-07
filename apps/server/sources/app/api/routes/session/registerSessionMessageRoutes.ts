@@ -577,7 +577,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
                     }),
                 400: z.looseObject({ error: z.literal('Invalid parameters'), code: z.optional(z.string()) }),
                 403: z.union([
-                    z.strictObject({ error: z.literal('forbidden'), code: z.literal('session_access_forbidden') }),
+                    z.strictObject({ error: z.literal('forbidden'), code: z.enum(['session_access_forbidden', 'team_seat_required']) }),
                     z.object({ error: z.literal('Forbidden') }),
                     z.strictObject({ error: z.literal(PRESENT_USER_REQUIRED_ERROR) }),
                     z.strictObject({ error: z.literal("credential_scope_denied") }),
@@ -658,7 +658,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
             }
             if (result.error === "local-id-conflict") return reply.code(400).send({ error: "Invalid parameters", code: "session_input_idempotency_conflict" });
             if (result.error === "forbidden") {
-                return reply.code(403).send(result.code === "session_access_forbidden"
+                return reply.code(403).send(result.code === "session_access_forbidden" || result.code === "team_seat_required"
                     ? { error: result.error, code: result.code }
                     : { error: "Forbidden" });
             }

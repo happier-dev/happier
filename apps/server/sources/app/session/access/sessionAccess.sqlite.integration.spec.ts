@@ -543,6 +543,41 @@ describe("Session access owner/direct authority (SQLite)", () => {
         expect(await resolveEffectiveSessionAccess(db, { sessionId: session.id, accountId: actor.id, authentication })).toBeNull();
     });
 
+    it("requires a paid Team seat for Group editing and approvals while preserving independent access", async () => {
+        const { owner, actor, session, share } = await fixture("view");
+        const team = await db.team.create({ data: { name: crypto.randomUUID() } });
+        const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: actor.id, role: "guest" } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel("Seat access") } });
+        await db.teamGroupMembership.create({ data: {
+            teamId: team.id, teamGroupId: group.id, teamMembershipId: membership.id,
+        } });
+        await db.sessionGrant.create({ data: {
+            principalKind: "group", sessionId: session.id, teamGroupId: group.id,
+            accessLevel: "edit", canApprovePermissions: true, effectiveAt: new Date(),
+        } });
+        const decide = (accountId: string, capability: SessionCapability) => resolveSessionAccessForOperation(db, {
+            sessionId: session.id, accountId, authentication, capability,
+        });
+        await expect(decide(actor.id, "approveRuntimePermissions")).resolves.toMatchObject({ status: "allowed" });
+        await db.team.update({ where: { id: team.id }, data: { paidSeats: 1 } });
+        await expect(decide(owner.id, "approveRuntimePermissions")).resolves.toMatchObject({ status: "allowed" });
+        await expect(decide(actor.id, "readTranscript")).resolves.toMatchObject({ status: "allowed" });
+        for (const capability of ["submitAgentInput", "approveRuntimePermissions"] as const) {
+            await expect(decide(actor.id, capability)).resolves.toEqual({ status: "team_seat_required" });
+            await inTx(async tx => {
+                const where = await buildSessionAccessWhere({ tx, accountId: actor.id, authentication, capability, mode: "effective_access_v1" });
+                expect(await tx.session.count({ where: { AND: [{ id: session.id }, where] } })).toBe(0);
+                const audience = await buildSessionReadableAccountWhereInTx({ tx, sessionId: session.id, capability });
+                expect(await tx.account.count({ where: { AND: [{ id: actor.id }, audience] } })).toBe(0);
+            });
+        }
+        await db.sessionGrant.update({ where: { principalKind: "account", id: share.id }, data: { accessLevel: "edit", canApprovePermissions: true } });
+        await expect(decide(actor.id, "approveRuntimePermissions")).resolves.toMatchObject({ status: "allowed" });
+        await db.sessionGrant.delete({ where: { principalKind: "account", id: share.id } });
+        await db.teamMembership.update({ where: { id: membership.id }, data: { role: "member" } });
+        await expect(decide(actor.id, "approveRuntimePermissions")).resolves.toMatchObject({ status: "allowed" });
+    });
+
     it("preserves direct sharing relevance when a stronger Team grant supplies the access explanation", async () => {
         const { owner, actor, session } = await fixture("view");
         const team = await db.team.create({ data: { name: crypto.randomUUID() } });

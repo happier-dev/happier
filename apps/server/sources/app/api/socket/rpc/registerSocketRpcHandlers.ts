@@ -792,6 +792,9 @@ function buildSessionAccessRpcRefusal(
             errorCode: RPC_ERROR_CODES.TEAM_AUTHENTICATION_UNAVAILABLE,
         };
     }
+    if (status === "team_seat_required") {
+        return { ...buildForbiddenRpcResponse(status, forbiddenPhase), errorCode: status };
+    }
     return buildForbiddenRpcResponse(undefined, forbiddenPhase);
 }
 

@@ -376,7 +376,7 @@ export type PendingSessionAuthenticationError = Extract<
     "session_access_authentication_required" | "session_access_authentication_unavailable"
 >;
 
-type PendingSessionAccessError = "session-not-found" | PendingSessionAuthenticationError;
+type PendingSessionAccessError = "session-not-found" | "team_seat_required" | PendingSessionAuthenticationError;
 
 /**
  * Preserve the credential continuation and missing-Session fallback shared by
@@ -387,6 +387,7 @@ function projectPendingSessionAccessError(
 ): PendingSessionAccessError {
     if (status === "authentication_required") return "session_access_authentication_required";
     if (status === "authentication_unavailable") return "session_access_authentication_unavailable";
+    if (status === "team_seat_required") return status;
     return "session-not-found";
 }
 

@@ -35,7 +35,7 @@ export function registerSessionArchiveRoutes(app: Fastify) {
             body: SessionArchiveHttpBodyV1Schema,
             response: {
                 200: z.object({ success: z.literal(true), archivedAt: z.number(), stopOutcome: z.optional(SessionStopOutcomeSchema) }),
-                403: z.union([z.object({ error: z.literal("Forbidden") }), z.object({ error: z.literal("team_authentication_required") })]),
+                403: z.object({ error: z.enum(["Forbidden", "team_authentication_required", "team_seat_required"]) }),
                 404: z.object({ error: z.literal("Session not found") }),
                 409: z.object({ error: z.literal("session-active") }),
                 503: z.object({ error: z.literal("team_authentication_unavailable") }),
@@ -53,6 +53,7 @@ export function registerSessionArchiveRoutes(app: Fastify) {
             capability: "archiveSession",
         });
         if (admission.status === "authentication_required") return reply.code(403).send({ error: "team_authentication_required" });
+        if (admission.status === "team_seat_required") return reply.code(403).send({ error: admission.status });
         if (admission.status === "authentication_unavailable") return reply.code(503).send({ error: "team_authentication_unavailable" });
         if (admission.status !== "allowed" || !admission.access.capabilities.archiveSession) {
             return reply.code(403).send({ error: "Forbidden" });
@@ -195,7 +196,7 @@ export function registerSessionArchiveRoutes(app: Fastify) {
             params: z.object({ sessionId: z.string() }),
             response: {
                 200: z.object({ success: z.literal(true), archivedAt: z.null() }),
-                403: z.union([z.object({ error: z.literal("Forbidden") }), z.object({ error: z.literal("team_authentication_required") })]),
+                403: z.object({ error: z.enum(["Forbidden", "team_authentication_required", "team_seat_required"]) }),
                 404: z.object({ error: z.literal("Session not found") }),
                 503: z.object({ error: z.literal("team_authentication_unavailable") }),
             },
@@ -212,6 +213,7 @@ export function registerSessionArchiveRoutes(app: Fastify) {
             capability: "archiveSession",
         });
         if (admission.status === "authentication_required") return reply.code(403).send({ error: "team_authentication_required" });
+        if (admission.status === "team_seat_required") return reply.code(403).send({ error: admission.status });
         if (admission.status === "authentication_unavailable") return reply.code(503).send({ error: "team_authentication_unavailable" });
         if (admission.status !== "allowed" || !admission.access.capabilities.archiveSession) {
             return reply.code(403).send({ error: "Forbidden" });

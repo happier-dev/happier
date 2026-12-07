@@ -36,6 +36,7 @@ import type { SessionAccessAuthentication } from "./sessionAccessAuthentication"
 type SessionResponsibilityAdmissionError =
     | "forbidden"
     | "not_found"
+    | "team_seat_required"
     | "session_access_authentication_required"
     | "session_access_authentication_unavailable";
 
@@ -60,6 +61,7 @@ async function admitSessionResponsibilityCapabilityInTx(
     if (admission.reason === "authentication_unavailable") {
         return { ok: false, error: "session_access_authentication_unavailable" };
     }
+    if (admission.reason === "team_seat_required") return { ok: false, error: admission.reason };
 
     // The capability owner deliberately coalesces an unreadable Session and a
     // readable Session without this capability as `unavailable`. Re-project

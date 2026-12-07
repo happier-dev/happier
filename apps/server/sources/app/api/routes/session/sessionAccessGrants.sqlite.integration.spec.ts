@@ -15,6 +15,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
+import { sessionPendingRoutes } from "./pendingRoutes";
 import { sessionRoutes } from "./sessionRoutes";
 
 describe("Session access HTTP and initial creation (SQLite integration)", () => {
@@ -162,7 +163,10 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
         const group = await db.teamGroup.create({ data: { teamId: team.id, name: 'Guests' } });
         await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id,
             teamMembershipId: membership.id, sessionAccessStartsAt: null } });
-        await withAuthenticatedTestApp(sessionRoutes, async app => {
+        await withAuthenticatedTestApp(app => {
+            sessionRoutes(app);
+            sessionPendingRoutes(app);
+        }, async app => {
             const created = await app.inject({ method: 'POST', url: '/v1/sessions', headers: headers(owner.id), payload: {
                 ...body('guest-three-principals'), initialAccess: { grants: [{ subject: { kind: 'team', teamId: team.id },
                     accessLevel: 'view', canApprovePermissions: false }] },
@@ -181,6 +185,18 @@ describe("Session access HTTP and initial creation (SQLite integration)", () => 
                     const record = SessionCurrentProjectionRecordV1Schema.parse(V2SessionByIdResponseSchema.parse(response.json()).session);
                     expect(record.effectiveAccess).toMatchObject({ level: accessLevel,
                         capabilities: { readTranscript: true, submitAgentInput: inputAllowed } });
+                }
+                if (subject.kind === "group") {
+                    await db.team.update({ where: { id: team.id }, data: { paidSeats: 1 } });
+                    const response = await detail();
+                    expect(response.statusCode, response.body).toBe(200);
+                    const record = SessionCurrentProjectionRecordV1Schema.parse(V2SessionByIdResponseSchema.parse(response.json()).session);
+                    expect(record.effectiveAccess).toMatchObject({ level: "view",
+                        capabilities: { readTranscript: true, submitAgentInput: false } });
+                    const send = await app.inject({ method: "POST", url: `/v2/sessions/${sessionId}/pending`,
+                        headers: headers(guest.id), payload: { localId: crypto.randomUUID(), ciphertext: "test-input" } });
+                    expect(send.statusCode, send.body).toBe(403);
+                    expect(send.json()).toEqual({ error: "team_seat_required" });
                 }
                 const removed = await app.inject({ method: 'POST', url: '/v2/sessions/access-grants/remove', headers: headers(owner.id),
                     payload: { sessionId, subject } });

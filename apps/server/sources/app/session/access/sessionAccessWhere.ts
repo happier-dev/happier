@@ -6,9 +6,11 @@ import { TEAM_PRINCIPAL_ROLES_V1, isTeamPrincipalRoleV1 } from '@happier-dev/pro
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { type SessionAudienceSelectionV1, type SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
 import { resolveTeamMembershipContextInTx } from "@/app/teams/memberships/effectiveMembership";
+import { SEATED_TEAM_ROLE_WHERE } from "@/app/teams/memberships/effectiveMembership";
+import { hasActiveTeamPlan, requiresPaidTeamSeat } from "@/app/teams/memberships/teamGrowth";
 import { resolveTeamGroupMembershipContextInTx } from "@/app/teams/groups/effectiveGroupMembership";
 import { createSessionTranscriptShareableWhere, isSessionTranscriptShareable, SESSION_TRANSCRIPT_PUBLICATION_SELECT } from "@/app/session/sessionTranscriptPublicationPolicy";
-import { SESSION_CAPABILITY_RULES, SESSION_ACCESS_LEVEL_ORDER, buildSessionAccessMembershipWhere, isSessionCollaborationEnabled, type SessionCapability } from "./sessionAccess";
+import { SESSION_CAPABILITY_RULES, SESSION_ACCESS_LEVEL_ORDER, SESSION_GROUP_TEAM_SELECT, buildSessionAccessMembershipWhere, isSessionCollaborationEnabled, sessionGroupCapabilityRequiresSeat, type SessionCapability } from "./sessionAccess";
 import {
     qualifySessionTeamAuthenticationInTx,
     resolveQualifiedSessionTeamIdsInTx,
@@ -31,7 +33,7 @@ const SESSION_COLLECTIVE_ACCESS_MEMBERSHIP_SELECT = {
     teamId: true,
     role: true,
     sessionAccessStartsAt: true,
-    team: { select: { authenticationPolicy: true } },
+    team: { select: { authenticationPolicy: true, paidSeats: true, planEndsAt: true } },
     groupMemberships: {
         where: { group: { archivedAt: null } },
         select: { teamGroupId: true, sessionAccessStartsAt: true },
@@ -377,6 +379,8 @@ async function buildCollectiveAccessBranches(
     const groupGrantBuckets = new Map<string, CollectiveGrantBucket>();
     const grant = grantCapabilityWhere(input.capability);
     const currentMembership = buildSessionAccessMembershipWhere([input.accountId], true);
+    const groupCapabilityRequiresSeat = sessionGroupCapabilityRequiresSeat(input.capability);
+    let now: Date | undefined;
     for (const membership of memberships) {
         if (!options.includeCredentialRestrictedTeamEntitlements) {
             if (snapshot) {
@@ -398,6 +402,8 @@ async function buildCollectiveAccessBranches(
             bucket.audienceIds.add(membership.teamId);
             bucket.membershipIds.add(membership.id);
         }
+        if (groupCapabilityRequiresSeat && membership.groupMemberships.length > 0
+            && requiresPaidTeamSeat(membership.team, membership.role, now ??= new Date())) continue;
         for (const group of membership.groupMemberships) {
             if (scope.teamOnly
                 || (scope.groupId && group.teamGroupId !== scope.groupId)
@@ -596,7 +602,7 @@ export async function buildSessionReadableAccountWhereInTx(input: {
             { principalKind: 'group', ...grant, teamGroup: { archivedAt: null, team: { archivedAt: null } } },
         ] }, select: { principalKind: true, accountId: true, teamId: true, teamGroupId: true, effectiveAt: true,
             team: { select: { authenticationPolicy: true } },
-            teamGroup: { select: { teamId: true, team: { select: { authenticationPolicy: true } } } },
+            teamGroup: { select: { teamId: true, team: { select: SESSION_GROUP_TEAM_SELECT } } },
         } },
     }) }).then(decodeSessionStoredContent);
     if (!session) return { id: { in: [] } };
@@ -611,9 +617,12 @@ export async function buildSessionReadableAccountWhereInTx(input: {
                     ...membershipHorizonWhere(grant.effectiveAt!), team: { archivedAt: null },
                 } } });
             }
+            const groupCapabilityRequiresSeat = sessionGroupCapabilityRequiresSeat(capability);
+            let now: Date | undefined;
             for (const grant of sessionGrants.groupGrants) {
                 sources.push({ teamMemberships: { some: {
                     teamId: grant.teamGroup.teamId, status: "active", team: { archivedAt: null },
+                    ...(groupCapabilityRequiresSeat && hasActiveTeamPlan(grant.teamGroup.team, now ??= new Date()) ? SEATED_TEAM_ROLE_WHERE : {}),
                     groupMemberships: { some: { teamGroupId: grant.teamGroupId, ...membershipHorizonWhere(grant.effectiveAt!), group: { archivedAt: null } } },
                 } } });
             }

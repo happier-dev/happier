@@ -22,6 +22,7 @@ function errorStatus(error: SessionAccessGrantErrorCode): 400 | 403 | 404 | 409 
     if (error === "session_access_forbidden"
         || error === "session_access_permission_delegation_forbidden"
         || error === "session_access_authentication_required"
+        || error === "team_seat_required"
         || error === "session_access_external_sharing_requires_team_admin"
         || error === "session_access_external_sharing_disabled") return 403;
     if (error === "session_access_session_not_found" || error === "session_access_subject_not_found") return 404;
