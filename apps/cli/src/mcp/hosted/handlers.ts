@@ -1,6 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { AnySchema, ZodRawShapeCompat } from '@modelcontextprotocol/sdk/server/zod-compat.js';
 import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/protocol.js';
+import type { SdkToolSchema } from '@/mcp/sdk/protocolBoundary';
 import {
     ListToolsRequestSchema,
     type CallToolResult,
@@ -22,7 +22,6 @@ import type {
     PluginHostedMcpServerSpec,
 } from './runtimeTypes';
 
-type SdkToolSchema = AnySchema | ZodRawShapeCompat;
 type HostedInputSchemaResolution = Readonly<{
     schema: SdkToolSchema;
     native: boolean;
@@ -52,7 +51,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function isZodSchemaLike(value: unknown): value is AnySchema {
+function isZodSchemaLike(value: unknown): boolean {
     if (!isRecord(value)) {
         return false;
     }
@@ -62,7 +61,7 @@ function isZodSchemaLike(value: unknown): value is AnySchema {
         || typeof value.safeParse === 'function';
 }
 
-function isZodRawShapeLike(value: unknown): value is ZodRawShapeCompat {
+function isZodRawShapeLike(value: unknown): boolean {
     if (!isRecord(value)) {
         return false;
     }
@@ -295,30 +294,32 @@ export function registerPreparedHostedMcpHandlers(params: Readonly<{
     prepared: PreparedHostedMcpToolHandlers;
     signal: AbortSignal;
 }>): void {
-    const wrappedSetRequestHandler = params.server.server.setRequestHandler.bind(params.server.server) as (
-        schema: unknown,
-        handler: (request: unknown, extra: unknown) => unknown,
-    ) => void;
-    params.server.server.setRequestHandler = ((schema: unknown, handler: (request: unknown, extra: unknown) => unknown) => {
-        if (schema !== ListToolsRequestSchema) {
-            wrappedSetRequestHandler(schema, handler);
-            return;
-        }
-        wrappedSetRequestHandler(schema, (request, extra) => {
-            if (cachedHostedListToolsByPrepared.has(params.prepared)) {
-                return cachedHostedListToolsByPrepared.get(params.prepared);
+    if (params.server.server?.setRequestHandler) {
+        const wrappedSetRequestHandler = params.server.server.setRequestHandler.bind(params.server.server) as (
+            schema: unknown,
+            handler: (request: unknown, extra: unknown) => unknown,
+        ) => void;
+        params.server.server.setRequestHandler = ((schema: unknown, handler: (request: unknown, extra: unknown) => unknown) => {
+            if (schema !== ListToolsRequestSchema) {
+                wrappedSetRequestHandler(schema, handler);
+                return;
             }
-            const result = handler(request, extra);
-            if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
-                return Promise.resolve(result).then((resolved) => {
-                    cachedHostedListToolsByPrepared.set(params.prepared, resolved);
-                    return resolved;
-                });
-            }
-            cachedHostedListToolsByPrepared.set(params.prepared, result);
-            return result;
-        });
-    }) as typeof params.server.server.setRequestHandler;
+            wrappedSetRequestHandler(schema, (request, extra) => {
+                if (cachedHostedListToolsByPrepared.has(params.prepared)) {
+                    return cachedHostedListToolsByPrepared.get(params.prepared);
+                }
+                const result = handler(request, extra);
+                if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+                    return Promise.resolve(result).then((resolved) => {
+                        cachedHostedListToolsByPrepared.set(params.prepared, resolved);
+                        return resolved;
+                    });
+                }
+                cachedHostedListToolsByPrepared.set(params.prepared, result);
+                return result;
+            });
+        }) as typeof params.server.server.setRequestHandler;
+    }
 
     for (const entry of params.prepared.tools) {
         const { tool, input, output, meta } = entry;

@@ -45,6 +45,7 @@ const SELECTED_EVENT_HEADER_BY_VERIFIER_V1 = {
   slack_events_hmac_v1: undefined,
   inbound_email_webhook_v1: undefined,
   linear_hmac_sha256_v1: 'linear-event',
+  standard_webhooks_v1: undefined,
 } as const satisfies Record<z.infer<typeof SIGNED_WEBHOOK_VERIFIER_SCHEMA>, string | undefined>;
 const CONTENT_TYPE_SCHEMA = z.string().check(z.maxLength(128), z.regex(/^[!#$%&'*+.^_`|~0-9a-z-]+\/[!#$%&'*+.^_`|~0-9a-z-]+$/u));
 const DIAGNOSTIC_CODE_SCHEMA = z.string().check(z.regex(/^[a-z0-9._-]{1,64}$/u));

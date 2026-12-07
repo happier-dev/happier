@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { attachDualMcpProtocolBoundary, prepareDualProtocolHttpRequest } from '@/mcp/sdk/protocolBoundary';
 
 /** Disposable MCP request servers; connection admission belongs to the endpoint. */
 export function createStatelessMcpRequestHandler(input: Readonly<{
@@ -26,17 +27,21 @@ export function createStatelessMcpRequestHandler(input: Readonly<{
             };
             requestCleanups.add(cleanup);
             res.once('close', () => { void cleanup().catch(() => undefined); });
+            const protocolGuard = prepareDualProtocolHttpRequest(req, res);
             try {
                 signal.throwIfAborted();
                 const { StreamableHTTPServerTransport } = await import('@modelcontextprotocol/sdk/server/streamableHttp.js');
                 signal.throwIfAborted();
                 mcp = input.createServer(signal);
+                attachDualMcpProtocolBoundary(mcp);
                 transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
                 await mcp.connect(transport);
                 await transport.handleRequest(req, res);
             } catch {
                 if (!res.headersSent) res.writeHead(500).end();
                 await cleanup();
+            } finally {
+                protocolGuard.restore();
             }
         },
         async dispose() { await Promise.all([...requestCleanups].map(cleanup => cleanup())); },

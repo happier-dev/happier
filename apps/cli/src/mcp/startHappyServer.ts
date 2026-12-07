@@ -44,6 +44,7 @@ import { registerSessionMcpEndpointSession, type SessionMcpEndpointRegistration 
 import { createManagedMcpNativeRequestServer, type ManagedSessionMcpToolsBridge,
     type SessionMcpCustomToolsBridge } from './runtime/sessionMcpToolsBridge';
 import { createMcpWatchSession, type McpWatchSession } from './resources/watchSubscriptions';
+import { attachDualMcpProtocolBoundary, prepareDualProtocolHttpRequest } from './sdk/protocolBoundary';
 import { serveSessionMcpRelayConnection, serveSessionMcpRelayUpgrade } from './runtime/sessionMcpRelayEndpoint';
 import type { ForwardingMcpUpstreamKind } from './bridges/forwardingMcpServer';
 import { currentSessionHolderScope, registerSessionMcpRelayAcceptor, type SessionMcpRelayAcceptor } from '@/subprocess/supervision/sessionHolder';
@@ -415,6 +416,7 @@ export async function startHappyServer(
             ...(isListToolsOnly ? { listToolsOnly: true } : {}),
             ...(isToolCallOnly ? { toolCallOnly: true } : {}),
         });
+        attachDualMcpProtocolBoundary(mcp);
 
         const transport = new StreamableHTTPServerTransport({
             // Local SDK clients retain this standard header for notifications.
@@ -426,9 +428,13 @@ export async function startHappyServer(
 
         if (notificationSession && req.method === 'GET') {
             notificationSession.stream = res;
-            notificationSession.watch.attachNotificationStream(async uri => {
+            notificationSession.watch.attachNotificationStream(async (uri, kind = 'resource') => {
                 if (!bridgeSignal.aborted) {
-                    await mcp.server.sendResourceUpdated({ uri });
+                    if (kind === 'subscription') {
+                        await mcp.server.notification({ method: 'notifications/subscriptions/updated', params: { uri } });
+                    } else {
+                        await mcp.server.sendResourceUpdated({ uri });
+                    }
                 }
             });
         }
@@ -465,6 +471,7 @@ export async function startHappyServer(
             });
         });
 
+        const protocolGuard = prepareDualProtocolHttpRequest(req, res);
         try {
             await mcp.connect(transport);
             await transport.handleRequest(req, res, parsedBody);
@@ -474,6 +481,8 @@ export async function startHappyServer(
                 res.writeHead(500).end();
             }
             await cleanup();
+        } finally {
+            protocolGuard.restore();
         }
     };
 

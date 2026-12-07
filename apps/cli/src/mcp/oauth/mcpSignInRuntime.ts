@@ -14,6 +14,7 @@ import {
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { HostConnectedAccountAuthenticationContext, HostConnectedAccountReadContext, HostConnectedAccountRuntime } from '@/plugins/runtime/connectedAccounts/hostRuntime';
 import type { HostConnectedAccountRuntimeRegistration } from '@/plugins/runtime/connectedAccounts/contributionRegistry';
+import { isMcpOAuthInvalidClientError } from '@/mcp/sdk/protocolBoundary';
 
 export const MCP_SIGN_IN_AUTHENTICATION_MODE_ID = 'oauth';
 const completionKey = 'mcpOAuthCompletion';
@@ -88,11 +89,8 @@ function metadata(issuer: string, registration: Registration): AuthorizationServ
 }
 function diagnostic(code: string) { return { code, severity: 'error' as const }; }
 
-// The SDK error module loads on demand like the SDK client: daemon startup
-// registers this runtime and must not evaluate the MCP SDK before an operation.
-async function isInvalidClientError(cause: unknown): Promise<boolean> {
-    const { InvalidClientError } = await import('@modelcontextprotocol/sdk/server/auth/errors.js');
-    return cause instanceof InvalidClientError;
+function isInvalidClientError(cause: unknown): boolean {
+    return isMcpOAuthInvalidClientError(cause);
 }
 class McpOAuthEndpointRequiresHttpsError extends Error {}
 function requireHttpsEndpoint(input: Parameters<FetchLike>[0]): URL {
@@ -258,7 +256,7 @@ export function createMcpSignInRuntime(): HostConnectedAccountRuntime {
                     if (cause instanceof CredentialRequestRedirectError) throw cause;
                     context.signal.throwIfAborted();
                     return { status: 'rejected', diagnostic: diagnostic(cause instanceof McpOAuthEndpointRequiresHttpsError
-                        ? 'mcp_oauth_endpoints_require_https' : await isInvalidClientError(cause) ? 'invalid_client' : 'mcp_oauth_discovery_failed') };
+                        ? 'mcp_oauth_endpoints_require_https' : isInvalidClientError(cause) ? 'invalid_client' : 'mcp_oauth_discovery_failed') };
                 }
             },
             async complete(input, context) {
@@ -279,7 +277,7 @@ export function createMcpSignInRuntime(): HostConnectedAccountRuntime {
                 } catch (cause) {
                     if (cause instanceof CredentialRequestRedirectError) throw cause;
                     context.signal.throwIfAborted();
-                    return await isInvalidClientError(cause)
+                    return isInvalidClientError(cause)
                         ? { status: 'rejected', diagnostic: diagnostic('invalid_client') }
                         : cause instanceof McpOAuthEndpointRequiresHttpsError
                         ? { status: 'rejected', diagnostic: diagnostic('mcp_oauth_endpoints_require_https') }

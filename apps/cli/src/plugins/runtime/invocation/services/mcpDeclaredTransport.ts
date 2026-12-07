@@ -247,11 +247,13 @@ export function createStableDeclaredMcpTransportConnector(params?: Readonly<{
         const [
             { Client }, { StreamableHTTPClientTransport },
             { ElicitRequestSchema, ResourceUpdatedNotificationSchema },
+            { McpSubscriptionUpdatedNotificationSchema },
             { mcpElicitationFormContent, mcpElicitationFormRequest },
         ] = await Promise.all([
             import('@modelcontextprotocol/sdk/client/index.js'),
             import('@modelcontextprotocol/sdk/client/streamableHttp.js'),
             import('@modelcontextprotocol/sdk/types.js'),
+            import('@happier-dev/protocol/mcp/protocol2026V1'),
             import('./mcpElicitationForm'),
         ]);
         assertCurrent();
@@ -308,12 +310,12 @@ export function createStableDeclaredMcpTransportConnector(params?: Readonly<{
             }
             subscriptions.clear();
         };
-        client.setNotificationHandler(ResourceUpdatedNotificationSchema, async (notification) => {
+        const dispatchSubscriptionUpdate = async (uri: string) => {
             await Promise.all([...subscriptions].flatMap((subscription) => {
-                if (subscription.disposed || subscription.uri !== notification.params.uri) return [];
+                if (subscription.disposed || subscription.uri !== uri) return [];
                 subscription.chain = subscription.chain.then(async () => {
                     if (!subscription.disposed) {
-                        await subscription.listener(Object.freeze({ uri: notification.params.uri }));
+                        await subscription.listener(Object.freeze({ uri }));
                     }
                 }).catch(() => {
                     process.emitWarning('MCP resource subscription listener failed', {
@@ -322,6 +324,12 @@ export function createStableDeclaredMcpTransportConnector(params?: Readonly<{
                 });
                 return [subscription.chain];
             }));
+        };
+        client.setNotificationHandler(ResourceUpdatedNotificationSchema, async (notification) => {
+            await dispatchSubscriptionUpdate(notification.params.uri);
+        });
+        client.setNotificationHandler(McpSubscriptionUpdatedNotificationSchema, async (notification) => {
+            await dispatchSubscriptionUpdate(notification.params.uri);
         });
         if (elicitation.mode === 'hostMediated') {
             const interactions = createPluginInteractionsService({

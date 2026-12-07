@@ -1,0 +1,301 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { createServer, type Server as HttpServer } from 'node:http';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import {
+  CallToolResultSchema,
+  ResourceUpdatedNotificationSchema,
+} from '@modelcontextprotocol/sdk/types.js';
+import { z } from 'zod/mini';
+import {
+  MCP_EVENTS_EXTENSION_ID,
+  MCP_PROTOCOL_VERSION_2025_11_25,
+  MCP_PROTOCOL_VERSION_2026_07_28,
+  McpEventEnvelopeV1Schema,
+  McpEventsListResultSchema,
+  McpEventsPollResultSchema,
+  McpEventsSubscribeRequestSchema,
+  McpServerDiscoverResultSchema,
+  McpSubscriptionUpdatedNotificationSchema,
+  McpUntrustedExternalEventEnvelopeV1Schema,
+  negotiateMcpProtocolVersion,
+} from '@happier-dev/protocol/mcp/protocol2026V1';
+import {
+  createActionExecutor,
+  projectSessionAwarenessV1,
+  SessionAwarenessProjectionV1Schema,
+  waitForSessionAwarenessV1,
+  type ActionExecutorDeps,
+} from '@happier-dev/protocol';
+import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
+import { createRemoteMcpOutputRedaction } from '@/mcp/bridges/connectRemoteMcpClient';
+import { registerHappierMcpResources } from '@/mcp/resources/registerHappierMcpResources';
+import { createStatelessMcpRequestHandler } from '@/mcp/runtime/statelessMcpRequestHandler';
+import { getMcpToolDisplayName, isMcpOAuthInvalidClientError } from './protocolBoundary';
+
+describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
+  const httpServers: HttpServer[] = [];
+
+  afterEach(async () => {
+    for (const server of httpServers.splice(0)) {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  it('validates 2026-07-28 protocol negotiation and SEP-3415 event wire schemas', () => {
+    expect(MCP_EVENTS_EXTENSION_ID).toBe('io.modelcontextprotocol/events');
+    expect(negotiateMcpProtocolVersion('2026-07-28')).toBe(MCP_PROTOCOL_VERSION_2026_07_28);
+    expect(negotiateMcpProtocolVersion('2025-11-25')).toBe(MCP_PROTOCOL_VERSION_2025_11_25);
+    expect(negotiateMcpProtocolVersion(undefined)).toBe(MCP_PROTOCOL_VERSION_2025_11_25);
+
+    const listResult = McpEventsListResultSchema.parse({
+      events: [{
+        name: 'issue.created',
+        description: 'Fired when an issue is created',
+        deliveryModes: ['stream', 'poll', 'webhook'],
+      }],
+    });
+    expect(listResult.events[0]?.name).toBe('issue.created');
+
+    const pollResult = McpEventsPollResultSchema.parse({
+      events: [McpEventEnvelopeV1Schema.parse({
+        eventId: 'evt-1',
+        name: 'issue.created',
+        timestamp: '2026-12-06T23:00:00.000Z',
+        data: { number: 42 },
+        cursor: null,
+      })],
+      cursor: null,
+      truncated: true,
+      hasMore: false,
+    });
+    expect(pollResult.truncated).toBe(true);
+    expect(pollResult.cursor).toBeNull();
+
+    const subReq = McpEventsSubscribeRequestSchema.parse({
+      method: 'events/subscribe',
+      params: {
+        event: 'issue.created',
+        callbackUrl: 'https://home.example.test/v1/plugins/webhooks/ep-1',
+        signingSecret: 'whsec_dGVzdHNlY3JldA==',
+        ttlSeconds: 3600,
+      },
+    });
+    expect(subReq.params.event).toBe('issue.created');
+
+    const untrusted = McpUntrustedExternalEventEnvelopeV1Schema.parse({
+      trust: 'untrustedExternalEvent',
+      sourceIdentity: 'srv-1::issue.created::{}',
+      eventId: 'evt-1',
+      name: 'issue.created',
+      timestamp: '2026-12-06T23:00:00.000Z',
+      data: { body: 'untrusted payload' },
+      receivedAtMs: 1_800_000_000_000,
+    });
+    expect(untrusted.trust).toBe('untrustedExternalEvent');
+  });
+
+  it('serves both stateless 2026-07-28 (server/discover + tools/call) and 2025-11-25 (initialize) clients over Streamable HTTP', async () => {
+    const handler = createStatelessMcpRequestHandler({
+      createServer: () => {
+        const mcp = new McpServer({ name: 'happier-dual-test', version: '1.0.0' }, { capabilities: { tools: {} } });
+        mcp.registerTool('echo', {
+          title: 'Echo',
+          description: 'Echoes text',
+          inputSchema: { text: z.string() },
+        }, async (args) => ({
+          content: [{ type: 'text' as const, text: `echo:${String((args as { text?: unknown }).text ?? '')}` }],
+        }));
+        return mcp;
+      },
+    });
+    const httpServer = createServer((req, res) => { void handler.handleRequest(req, res); });
+    httpServers.push(httpServer);
+    await new Promise<void>(resolve => httpServer.listen(0, '127.0.0.1', resolve));
+    const address = httpServer.address();
+    if (!address || typeof address === 'string') throw new Error('Expected TCP port');
+    const url = `http://127.0.0.1:${address.port}/mcp`;
+
+    try {
+      // 1) Stateless 2026-07-28 client: server/discover without initialize or Mcp-Session-Id.
+      const discoverRes = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'accept': 'application/json, text/event-stream',
+          'mcp-protocol-version': MCP_PROTOCOL_VERSION_2026_07_28,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'server/discover', params: {} }),
+      });
+      expect(discoverRes.status).toBe(200);
+      expect(discoverRes.headers.get('mcp-protocol-version')).toBe(MCP_PROTOCOL_VERSION_2026_07_28);
+      const discoverText = await discoverRes.text();
+      const discoverJson = discoverText.includes('data: ')
+        ? JSON.parse(discoverText.split('data: ').findLast(Boolean)!.trim())
+        : JSON.parse(discoverText);
+      const discovered = McpServerDiscoverResultSchema.parse(discoverJson.result);
+      expect(discovered.protocolVersion).toBe(MCP_PROTOCOL_VERSION_2026_07_28);
+      expect(discovered.serverInfo.name).toBe('happier-dual-test');
+
+      // 2) Stateless 2026-07-28 client: direct tools/call without initialize.
+      const callRes = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'accept': 'application/json, text/event-stream',
+          'mcp-protocol-version': MCP_PROTOCOL_VERSION_2026_07_28,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'echo', arguments: { text: 'hello-2026' } } }),
+      });
+      expect(callRes.status).toBe(200);
+      expect(callRes.headers.get('mcp-protocol-version')).toBe(MCP_PROTOCOL_VERSION_2026_07_28);
+      const callText = await callRes.text();
+      const callJson = callText.includes('data: ')
+        ? JSON.parse(callText.split('data: ').findLast(Boolean)!.trim())
+        : JSON.parse(callText);
+      expect(CallToolResultSchema.parse(callJson.result).content).toEqual([{ type: 'text', text: 'echo:hello-2026' }]);
+
+      // 3) Standard 2025-11-25 SDK Client: initialize + tools/list + tools/call.
+      const legacyClient = new Client({ name: 'legacy-2025-client', version: '1.0.0' });
+      const transport = new StreamableHTTPClientTransport(new URL(url));
+      await legacyClient.connect(transport);
+      try {
+        const listed = await legacyClient.listTools();
+        expect(listed.tools.map(t => t.name)).toContain('echo');
+        const legacyCall = await legacyClient.callTool({ name: 'echo', arguments: { text: 'hello-2025' } });
+        expect(CallToolResultSchema.parse(legacyCall).content).toEqual([{ type: 'text', text: 'echo:hello-2025' }]);
+      } finally {
+        await legacyClient.close();
+      }
+    } finally {
+      await handler.dispose();
+    }
+  });
+
+  it('supports both 2025-11-25 resources/subscribe and 2026-07-28 subscriptions/listen on the same McpWatchSession', async () => {
+    let active = true;
+    let revision = 0;
+    const listeners = new Set<() => void>();
+    const owner = createActionExecutor({
+      sessionActivityGet: async () => projectSessionAwarenessV1({
+        nowMs: 1_800_000_000_000,
+        sessionId: 'session',
+        lifecycle: {},
+        runtime: { presence: 'online', active: true, thinking: active, thinkingAtMs: 1_800_000_000_000 },
+        pending: {},
+        content: { mode: 'plain' },
+        currentness: { lifecycle: 'observed', runtime: 'observed', pending: 'observed' },
+      }),
+      sessionAwarenessWait: async ({ input: request, options, readAwareness }) => waitForSessionAwarenessV1({
+        condition: request.condition,
+        deadlineMs: options.deadlineMs,
+        signal: options.signal,
+        onSnapshot: options.onSnapshot,
+        read: async () => ({ awareness: SessionAwarenessProjectionV1Schema.parse(await readAwareness()) }),
+        open: () => ({
+          currentRevision: () => revision,
+          close: async () => {},
+          waitForChange: async (previous, { signal }) => {
+            if (previous !== revision) return true;
+            if (signal?.aborted) return false;
+            return await new Promise<boolean>((resolve) => {
+              const done = () => { listeners.delete(wake); signal?.removeEventListener('abort', abort); resolve(!signal?.aborted); };
+              const wake = () => done();
+              const abort = () => done();
+              listeners.add(wake);
+              signal?.addEventListener('abort', abort, { once: true });
+            });
+          },
+        }),
+      }),
+    } satisfies Pick<ActionExecutorDeps, 'sessionActivityGet' | 'sessionAwarenessWait'> as unknown as ActionExecutorDeps);
+    const bridge = createActionToolExecutorBridge({
+      surface: 'mcp',
+      executor: { execute: (id, value, context) => owner.execute(id, value, { ...context, serverId: 'home' }) },
+    });
+    const server = new McpServer({ name: 'dual-watch', version: '1' }, { capabilities: { resources: { subscribe: true } } });
+    registerHappierMcpResources(server, {
+      surface: 'mcp',
+      watch: { server, execute: bridge.executeActionByToolName, defaultSessionId: 'session', isEnabled: () => true },
+    });
+    const client = new Client({ name: 'dual-watch-client', version: '1' });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server.connect(a);
+    await client.connect(b);
+
+    try {
+      const watchResult = await client.callTool({
+        name: 'watch',
+        arguments: { target: { kind: 'session', serverId: 'home', sessionId: 'session' }, condition: { kind: 'terminal' } },
+      });
+      const text = CallToolResultSchema.parse(watchResult).content.find(c => c.type === 'text');
+      if (!text || text.type !== 'text') throw new Error('Expected watch result text');
+      const uri = JSON.parse(text.text).resourceUri as string;
+
+      // 2026-07-28 subscriptions/listen -> notifications/subscriptions/updated -> subscriptions/unlisten
+      const sub2026Updates: string[] = [];
+      client.setNotificationHandler(McpSubscriptionUpdatedNotificationSchema, n => { sub2026Updates.push(n.params.uri); });
+      await client.request({ method: 'subscriptions/listen', params: { uri } }, z.looseObject({}));
+      await expect.poll(() => listeners.size).toBe(1);
+      active = false;
+      revision++;
+      for (const wake of [...listeners]) wake();
+      await expect.poll(() => sub2026Updates).toEqual([uri]);
+      await client.request({ method: 'subscriptions/unlisten', params: { uri } }, z.looseObject({}));
+      await expect.poll(() => listeners.size).toBe(0);
+
+      // 2025-11-25 resources/subscribe -> notifications/resources/updated -> resources/unsubscribe
+      const sub2025Updates: string[] = [];
+      client.setNotificationHandler(ResourceUpdatedNotificationSchema, n => { sub2025Updates.push(n.params.uri); });
+      await client.subscribeResource({ uri });
+      await expect.poll(() => listeners.size).toBe(1);
+      active = true;
+      revision++;
+      for (const wake of [...listeners]) wake();
+      await expect.poll(() => sub2025Updates).toEqual([uri]);
+      await client.unsubscribeResource({ uri });
+      await expect.poll(() => listeners.size).toBe(0);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
+  it('preserves MCP wire structure when secret equals a protocol key (e.g. "content") without fragile Zod walking', () => {
+    const redaction = createRemoteMcpOutputRedaction();
+    redaction.add(['content', 'text']);
+    const message = {
+      jsonrpc: '2.0',
+      id: 'content',
+      result: {
+        protocolVersion: '2026-07-28',
+        content: [{ type: 'text', text: 'leaked content and text' }],
+        structuredContent: { content: 'secret content', nested: { text: 'secret text' } },
+        _meta: { content: 'private content' },
+        isError: false,
+      },
+    };
+    const projected = redaction.project(message) as typeof message;
+    expect(projected.jsonrpc).toBe('2.0');
+    expect(projected.id).toBe('content');
+    expect(projected.result.protocolVersion).toBe('2026-07-28');
+    expect(projected.result.content).toEqual([{ type: 'text', text: 'leaked [REDACTED] and [REDACTED]' }]);
+    expect(projected.result.structuredContent).toEqual({
+      '[REDACTED]': 'secret [REDACTED]',
+      nested: { '[REDACTED]': 'secret [REDACTED]' },
+    });
+    expect(projected.result._meta).toEqual({ '[REDACTED]': 'private [REDACTED]' });
+  });
+
+  it('replaces internal SDK auth-error and metadataUtils helpers cleanly', () => {
+    const err = Object.assign(new Error('bad client'), { errorCode: 'invalid_client' });
+    expect(isMcpOAuthInvalidClientError(err)).toBe(true);
+    expect(isMcpOAuthInvalidClientError(new Error('other'))).toBe(false);
+
+    expect(getMcpToolDisplayName({ name: 'raw', title: 'Top Title', annotations: { title: 'Anno Title' } })).toBe('Top Title');
+    expect(getMcpToolDisplayName({ name: 'raw', title: '', annotations: { title: 'Anno Title' } })).toBe('Anno Title');
+    expect(getMcpToolDisplayName({ name: 'raw' })).toBe('raw');
+  });
+});

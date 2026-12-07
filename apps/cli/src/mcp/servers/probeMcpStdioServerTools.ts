@@ -14,6 +14,7 @@ import type { ProviderStreamingSanitizer } from '@/providers/spawn/redaction';
 import { StdioMcpServerStartupFailureSchema, type StdioMcpServerStartupFailure } from '@/mcp/launchers/stdioMcpServerStartupFailure';
 import { prepareHostMcpStdioTransport } from '@/mcp/runtime/supervisedStdioTransport';
 import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
+import { getMcpToolDisplayName } from '@/mcp/sdk/protocolBoundary';
 
 export type McpServerProbeTool = Readonly<{
   name: string; title?: string; description?: string; annotations?: McpToolAnnotationsV1;
@@ -54,10 +55,9 @@ export async function probeMcpStdioServerTools(params: Readonly<{
   prepareTransport?: () => Promise<Readonly<{ transport: Transport; stderr?: Readable }>>;
 }>): Promise<McpServerProbeResult> {
   params.signal?.throwIfAborted();
-  const [{ Client }, { McpError }, { getDisplayName }] = await Promise.all([
+  const [{ Client }, { McpError }] = await Promise.all([
     import('@modelcontextprotocol/sdk/client/index.js'),
     import('@modelcontextprotocol/sdk/types.js'),
-    import('@modelcontextprotocol/sdk/shared/metadataUtils.js'),
   ]);
   params.signal?.throwIfAborted();
   const baseEnv = params.baseEnv ?? sessionProcessEnvironment();
@@ -127,7 +127,7 @@ export async function probeMcpStdioServerTools(params: Readonly<{
       params.signal?.throwIfAborted();
       tools.push(...page.tools.map(tool => ({ name: tool.name, inputSchema: tool.inputSchema,
         visibility: readMcpToolVisibilityV1(tool._meta),
-        ...(tool.title === undefined && tool.annotations?.title === undefined ? {} : { title: getDisplayName(tool) }),
+        ...(tool.title === undefined && tool.annotations?.title === undefined ? {} : { title: getMcpToolDisplayName(tool) }),
         ...(tool.description === undefined ? {} : { description: tool.description }),
         ...(tool.annotations === undefined ? {} : { annotations: {
           ...(tool.annotations.readOnlyHint === undefined ? {} : { readOnlyHint: tool.annotations.readOnlyHint }),

@@ -5,10 +5,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { extractWWWAuthenticateParams } from '@modelcontextprotocol/sdk/client/auth.js';
 import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js';
-import {
-  InitializeResultSchema, JSONRPCNotificationSchema, JSONRPCRequestSchema, ProgressTokenSchema, RequestIdSchema,
-  type ClientCapabilities,
-} from '@modelcontextprotocol/sdk/types.js';
+import type { ClientCapabilities } from '@modelcontextprotocol/sdk/types.js';
 import { createConnectedAccountRequestAuthClient } from '@happier-dev/plugin-sdk/connected-accounts/request-auth';
 import { canonicalMcpOAuthResourceUrlV1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthResourceV1';
 import { z } from 'zod/mini';
@@ -21,35 +18,58 @@ import { RemoteMcpAuthenticationRequiredError } from './remoteMcpAuthenticationF
 
 const MCP_BRIDGE_STARTUP_STEP_TIMEOUT_MS = 60_000;
 
-// Preserve only SDK-owned fields, literals and correlation facts. Dictionary
-// keys and string payloads use the same credential lease as stderr; redacting
-// the serialized message would corrupt syntax when a secret is "content".
-function projectRedactedBridgeOutput(outputRedaction: ReturnType<typeof createProviderRedactionLease>, value: unknown, schema?: z.core.$ZodType): unknown {
-  if (schema instanceof z.core.$ZodOptional || schema instanceof z.core.$ZodNullable || schema instanceof z.core.$ZodDefault) {
-    return projectRedactedBridgeOutput(outputRedaction, value, schema._zod.def.innerType);
-  }
-  if (schema === RequestIdSchema || schema === ProgressTokenSchema
-    || schema === InitializeResultSchema.shape.protocolVersion
-    || schema === JSONRPCNotificationSchema.shape.method || schema === JSONRPCRequestSchema.shape.method
-    || schema instanceof z.core.$ZodLiteral || schema instanceof z.core.$ZodEnum) return value;
-  if (schema instanceof z.core.$ZodUnion) {
-    const option = schema._zod.def.options.find(candidate => z.safeParse(candidate, value).success);
-    return projectRedactedBridgeOutput(outputRedaction, value, option);
-  }
+const MCP_PROTOCOL_WIRE_KEYS: ReadonlySet<string> = new Set([
+  'jsonrpc', 'id', 'method', 'params', 'result', 'error', 'code', 'message', 'data',
+  'protocolVersion', 'capabilities', 'serverInfo', 'instructions',
+  'tools', 'nextCursor', 'name', 'title', 'description', 'inputSchema', 'outputSchema',
+  'annotations', 'readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint',
+  'content', 'type', 'text', 'mimeType', 'uri', 'resource', 'structuredContent', 'isError',
+  'progressToken', 'progress', 'total', '_meta',
+  'resources', 'subscriptions', 'events', 'cursor', 'truncated', 'hasMore', 'eventId', 'timestamp',
+  'properties', 'required', 'additionalProperties', 'items', 'enum', 'const',
+]);
+
+const MCP_UNTRUSTED_DICTIONARY_KEYS: ReadonlySet<string> = new Set([
+  '_meta', 'structuredContent', 'data', 'properties',
+]);
+
+const MCP_PRESERVED_STRING_VALUE_KEYS: ReadonlySet<string> = new Set([
+  'jsonrpc', 'id', 'method', 'protocolVersion', 'progressToken',
+]);
+
+const MCP_CONTENT_ITEM_TYPE_LITERALS: ReadonlySet<string> = new Set([
+  'text', 'image', 'audio', 'resource', 'resource_link', 'object', 'string', 'number', 'integer', 'boolean', 'array', 'null',
+]);
+
+// Preserve only MCP wire-owned structural keys, literals and correlation facts.
+// Arbitrary dictionary keys (especially inside _meta / structuredContent / data)
+// and untrusted string payloads use the same credential lease as stderr; redacting
+// the serialized JSON string would corrupt syntax when a secret is "content".
+function projectRedactedBridgeOutput(
+  outputRedaction: ReturnType<typeof createProviderRedactionLease>,
+  value: unknown,
+  inUntrustedDictionary = false,
+): unknown {
   if (typeof value === 'string') return outputRedaction.redact(value);
   if (Array.isArray(value)) {
-    const element = schema instanceof z.core.$ZodArray ? schema._zod.def.element : undefined;
-    return value.map(item => projectRedactedBridgeOutput(outputRedaction, item, element));
+    return value.map(item => projectRedactedBridgeOutput(outputRedaction, item, inUntrustedDictionary));
   }
   if (value === null || typeof value !== 'object') return value;
-  const fields = schema instanceof z.core.$ZodObject ? schema._zod.def.shape : undefined;
-  const entrySchema = schema instanceof z.core.$ZodRecord ? schema._zod.def.valueType : undefined;
-  return Object.fromEntries(Object.entries(value).map(([key, entry]) => [
-    fields && Object.hasOwn(fields, key) ? key : outputRedaction.redact(key),
-    // Remote metadata is an arbitrary private dictionary, including any keys
-    // whose spelling happens to match a protocol field.
-    projectRedactedBridgeOutput(outputRedaction, entry, key === '_meta' ? undefined : fields?.[key] ?? entrySchema),
-  ]));
+  return Object.fromEntries(Object.entries(value).map(([key, entry]) => {
+    const safeKey = !inUntrustedDictionary && MCP_PROTOCOL_WIRE_KEYS.has(key)
+      ? key
+      : outputRedaction.redact(key);
+    if (!inUntrustedDictionary && typeof entry === 'string') {
+      if (MCP_PRESERVED_STRING_VALUE_KEYS.has(key)) {
+        return [safeKey, entry];
+      }
+      if (key === 'type' && MCP_CONTENT_ITEM_TYPE_LITERALS.has(entry)) {
+        return [safeKey, entry];
+      }
+    }
+    const childUntrusted = inUntrustedDictionary || MCP_UNTRUSTED_DICTIONARY_KEYS.has(key);
+    return [safeKey, projectRedactedBridgeOutput(outputRedaction, entry, childUntrusted)];
+  }));
 }
 
 export const RemoteBridgeConfigSchema = lazyZodSchema(() => z.object({
@@ -86,8 +106,8 @@ export function createRemoteMcpOutputRedaction(config?: RemoteBridgeConfig) {
   if (config) addRemoteMcpRedactionValues(wrapped, config);
   return {
     ...wrapped,
-    project: (value: unknown, schema?: z.core.$ZodType) =>
-      hasValues ? projectRedactedBridgeOutput(lease, value, schema) : value,
+    project: (value: unknown, _schema?: unknown) =>
+      hasValues ? projectRedactedBridgeOutput(lease, value) : value,
   };
 }
 

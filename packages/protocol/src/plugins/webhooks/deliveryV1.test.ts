@@ -221,6 +221,19 @@ describe('Sentry-verified webhook content and Action input', () => {
     expect(PluginWebhookActionInputV1Schema.parse(linearInput)).toEqual(linearInput);
   });
 
+  it('accepts standard_webhooks_v1 verified delivery content with no provider event header', () => {
+    const stdContent = {
+      ...validContent,
+      headers: [],
+      verified: {
+        verifier: 'standard_webhooks_v1',
+        providerDeliveryId: 'msg_01JSEP3415',
+        credentialVersionId: 'wh_cred_1',
+      },
+    } as const;
+    expect(PluginWebhookDeliveryContentV1Schema.parse(stdContent)).toEqual(stdContent);
+  });
+
   it('accepts GitLab spaced Action events but refuses them under other verifiers or without the matching header', () => {
     const input = { ...sentryActionInput,
       request: { ...sentryActionInput.request, headers: [{ name: 'x-gitlab-event', value: 'Push Hook' }] },
