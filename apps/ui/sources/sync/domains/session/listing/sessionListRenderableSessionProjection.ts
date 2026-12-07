@@ -17,6 +17,8 @@ import { derivePendingRequestFlags, deriveLatestPendingRequestObservedAt, listPe
     listPendingUserActionRequests as listCoreUserActionRequests, type PendingRequestFacts } from '@happier-dev/session-core/pending';
 import { readSessionPresentationCompletedRequests } from '../presentation/readSessionPresentationCompletedRequests';
 import { readPendingRequestFactsFromSession } from '../pending/listPendingSessionRequests';
+import { readDaemonMergedProjectionSummary } from '@/agents/backendCatalog/daemonMergedProjectionCache';
+import { resolveSessionMachineId } from '../external/resolveSessionMachineId';
 import { readSessionFullPublicationUpdatedAt } from '../sessionRuntimeObservation';
 import { SESSION_LIST_DOCUMENT_ADMISSION, areSessionListDocumentAdmissionsEqual,
     mergeSessionListDocumentObservations, hasNewerObservedSessionMetadata } from '../sessionDocumentAdmission';
@@ -233,12 +235,37 @@ function readMetadataField<K extends keyof Metadata>(metadata: Metadata | null |
     return Object.prototype.hasOwnProperty.call(metadata, key) ? metadata[key] : fallback?.[key];
 }
 
+type CachedDefaultPresentationSource = Readonly<{
+    fullPubObservedAt: number;
+    daemonProjectionInputs: unknown;
+    source: SessionListPresentationSource;
+}>;
+const defaultPresentationSourceByRow = new WeakMap<SessionListRenderableSession, CachedDefaultPresentationSource>();
+
 export function createSessionListPresentationSource(
     row: SessionListRenderableSession,
     options: Readonly<{ baseSession?: Session; serverId?: string | null;
         /** A matching summary must not turn its unread bit into new Ready evidence. */
         readyEvent?: Pick<Session, 'latestReadyEventSeq'> }> = {},
 ): SessionListPresentationSource {
+    const isDefaultOptions = options.baseSession === undefined && options.serverId === undefined && options.readyEvent === undefined;
+    let cacheFullPubObservedAt = 0;
+    let cacheDaemonProjectionInputs: unknown = undefined;
+    if (isDefaultOptions) {
+        cacheFullPubObservedAt = readSessionFullPublicationUpdatedAt({ id: row.id, serverId: row.serverId, updatedAt: row.updatedAt });
+        const machineId = resolveSessionMachineId(row.metadata);
+        cacheDaemonProjectionInputs = machineId
+            ? readDaemonMergedProjectionSummary({ machineId, serverId: row.serverId }).inputs
+            : undefined;
+        const retained = defaultPresentationSourceByRow.get(row);
+        if (
+            retained
+            && retained.fullPubObservedAt === cacheFullPubObservedAt
+            && retained.daemonProjectionInputs === cacheDaemonProjectionInputs
+        ) {
+            return retained.source;
+        }
+    }
     const baseSession = readAdmittedBaseSession(row, options.baseSession);
     const serverId = options.serverId?.trim() || baseSession?.serverId || row.serverId;
     const rowMetadata = readSessionListRenderableSharedMetadata(row);
@@ -289,12 +316,20 @@ export function createSessionListPresentationSource(
                 ? Math.trunc(readSessionFullPublicationUpdatedAt({ id: row.id, serverId, updatedAt: lifecycle.updatedAt })) : null,
         },
     };
-    return { row, baseSession, serverId, metadata: metadata.metadata, metadataLayoutVersion: metadata.metadataLayoutVersion,
+    const created: SessionListPresentationSource = { row, baseSession, serverId, metadata: metadata.metadata, metadataLayoutVersion: metadata.metadataLayoutVersion,
         metadataFromRow: metadata.metadataCurrent || !baseSession, ownerMetadataView: metadata.ownerMetadataView,
         metadataFallback: metadata.metadataFallback, ownerMetadataFallback: metadata.ownerMetadataFallback,
         relations: readPresentationRelations(row, baseSession), lifecycle, pending,
         pendingObserved: pending.agentState !== null || typeof pending.projected?.permissionCount === 'number'
             && typeof pending.projected?.userActionCount === 'number' };
+    if (isDefaultOptions) {
+        defaultPresentationSourceByRow.set(row, {
+            fullPubObservedAt: cacheFullPubObservedAt,
+            daemonProjectionInputs: cacheDaemonProjectionInputs,
+            source: created,
+        });
+    }
+    return created;
 }
 
 export function readSessionListPresentationOwnerMetadata(source: SessionListPresentationSource) {

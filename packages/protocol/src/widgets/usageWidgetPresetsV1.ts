@@ -46,9 +46,30 @@ const defaultNames: Readonly<Record<UsageWidgetPresetId, string>> = {
 };
 
 const scopes = USAGE_QUERY_INPUT_FIELDS.filter(field => field.contextMode === 'follow');
-const scopeSchema = () => PluginJsonSchemaV2Schema.parse(zodSchemaToJsonSchemaObject(lazyZodSchema(() => z.pick(UsageQuerySchema, {
+let cachedScopeSchema: ReturnType<typeof PluginJsonSchemaV2Schema.parse> | undefined;
+const scopeSchema = () => (cachedScopeSchema ??= PluginJsonSchemaV2Schema.parse(zodSchemaToJsonSchemaObject(lazyZodSchema(() => z.pick(UsageQuerySchema, {
     period: true, agents: true, machines: true, projects: true, sources: true, session: true, costBasis: true,
-})), { target: 'draft-7' }));
+})), { target: 'draft-7' })));
+
+type CachedUsageWidgetMeta = Readonly<{
+    defaults: WidgetInputBindingsV1;
+    followBindings: WidgetInputBindingsV1;
+    ownFieldPaths: readonly string[];
+}>;
+const cachedUsageWidgetMetaById = new Map<string, CachedUsageWidgetMeta>();
+
+function readCachedUsageWidgetMeta(widgetId: string): CachedUsageWidgetMeta {
+    const existing = cachedUsageWidgetMetaById.get(widgetId);
+    if (existing) return existing;
+    const descriptor = readBuiltinWidgetDescriptorV1({ kind: 'builtin', id: widgetId })!;
+    const meta: CachedUsageWidgetMeta = {
+        defaults: proposeWidgetInputDefaultBindingsV1(descriptor),
+        followBindings: readUsagePageWidgetFollowBindingsV1(descriptor),
+        ownFieldPaths: descriptor.inputs!.fields.filter(field => field.contextMode === 'own').map(field => field.path),
+    };
+    cachedUsageWidgetMetaById.set(widgetId, meta);
+    return meta;
+}
 
 type PresetWidget = Readonly<{ id: string; size: WidgetSizeV1; metric?: UsageQuery['metric']; style?: string; colourBy?: 'intensity' | 'leadingAgent';
     breakdown?: readonly UsageAnalyticsBreakdownDimension[] }>;
@@ -114,27 +135,29 @@ export const USAGE_SESSION_WIDGET_AREA = 'session';
 const sessionArrangement: Arrangement = { width: 'full', widgets: [w('usage_session_value', 'large'),
     w('usage_breakdowns', 'full', { breakdown: ['model'] })] };
 
-function usageFragment(name: string, arrangement: Arrangement, overrideMetric?: UsageQuery['metric']): WidgetLayoutFragmentDraftV1 {
-    const group: WidgetLayoutFragmentGroupV1 = {
+function usageFragmentGroup(arrangement: Arrangement, overrideMetric?: UsageQuery['metric']): WidgetLayoutFragmentGroupV1 {
+    return {
         width: arrangement.width, frameStyle: 'card', dividers: 'hairline',
         children: arrangement.widgets.map(widget => {
-            const descriptor = readBuiltinWidgetDescriptorV1({ kind: 'builtin', id: widget.id })!;
-            const defaults = proposeWidgetInputDefaultBindingsV1(descriptor);
+            const { defaults, followBindings, ownFieldPaths } = readCachedUsageWidgetMeta(widget.id);
             const metric = overrideMetric ?? widget.metric;
+            const bindings: Record<string, WidgetInputBindingsV1[string]> = { ...followBindings };
+            // Legacy routes open Overview. Their presentation seed must
+            // not replace the independent defaults of other named views.
+            for (const path of ownFieldPaths) {
+                const override = path === 'metric' ? metric : path === 'breakdown' && widget.breakdown ? [...widget.breakdown]
+                    : path === 'style' ? widget.style : path === 'colourBy' ? widget.colourBy : undefined;
+                const binding = override === undefined ? defaults[path] : { kind: 'value' as const, value: override };
+                if (binding) bindings[path] = binding;
+            }
             return { kind: 'widget', size: widget.size,
-            frameStyle: 'plain', instance: { v: 1, definition: { kind: 'builtin', id: widget.id }, bindings: {
-                ...readUsagePageWidgetFollowBindingsV1(descriptor),
-                // Legacy routes open Overview. Their presentation seed must
-                // not replace the independent defaults of other named views.
-                ...Object.fromEntries(descriptor.inputs!.fields.filter(field => field.contextMode === 'own').flatMap(field => {
-                    const override = field.path === 'metric' ? metric : field.path === 'breakdown' && widget.breakdown ? [...widget.breakdown]
-                        : field.path === 'style' ? widget.style : field.path === 'colourBy' ? widget.colourBy : undefined;
-                    const binding = override === undefined ? defaults[field.path] : { kind: 'value' as const, value: override };
-                    return binding ? [[field.path, binding]] : [];
-                })),
-            } } };
+                frameStyle: 'plain', instance: { v: 1, definition: { kind: 'builtin', id: widget.id }, bindings } };
         }),
     };
+}
+
+function usageFragment(name: string, arrangement: Arrangement, overrideMetric?: UsageQuery['metric']): WidgetLayoutFragmentDraftV1 {
+    const group = usageFragmentGroup(arrangement, overrideMetric);
     const applicableScopes = scopes.filter(field => group.children.some(child => Object.hasOwn(child.instance.bindings, field.path)));
     return { name, inputs: { fields: applicableScopes.map(field => ({ ...field, required: true })) }, inputSchema: scopeSchema(), group };
 }
@@ -150,16 +173,17 @@ export function createUsageWidgetPresetFragments(names: Readonly<Record<UsageWid
 
 /** The Session route's one view, in its own area so a Session never lists the Account's tabs. */
 export function createUsageSessionWidgetPresets(name = 'Session'): readonly WidgetAreaPresetV1[] {
-    const fragment = usageFragment(name, sessionArrangement);
-    return [{ id: USAGE_SESSION_WIDGET_PRESET_ID, name, items: [instantiateWidgetLayoutFragmentGroupV1(fragment.group, {
+    const group = usageFragmentGroup(sessionArrangement);
+    return [{ id: USAGE_SESSION_WIDGET_PRESET_ID, name, items: [instantiateWidgetLayoutFragmentGroupV1(group, {
         groupId: `${USAGE_SESSION_WIDGET_PRESET_ID}:group:0`,
-        childIds: fragment.group.children.map((_, child) => `${USAGE_SESSION_WIDGET_PRESET_ID}:group:0:widget:${child}`) })] }];
+        childIds: group.children.map((_, child) => `${USAGE_SESSION_WIDGET_PRESET_ID}:group:0:widget:${child}`) })] }];
 }
 
 /** Host metadata is localized by the mounted page, never read from a caller's layout input. */
 export function createUsageWidgetPresets(names: Readonly<Record<UsageWidgetPresetId, string>> = defaultNames, options?: Readonly<{ initialMetric?: UsageQuery['metric'] }>): readonly WidgetAreaPresetV1[] {
-    const fragments = createUsageWidgetPresetFragments(names, options);
-    return USAGE_WIDGET_PRESET_IDS.map(id => ({ id, name: names[id], items: fragments[id].map((fragment, index) =>
-        instantiateWidgetLayoutFragmentGroupV1(fragment.group, { groupId: `${id}:group:${index}`,
-            childIds: fragment.group.children.map((_, child) => `${id}:group:${index}:widget:${child}`) })) }));
+    return USAGE_WIDGET_PRESET_IDS.map(id => ({ id, name: names[id], items: arrangements[id].map((arrangement, index) => {
+        const group = usageFragmentGroup(arrangement, id === 'overview' ? options?.initialMetric : undefined);
+        return instantiateWidgetLayoutFragmentGroupV1(group, { groupId: `${id}:group:${index}`,
+            childIds: group.children.map((_, child) => `${id}:group:${index}:widget:${child}`) });
+    }) }));
 }

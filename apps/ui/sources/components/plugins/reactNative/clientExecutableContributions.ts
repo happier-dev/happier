@@ -222,6 +222,7 @@ export type PluginUiClientExecutableRegistrationIndex = Readonly<{
     readRefusal(address: PluginUiClientExecutableRegistrationAddress, authority?: PluginUiExecutableAuthority): PluginUiClientExecutableFailure | null;
     refuse(admission: PluginUiClientExecutableAdmission, failure: PluginUiClientExecutableFailure): void;
     retainRefusals(isCurrent: (admission: PluginUiClientExecutableAdmission) => boolean): void;
+    batch?<T>(fn: () => T): T;
     revision(): number;
     subscribe(listener: () => void): () => void;
 }>;
@@ -234,8 +235,6 @@ type IndexedRegistration = Readonly<{
     admission: PluginUiClientExecutableAdmission;
     refusal: PluginUiClientExecutableFailure;
 }>;
-
-type RegistrationSnapshot = Readonly<Record<string, IndexedRegistration>>;
 
 function freezeTarget(target: PluginUiClientExecutableTarget): PluginUiClientExecutableTarget {
     return Object.freeze({
@@ -368,14 +367,36 @@ function validateScopeInput(input: Readonly<{
  * executable-host cleanup reaches plugin code.
  */
 export function createPluginUiClientExecutableRegistrationIndex(): PluginUiClientExecutableRegistrationIndex {
-    let snapshot: RegistrationSnapshot = Object.freeze({});
+    const entries = new Map<string, IndexedRegistration>();
     let revision = 0;
+    let batchDepth = 0;
+    let batchDirty = false;
     const listeners = new Set<() => void>();
 
-    const publish = (next: RegistrationSnapshot): void => {
-        snapshot = Object.freeze(next);
+    const emitChange = (): void => {
         revision += 1;
         for (const listener of listeners) listener();
+    };
+
+    const notify = (): void => {
+        if (batchDepth > 0) {
+            batchDirty = true;
+            return;
+        }
+        emitChange();
+    };
+
+    const batch = <T>(fn: () => T): T => {
+        batchDepth += 1;
+        try {
+            return fn();
+        } finally {
+            batchDepth -= 1;
+            if (batchDepth === 0 && batchDirty) {
+                batchDirty = false;
+                emitChange();
+            }
+        }
     };
 
     const read = (address: PluginUiClientExecutableRegistrationAddress): PluginUiClientExecutableRegistration | null => {
@@ -385,7 +406,7 @@ export function createPluginUiClientExecutableRegistrationIndex(): PluginUiClien
         } catch {
             return null;
         }
-        const indexed = snapshot[key];
+        const indexed = entries.get(key);
         if (!indexed || !('registration' in indexed)) return null;
         const registration = indexed.registration;
         return registration.occurrenceId === address.occurrenceId
@@ -397,7 +418,7 @@ export function createPluginUiClientExecutableRegistrationIndex(): PluginUiClien
     };
 
     const readRefusal = (address: Omit<PluginUiClientExecutableRegistrationAddress, 'family'> & Pick<PluginContributionRegistrationRight, 'family'>, authority?: PluginUiExecutableAuthority): PluginUiClientExecutableFailure | null => {
-        const entry = snapshot[registrationIndexKey(address)];
+        const entry = entries.get(registrationIndexKey(address));
         return entry && 'refusal' in entry && entry.admission.occurrenceId === address.occurrenceId
             && (authority === undefined || getPluginUiExecutableAuthorityKey(authority) === getPluginUiExecutableAuthorityKey(entry.admission.authority))
             && sameTarget(entry.admission.target, address.target)
@@ -405,35 +426,34 @@ export function createPluginUiClientExecutableRegistrationIndex(): PluginUiClien
     };
 
     const retainRefusals = (isCurrent: (admission: PluginUiClientExecutableAdmission) => boolean): void => {
-        let next: Record<string, IndexedRegistration> | undefined;
-        for (const [key, entry] of Object.entries(snapshot)) {
+        let changed = false;
+        for (const [key, entry] of entries) {
             if (!('refusal' in entry) || isCurrent(entry.admission)) continue;
-            next ??= { ...snapshot };
-            delete next[key];
+            entries.delete(key);
+            changed = true;
         }
-        if (next) publish(next);
+        if (changed) notify();
     };
 
     const refuse = (admission: PluginUiClientExecutableAdmission, refusal: PluginUiClientExecutableFailure): void => {
         const rights = (admission.target.realm === 'account'
             ? derivePluginAccountContributionRegistrationRights : derivePluginClientContributionRegistrationRights)(admission.contributes, admission.target);
-        const next = { ...snapshot };
         let changed = false;
         for (const right of rights) {
             const address = { family: right.family, pluginId: admission.pluginId, localId: right.localId,
                 target: admission.target, executionOrigin: admission.executionOrigin, occurrenceId: admission.occurrenceId };
             const key = registrationIndexKey(address);
             // A redundant cold acquisition cannot replace an exact committed handler.
-            const prior = snapshot[key];
+            const prior = entries.get(key);
             if (prior && 'registration' in prior && isLifecycleCurrent(prior.registration.lifecycle)) continue;
             const existing = readRefusal(address);
             if (existing?.code === refusal.code && existing.layer === refusal.layer && existing.phase === refusal.phase
                 && existing.retryable === refusal.retryable && existing.diagnostics.length === refusal.diagnostics.length
                 && existing.diagnostics.every((diagnostic, index) => diagnostic === refusal.diagnostics[index])) continue;
-            next[key] = { ownerToken: Object.freeze({}), admission, refusal };
+            entries.set(key, { ownerToken: Object.freeze({}), admission, refusal });
             changed = true;
         }
-        if (changed) publish(next);
+        if (changed) notify();
     };
 
     function createScope(input: PluginUiClientExecutableRegistrationScopeInput & Readonly<{ target: PluginUiClientExecutableTarget & { realm: 'account' } }>): PluginUiClientExecutableRegistrationScope<PluginAccountApi>;
@@ -484,15 +504,14 @@ export function createPluginUiClientExecutableRegistrationIndex(): PluginUiClien
 
         const withdraw = (): void => {
             if (ownedKeys.length === 0) return;
-            const next: Record<string, IndexedRegistration> = { ...snapshot };
             let changed = false;
             for (const key of ownedKeys) {
-                if (next[key]?.ownerToken !== ownerToken) continue;
-                delete next[key];
+                if (entries.get(key)?.ownerToken !== ownerToken) continue;
+                entries.delete(key);
                 changed = true;
             }
             ownedKeys = Object.freeze([]);
-            if (changed) publish(next);
+            if (changed) notify();
         };
 
         return Object.freeze({
@@ -529,7 +548,7 @@ export function createPluginUiClientExecutableRegistrationIndex(): PluginUiClien
                     if (nextEntries.some(([candidateKey]) => candidateKey === key)) {
                         throw new Error('client_executable_registration_duplicate');
                     }
-                    const existing = snapshot[key];
+                    const existing = entries.get(key);
                     if (existing && 'registration' in existing && existing.ownerToken !== ownerToken) {
                         throw new Error('client_executable_registration_conflict');
                     }
@@ -578,12 +597,11 @@ export function createPluginUiClientExecutableRegistrationIndex(): PluginUiClien
                         }),
                     })] as const));
                 }
-                // Publish the complete target transaction in one frozen state.
-                const next: Record<string, IndexedRegistration> = { ...snapshot };
-                for (const [key, entry] of nextEntries) next[key] = entry;
+                // Publish the complete target transaction in one state update.
+                for (const [key, entry] of nextEntries) entries.set(key, entry);
                 registrations = committedRegistrations;
                 ownedKeys = Object.freeze(nextEntries.map(([key]) => key));
-                publish(next);
+                notify();
                 if (!isLifecycleCurrent(input.lifecycle)) {
                     withdraw();
                     throw new Error('client_executable_registration_stale');
@@ -609,6 +627,7 @@ export function createPluginUiClientExecutableRegistrationIndex(): PluginUiClien
         readRefusal,
         refuse,
         retainRefusals,
+        batch,
         revision: () => revision,
         subscribe: (listener) => {
             listeners.add(listener);
@@ -937,28 +956,32 @@ export function createPluginUiClientExecutableComposition(input: Readonly<{
             admittedByTargetKey.set(key, { fingerprint: clientExecutableActivationFingerprint(admission, registrationContributes),
                 registrationContributes });
         }
-        registrationIndex.retainRefusals(admission => {
-            const admitted = admittedByTargetKey.get(getPluginUiClientExecutableTargetAddressKey(admission));
-            return admitted !== undefined && admitted.fingerprint === clientExecutableActivationFingerprint(admission, admitted.registrationContributes);
-        });
         const requestedAuthorities = new Set([...byKey.values()].map(admission => clientExecutableAuthorityKey(admission.authority)));
         const retirements: Promise<void>[] = [];
-        for (const [key, active] of activeByTargetKey) {
-            const replacement = byKey.get(key);
-            if (replacement && active.fingerprint === clientExecutableActivationFingerprint(
-                replacement, rights.get(key),
-            )) continue;
-            activeByTargetKey.delete(key);
-            active.controller.abort();
-            if (requestedAuthorities.has(active.authorityKey)) {
-                retirements.push(active.executableHost.invalidateActivation({ identity: active.identity, moduleReference: active.moduleReference }));
+        const runRetirements = () => {
+            registrationIndex.retainRefusals(admission => {
+                const admitted = admittedByTargetKey.get(getPluginUiClientExecutableTargetAddressKey(admission));
+                return admitted !== undefined && admitted.fingerprint === clientExecutableActivationFingerprint(admission, admitted.registrationContributes);
+            });
+            for (const [key, active] of activeByTargetKey) {
+                const replacement = byKey.get(key);
+                if (replacement && active.fingerprint === clientExecutableActivationFingerprint(
+                    replacement, rights.get(key),
+                )) continue;
+                activeByTargetKey.delete(key);
+                active.controller.abort();
+                if (requestedAuthorities.has(active.authorityKey)) {
+                    retirements.push(active.executableHost.invalidateActivation({ identity: active.identity, moduleReference: active.moduleReference }));
+                }
             }
-        }
-        for (const [authorityKey, leaf] of [...authorityLeavesByKey]) {
-            if (requestedAuthorities.has(authorityKey)) continue;
-            releaseAuthorityLeaf(authorityKey, leaf);
-            retirements.push(leaf.executableHost.unload());
-        }
+            for (const [authorityKey, leaf] of [...authorityLeavesByKey]) {
+                if (requestedAuthorities.has(authorityKey)) continue;
+                releaseAuthorityLeaf(authorityKey, leaf);
+                retirements.push(leaf.executableHost.unload());
+            }
+        };
+        if (registrationIndex.batch) registrationIndex.batch(runRetirements);
+        else runRetirements();
         await Promise.all(retirements);
     };
 
@@ -1249,7 +1272,6 @@ export function createPluginUiClientExecutableComposition(input: Readonly<{
             await retirement;
         },
         invalidatePlugin: async (pluginId) => {
-            registrationIndex.retainRefusals(admission => admission.pluginId !== pluginId);
             const leaves = new Set<PluginUiExecutableModuleHost>();
             for (const [key, active] of activeByTargetKey.entries()) {
                 if (active.pluginId !== pluginId) continue;
@@ -1257,20 +1279,28 @@ export function createPluginUiClientExecutableComposition(input: Readonly<{
                 activeByTargetKey.delete(key);
                 leaves.add(active.executableHost);
             }
-            await Promise.all([...leaves].map((executableHost) => executableHost.invalidatePlugin(pluginId)));
+            const retire = () => {
+                registrationIndex.retainRefusals(admission => admission.pluginId !== pluginId);
+                return [...leaves].map((executableHost) => executableHost.invalidatePlugin(pluginId));
+            };
+            const retirements = registrationIndex.batch ? registrationIndex.batch(retire) : retire();
+            await Promise.all(retirements);
         },
         unload: async () => {
             admittedByTargetKey.clear();
-            registrationIndex.retainRefusals(() => false);
             for (const active of activeByTargetKey.values()) active.controller.abort();
             activeByTargetKey.clear();
             const leaves = [...authorityLeavesByKey.entries()];
-            const retirements = leaves.map(([authorityKey, leaf]) => {
-                // Keep a retiring host out of the reusable authority index
-                // before its asynchronous plugin cleanup settles.
-                releaseAuthorityLeaf(authorityKey, leaf);
-                return leaf.executableHost.unload();
-            });
+            const retire = () => {
+                registrationIndex.retainRefusals(() => false);
+                return leaves.map(([authorityKey, leaf]) => {
+                    // Keep a retiring host out of the reusable authority index
+                    // before its asynchronous plugin cleanup settles.
+                    releaseAuthorityLeaf(authorityKey, leaf);
+                    return leaf.executableHost.unload();
+                });
+            };
+            const retirements = registrationIndex.batch ? registrationIndex.batch(retire) : retire();
             await Promise.all(retirements);
         },
     });

@@ -9,6 +9,7 @@ import { TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../targetedContributio
 import { requireTriageAccountStorage } from '../requiredAccountStorage.js';
 import { createTriageSourceSessionRelations } from './sourceSessionRelations.js';
 import { triageSessionLinksSelectionV1 } from './readEntrySessionLinks.js';
+import { isInternalTaskConfiguredInstanceV1 } from '../internalTasks/configuration.js';
 
 async function disposeSubscriptions(handles: readonly Disposable[]): Promise<void> {
     const results = await Promise.allSettled(handles.map(handle => Promise.resolve().then(() => handle.dispose())));
@@ -91,6 +92,9 @@ export async function observeTriageSourceSessionLinks(
                 demand: { localRef: { kindId: string; collisionScope: string; entryId: string } } | { sessionIds: string[] },
             ) {
                 if (controller.signal.aborted || disposed) return;
+                // The built-in internal task source exposes snapshot-only link reads;
+                // AccountChange `internalTasks` watches own its live invalidation.
+                if (isInternalTaskConfiguredInstanceV1(scope.row.configured)) return;
                 const operation = scope.source?.operations?.readSessionLinks;
                 if (operation === undefined || scope.source?.operations?.linkSession === undefined) return;
                 let handle: Disposable;

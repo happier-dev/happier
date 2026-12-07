@@ -46,6 +46,8 @@ import {
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readSessionRuntimePresentationFreshnessExpirations } from '@/sync/domains/session/attention/runtimePresentation';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
+import { sessionRuntimeObservations } from '@/sync/domains/session/sessionRuntimeObservation';
 import { useSessionListRuntimeNowMs, useSessionListRuntimeWake } from './sessionListRuntimeClock';
 import {
     readExternalAgentObservationPresentationInput,
@@ -71,7 +73,12 @@ type SessionListGroupOrderV1 = Readonly<Record<string, ReadonlyArray<string> | u
 type PinnedSessionKeysV1 = ReadonlyArray<string>;
 const UNAVAILABLE_FILTER_RESULT: EntityListFilterResultV1 = Object.freeze({ matchedCount: 0, coverage: 'unavailable' });
 const EMPTY_FILTER_ENTITY_IDS: ReadonlySet<string> = new Set();
-const EMPTY_COLLAPSE_KEYS: readonly string[] = [];
+const EMPTY_COLLAPSE_KEYS: readonly string[] = Object.freeze([]);
+const EMPTY_SERVER_IDS: readonly string[] = Object.freeze([]);
+const EMPTY_ATTENTION_SOURCE: readonly SessionListIndexItem[] = Object.freeze([]);
+const EMPTY_SOURCE_ITEMS: readonly SessionListIndexItem[] = Object.freeze([]);
+const EMPTY_WORKFLOW_RUNS: VisibleSessionListProjectionInputs['workflowRuns'] = Object.freeze([]);
+const EMPTY_COLLAPSED_GROUPS: Readonly<Record<string, boolean>> = Object.freeze({});
 
 export type VisibleSessionListViewState = Readonly<{
     visibleSessionListIndex: ReadonlyArray<SessionListIndexItem> | null;
@@ -384,13 +391,28 @@ function areVisibleSessionListProjectionInputsEqual(
         && areStringListsEqual(left.retainWorkingSessionKeys, right.retainWorkingSessionKeys);
 }
 
-// The store keeps an unchanged row's identity: after one row write only that row's expiry is derived again.
-const rowNextFreshnessAtMs = new WeakMap<SessionListRenderableSession, Readonly<{ nowMs: number; atMs: number | null }>>();
+// The store keeps an unchanged row's identity: after one row write or clock advance within its
+// freshness horizon only expired or changed rows derive their next expiry again.
+const rowNextFreshnessAtMs = new WeakMap<SessionListRenderableSession, Readonly<{
+    validFromMs: number;
+    atMs: number | null;
+    observation: ReturnType<typeof sessionRuntimeObservations.read>;
+}>>();
 
 /** When this row's runtime presentation (or its external agent observation) next changes at the list clock. */
 function readSessionListRowNextFreshnessAtMs(row: SessionListRenderableSession, nowMs: number): number | null {
     const retained = rowNextFreshnessAtMs.get(row);
-    if (retained?.nowMs === nowMs) return retained.atMs;
+    if (retained?.validFromMs === nowMs) return retained.atMs;
+    const address = normalizeSessionAddress(row.serverId, row.id);
+    const observation = address ? sessionRuntimeObservations.read(address) : undefined;
+    if (
+        retained
+        && retained.observation === observation
+        && nowMs > retained.validFromMs
+        && (retained.atMs === null || nowMs < retained.atMs)
+    ) {
+        return retained.atMs;
+    }
     let atMs: number | null = null;
     for (const expiresAtMs of readSessionRuntimePresentationFreshnessExpirations(row, nowMs)) {
         atMs = atMs === null ? expiresAtMs : Math.min(atMs, expiresAtMs);
@@ -402,7 +424,7 @@ function readSessionListRowNextFreshnessAtMs(row: SessionListRenderableSession, 
         ).nextExpiryAtMs;
         if (externalAgentExpiryAtMs !== null) atMs = atMs === null ? externalAgentExpiryAtMs : Math.min(atMs, externalAgentExpiryAtMs);
     }
-    rowNextFreshnessAtMs.set(row, { nowMs, atMs });
+    rowNextFreshnessAtMs.set(row, { validFromMs: nowMs, atMs, observation });
     return atMs;
 }
 
@@ -591,7 +613,7 @@ export function useVisibleSessionListViewState(
     const workspaceRefs = useProjectAccountWorkspaceRefs(surfaceDataActive && (hasVisibleKeylessRows
         || [workFilter, options.spaceMembership?.filter].some(filter => Boolean(filter?.projects
             && filter.projects.include.length + filter.projects.exclude.length > 0))));
-    const viewerBindings = useServerCredentialAccountScopeBindings(surfaceDataActive ? workFilter.homeServerIds : []);
+    const viewerBindings = useServerCredentialAccountScopeBindings(surfaceDataActive ? workFilter.homeServerIds : EMPTY_SERVER_IDS);
     const viewerAccountIdByServerId = React.useMemo(() => {
         const accountIds = new Map<string, string>();
         if (surfaceDataActive) {
@@ -610,7 +632,7 @@ export function useVisibleSessionListViewState(
             // Captured Home → Account authority fences this already-held corpus before
             // the membership owner can classify it; query proof is never borrowed.
             return viewerBindings.get(home)?.isCurrent() === true;
-        })()) ?? [] : [], [options.includeNeedsYouEverywhere, ordinarySourceIndex, surfaceDataActive, viewerBindings]);
+        })()) ?? EMPTY_ATTENTION_SOURCE : EMPTY_ATTENTION_SOURCE, [options.includeNeedsYouEverywhere, ordinarySourceIndex, surfaceDataActive, viewerBindings]);
     const runServerId = activeAccountScope
         ? resolveServerProfileScopeIdForIdentifier(activeAccountScope.serverId)
         : null;
@@ -642,7 +664,7 @@ export function useVisibleSessionListViewState(
         });
     };
     const workflowRuns = React.useMemo<VisibleSessionListProjectionInputs['workflowRuns']>(() => {
-        if (!workflowRunsEnabled || !runServerId) return [];
+        if (!workflowRunsEnabled || !runServerId) return EMPTY_WORKFLOW_RUNS;
         return workflowWindow.rows.flatMap((row) => row.summary ? [{ serverId: runServerId, summary: row.summary }] : []);
     }, [runServerId, workflowRunsEnabled, workflowWindow.rows]);
     const hideInactiveSessions = useSettingsSelector(React.useCallback(settings => (
@@ -688,7 +710,7 @@ export function useVisibleSessionListViewState(
     const storedCollapsedGroupKeysV1 = useCollapsedGroupKeys(options.collapseContextKey === undefined
         ? EMPTY_COLLAPSE_KEYS : buildSessionListCollapseKey(options.collapseContextKey, ''));
     const collapsedGroupKeysV1 = React.useMemo(() => options.collapseContextKey === undefined
-        ? {} : readSessionListCollapsedGroups(storedCollapsedGroupKeysV1, options.collapseContextKey),
+        ? EMPTY_COLLAPSED_GROUPS : readSessionListCollapsedGroups(storedCollapsedGroupKeysV1, options.collapseContextKey),
     [options.collapseContextKey, storedCollapsedGroupKeysV1]);
     const organizationServerIds = React.useMemo(() => resolveSessionListOrganizationServerIds({
         queryHomeServerIds: options.queryHomes?.map((home) => home.serverId),
@@ -788,7 +810,7 @@ export function useVisibleSessionListViewState(
     const recordingHiddenSessionKeys = useSessionListRecordingPrivacy(organizationListViewState, surfaceDataActive);
 
     const projectionInputs = React.useMemo<Omit<VisibleSessionListProjectionInputs, 'sessionRowStateByServerId'>>(() => ({
-        source: source ?? [],
+        source: source ?? EMPTY_SOURCE_ITEMS,
         attentionSource,
         includeNeedsYouEverywhere: options.includeNeedsYouEverywhere === true,
         fixedTeam: options.fixedTeam,
@@ -998,7 +1020,7 @@ export function useVisibleSessionListViewState(
         };
     }, [previousVisibleSessionListIndexForRetention, projectionInputs, runtimeNowMs, source, workflowRunWindow?.status,
         surfaceDataActive, sessionAttentionStandingPolicy, hideInactiveSessions, options.collapseContextKey]);
-    const { visibleSessionListIndex, nextRuntimeFreshnessAtMs, hasHiddenInactiveSessions, filterResult, conditionValueCounts, filterMatchedEntityIds, filterAttentionSupplementEntityIds, runFactsUnavailable } = useSessionListRowsByServerId(surfaceDataActive ? undefined : [], selectProjection);
+    const { visibleSessionListIndex, nextRuntimeFreshnessAtMs, hasHiddenInactiveSessions, filterResult, conditionValueCounts, filterMatchedEntityIds, filterAttentionSupplementEntityIds, runFactsUnavailable } = useSessionListRowsByServerId(surfaceDataActive ? undefined : EMPTY_SERVER_IDS, selectProjection);
     const workflowRunUnavailableHomes = React.useMemo(() => resolveRunUnavailableHomes(runFactsUnavailable),
         [options.corpusStorage, runServerId, selection.activeServerId, selection.allowedServerIds,
             surfaceDataActive, viewerAccountIdByServerId, workFilter, workflowWindow.rows, includesWorkflowRuns,

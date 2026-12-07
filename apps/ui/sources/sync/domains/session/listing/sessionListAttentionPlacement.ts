@@ -1,4 +1,7 @@
-import { isSessionRuntimeRunning } from '@/sync/domains/session/attention/runtimePresentation';
+import { isSessionRuntimeRunning, readSessionRuntimePresentationFreshnessExpirations } from '@/sync/domains/session/attention/runtimePresentation';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
+import { sessionRuntimeObservations } from '@/sync/domains/session/sessionRuntimeObservation';
+import { readSessionPersonalAttentionExpirationsForViewer } from '../readState/sessionViewerAttention';
 import type { SessionListBackgroundWorkAttentionMode } from './sessionListBackgroundWorkAttention';
 import { inboxItemViewV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuckets';
@@ -121,17 +124,68 @@ export type SessionListRowWorkStatus = Readonly<{
     status: WorkStatusPresentation;
 }>;
 
-// The store keeps an unchanged row's identity, so a list projection after one row write derives
-// only that row's status again. The row and the list clock are the whole input.
-const rowWorkStatusByRow = new WeakMap<SessionListRenderableSession, Readonly<{ nowMs: number; value: SessionListRowWorkStatus }>>();
+// The store keeps an unchanged row's identity, so a list projection after one row write or a clock tick
+// within a row's freshness horizon derives only affected rows again.
+type CachedRowWorkStatus = Readonly<{
+    validFromMs: number;
+    validUntilMs: number | null;
+    observation: ReturnType<typeof sessionRuntimeObservations.read>;
+    value: SessionListRowWorkStatus;
+}>;
+const rowWorkStatusByRow = new WeakMap<SessionListRenderableSession, CachedRowWorkStatus>();
 
-/** A list row's work-status facts and tone at the list clock: one derivation per row and clock. */
+function resolveRowWorkStatusValidUntilMs(
+    row: SessionListRenderableSession,
+    nowMs: number,
+    facts: SessionListRowWorkStatus['facts'],
+): number | null {
+    // Transient resume / usage-limit-recovery / pending-request rows stay exact-clock cached.
+    if (
+        (typeof row.resumingAt === 'number' && Number.isFinite(row.resumingAt) && row.resumingAt > 0)
+        || row.metadata?.sessionUsageLimitRecoveryV1 != null
+        || row.hasPendingPermissionRequests === true
+        || row.hasPendingUserActionRequests === true
+        || (typeof row.pendingRequestObservedAt === 'number' && Number.isFinite(row.pendingRequestObservedAt) && row.pendingRequestObservedAt > 0)
+    ) {
+        return nowMs;
+    }
+    let validUntilMs: number | null = null;
+    const clamp = (atMs: number | null | undefined) => {
+        if (typeof atMs !== 'number' || !Number.isFinite(atMs)) return;
+        validUntilMs = validUntilMs === null ? atMs : Math.min(validUntilMs, atMs);
+    };
+    for (const expiresAtMs of readSessionRuntimePresentationFreshnessExpirations(row, nowMs)) {
+        clamp(expiresAtMs);
+    }
+    for (const expiresAtMs of readSessionPersonalAttentionExpirationsForViewer(row, nowMs)) {
+        clamp(expiresAtMs);
+    }
+    clamp(facts.usageLimitWaitingUntilMs);
+    const resetAtMs = row.lastRuntimeIssue?.usageLimit?.resetAtMs;
+    if (typeof resetAtMs === 'number' && Number.isFinite(resetAtMs) && resetAtMs > nowMs) {
+        clamp(resetAtMs);
+    }
+    return validUntilMs;
+}
+
+/** A list row's work-status facts and tone at the list clock: one derivation per row within its freshness horizon. */
 export function readSessionListRowWorkStatus(row: SessionListRenderableSession, nowMs: number): SessionListRowWorkStatus {
     const retained = rowWorkStatusByRow.get(row);
-    if (retained?.nowMs === nowMs) return retained.value;
+    if (retained?.validFromMs === nowMs) return retained.value;
+    const address = normalizeSessionAddress(row.serverId, row.id);
+    const observation = address ? sessionRuntimeObservations.read(address) : undefined;
+    if (
+        retained
+        && retained.observation === observation
+        && nowMs > retained.validFromMs
+        && (retained.validUntilMs === null || nowMs < retained.validUntilMs)
+    ) {
+        return retained.value;
+    }
     const facts = readSessionWorkStatusFacts(row, nowMs);
     const value = { facts, status: resolveWorkStatusTone({ kind: 'session', facts }) };
-    rowWorkStatusByRow.set(row, { nowMs, value });
+    const validUntilMs = resolveRowWorkStatusValidUntilMs(row, nowMs, facts);
+    rowWorkStatusByRow.set(row, { validFromMs: nowMs, validUntilMs, observation, value });
     return value;
 }
 
