@@ -41,6 +41,8 @@ export type MachineProvisionerContributionV1 = Readonly<{
   nativeDurationInput?: Readonly<{ path: string; unit: 'milliseconds' | 'seconds' }>;
   /** Where the provider's own id lives in the resource value (the id its console shows); display only. */
   resourceIdPath?: string;
+  /** Stable provider-native identity for separate requester resources, within the selected controller and provider binding. */
+  resourceIdentityPath?: string;
   bootstrapTransport?: canonical.MachineProvisionerContributionV1['bootstrapTransport'];
   workspaceAttachment?: canonical.MachineProvisionerContributionV1['workspaceAttachment'];
   bootstrapCredential?: Readonly<{ kind: 'ssh' | 'native-token' }>;
