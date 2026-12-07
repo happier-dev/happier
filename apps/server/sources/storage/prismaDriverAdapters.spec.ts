@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-import { countPhysicalCpus, createPrismaDriverAdapter } from "./prismaDriverAdapters";
+import { countPhysicalCpus, createPrismaDriverAdapter, formatPostgresBeginStatement } from "./prismaDriverAdapters";
 
 const processor = (physical: number, core: number) => `processor\t: 0\nphysical id\t: ${physical}\ncore id\t\t: ${core}\nflags\t\t: fpu\n`;
 
@@ -68,5 +68,32 @@ describe("PostgreSQL/MySQL pool default", () => {
     it("falls back to the logical count where no core topology is reported", () => {
         expect(countPhysicalCpus(null, 6)).toBe(6);
         expect(countPhysicalCpus("processor\t: 0\nBogoMIPS\t: 50.00\n", 2)).toBe(2);
+    });
+});
+
+describe("PostgreSQL single-statement BEGIN framing", () => {
+    it("combines validated isolation levels, read-only mode, and statement_timeout into one wire statement and fails closed on unknown modes", () => {
+        expect(formatPostgresBeginStatement("REPEATABLE READ", true)).toBe("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+        expect(formatPostgresBeginStatement("READ COMMITTED", false)).toBe("BEGIN ISOLATION LEVEL READ COMMITTED");
+        expect(formatPostgresBeginStatement("SERIALIZABLE", true)).toBe("BEGIN ISOLATION LEVEL SERIALIZABLE, READ ONLY");
+        expect(formatPostgresBeginStatement("SERIALIZABLE", false)).toBe("BEGIN ISOLATION LEVEL SERIALIZABLE");
+        expect(formatPostgresBeginStatement(undefined, true)).toBe("BEGIN READ ONLY");
+        expect(formatPostgresBeginStatement(undefined, false)).toBeNull();
+        expect(formatPostgresBeginStatement("REPEATABLE READ; DROP TABLE users", true)).toBeNull();
+
+        expect(formatPostgresBeginStatement("REPEATABLE READ", true, 15_000)).toBe(
+            "BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY; SET LOCAL statement_timeout = 15000",
+        );
+        expect(formatPostgresBeginStatement("READ COMMITTED", false, 15_000)).toBe(
+            "BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL statement_timeout = 15000",
+        );
+        expect(formatPostgresBeginStatement(undefined, false, 1_500)).toBe(
+            "BEGIN; SET LOCAL statement_timeout = 1500",
+        );
+        // Invalid/non-positive/non-integer timeout values fail closed and omit SET LOCAL.
+        expect(formatPostgresBeginStatement("READ COMMITTED", false, 0)).toBe("BEGIN ISOLATION LEVEL READ COMMITTED");
+        expect(formatPostgresBeginStatement("READ COMMITTED", false, -10)).toBe("BEGIN ISOLATION LEVEL READ COMMITTED");
+        expect(formatPostgresBeginStatement("READ COMMITTED", false, 12.5)).toBe("BEGIN ISOLATION LEVEL READ COMMITTED");
+        expect(formatPostgresBeginStatement("READ COMMITTED", false, Number.NaN)).toBe("BEGIN ISOLATION LEVEL READ COMMITTED");
     });
 });

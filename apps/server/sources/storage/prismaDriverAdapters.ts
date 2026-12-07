@@ -5,6 +5,7 @@ import type {
     SqlResultSet,
     Transaction,
 } from "@prisma/driver-adapter-utils";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import type pg from "pg";
@@ -113,6 +114,69 @@ function resolvePostgresTls(url: URL): pg.PoolConfig["ssl"] | undefined {
     }
 }
 
+const POSTGRES_ISOLATION_LEVELS = new Set([
+    "READ UNCOMMITTED",
+    "READ COMMITTED",
+    "REPEATABLE READ",
+    "SERIALIZABLE",
+]);
+
+export interface PostgresTransactionFrame {
+    readonly readOnly: boolean;
+    readonly statementTimeoutMs?: number;
+    claimed: boolean;
+    appliedReadOnly: boolean;
+    appliedStatementTimeoutMs?: number;
+}
+
+const postgresTransactionFrameStorage = new AsyncLocalStorage<PostgresTransactionFrame>();
+
+/**
+ * Associates one PostgreSQL `inTx()` attempt with its read-only mode and SQL statement budget so
+ * the driver adapter can emit `BEGIN ISOLATION LEVEL ..., READ ONLY; SET LOCAL statement_timeout = ...`
+ * in one PostgreSQL simple-query wire round-trip (100% PgBouncer transaction-mode safe).
+ */
+export function runWithPostgresTransactionFrame<T>(
+    options: Readonly<{ readOnly: boolean; statementTimeoutMs?: number }>,
+    fn: (frame: PostgresTransactionFrame) => Promise<T>,
+): Promise<T> {
+    const frame: PostgresTransactionFrame = {
+        readOnly: options.readOnly,
+        statementTimeoutMs: options.statementTimeoutMs,
+        claimed: false,
+        appliedReadOnly: false,
+    };
+    return postgresTransactionFrameStorage.run(frame, () => fn(frame));
+}
+
+function normalizeValidPostgresStatementTimeoutMs(statementTimeoutMs: number | undefined): number | undefined {
+    return typeof statementTimeoutMs === "number"
+        && Number.isSafeInteger(statementTimeoutMs)
+        && statementTimeoutMs >= 1
+        ? statementTimeoutMs
+        : undefined;
+}
+
+/** Formats a single PostgreSQL `BEGIN ...[; SET LOCAL statement_timeout = ...]` wire statement from validated modes. */
+export function formatPostgresBeginStatement(
+    isolationLevel: string | undefined,
+    readOnly: boolean,
+    statementTimeoutMs?: number,
+): string | null {
+    if (isolationLevel !== undefined && !POSTGRES_ISOLATION_LEVELS.has(isolationLevel)) {
+        return null;
+    }
+    const modes: string[] = [];
+    if (isolationLevel) modes.push(`ISOLATION LEVEL ${isolationLevel}`);
+    if (readOnly) modes.push("READ ONLY");
+    const validTimeoutMs = normalizeValidPostgresStatementTimeoutMs(statementTimeoutMs);
+    if (modes.length === 0 && validTimeoutMs === undefined) return null;
+    const beginClause = modes.length > 0 ? `BEGIN ${modes.join(", ")}` : "BEGIN";
+    return validTimeoutMs !== undefined
+        ? `${beginClause}; SET LOCAL statement_timeout = ${validTimeoutMs}`
+        : beginClause;
+}
+
 /** One statement as the driver sends it, including transaction framing Prisma's query log omits. */
 export type DriverStatement = Readonly<{ query: string; params: readonly unknown[] }>;
 export type DriverStatementObserver = (statement: DriverStatement) => void;
@@ -131,23 +195,22 @@ function createObservedPostgresClient(
     Client: typeof pg.Client, onDriverStatement: DriverStatementObserver | undefined, sqlTelemetry: boolean,
 ): typeof pg.Client {
     return class ObservedPostgresClient extends Client {
-        constructor(config?: string | pg.ClientConfig) {
-            super(config);
-            // Statement-cost contracts count what reaches PostgreSQL: adapter-pg sends BEGIN and
-            // SET TRANSACTION itself, outside the statements Prisma's query log reports.
-            const query = this.query.bind(this) as (...args: unknown[]) => unknown;
-            (this as unknown as { query: (...args: unknown[]) => unknown }).query = (...args: unknown[]) => {
-                const [config, values] = args;
-                const text = typeof config === "string" ? config : (config as { text?: unknown } | null)?.text;
-                if (typeof text === "string") {
-                    if (sqlTelemetry) recordSqlPhysicalStatement(text);
-                    if (onDriverStatement) {
-                        const params = typeof config === "string" ? values : (config as { values?: unknown }).values;
-                        onDriverStatement({ query: text, params: Array.isArray(params) ? params : [] });
-                    }
+        // Resolve `Client.prototype.query` dynamically on each call instead of binding in the
+        // constructor so connections opened before `initializeServerSentry()` immediately observe
+        // Sentry's `pg.Client.prototype.query` unpatch.
+        // Statement-cost contracts count what reaches PostgreSQL: adapter-pg sends BEGIN and
+        // SET TRANSACTION itself, outside the statements Prisma's query log reports.
+        override query(...args: unknown[]): any {
+            const [config, values] = args;
+            const text = typeof config === "string" ? config : (config as { text?: unknown } | null)?.text;
+            if (typeof text === "string") {
+                if (sqlTelemetry) recordSqlPhysicalStatement(text);
+                if (onDriverStatement) {
+                    const params = typeof config === "string" ? values : (config as { values?: unknown }).values;
+                    onDriverStatement({ query: text, params: Array.isArray(params) ? params : [] });
                 }
-                return query(...args);
-            };
+            }
+            return Reflect.apply(Client.prototype.query, this, args);
         }
     };
 }
@@ -206,21 +269,116 @@ function createPostgresAdapter(
             ...(onDriverStatement || sqlTelemetry
                 ? { Client: createObservedPostgresClient(pg.Client, onDriverStatement, sqlTelemetry) } : {}),
         });
-        if (postgresTrace) {
-            const connect = pool.connect.bind(pool);
-            const traceCheckout = postgresTrace.checkout;
-            type ConnectCallback = Parameters<pg.Pool["connect"]>[0];
-            function connectWithTrace(): Promise<pg.PoolClient>;
-            function connectWithTrace(callback: ConnectCallback): void;
-            function connectWithTrace(callback?: ConnectCallback): Promise<pg.PoolClient> | void {
-                if (callback) return connect(callback);
-                // PrismaPg starts transactions through the promise overload.
-                return traceCheckout(() => connect());
-            }
-            pool.connect = connectWithTrace;
+        type PendingPostgresBegin = {
+            readonly sql: string;
+            applied: boolean;
+            restore?: () => void;
+        };
+        const pendingBeginStorage = new AsyncLocalStorage<PendingPostgresBegin>();
+        const rawConnect = pool.connect.bind(pool);
+        const traceCheckout = postgresTrace?.checkout;
+        type ConnectCallback = Parameters<pg.Pool["connect"]>[0];
+        function connectManaged(): Promise<pg.PoolClient>;
+        function connectManaged(callback: ConnectCallback): void;
+        function connectManaged(callback?: ConnectCallback): Promise<pg.PoolClient> | void {
+            if (callback) return rawConnect(callback);
+            const pendingBegin = pendingBeginStorage.getStore();
+            // PrismaPg starts transactions through the promise overload.
+            const connectPromise = traceCheckout ? traceCheckout(() => rawConnect()) : rawConnect();
+            if (!pendingBegin) return connectPromise;
+            return connectPromise.then(conn => {
+                const hadOwnQuery = Object.prototype.hasOwnProperty.call(conn, "query");
+                const originalQuery = conn.query;
+                const restore = () => {
+                    if (conn.query !== rewriteBeginQuery) return;
+                    if (hadOwnQuery) conn.query = originalQuery;
+                    else delete (conn as { query?: unknown }).query;
+                };
+                const rewriteBeginQuery = function (this: pg.PoolClient, ...args: unknown[]) {
+                    restore();
+                    const [config, ...rest] = args;
+                    if (!pendingBegin.applied) {
+                        if (typeof config === "string" && config === "BEGIN") {
+                            pendingBegin.applied = true;
+                            return Reflect.apply(originalQuery, this, [pendingBegin.sql, ...rest]);
+                        }
+                        if (config && typeof config === "object" && (config as { text?: unknown }).text === "BEGIN") {
+                            pendingBegin.applied = true;
+                            // Clear `values` and `name` so `node-postgres` always uses the simple
+                            // query protocol (`'Q'`), which supports `BEGIN ...; SET LOCAL ...`
+                            // in a single wire round-trip (including PgBouncer transaction mode).
+                            return Reflect.apply(originalQuery, this, [
+                                { ...config, text: pendingBegin.sql, values: undefined, name: undefined },
+                                ...rest,
+                            ]);
+                        }
+                    }
+                    return Reflect.apply(originalQuery, this, args);
+                };
+                pendingBegin.restore = restore;
+                conn.query = rewriteBeginQuery as typeof conn.query;
+                return conn;
+            });
         }
+        pool.connect = connectManaged;
+        const baseFactory = new PrismaPg(pool, { ...(schema ? { schema } : {}), disposeExternalPool: true });
+        const factory: SqlDriverAdapterFactory = {
+            provider: baseFactory.provider,
+            adapterName: baseFactory.adapterName,
+            async connect(): Promise<SqlDriverAdapter> {
+                const adapter = await baseFactory.connect();
+                return {
+                    provider: adapter.provider,
+                    adapterName: adapter.adapterName,
+                    queryRaw: (query: SqlQuery) => adapter.queryRaw(query),
+                    executeRaw: (query: SqlQuery) => adapter.executeRaw(query),
+                    executeScript: (script: string) => adapter.executeScript(script),
+                    startTransaction: async (isolationLevel) => {
+                        const frame = postgresTransactionFrameStorage.getStore();
+                        const claimFrame = frame !== undefined && !frame.claimed;
+                        if (claimFrame) frame.claimed = true;
+                        const readOnly = claimFrame && frame.readOnly;
+                        const requestedTimeoutMs = claimFrame
+                            ? normalizeValidPostgresStatementTimeoutMs(frame.statementTimeoutMs)
+                            : undefined;
+                        const beginSql = formatPostgresBeginStatement(isolationLevel, readOnly, requestedTimeoutMs);
+                        if (!beginSql) {
+                            return adapter.startTransaction(isolationLevel);
+                        }
+                        const pendingBegin: PendingPostgresBegin = { sql: beginSql, applied: false };
+                        let tx: Transaction;
+                        try {
+                            tx = await pendingBeginStorage.run(pendingBegin, () => adapter.startTransaction(undefined));
+                        } finally {
+                            pendingBegin.restore?.();
+                        }
+                        if (!pendingBegin.applied) {
+                            // Fail closed if @prisma/adapter-pg ever changes its internal BEGIN SQL.
+                            const modeSql = formatPostgresBeginStatement(isolationLevel, readOnly);
+                            if (modeSql) {
+                                const modeClause = modeSql.slice("BEGIN ".length);
+                                await tx.executeRaw({ sql: `SET TRANSACTION ${modeClause}`, args: [], argTypes: [] });
+                            }
+                            if (claimFrame && readOnly) {
+                                frame.appliedReadOnly = true;
+                            }
+                            return tx;
+                        }
+                        if (claimFrame && readOnly) {
+                            frame.appliedReadOnly = true;
+                        }
+                        if (claimFrame && requestedTimeoutMs !== undefined) {
+                            frame.appliedStatementTimeoutMs = requestedTimeoutMs;
+                        }
+                        return tx;
+                    },
+                    ...(adapter.getConnectionInfo ? { getConnectionInfo: () => adapter.getConnectionInfo!() } : {}),
+                    dispose: () => adapter.dispose(),
+                };
+            },
+        };
         return {
-            factory: new PrismaPg(pool, { ...(schema ? { schema } : {}), disposeExternalPool: true }),
+            factory,
             poolStats: () => ({ open: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount }),
         };
     });

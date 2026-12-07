@@ -109,6 +109,42 @@ describe("accountContentKeyAdmission", () => {
         }
     });
 
+    it("caches at least 200 concurrent active account bindings without LRU thrashing while still rejecting tampered signatures", () => {
+        const rows = Array.from({ length: 200 }, () => {
+            const binding = createBinding();
+            return {
+                encryptionMode: "e2ee",
+                publicKey: binding.accountPublicKeyHex,
+                contentPublicKey: binding.contentPublicKey,
+                contentPublicKeySig: binding.contentPublicKeySignature,
+            };
+        });
+        const verify = vi.spyOn(bindingCrypto, "verifyAccountContentKeyBindingV1");
+        try {
+            const counts: number[] = [];
+            for (let pass = 0; pass < 3; pass += 1) {
+                for (const row of rows) {
+                    expect(deriveAccountEncryptionCurrentnessFromRow(row).status).toBe("ready");
+                }
+                counts.push(verify.mock.calls.length);
+            }
+            expect(counts).toEqual([200, 200, 200]);
+
+            // Tampered signature must never hit the positive cache and must fail closed every time.
+            const tamperedSig = new Uint8Array(rows[0]!.contentPublicKeySig);
+            tamperedSig[0] ^= 0xff;
+            for (let attempt = 0; attempt < 3; attempt += 1) {
+                expect(deriveAccountEncryptionCurrentnessFromRow({
+                    ...rows[0]!,
+                    contentPublicKeySig: tamperedSig,
+                })).toEqual({ status: "inconsistent", reason: "invalid_content_key_binding" });
+            }
+            expect(verify.mock.calls.length).toBe(203);
+        } finally {
+            verify.mockRestore();
+        }
+    });
+
     it("does not lend verification to changed or mutated anchor, key, signature or returned bytes", () => {
         const binding = createBinding();
         const params = {

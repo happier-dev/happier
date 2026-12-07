@@ -105,9 +105,14 @@ function decodeAccountSigningPublicKey(
     return copyBytes(Buffer.from(publicKeyHex, "hex"));
 }
 
-// This cache belongs to the V1 verifier and its fixed signing domain. It
-// holds one 110-recipient census (plus headroom) with fixed-size public inputs.
-const verifiedBindingsV1 = new LRUTtlMap<string, ContentPublicKeyFingerprint>({ maxSize: 128 });
+// This cache belongs to the V1 verifier and its fixed signing domain. It holds
+// deterministic positive Ed25519 binding verification results for up to 4,096
+// concurrent active accounts per replica (matching auth's active-account cache),
+// never caches invalid bindings, and keys on the exact fixed-size public bytes.
+const VERIFIED_CONTENT_KEY_BINDINGS_V1_MAX_ENTRIES = 4_096;
+const verifiedBindingsV1 = new LRUTtlMap<string, ContentPublicKeyFingerprint>({
+    maxSize: VERIFIED_CONTENT_KEY_BINDINGS_V1_MAX_ENTRIES,
+});
 
 /**
  * Server-side adapter over the canonical Protocol binding verifier. Protocol
@@ -127,12 +132,13 @@ export function verifyAccountContentKeyBinding(params: Readonly<{
     ) return null;
 
     // Snapshot once so the bytes used as the key are the bytes verified.
-    const accountSigningPublicKey = Buffer.from(params.accountSigningPublicKey);
+    const accountSigningPublicKey = copyBytes(params.accountSigningPublicKey);
     const contentPublicKey = copyBytes(params.contentPublicKey);
     const signature = copyBytes(params.contentPublicKeySignature);
-    const key = accountSigningPublicKey.toString('hex')
-        + Buffer.from(contentPublicKey.buffer).toString('hex')
-        + Buffer.from(signature.buffer).toString('hex');
+    // Fixed-length base64 segments (44 + 44 + 88 chars) are injective over the exact byte tuple.
+    const key = Buffer.from(accountSigningPublicKey.buffer).toString('base64')
+        + Buffer.from(contentPublicKey.buffer).toString('base64')
+        + Buffer.from(signature.buffer).toString('base64');
     const cachedFingerprint = verifiedBindingsV1.get(key);
     if (cachedFingerprint) {
         return { contentPublicKey, contentPublicKeySignature: signature, contentPublicKeyFingerprint: cachedFingerprint };
@@ -462,7 +468,7 @@ export function deriveAccountEncryptionCurrentnessFromRow(
             : null;
 
     if (mode.mode === "e2ee") {
-        if (!decodeAccountSigningPublicKey(account.publicKey)) {
+        if (!verifiedBinding && !decodeAccountSigningPublicKey(account.publicKey)) {
             return {
                 status: "inconsistent",
                 reason: "missing_or_invalid_signing_key",

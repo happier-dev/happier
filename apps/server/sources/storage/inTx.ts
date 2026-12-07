@@ -7,6 +7,7 @@ import { readDatabasePoolLogFields } from "@/app/monitoring/metrics/databaseDriv
 import { delay } from "@/utils/runtime/delay";
 import { db } from "@/storage/db";
 import { getDbProviderFromEnv, getPooledTransactionAdmission, isPrismaErrorCode, prismaRuntime, withSqliteReadSnapshot, type TransactionClient } from "@/storage/prisma";
+import { runWithPostgresTransactionFrame, type PostgresTransactionFrame } from "@/storage/prismaDriverAdapters";
 import { isLockAdmissionDeadlineExceededError, LockAdmissionDeadlineExceededError } from "@/utils/runtime/lock";
 import { isRetryableSqliteWriteError } from "@/storage/sqliteRetryClassifier";
 import { readPrismaDriverErrorCause } from "@/storage/prismaErrors";
@@ -285,6 +286,10 @@ async function readOperatorStatementTimeoutMs(tx: Tx): Promise<number> {
     return operatorStatementTimeoutMs;
 }
 
+function resolvePostgresStatementBudgetMs(configuredMs: number, timeoutMs: number): number {
+    return configuredMs !== 0 && configuredMs < timeoutMs ? configuredMs : timeoutMs;
+}
+
 async function applyPostgresStatementBudget(tx: Tx, timeoutMs: number, startedAtMs: number): Promise<void> {
     const configuredMs = await readOperatorStatementTimeoutMs(tx);
     const remainingMs = Math.floor(timeoutMs - (Date.now() - startedAtMs));
@@ -294,7 +299,7 @@ async function applyPostgresStatementBudget(tx: Tx, timeoutMs: number, startedAt
     // explicitly, so a limit the operator later loosens never leaves a
     // transaction unbounded. Prisma continues to own the interactive
     // transaction deadline, including between statements.
-    const budgetMs = configuredMs !== 0 && configuredMs < remainingMs ? configuredMs : remainingMs;
+    const budgetMs = resolvePostgresStatementBudgetMs(configuredMs, remainingMs);
     // PostgreSQL SET accepts no bound parameter. This integer comes only from
     // the operator setting or the existing transaction budget.
     await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = ${budgetMs}`);
@@ -365,7 +370,7 @@ async function runTransaction<T>(fn: (tx: Tx) => Promise<T>, options?: InTxOptio
     let transactionCallbackEntered = false;
     let transactionCallbackCompleted = false;
     let attemptTrace: WebLatencyTransactionAttempt | undefined;
-    let wrapped = async (tx: Tx, timeoutMs: number, acquisitionDeadlineAtMs: number, fence?: (tx: Tx) => Promise<void>, trace?: WebLatencyTransactionAttempt) => {
+    let wrapped = async (tx: Tx, timeoutMs: number, acquisitionDeadlineAtMs: number, fence?: (tx: Tx) => Promise<void>, trace?: WebLatencyTransactionAttempt, postgresFrame?: PostgresTransactionFrame) => {
         const attemptStartedAtMs = Date.now();
         if (isSqlTelemetryEnabled()) recordSqlTransaction();
         if (trace) trace.nativeCallbackStartedAtMs = attemptStartedAtMs;
@@ -383,14 +388,19 @@ async function runTransaction<T>(fn: (tx: Tx) => Promise<T>, options?: InTxOptio
             if (Date.now() >= expiresAtMs) throw new TransactionAttemptDeadlineExceededError();
         };
         const executeCallback = async () => {
-            if (provider === "postgres" && options?.readOnly) {
+            if (provider === "postgres" && options?.readOnly && !postgresFrame?.appliedReadOnly) {
                 await tx.$executeRaw`SET TRANSACTION READ ONLY`;
             }
             if (provider === "postgres") {
                 // Prisma's interactive deadline does not interrupt an in-flight SQL
                 // lock wait. Bound each SQL statement using the initial attempt budget;
                 // a late statement may finish after the interactive deadline.
-                await applyPostgresStatementBudget(tx, timeoutMs, attemptStartedAtMs);
+                if (postgresFrame?.appliedStatementTimeoutMs !== undefined) {
+                    const remainingMs = Math.floor(timeoutMs - (Date.now() - attemptStartedAtMs));
+                    if (remainingMs < 1) throw new TransactionAttemptDeadlineExceededError();
+                } else {
+                    await applyPostgresStatementBudget(tx, timeoutMs, attemptStartedAtMs);
+                }
             }
             // Keep all per-attempt state on this closure-owned object, rather than
             // assigning through Prisma's proxy onto a potentially shared client.
@@ -500,7 +510,22 @@ async function runTransaction<T>(fn: (tx: Tx) => Promise<T>, options?: InTxOptio
                 }
                 const trace = attemptTrace;
                 transactionStartSubmitted = true;
-                return await timeWebLatencyPhase('db.transaction.attempt', () => db.$transaction(tx => wrapped(tx, boundedTimeoutMs, attemptAcquisitionDeadlineAtMs, fence, trace), txOpts), options?.transactionClass, trace);
+                const runDbTransaction = (postgresFrame?: PostgresTransactionFrame) =>
+                    db.$transaction(tx => wrapped(tx, boundedTimeoutMs, attemptAcquisitionDeadlineAtMs, fence, trace, postgresFrame), txOpts);
+                const framedStatementTimeoutMs = operatorStatementTimeoutMs !== undefined
+                    ? resolvePostgresStatementBudgetMs(operatorStatementTimeoutMs, boundedTimeoutMs)
+                    : undefined;
+                return await timeWebLatencyPhase(
+                    'db.transaction.attempt',
+                    () => provider === "postgres"
+                        ? runWithPostgresTransactionFrame({
+                            readOnly: options?.readOnly === true,
+                            statementTimeoutMs: framedStatementTimeoutMs,
+                        }, runDbTransaction)
+                        : runDbTransaction(),
+                    options?.transactionClass,
+                    trace,
+                );
             };
             const result = admission
                 ? await admission.inLock(attempt, { deadlineAtMs: acquisitionDeadlineAtMs })

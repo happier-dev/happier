@@ -7,7 +7,7 @@ import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { resolveDefaultAuthOffboardingEnabled } from '@/app/auth/authPolicy';
 import { normalizePublicReleaseRingId, PUBLIC_RELEASE_RING_IDS } from '@happier-dev/release-runtime/releaseRings';
 
-import { buildHomeConfigEnv, projectHomeSettings, readHomeConfigFlag, resolveHomeSetting } from './homeConfigOverlay';
+import { buildHomeConfigEnv, composeHomeConfigEnv, projectHomeSettings, readHomeConfigEnvOrigin, readHomeConfigFlag, resolveHomeSetting } from './homeConfigOverlay';
 import { readHomeConfigValueSource } from './homeConfigProvenance';
 import { buildStartupHomeEnv } from './startupHomeEnv';
 
@@ -74,6 +74,60 @@ describe('buildHomeConfigEnv', () => {
     it('returns the env itself when nothing is persisted', () => {
         const env = { MAIL_PORT: '25' };
         expect(buildHomeConfigEnv(env, {}, REGISTRY)).toBe(env);
+    });
+
+    it('composes snapshots and overlays without cloning or materializing unrelated base env entries', () => {
+        let unrelatedReads = 0;
+        const base: Record<string, string | undefined> = {
+            MAIL_PORT: '25',
+            get UNRELATED_SECRET(): string {
+                unrelatedReads += 1;
+                throw new Error('Unrelated environment entry was materialized');
+            },
+        };
+        const origin = { base, settingsValues: {}, policyValues: {}, openedSecrets: {} };
+
+        for (let i = 0; i < 1_000; i += 1) {
+            const snapshot = composeHomeConfigEnv(origin, { registry: REGISTRY, snapshot: true });
+            expect(snapshot !== base).toBe(true);
+            expect(snapshot.MAIL_PORT).toBe('25');
+            expect(readHomeConfigEnvOrigin(snapshot)).toBe(origin);
+        }
+        expect(unrelatedReads).toBe(0);
+
+        const overlaid = buildHomeConfigEnv(base, { MAIL_HOST: 'smtp.home' }, REGISTRY);
+        expect(overlaid.MAIL_PORT).toBe('25');
+        expect(overlaid.MAIL_HOST).toBe('smtp.home');
+        expect(readHomeConfigValueSource(overlaid, 'MAIL_HOST')).toBe('home');
+        expect(unrelatedReads).toBe(0);
+    });
+
+    it('overrides blank keys on a frozen base, enforces read-only immutability, and reflects changes immediately', () => {
+        const frozenBase = Object.freeze({ MAIL_PORT: '  ', UNRELATED: 'kept' });
+        const overlaid = buildHomeConfigEnv(frozenBase, { MAIL_PORT: 2525 }, REGISTRY);
+        expect(overlaid.MAIL_PORT).toBe('2525');
+        expect(overlaid.UNRELATED).toBe('kept');
+        expect(Object.fromEntries(Object.entries(overlaid))).toEqual({ MAIL_PORT: '2525', UNRELATED: 'kept' });
+        expect(readHomeConfigValueSource({ ...overlaid }, 'MAIL_PORT')).toBe('home');
+        expect(() => {
+            (overlaid as Record<string, string | undefined>).MAIL_PORT = '999';
+        }).toThrow(TypeError);
+
+        const mutableBase: Record<string, string | undefined> = { MAIL_HOST: 'smtp.initial' };
+        const first = composeHomeConfigEnv(
+            { base: mutableBase, settingsValues: { MAIL_PORT: 2525 }, policyValues: {}, openedSecrets: {} },
+            { registry: REGISTRY, snapshot: true },
+        );
+        expect(first.MAIL_HOST).toBe('smtp.initial');
+        expect(first.MAIL_PORT).toBe('2525');
+        mutableBase.MAIL_HOST = 'smtp.updated';
+        const second = composeHomeConfigEnv(
+            { base: mutableBase, settingsValues: { MAIL_PORT: 2526 }, policyValues: {}, openedSecrets: {} },
+            { registry: REGISTRY, snapshot: true },
+        );
+        expect(second).not.toBe(first);
+        expect(second.MAIL_HOST).toBe('smtp.updated');
+        expect(second.MAIL_PORT).toBe('2526');
     });
 });
 

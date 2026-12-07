@@ -3,6 +3,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { db, getDbProviderFromEnv, initDbPostgres } from "@/storage/db";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
+import { createDbMaintenanceClient } from "@/storage/prisma";
+import { recordDriverStatements, type DriverStatementEvent } from "@/testkit/driverStatements";
 
 const postgres = getDbProviderFromEnv(process.env, "postgres") === "postgres";
 
@@ -112,6 +114,92 @@ describe.skipIf(!postgres)("PostgreSQL read-only transactions", () => {
             .toEqual({ seq: account.seq + 1 });
         expect(await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { seq: true } }))
             .toEqual({ seq: session.seq + 1 });
+    });
+
+    it("combines PostgreSQL BEGIN isolation, read-only mode, and statement_timeout into one wire statement without separate SET calls", async () => {
+        const statements: DriverStatementEvent[] = [];
+        const observedClient = await createDbMaintenanceClient("postgres", undefined, {
+            onDriverStatement: recordDriverStatements(event => statements.push(event)),
+        });
+        await observedClient.$connect();
+        const originalTransaction = db.$transaction;
+        db.$transaction = new Proxy(originalTransaction, {
+            apply: (_target, _receiver, args) => Reflect.apply(observedClient.$transaction, observedClient, args),
+        });
+        try {
+            // Prime one-time operator statement_timeout discovery before measuring steady-state framing.
+            await inReadSnapshot(async tx => tx.$queryRaw`SELECT 1::int AS primed`);
+
+            statements.length = 0;
+            const snapshotMode = await inReadSnapshot(async tx => {
+                const [mode] = await tx.$queryRaw<Array<{ readOnly: string; isolation: string; timeoutMs: number }>>`
+                    SELECT current_setting('transaction_read_only') AS "readOnly",
+                           current_setting('transaction_isolation') AS isolation,
+                           (EXTRACT(EPOCH FROM current_setting('statement_timeout')::interval) * 1000)::int AS "timeoutMs"
+                `;
+                return mode;
+            });
+            expect(snapshotMode).toEqual({ readOnly: "on", isolation: "repeatable read", timeoutMs: expect.any(Number) });
+            expect(snapshotMode.timeoutMs).toBeGreaterThan(0);
+            const snapshotQueries = statements.map(s => s.query.trim());
+            expect(snapshotQueries.filter(q => q.toUpperCase().startsWith("BEGIN"))).toEqual([
+                `BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY; SET LOCAL statement_timeout = ${snapshotMode.timeoutMs}`,
+            ]);
+            expect(snapshotQueries.filter(q => q.toUpperCase().startsWith("SET TRANSACTION"))).toEqual([]);
+            expect(snapshotQueries.filter(q => q.toUpperCase().startsWith("SET LOCAL"))).toEqual([]);
+
+            statements.length = 0;
+            const writeMode = await inTx(async tx => {
+                const [mode] = await tx.$queryRaw<Array<{ readOnly: string; isolation: string; timeoutMs: number }>>`
+                    SELECT current_setting('transaction_read_only') AS "readOnly",
+                           current_setting('transaction_isolation') AS isolation,
+                           (EXTRACT(EPOCH FROM current_setting('statement_timeout')::interval) * 1000)::int AS "timeoutMs"
+                `;
+                return mode;
+            }, { timeoutMs: 4_321 });
+            expect(writeMode).toEqual({ readOnly: "off", isolation: "read committed", timeoutMs: 4_321 });
+            const writeQueries = statements.map(s => s.query.trim());
+            expect(writeQueries.filter(q => q.toUpperCase().startsWith("BEGIN"))).toEqual([
+                "BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL statement_timeout = 4321",
+            ]);
+            expect(writeQueries.filter(q => q.toUpperCase().startsWith("SET TRANSACTION"))).toEqual([]);
+            expect(writeQueries.filter(q => q.toUpperCase().startsWith("SET LOCAL"))).toEqual([]);
+            // Confirm SET LOCAL did not leak onto the session after COMMIT (PgBouncer transaction-mode safety).
+            const [{ afterCommitTimeout }] = await observedClient.$queryRaw<Array<{ afterCommitTimeout: string }>>`
+                SELECT current_setting('statement_timeout') AS "afterCommitTimeout"
+            `;
+            expect(afterCommitTimeout).not.toBe("4321ms");
+
+            statements.length = 0;
+            const nested = await inReadSnapshot(async tx => {
+                const [outer] = await tx.$queryRaw<Array<{ readOnly: string; isolation: string }>>`
+                    SELECT current_setting('transaction_read_only') AS "readOnly",
+                           current_setting('transaction_isolation') AS isolation
+                `;
+                const inner = await inTx(async writer => {
+                    const [mode] = await writer.$queryRaw<Array<{ readOnly: string; isolation: string }>>`
+                        SELECT current_setting('transaction_read_only') AS "readOnly",
+                               current_setting('transaction_isolation') AS isolation
+                    `;
+                    return mode;
+                }, { timeoutMs: 2_345 });
+                return { outer, inner };
+            });
+            expect(nested).toEqual({
+                outer: { readOnly: "on", isolation: "repeatable read" },
+                inner: { readOnly: "off", isolation: "read committed" },
+            });
+            const nestedQueries = statements.map(s => s.query.trim());
+            expect(nestedQueries.filter(q => q.toUpperCase().startsWith("BEGIN"))).toEqual([
+                `BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY; SET LOCAL statement_timeout = ${snapshotMode.timeoutMs}`,
+                "BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL statement_timeout = 2345",
+            ]);
+            expect(nestedQueries.filter(q => q.toUpperCase().startsWith("SET TRANSACTION"))).toEqual([]);
+            expect(nestedQueries.filter(q => q.toUpperCase().startsWith("SET LOCAL"))).toEqual([]);
+        } finally {
+            db.$transaction = originalTransaction;
+            await observedClient.$disconnect();
+        }
     });
 
     it("keeps the Session/Artifact snapshot stable across writer commits and measures predicate locks", async () => {

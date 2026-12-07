@@ -327,6 +327,44 @@ describe("inTx", () => {
         ]);
     });
 
+    it("passes the resolved statement budget into the PostgreSQL transaction frame after discovery so the adapter can combine SET LOCAL with BEGIN", async () => {
+        applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres" });
+        vi.spyOn(Date, "now").mockReturnValue(1_000);
+        const statements: string[] = [];
+        const adapters = await import("./prismaDriverAdapters");
+        const framedTimeouts: Array<number | undefined> = [];
+        const frameSpy = vi.spyOn(adapters, "runWithPostgresTransactionFrame").mockImplementation(async (options, fn) => {
+            framedTimeouts.push(options.statementTimeoutMs);
+            const frame = {
+                readOnly: options.readOnly,
+                statementTimeoutMs: options.statementTimeoutMs,
+                claimed: true,
+                appliedReadOnly: options.readOnly,
+                // Simulate the PostgreSQL adapter applying `BEGIN ...; SET LOCAL statement_timeout = N` in one round-trip.
+                appliedStatementTimeoutMs: options.statementTimeoutMs,
+            };
+            return fn(frame);
+        });
+        try {
+            transaction.mockImplementation(async fn => fn({
+                ...transactionBoundary(),
+                async $queryRaw(query: TemplateStringsArray) {
+                    statements.push(query.join("?"));
+                    return [{ statement_timeout: "500ms" }];
+                },
+                async $executeRawUnsafe(query: string) { statements.push(query); return 0; },
+            }));
+            await inTx(async () => 1, { timeoutMs: 1_234 });
+            await inTx(async () => 2, { timeoutMs: 1_234 });
+            await inTx(async () => 3, { timeoutMs: 250 });
+            expect(framedTimeouts).toEqual([undefined, 500, 250]);
+            // Only the first transaction runs SHOW + SET LOCAL; subsequent transactions emit zero separate SET LOCAL calls.
+            expect(statements).toEqual(["SHOW statement_timeout", "SET LOCAL statement_timeout = 500"]);
+        } finally {
+            frameSpy.mockRestore();
+        }
+    });
+
     it("refuses an attempt that expires during budget discovery before invoking its callback", async () => {
         applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres", HAPPIER_DB_TX_MAX_RETRIES: "0" });
         let clock = 1_000;
@@ -1054,5 +1092,19 @@ describe("inTx", () => {
         await expect(inTx(async () => { throw failure; }, { deadlineAtMs: Date.now() + 60_000 }))
             .rejects.toMatchObject({ name: "TransactionConflictExhaustedError", cause: failure });
         expect(delayMock).not.toHaveBeenCalled();
+    });
+
+    it("falls back to SET TRANSACTION READ ONLY when the transport did not apply read-only in BEGIN", async () => {
+        applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres" });
+        const rawStatements: string[] = [];
+        transaction.mockImplementationOnce(async fn => fn({
+            ...transactionBoundary(),
+            async $executeRaw(query: TemplateStringsArray) {
+                rawStatements.push(query.join("?").trim());
+                return 0;
+            },
+        }));
+        await expect(inTx(async () => "ok", { readOnly: true, isolationLevel: "RepeatableRead" })).resolves.toBe("ok");
+        expect(rawStatements).toEqual(["SET TRANSACTION READ ONLY"]);
     });
 });

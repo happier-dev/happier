@@ -24,7 +24,72 @@ export type HomeSettingSource = 'deployment' | 'home' | 'default';
 /** Persisted Home setting values keyed by registry env name (secrets are stored separately). */
 export type PersistedHomeSettingValues = Readonly<Record<string, unknown>>;
 
-const hasOwn = (record: object, key: string): boolean => Object.prototype.hasOwnProperty.call(record, key);
+const hasOwn = (record: object, key: PropertyKey): boolean => Object.prototype.hasOwnProperty.call(record, key);
+
+const EMPTY_STRING_RECORD: Readonly<Record<string, string>> = Object.freeze({});
+
+function hasAnyOwnKey(record: object): boolean {
+    for (const key in record) {
+        if (hasOwn(record, key)) return true;
+    }
+    return false;
+}
+
+/**
+ * Read-only view over `base` with optional `overrides` (filled live Home/inferred values and
+ * provenance stamps). Avoids cloning or enumerating `base` (critical when `base === process.env`,
+ * where spreading crosses the C++ env proxy for every OS variable), while staying distinct from
+ * `base`, enforcing strict-mode immutability, and remaining compatible with frozen bases.
+ */
+function createReadOnlyEnvOverlay(
+    base: ServerConfigEnv,
+    overrides: Readonly<Record<PropertyKey, unknown>> | null,
+): ServerConfigEnv {
+    return new Proxy<Record<PropertyKey, unknown>>({}, {
+        get(_target, prop) {
+            if (overrides && hasOwn(overrides, prop)) return overrides[prop];
+            return Reflect.get(base, prop, base);
+        },
+        has(_target, prop) {
+            if (overrides && hasOwn(overrides, prop)) return true;
+            return Reflect.has(base, prop);
+        },
+        getOwnPropertyDescriptor(_target, prop) {
+            if (overrides && hasOwn(overrides, prop)) {
+                return { configurable: true, enumerable: true, writable: false, value: overrides[prop] };
+            }
+            const descriptor = Reflect.getOwnPropertyDescriptor(base, prop);
+            if (!descriptor) return undefined;
+            if ('get' in descriptor || 'set' in descriptor) {
+                return {
+                    configurable: true,
+                    enumerable: descriptor.enumerable,
+                    get: descriptor.get ? () => Reflect.apply(descriptor.get!, base, []) : undefined,
+                    set: undefined,
+                };
+            }
+            return {
+                configurable: true,
+                enumerable: descriptor.enumerable,
+                writable: false,
+                value: descriptor.value,
+            };
+        },
+        ownKeys() {
+            const baseKeys = Reflect.ownKeys(base);
+            if (!overrides) return baseKeys;
+            const overrideKeys = Reflect.ownKeys(overrides);
+            if (overrideKeys.length === 0) return baseKeys;
+            const seen = new Set<string | symbol>(baseKeys);
+            for (const key of overrideKeys) seen.add(key);
+            return Array.from(seen);
+        },
+        set() { return false; },
+        defineProperty() { return false; },
+        deleteProperty() { return false; },
+        setPrototypeOf() { return false; },
+    }) as ServerConfigEnv;
+}
 
 export type ResolvedHomeSetting = Readonly<{
     value: ServerConfigValue | null;
@@ -85,42 +150,51 @@ export function buildHomeConfigEnv(
     persisted: PersistedHomeSettingValues,
     registry: ServerConfigRegistry = SERVER_CONFIG_REGISTRY,
     /** Opened secrets in env-text form, keyed by registry name (sealed at rest by `homeSettings.ts`). */
-    openedSecrets: Readonly<Record<string, string>> = {},
+    openedSecrets: Readonly<Record<string, string>> = EMPTY_STRING_RECORD,
     /**
      * Values inferred on the hosting computer (the public address, §3.2), in env-text form. They
      * fill a key last — only when neither the deployment nor a persisted Home value sets it — and
      * are stamped `inferred`, so an inferred value never reads as the owner's or the operator's.
      */
-    inferred: Readonly<Record<string, string>> = {},
+    inferred: Readonly<Record<string, string>> = EMPTY_STRING_RECORD,
 ): ServerConfigEnv {
-    const filled = new Map<string, Readonly<{ text: string; source: 'home' | 'inferred' }>>();
-    for (const [key, text] of Object.entries(openedSecrets)) {
+    let filled: Map<string, Readonly<{ text: string; source: 'home' | 'inferred' }>> | null = null;
+    for (const key in openedSecrets) {
+        if (!hasOwn(openedSecrets, key)) continue;
         const entry = hasOwn(registry, key) ? registry[key] : undefined;
         if (!entry || entry.editable !== 'home' || entry.sensitivity !== 'secret' || entry.apply !== 'live') continue;
         if (readServerConfigRaw(env, entry)) continue;
-        filled.set(entry.key, { text, source: 'home' });
+        (filled ??= new Map()).set(entry.key, { text: openedSecrets[key]!, source: 'home' });
     }
-    for (const key of Object.keys(persisted)) {
+    for (const key in persisted) {
+        if (!hasOwn(persisted, key)) continue;
         const entry = hasOwn(registry, key) ? registry[key] : undefined;
         if (!entry) continue;
         const value = readLivePersistedValue(entry, env, persisted);
         if (value === undefined) continue;
-        filled.set(entry.key, { text: serializeServerConfigValue(entry, value), source: 'home' });
+        (filled ??= new Map()).set(entry.key, { text: serializeServerConfigValue(entry, value), source: 'home' });
     }
-    for (const [key, text] of Object.entries(inferred)) {
+    for (const key in inferred) {
+        if (!hasOwn(inferred, key)) continue;
+        const text = inferred[key]!;
         const entry = hasOwn(registry, key) ? registry[key] : undefined;
-        if (!entry || entry.apply !== 'live' || !text.trim() || filled.has(key) || readServerConfigRaw(env, entry)) continue;
-        filled.set(entry.key, { text, source: 'inferred' });
+        if (!entry || entry.apply !== 'live' || !text.trim() || filled?.has(key) || readServerConfigRaw(env, entry)) continue;
+        (filled ??= new Map()).set(entry.key, { text, source: 'inferred' });
     }
-    if (filled.size === 0) return env;
-    const overlay: Record<string, string | undefined> = { ...env };
+    if (!filled || filled.size === 0) return env;
+    const overrides: Record<PropertyKey, unknown> = {};
+    if (env !== process.env) {
+        for (const sym of Object.getOwnPropertySymbols(env)) {
+            overrides[sym] = Reflect.get(env, sym, env);
+        }
+    }
     const sources: Record<string, 'home' | 'inferred'> = {};
     for (const [key, { text, source }] of filled) {
-        overlay[key] = text;
+        overrides[key] = text;
         sources[key] = source;
     }
-    stampHomeConfigValues(overlay, sources);
-    return Object.freeze(overlay);
+    stampHomeConfigValues(overrides as Record<string, string | undefined>, sources);
+    return createReadOnlyEnvOverlay(env, Object.freeze(overrides));
 }
 
 /**
@@ -150,16 +224,21 @@ export function composeHomeConfigEnv(
     origin: HomeConfigEnvOrigin,
     options: Readonly<{ register?: boolean; registry?: ServerConfigRegistry; snapshot?: boolean }> = {},
 ): ServerConfigEnv {
+    const hasSettings = hasAnyOwnKey(origin.settingsValues);
+    const hasPolicy = hasAnyOwnKey(origin.policyValues);
+    const persisted = hasSettings && hasPolicy
+        ? { ...origin.settingsValues, ...origin.policyValues }
+        : hasPolicy ? origin.policyValues : origin.settingsValues;
     let env = buildHomeConfigEnv(
         origin.base,
-        { ...origin.settingsValues, ...origin.policyValues },
+        persisted,
         options.registry ?? SERVER_CONFIG_REGISTRY,
         origin.openedSecrets,
-        origin.inferred ?? {},
+        origin.inferred ?? EMPTY_STRING_RECORD,
     );
     if (env === origin.base) {
         if (!options.snapshot) return env;
-        env = Object.freeze({ ...env });
+        env = createReadOnlyEnvOverlay(origin.base, null);
     }
     if (options.register !== false) overlayOrigins.set(env, origin);
     return env;
