@@ -46,12 +46,13 @@ describe('Vercel internal platform producer', () => {
   });
 
   it.each([
-    { aliasAssigned: true, aliasError: { code: 'assignment_failed' } },
-    {},
-  ])('does not claim unconfirmed aliases as built-in domains (%j)', async aliasState => {
+    { aliasState: { aliasAssigned: true, aliasError: { code: 'assignment_failed' } }, state: 'failed' },
+    { aliasState: {}, state: 'succeeded' },
+  ])('reports Production as $state without publishing unconfirmed aliases', async ({ aliasState, state }) => {
     const h = boundary([{ body: { id: 'dpl_exact', readyState: 'READY', target: 'production', url: 'app-exact.vercel.app',
       alias: ['app.vercel.app'], ...aliasState } }]);
     const result = await provider.observeVercelDeployment({ ...selection, providerDeploymentId: 'dpl_exact' }, h.context);
+    expect(result).toMatchObject({ state, providerDeploymentId: 'dpl_exact' });
     expect(result).not.toHaveProperty('builtInUrls');
     expect(result).not.toHaveProperty('urls');
   });
@@ -71,12 +72,12 @@ describe('Vercel internal platform producer', () => {
     });
   });
 
-  it('keeps the unique address on Preview', async () => {
+  it('keeps the unique address on a ready Preview whose branch alias failed', async () => {
     const h = boundary([{ body: { id: 'dpl_exact', readyState: 'READY', target: null, url: 'app-exact.vercel.app',
-      aliasAssigned: true, alias: ['app-branch.vercel.app'] } }]);
+      aliasAssigned: false, aliasError: { code: 'assignment_failed' }, alias: ['app-branch.vercel.app'] } }]);
     const result = await provider.observeVercelDeployment({ providerDeploymentId: 'dpl_exact',
       providerIdentity: { ...identity, providerEnvironment: 'preview' }, providerEnvironment: { kind: 'native', selection: { kind: 'preview', gitBranch: 'feature/qa' } } }, h.context);
-    expect(result).toMatchObject({ urls: ['https://app-exact.vercel.app'] });
+    expect(result).toMatchObject({ state: 'succeeded', urls: ['https://app-exact.vercel.app'] });
   });
 
   it.each([

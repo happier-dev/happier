@@ -336,14 +336,17 @@ function observation(response: HttpResponse, context: VercelPlatformContext, pha
     case 'QUEUED': state = 'queued'; break;
     case 'INITIALIZING': case 'BUILDING': state = 'running'; break;
     case 'READY':
-      if (!expected.promotion) {
-        state = production && value.aliasAssigned === false && value.aliasError == null ? 'running' : 'succeeded';
-      } else if (value.target === 'production' && record(value.meta) && value.meta.action === 'promote') {
-        if (value.aliasError != null) state = 'failed';
-        else if (value.projectId === expected.project
-          && (value.aliasAssigned === true || typeof value.aliasAssigned === 'number')) state = 'succeeded';
-        else state = value.aliasAssigned === false ? 'running' : 'outcome_unknown';
-      } else state = 'outcome_unknown';
+      if (expected.promotion && (value.target !== 'production' || !record(value.meta) || value.meta.action !== 'promote')) {
+        state = 'outcome_unknown';
+      } else if (production && value.aliasError != null) {
+        // The build is ready, but Vercel failed to assign its serving aliases.
+        state = 'failed';
+      } else if (production && value.aliasAssigned === false) {
+        state = 'running';
+      } else if (expected.promotion && (value.projectId !== expected.project
+        || (value.aliasAssigned !== true && typeof value.aliasAssigned !== 'number'))) {
+        state = 'outcome_unknown';
+      } else state = 'succeeded';
       break;
     case 'ERROR': case 'BLOCKED': state = 'failed'; break;
     case 'CANCELED': state = 'cancelled'; break;
