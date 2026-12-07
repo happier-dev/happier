@@ -19,6 +19,7 @@ vi.mock("@/utils/logging/log", () => ({
     logger: { isLevelEnabled: () => false },
 }));
 
+const { db } = await import("@/storage/db");
 const inTxModule = await import("./inTx");
 const { inTx, inReadSnapshot, afterTx, getTransactionContext } = inTxModule;
 
@@ -183,5 +184,133 @@ describe("W18-B inTx hot-path V8 CPU cost contracts", () => {
             }),
             expect.any(String),
         );
+    });
+
+    it("resolves user-wrapped new Proxy(tx, ...) via WeakMap-miss fallback with zero outer Proxy on happy path", async () => {
+        applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres" });
+        const boundaryTx = transactionBoundary();
+        let receivedTx: unknown;
+        let observedTx!: typeof boundaryTx;
+        const ran: string[] = [];
+        let deferredOutsideCheck!: Promise<void>;
+
+        transaction.mockImplementationOnce(async (fn: any) => fn(boundaryTx));
+
+        await inTx(async (tx) => {
+            receivedTx = tx;
+            // Happy path still hands the exact transaction client without an outer Proxy.
+            expect(tx).toBe(boundaryTx);
+
+            const observed = new Proxy(tx, {
+                get(target, property) {
+                    return Reflect.get(target, property, target);
+                },
+            });
+            observedTx = observed as any;
+
+            const receiverObserved = new Proxy(tx, {
+                get(target, property, receiver) {
+                    const value: unknown = Reflect.get(target, property, receiver);
+                    return typeof value === "function" ? value.bind(target) : value;
+                },
+            });
+
+            const directCtx = getTransactionContext(tx);
+            expect(getTransactionContext(observed)).toBe(directCtx);
+            expect(getTransactionContext(observed, { optional: true })).toBe(directCtx);
+            expect(getTransactionContext(receiverObserved)).toBe(directCtx);
+
+            afterTx(observed, () => ran.push("observed-committed"));
+            afterTx(receiverObserved, () => ran.push("receiver-observed-committed"));
+
+            // Unrelated proxies and root `db` must still fail closed inside inTx.
+            const unrelatedProxy = new Proxy({}, {}) as any;
+            expect(getTransactionContext(unrelatedProxy, { optional: true })).toBeUndefined();
+            expect(() => getTransactionContext(unrelatedProxy)).toThrow(/inTx/);
+            expect(() => afterTx(unrelatedProxy, () => {})).toThrow(/outside inTx/);
+
+            expect(getTransactionContext(db as any, { optional: true })).toBeUndefined();
+            expect(() => getTransactionContext(db as any)).toThrow(/inTx/);
+            expect(() => afterTx(db as any, () => {})).toThrow(/outside inTx/);
+
+            // Schedule a continuation that inherits the ALS frame but executes after commit.
+            deferredOutsideCheck = new Promise<void>((resolve) => {
+                setTimeout(() => {
+                    expect(getTransactionContext(observed, { optional: true })).toBeUndefined();
+                    expect(() => afterTx(observed, () => {})).toThrow(/outside inTx/);
+                    resolve();
+                }, 0);
+            });
+        }, { transactionClass: "proxy-fallback" });
+
+        expect(receivedTx).toBe(boundaryTx);
+        expect(ran).toEqual(["observed-committed", "receiver-observed-committed"]);
+        expect(getTransactionContext(observedTx as any, { optional: true })).toBeUndefined();
+        expect(() => afterTx(observedTx as any, () => {})).toThrow(/outside inTx/);
+        await deferredOutsideCheck;
+    });
+
+    it("resolves outer observed Proxy accurately inside nested inTx even when Prisma proxies share a backing target", async () => {
+        applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres" });
+        const sharedBackingTarget = { ...inTxPostgresControlStatementMock };
+        const outerPrismaProxy = new Proxy(sharedBackingTarget, {});
+        const innerPrismaProxy = new Proxy(sharedBackingTarget, {});
+        let callIndex = 0;
+        transaction.mockImplementation(async (fn: any) => fn(callIndex++ === 0 ? outerPrismaProxy : innerPrismaProxy));
+
+        const fired: string[] = [];
+        let outerCtx: object | undefined;
+        let innerCtx: object | undefined;
+
+        await inTx(async (outerTx) => {
+            expect(outerTx).toBe(outerPrismaProxy);
+            outerCtx = getTransactionContext(outerTx);
+            const observedOuter = new Proxy(outerTx, {
+                get(target, property) {
+                    return Reflect.get(target, property, target);
+                },
+            });
+
+            await inTx(async (innerTx) => {
+                innerCtx = getTransactionContext(innerTx);
+                expect(innerCtx).not.toBe(outerCtx);
+
+                const observedInner = new Proxy(innerTx, {
+                    get(target, property) {
+                        return Reflect.get(target, property, target);
+                    },
+                });
+
+                expect(getTransactionContext(observedOuter)).toBe(outerCtx);
+                expect(getTransactionContext(observedInner)).toBe(innerCtx);
+
+                afterTx(observedOuter, () => fired.push("outer-from-inner"));
+                afterTx(observedInner, () => fired.push("inner"));
+
+                const unrelatedProxy = new Proxy({}, {}) as any;
+                expect(getTransactionContext(unrelatedProxy, { optional: true })).toBeUndefined();
+            }, { transactionClass: "nested-inner" });
+
+            // Inner transaction committed first; outer callback must not have fired yet.
+            expect(fired).toEqual(["inner"]);
+            expect(getTransactionContext(observedOuter)).toBe(outerCtx);
+            afterTx(observedOuter, () => fired.push("outer-after-inner"));
+        }, { transactionClass: "nested-outer" });
+
+        expect(fired).toEqual(["inner", "outer-from-inner", "outer-after-inner"]);
+    });
+
+    it("handles non-extensible transaction mocks safely without throwing during Proxy probing", async () => {
+        applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres" });
+        const frozenTx = Object.freeze({ ...inTxPostgresControlStatementMock });
+        transaction.mockImplementationOnce(async (fn: any) => fn(frozenTx));
+
+        await inTx(async (tx) => {
+            // Direct lookup still works via WeakMap.
+            expect(getTransactionContext(tx)).toBeDefined();
+            // Probing a Proxy over a non-extensible target fails closed cleanly instead of throwing TypeError.
+            const wrappedFrozen = new Proxy(tx, {});
+            expect(getTransactionContext(wrappedFrozen, { optional: true })).toBeUndefined();
+        });
     });
 });

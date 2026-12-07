@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { types } from "node:util";
 import { TransactionConflictExhaustedError, TransactionAcquisitionUnavailableError, TransactionDeadlineExceededError, isTransactionDeadlineExceededError } from "@/storage/transactionErrors";
 export { TransactionConflictExhaustedError, TransactionAcquisitionUnavailableError, TransactionDeadlineExceededError,
     isTransactionConflictExhaustedError, isTransactionAcquisitionUnavailableError, isTransactionDeadlineExceededError } from "@/storage/transactionErrors";
@@ -129,6 +131,17 @@ class TransactionAttemptDeadlineExceededError extends Error {
 // transaction proxies sharing one backing target stay completely isolated without
 // wrapping `tx` in an outer Proxy or writing properties onto the backing target.
 const transactionContexts = new WeakMap<object, TransactionContext>();
+const transactionProbeSymbol = Symbol("transaction-context-probe");
+interface ActiveTransactionFrame {
+    readonly tx: Tx;
+    readonly context: TransactionContext;
+    readonly parent: ActiveTransactionFrame | undefined;
+    readonly usesProbeTrap: boolean;
+}
+const activeTransactionContextStorage = new AsyncLocalStorage<ActiveTransactionFrame>();
+let activeProbeFrame: ActiveTransactionFrame | undefined;
+let activeProbeToken: symbol | undefined;
+
 interface TransactionContext extends TransactionContextView {
     callbacks: (() => void)[];
 }
@@ -139,11 +152,60 @@ export interface TransactionContextView {
     readonly requestId: string | undefined;
 }
 
+function proxyForwardsToTransactionClient(candidate: Tx, frame: ActiveTransactionFrame): boolean {
+    const token = Symbol();
+    if (frame.usesProbeTrap) {
+        const previousFrame = activeProbeFrame;
+        const previousToken = activeProbeToken;
+        activeProbeFrame = frame;
+        activeProbeToken = token;
+        try {
+            return (candidate as unknown as Record<symbol, unknown>)[transactionProbeSymbol] === token;
+        } catch {
+            return false;
+        } finally {
+            activeProbeFrame = previousFrame;
+            activeProbeToken = previousToken;
+        }
+    }
+    const probe = Symbol();
+    let installed = false;
+    try {
+        if (!Object.isExtensible(frame.tx)) return false;
+        installed = Reflect.set(frame.tx as unknown as object, probe, token);
+        if (!installed) return false;
+        return (candidate as unknown as Record<symbol, unknown>)[probe] === token;
+    } catch {
+        return false;
+    } finally {
+        if (installed) {
+            try {
+                Reflect.deleteProperty(frame.tx as unknown as object, probe);
+            } catch {
+                // Best-effort cleanup if a custom Proxy blocks deletion.
+            }
+        }
+    }
+}
+
+function resolveTransactionContext(tx: Tx): TransactionContext | undefined {
+    const direct = transactionContexts.get(tx);
+    if (direct) return direct;
+    // WeakMap-miss fallback only: support callers/harnesses that wrap `tx` in
+    // `new Proxy(tx, ...)` while keeping zero outer Proxy overhead on the happy path.
+    if (!tx || typeof tx !== "object" || tx === db || !types.isProxy(tx)) return undefined;
+    for (let frame = activeTransactionContextStorage.getStore(); frame !== undefined; frame = frame.parent) {
+        if (transactionContexts.get(frame.tx) !== frame.context) continue;
+        if (proxyForwardsToTransactionClient(tx, frame)) return frame.context;
+    }
+    return undefined;
+}
+
 /** Native Prisma transaction proxies may share their property backing target. */
 export function getTransactionContext(tx: Tx): object;
 export function getTransactionContext(tx: Tx, options: Readonly<{ optional: true }>): TransactionContextView | undefined;
 export function getTransactionContext(tx: Tx, options?: Readonly<{ optional: true }>): object | undefined {
-    const context = transactionContexts.get(tx);
+    const context = resolveTransactionContext(tx);
     if (!context && !options?.optional) throw new Error('Account publication requires an inTx() transaction');
     return context;
 }
@@ -243,7 +305,7 @@ export function afterTx(tx: Tx, callback: () => void) {
     // - Instead, schedule them with afterTx so they only fire after commit.
     //
     // `afterTx` is only valid for transactions created via `inTx()`.
-    const context = transactionContexts.get(tx);
+    const context = resolveTransactionContext(tx);
     if (!context) throw new Error('afterTx(tx, ...) called outside inTx() transaction');
     context.callbacks.push(callback);
 }
@@ -435,37 +497,47 @@ async function runTransaction<T>(
             }
             // Associate per-attempt state in WeakMap keyed by the transaction client's
             // own object identity, avoiding a per-attempt Proxy wrapper on the happy path.
-            // Fall back to a thin Proxy only if a mock client is reused concurrently.
+            // Fall back to a thin Proxy only if a mock client is reused concurrently
+            // or inside a nested inTx so shared-target Prisma proxies stay distinguishable.
             const context: TransactionContext = {
                 callbacks: [], readOnly: isReadOnly,
                 transactionClass: options?.transactionClass ?? "unspecified",
                 requestId,
             };
-            const scopedTx = transactionContexts.has(tx)
+            const parentFrame = activeTransactionContextStorage.getStore();
+            const needsScopedProxy = parentFrame !== undefined || transactionContexts.has(tx);
+            let frame!: ActiveTransactionFrame;
+            const scopedTx = needsScopedProxy
                 ? new Proxy(tx, {
                     get(target, property) {
+                        if (property === transactionProbeSymbol) {
+                            return activeProbeFrame === frame ? activeProbeToken : undefined;
+                        }
                         return Reflect.get(target, property, target);
                     },
                 })
                 : tx;
+            frame = { tx: scopedTx, context, parent: parentFrame, usesProbeTrap: needsScopedProxy };
             transactionContexts.set(scopedTx, context);
             try {
-                assertActive();
-                if (fence) await fence(scopedTx);
-                assertActive();
-                const result = webLatencyTraceEnabled
-                    ? await timeWebLatencyPhase('db.transaction.callback', () => fn(scopedTx), options?.transactionClass)
-                    : await fn(scopedTx);
-                assertActive();
-                if (!isReadOnly) {
-                    await flushAccountChangesInTx(scopedTx);
-                }
-                if (trace) trace.publicationCompletedAtMs = Date.now();
-                const resolvedResult = projectTransactionResult
-                    ? resolveTransactionResult(result)
-                    : result as ResolvedTransactionResult<T>;
-                assertActive();
-                return { result: resolvedResult, callbacks: context.callbacks };
+                return await activeTransactionContextStorage.run(frame, async () => {
+                    assertActive();
+                    if (fence) await fence(scopedTx);
+                    assertActive();
+                    const result = webLatencyTraceEnabled
+                        ? await timeWebLatencyPhase('db.transaction.callback', () => fn(scopedTx), options?.transactionClass)
+                        : await fn(scopedTx);
+                    assertActive();
+                    if (!isReadOnly) {
+                        await flushAccountChangesInTx(scopedTx);
+                    }
+                    if (trace) trace.publicationCompletedAtMs = Date.now();
+                    const resolvedResult = projectTransactionResult
+                        ? resolveTransactionResult(result)
+                        : result as ResolvedTransactionResult<T>;
+                    assertActive();
+                    return { result: resolvedResult, callbacks: context.callbacks };
+                });
             } finally {
                 transactionContexts.delete(scopedTx);
             }
