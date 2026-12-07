@@ -48,7 +48,10 @@ import {
 import { readStoredOpaquePresetLaunch } from './managedMachineProjection';
 import { markManagedMachineOfflineInTx, publishInactiveMachines } from '@/app/presence/timeout';
 import { readManagedWakeControllerPublicationAccountIdsInTx } from './managedWakeAvailability';
-import { closeInstalledMachinePublishersInTx, readInstalledMachinePublisherAccountIdsInTx } from '@/app/presence/sessionPublisherPresence';
+import { closeInstalledMachinePublishersInTx, readInstalledMachinePublisherAccountIdsInTx,
+    readInstalledMachinePublisherSessionIdsInTx } from '@/app/presence/sessionPublisherPresence';
+import { prepareSessionLifecyclePoolSelections, type SessionLifecyclePoolSelections,
+    type SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
 import { publishHostedTelegramWakeFailure } from '@/app/plugins/webhooks/hostedTelegramStatusNotice';
 
 /** Admission/control returns the exact retained opaque envelope, never a latest Preset read. */
@@ -540,13 +543,25 @@ export async function submitManagedIntent(canonical: ManagedControllerCurrentnes
 }
 
 /** Native facts reconcile the exact submitted or still-current admitted command, never a newer intent. */
-export async function reportManagedIntent(canonical: ManagedControllerIntentReportV1) {
+export async function reportManagedIntent(canonical: ManagedControllerIntentReportV1,
+    poolTransport?: SessionLifecyclePoolTransport) {
     const endedGuest = (row: StoredManagedMachine, intent: string | undefined, observation: ManagedControllerIntentReportV1['observation']) => {
         if (!row.enrolledMachineId) return null;
         const scope = { homeId: row.homeId, machineId: row.enrolledMachineId };
         if (intent === 'delete' && observation?.availability === 'absent') return { ...scope, deleted: true as const };
         return intent === 'stop' && observation?.power === 'stopped' ? scope : null;
     };
+    const possibleSessionIds = poolTransport ? await inReadSnapshot(async tx => {
+        const row = await readManagedMachineInTx(tx, canonical);
+        const pending = readManagedIntentReportAuthority(row, canonical);
+        const scope = pending ? endedGuest(row, pending.intent, canonical.observation) : null;
+        return scope?.deleted ? await readInstalledMachinePublisherSessionIdsInTx(tx, scope) : [];
+    }) : [];
+    const presetPoolSelectionsBySession = new Map<string, SessionLifecyclePoolSelections>();
+    if (poolTransport) for (const sessionId of new Set(possibleSessionIds)) {
+        presetPoolSelectionsBySession.set(sessionId, await prepareSessionLifecyclePoolSelections({
+            sessionId, event: 'parentTurnCancelled', transport: poolTransport }));
+    }
     return await inManagedMachinePublicationTx(canonical, async tx => {
         const row = await readManagedMachineInTx(tx, canonical);
         const admitted = readManagedAdmissionState(row.admittedInput);
@@ -566,7 +581,8 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
         const publishManagedTerminalPresence = async (observation: ManagedControllerIntentReportV1['observation']): Promise<void> => {
             const scope = endedGuest(row, pending.intent, observation);
             if (!scope) return;
-            await closeInstalledMachinePublishersInTx(tx, { ...scope, requestId: canonical.requestId });
+            await closeInstalledMachinePublishersInTx(tx, { ...scope, requestId: canonical.requestId,
+                presetPoolSelectionsBySession });
             const offline = await markManagedMachineOfflineInTx(tx, scope.machineId);
             if (offline) afterTx(tx, () => { void publishInactiveMachines([offline]); });
         };

@@ -40,6 +40,9 @@ import {
     type SessionTranscriptPublicationRecipientProjectionRow,
 } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { inReadSnapshot, inTx, transactionResult } from "@/storage/inTx";
+import { assertSessionOwnerInTx, type EffectiveSessionAccess } from '@/app/session/access/sessionAccess';
+import { prepareSessionLifecyclePoolSelections, type SessionLifecyclePoolSelections,
+    type SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
 import { afterTx } from '@/storage/inTx';
 import { isProjectedSessionStalledV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
 import { resolveActivityStalledEventIdentityV1 } from '@happier-dev/protocol/activity/eventIdentity';
@@ -445,6 +448,8 @@ type CloseSessionPublisherParams = Readonly<{
     settleLatestTurn?: boolean;
     deletedPlacement?: SessionInputMachineTargetV1;
     installedMachineCustody?: InstalledMachineTerminalCustody;
+    presetPoolSelections?: SessionLifecyclePoolSelections;
+    admittedAccess?: EffectiveSessionAccess;
 }>;
 
 async function closeSessionPublisherBindingInTx(
@@ -567,6 +572,8 @@ async function closeSessionPublisherBindingInTx(
             mutationId: params.mutationId,
             observedAt: now().getTime(),
             ...(retiredPlacement ? { machineDeleted: true } : {}),
+            presetPoolSelections: params.presetPoolSelections,
+            admittedAccess: params.admittedAccess,
         });
     if (turnResult && !turnResult.ok) {
         throw new Error(`Failed to settle publisher-close turn: ${turnResult.error}`);
@@ -659,9 +666,15 @@ export async function readInstalledMachinePublisherAccountIdsInTx(tx: Tx, scope:
         machineTerminalPublicationAudience(sessionIds, scope.deleted))).accountIds;
 }
 
+/** Read the same exact installed-publisher identities before native terminal reporting enters its write transaction. */
+export async function readInstalledMachinePublisherSessionIdsInTx(tx: Tx, scope: InstalledMachinePublisherScope): Promise<readonly string[]> {
+    return (await readInstalledMachinePublishersInTx(tx, scope)).map(({ binding }) => binding.sessionId);
+}
+
 /** Native power confirmation retires the exact installed publishers in the same commit. */
 export async function closeInstalledMachinePublishersInTx(tx: Tx, scope: InstalledMachinePublisherScope & Readonly<{
     requestId: string;
+    presetPoolSelectionsBySession?: ReadonlyMap<string, SessionLifecyclePoolSelections>;
 }>): Promise<void> {
     const publishers = await readInstalledMachinePublishersInTx(tx, scope);
     if (publishers.length === 0) return;
@@ -671,6 +684,7 @@ export async function closeInstalledMachinePublishersInTx(tx: Tx, scope: Install
         const result = await closeSessionPublisherBindingInTx(tx, { binding,
             authority: { kind: 'generation', publisherGeneration }, mutationId: scope.requestId,
             ...(scope.deleted ? { deletedPlacement: binding } : { settleLatestTurn: false }),
+            presetPoolSelections: scope.presetPoolSelectionsBySession?.get(binding.sessionId),
         }, () => new Date());
         if (result.status === 'closed') afterTx(tx, () => {
             void publishSessionPublisherClose({ sessionId: binding.sessionId, publisherAccountId: binding.accountId,
@@ -689,7 +703,10 @@ function sameBinding(a: SessionPublisherBinding, b: SessionPublisherBinding): bo
 }
 
 /** Owns the exact socket registration, monotonic reachability fence, touch, close, and Activity publication contract. */
-export function createSessionPublisherPresence(options: Readonly<{ now?: () => Date }> = {}) {
+export function createSessionPublisherPresence(options: Readonly<{
+    now?: () => Date;
+    poolTransport?: () => SessionLifecyclePoolTransport;
+}> = {}) {
     const now = options.now ?? (() => new Date());
     const registrations = new WeakMap<object, Registration>();
     const closeResults = new WeakMap<object, Promise<CloseSessionPublisherResult>>();
@@ -978,13 +995,21 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
         },
     );
 
-    const closeBinding = async (params: CloseSessionPublisherParams): Promise<CloseSessionPublisherResult> =>
-        await inTx(async (tx): Promise<PresenceInTxResult<CloseSessionPublisherResult>> => {
+    const closeBinding = async (params: CloseSessionPublisherParams): Promise<CloseSessionPublisherResult> => {
+        const admission = options.poolTransport && params.settleLatestTurn !== false
+            ? await inReadSnapshot(tx => assertSessionOwnerInTx({ tx,
+                accountId: params.binding.accountId, sessionId: params.binding.sessionId })) : null;
+        const admittedAccess = admission?.ok ? admission.access : undefined;
+        const presetPoolSelections = options.poolTransport && admittedAccess
+            ? await prepareSessionLifecyclePoolSelections({ sessionId: params.binding.sessionId,
+                event: 'parentTurnCancelled', transport: options.poolTransport() }) : undefined;
+        return await inTx(async (tx): Promise<PresenceInTxResult<CloseSessionPublisherResult>> => {
             const sessionIds = [params.binding.sessionId];
             await acquireSessionAccountCursorLocksInTx(tx, sessionIds, [], params.settleLatestTurn === false
                 ? machineTerminalPublicationAudience(sessionIds) : { includeLifecyclePublications: true });
-            return closeSessionPublisherBindingInTx(tx, params, now);
+            return closeSessionPublisherBindingInTx(tx, { ...params, presetPoolSelections, admittedAccess }, now);
         });
+    };
 
     const captureMachineStop = async (params: Readonly<{
         binding: SessionPublisherBinding;

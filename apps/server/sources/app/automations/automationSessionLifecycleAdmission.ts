@@ -8,8 +8,10 @@ import { type SessionTurnFactsV1 } from '@happier-dev/protocol/sessions/turns/se
 
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { parseStoredSessionTurnFacts } from "@/app/session/turns/parseSessionTurnState";
-import { afterTx, inTx, type Tx } from "@/storage/inTx";
+import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { decodeSessionStoredContent } from '@/storage/sessionMachineStoredContent';
 import { getDbProviderFromEnv } from "@/storage/prisma";
+import { db } from '@/storage/db';
 import { log } from '@/utils/logging/log';
 import { timeWebLatencyPhase } from '@/utils/webLatencyTrace';
 
@@ -22,6 +24,71 @@ import {
 import { decodeAutomationSessionLifecycleConfiguration } from "./automationSessionLifecycleConfigurationCodec";
 import { portableQueryChunks as automationPortableQueryChunks } from "@/storage/portableQueryChunks";
 import { readAutomationLifecycleOriginRunIdTx, readAutomationRunCauseChainTx } from "./automationTriggerCauseChain";
+import { resolveAutomationPresetPoolSelections, type AutomationPresetPoolSelection } from './automationPresetPoolSelection';
+import type { SessionInitialTriggerAdmissionV1 } from '@happier-dev/protocol/sessions/creation/sessionInitialTriggerAdmissionV1';
+
+export type SessionLifecyclePoolTransport = Pick<Parameters<typeof resolveAutomationPresetPoolSelections>[0], 'io' | 'forwardRpcForUser'>;
+export type SessionLifecyclePoolSelections = ReadonlyMap<string, ReadonlyMap<string, AutomationPresetPoolSelection>>;
+
+/** Prepare possible existing trigger targets outside the Session write transaction. Membership stays authoritative in that transaction. */
+export async function prepareSessionLifecyclePoolSelections(params: Readonly<{
+    sessionId: string;
+    event: SessionLifecycleOccurrence['event'];
+    transport: SessionLifecyclePoolTransport;
+}>): Promise<SessionLifecyclePoolSelections> {
+    const candidates = await inReadSnapshot(async tx => {
+        const session = await tx.session.findUnique({ where: { id: params.sessionId } }).then(row => row && decodeSessionStoredContent(row));
+        if (!session) return [];
+        const [{ rows }] = await readAutomationSessionLifecycleCandidatesInTx(tx, [session]);
+        return rows;
+    });
+    const byAccount = new Map<string, Array<{ automationId: string; requestKey: string }>>();
+    for (const row of candidates) {
+        const requests = byAccount.get(row.automation.accountId) ?? [];
+        requests.push({ automationId: row.automationId, requestKey: `${row.id}:${params.sessionId}:${params.event}` });
+        byAccount.set(row.automation.accountId, requests);
+    }
+    const selections = new Map<string, ReadonlyMap<string, AutomationPresetPoolSelection>>();
+    for (const [accountId, requests] of byAccount) {
+        selections.set(accountId, await resolveAutomationPresetPoolSelections({ accountId, requests, ...params.transport }));
+    }
+    return selections;
+}
+
+/** A newborn row has no persisted source identity yet. Preflight possible audience triggers and the exact prepared birth definitions. */
+export async function prepareNewbornSessionLifecyclePoolSelections(params: Readonly<{
+    accountId: string;
+    audienceAccountIds: readonly string[];
+    initialTriggers: readonly SessionInitialTriggerAdmissionV1[];
+    requestKey: string;
+    transport: SessionLifecyclePoolTransport;
+}>): Promise<SessionLifecyclePoolSelections> {
+    const accounts = [...new Set([params.accountId, ...params.audienceAccountIds])];
+    const rows = (await Promise.all(automationPortableQueryChunks({ values: accounts, bindingsPerValue: 1,
+        fixedBindings: 2 }).map(accountIds => db.automationTrigger.findMany({
+        where: { kind: 'sessionLifecycle', deletedAt: null,
+            automation: { accountId: { in: [...accountIds] }, deletedAt: null } },
+        select: { id: true, automationId: true, automation: { select: { accountId: true } } },
+    })))).flat();
+    type Request = Parameters<typeof resolveAutomationPresetPoolSelections>[0]['requests'][number];
+    const requestsByAccount = new Map<string, Request[]>();
+    for (const row of rows) {
+        const requests = requestsByAccount.get(row.automation.accountId) ?? [];
+        requests.push({ automationId: row.automationId, requestKey: `${params.requestKey}:${row.id}` });
+        requestsByAccount.set(row.automation.accountId, requests);
+    }
+    for (const admission of params.initialTriggers) {
+        const requests = requestsByAccount.get(params.accountId) ?? [];
+        requests.push({ automationId: admission.automationId, requestKey: `${params.requestKey}:${admission.automationId}`,
+            executionRecipe: admission.executionRecipe });
+        requestsByAccount.set(params.accountId, requests);
+    }
+    const selections = new Map<string, ReadonlyMap<string, AutomationPresetPoolSelection>>();
+    for (const [accountId, requests] of requestsByAccount) {
+        selections.set(accountId, await resolveAutomationPresetPoolSelections({ accountId, requests, ...params.transport }));
+    }
+    return selections;
+}
 
 export type SessionLifecycleAdmissionResult = Readonly<{
     triggerId: string;
@@ -108,6 +175,7 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
     accountId: string;
     sourceSession: AutomationSessionLifecycleSourceFacts;
     recipientAccountIds: readonly string[];
+    presetPoolSelections?: SessionLifecyclePoolSelections;
 } & SessionLifecycleAdmissionSource>): Promise<ReadonlyArray<SessionLifecycleAdmissionResult>> {
     const launchProfileId = params.sourceSession.launchProfileDigest;
     const occurrence = AutomationSessionLifecycleOccurrenceEvidenceV1Schema.parse(launchProfileId
@@ -174,6 +242,7 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
                         await admitSessionLifecycleCandidatesTx({
                             ...params, tx, accountId, occurrence,
                             resolvedOriginRunId,
+                            presetPoolSelections: params.presetPoolSelections,
                             rows: accountRows,
                         });
                     });
@@ -250,6 +319,7 @@ async function admitSessionLifecycleCandidatesTx(params: Readonly<{
     occurrence: SessionLifecycleOccurrence;
     resolvedOriginRunId?: string | null;
     rows: readonly SessionLifecycleCandidateRow[];
+    presetPoolSelections?: SessionLifecyclePoolSelections;
 }>): Promise<ReadonlyArray<SessionLifecycleAdmissionResult>> {
     const { occurrence, rows } = params;
 
@@ -485,6 +555,7 @@ async function admitSessionLifecycleCandidatesTx(params: Readonly<{
         accountId: params.accountId,
         alreadyLockedScopedTriggerIds: new Set(lockedScopedById.keys()),
         admissions,
+        presetPoolSelections: params.presetPoolSelections?.get(params.accountId),
     });
 
     const restoreTriggerIds: string[] = [];

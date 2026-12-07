@@ -20,7 +20,7 @@ import { isPrismaErrorCode } from "@/storage/prisma";
 import { createAutomationInTx } from "@/app/automations/automationCrudService";
 import { AutomationValidationError } from "@/app/automations/automationValidation";
 import { AutomationStoredContentReadError } from "@/app/automations/automationStoredContentRead";
-import { admitSessionLifecycleAutomationRunsTx } from "@/app/automations/automationSessionLifecycleAdmission";
+import { admitSessionLifecycleAutomationRunsTx, type SessionLifecyclePoolSelections } from "@/app/automations/automationSessionLifecycleAdmission";
 import { resolveAutomationRecipeFeaturePolicy } from "@/app/automations/automationRecipeFeaturePolicy";
 import type { AutomationTriggerCreateRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
@@ -189,6 +189,7 @@ export async function insertLayout1SessionRowInTx(
         sessionId?: string;
         validatedInitialAccessAudience?: readonly string[];
         sessionCreationAuthorization?: SessionCreationExecutionAuthorization;
+        presetPoolSelections?: SessionLifecyclePoolSelections;
     }>,
 ): Promise<Readonly<{ session: CreatedSessionRow; ownerDataEncryptionKey: string | null; machineAccessBindingCommittedFor?: string }>> {
     const { prepared, effectiveEncryptionMode } = params;
@@ -428,6 +429,7 @@ export async function insertLayout1SessionRowInTx(
                     accountId: prepared.accountId,
                     input: boundInput.data,
                     newbornSession: session,
+                    presetPoolSelections: params.presetPoolSelections?.get(prepared.accountId),
                 });
             }
         } catch (error) {
@@ -441,6 +443,7 @@ export async function insertLayout1SessionRowInTx(
     const birthRecipientAccountIds = [prepared.accountId, ...accessResult.effects.accountCursors.keys()];
     const lifecycleAdmissions = await admitSessionLifecycleAutomationRunsTx({
         tx, accountId: prepared.accountId,
+        presetPoolSelections: params.presetPoolSelections,
         sourceSession: { ...session, birthMachineId, birthRecipientAccountIds },
         recipientAccountIds: birthRecipientAccountIds,
         occurrence: { v: 1, kind: "sessionLifecycle", event: "sessionStarted",

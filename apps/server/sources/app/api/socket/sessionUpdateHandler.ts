@@ -1460,6 +1460,7 @@ export function sessionUpdateHandler(
                     ...(parsedUserActionRequiredOccurrences?.success
                         ? { userActionRequiredOccurrences: parsedUserActionRequiredOccurrences.data }
                         : {}),
+                    poolTransport: { io: socket.nsp.server, forwardRpcForUser: createServerRpcForwarder({ io: socket.nsp.server }) },
                     ...(runtimeComposition ? { runtimeComposition } : {}),
                     ...(admission?.principalKind === "ephemeral-session-runner" && publisherAuthority
                         ? {
@@ -1654,6 +1655,7 @@ export function sessionUpdateHandler(
                 actorUserId: userId,
                 mutation: parsed.data,
                 authentication: readSessionAccessAuthenticationFromSocket(socket),
+                poolTransport: { io: socket.nsp.server, forwardRpcForUser: createServerRpcForwarder({ io: socket.nsp.server }) },
                 ...(runtimeComposition ? { runtimeComposition } : {}),
             });
             const committedAt = Date.now();

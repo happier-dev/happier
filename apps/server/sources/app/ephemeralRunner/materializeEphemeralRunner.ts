@@ -31,6 +31,9 @@ import {
     type FreshBoundLayout1SessionCreateRejection,
 } from "@/app/session/create/prepareLayout1SessionCreate";
 import { inTx } from "@/storage/inTx";
+import { inReadSnapshot } from '@/storage/inTx';
+import { readInitialSessionAccessFenceAccountIdsInTx } from '@/app/session/access/sessionAccessGrantService';
+import { prepareNewbornSessionLifecyclePoolSelections, type SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
 import { readRunnerBrokerReadinessProjectionInTx } from "@/app/teams/credentials/runnerBrokerReadinessAuthorization";
 import {
     readRunnerCreatorCurrentnessInTx,
@@ -123,11 +126,19 @@ export async function materializeEphemeralRunner(params: Readonly<{
     request: unknown;
     authentication: SessionAccessAuthentication;
     env: NodeJS.ProcessEnv;
+    poolTransport?: SessionLifecyclePoolTransport;
 }>): Promise<MaterializeEphemeralRunnerResult> {
     const parsed = RunnerMaterializationRequestV1Schema.safeParse(params.request);
     if (!parsed.success) return { status: "invalid_request" };
     const request = parsed.data;
     const bootstrap = storedRunnerBootstrap(request);
+    const audienceAccountIds = params.poolTransport ? await inReadSnapshot(tx =>
+        readInitialSessionAccessFenceAccountIdsInTx(tx, request.session)) : [];
+    const presetPoolSelections = params.poolTransport ? await prepareNewbornSessionLifecyclePoolSelections({
+        accountId: params.creatorAccountId, audienceAccountIds, initialTriggers: [],
+        requestKey: `${params.creatorAccountId}:${request.activationId}:sessionStarted`,
+        transport: params.poolTransport,
+    }) : undefined;
     try {
         return await inTx(async (tx): Promise<MaterializeEphemeralRunnerResult> => {
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, params.creatorAccountId, "content");
@@ -314,6 +325,7 @@ export async function materializeEphemeralRunner(params: Readonly<{
                 prepared: prepared.prepared,
                 sessionId: row.sessionId,
                 authentication: readRunnerActivationAuthentication(row, params.env),
+                presetPoolSelections,
             });
             if (session.kind !== "created") return projectSessionCreateRejection(session.rejection);
 

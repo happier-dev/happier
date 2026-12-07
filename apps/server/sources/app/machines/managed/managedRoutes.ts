@@ -527,10 +527,12 @@ export function registerManagedMachineRoutes(app: Fastify): void {
     app.post("/v1/machines/managed/controller/report-intent", { preHandler: app.authenticate, schema: { body: ManagedControllerIntentReportV1Schema } }, async (request, reply) => respond(reply, async () => {
         if (request.headers[MANAGED_POLICY_PROOF_HEADER] !== undefined) {
             await requireManagedPolicyRequest(request, '/v1/machines/managed/controller/report-intent', request.body, 'report');
-            return reportManagedIntent(request.body);
+            return reportManagedIntent(request.body,
+                { io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser });
         }
         await requireManagedOperationRequest(request, request.body, effects, { submittedReport: true });
-        return reportManagedIntent(request.body);
+        return reportManagedIntent(request.body,
+            { io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser });
     }));
     app.post(managedMachineActionEndpointPathV1("machines.managed.list"), { preHandler: app.authenticate, schema: { body: ManagedMachineActionInputSchemasV1["machines.managed.list"], response: { 200: ManagedMachineActionOutputSchemasV1["machines.managed.list"] } } }, async (request, reply) => respond(reply, async () => {
         const admitted = request.externalActionDeploymentTargetRetentionAdmission;

@@ -4,7 +4,7 @@ import { applySessionArchiveTransitionToFollowsInTx } from "@/app/session/follow
 import { applySessionArchiveTransitionToManagerInTx } from "@/app/session/follow/sessionManagerService";
 import { applySessionArchiveWaitingTurnsInTx } from '@/app/session/sessionWriteService';
 import type { Tx } from "@/storage/inTx";
-import { admitSessionLifecycleAutomationRunsTx } from "@/app/automations/automationSessionLifecycleAdmission";
+import { admitSessionLifecycleAutomationRunsTx, type SessionLifecyclePoolSelections } from "@/app/automations/automationSessionLifecycleAdmission";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { publishSessionProviderBrokerConsumersChangedInTx } from '@/app/providers/brokerConsumerChanges';
 
@@ -17,6 +17,7 @@ export async function transitionSessionArchiveStateInTx(params: Readonly<{
     meaningfulActivityAt?: Date;
     /** The HTTP owner has already verified this exact Run's Machine publisher. */
     originRunId?: string;
+    presetPoolSelections?: SessionLifecyclePoolSelections;
 }>) {
     if (params.wasArchived === (params.archivedAt !== null) && params.meaningfulActivityAt === undefined) {
         return {
@@ -63,6 +64,7 @@ export async function transitionSessionArchiveStateInTx(params: Readonly<{
             tx: params.tx,
             accountId: session.accountId,
             sourceSession: session, recipientAccountIds: [session.accountId],
+            presetPoolSelections: params.presetPoolSelections,
             occurrence: {
                 v: 1, kind: "sessionLifecycle", event: "sessionArchived",
                 sourceSessionId: session.id, occurredAt: params.archivedAt.getTime(),

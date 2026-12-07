@@ -122,6 +122,9 @@ import {
 } from "@/app/session/metadata/sessionOwnerMetadataPersistence";
 import {
     admitSessionLifecycleAutomationRunsTx,
+    prepareSessionLifecyclePoolSelections,
+    type SessionLifecyclePoolSelections,
+    type SessionLifecyclePoolTransport,
     type SessionLifecycleAdmissionResult,
 } from "@/app/automations/automationSessionLifecycleAdmission";
 import { rejoinAutomationOccurrenceInsertRace } from "@/app/automations/automationOccurrencePersistence";
@@ -808,7 +811,7 @@ type SessionMutationContextTypedResult = Exclude<SessionMutationContextResult, {
 
 type SessionMutationContextInput =
     | Readonly<{ actorUserId: string; sessionId: string; kind: "owner"; admittedAccess?: EffectiveSessionAccess }>
-    | Readonly<{ actorUserId: string; sessionId: string; kind: "capability"; capability: SessionCapability; authentication: SessionAccessAuthentication; preserveAccessFailure?: boolean }>;
+    | Readonly<{ actorUserId: string; sessionId: string; kind: "capability"; capability: SessionCapability; authentication: SessionAccessAuthentication; preserveAccessFailure?: boolean; admittedAccess?: EffectiveSessionAccess }>;
 type SessionMutationContextPreservingInput = Readonly<{
     actorUserId: string;
     sessionId: string;
@@ -882,11 +885,11 @@ async function readSessionMutationContextInTx(
         }) }).then(decodeSessionStoredContent);
     if (!row) return { ok: false, error: "session-not-found" };
     const session = pickSelectedFields(row, contextSelect);
-    const admitted: SessionCapabilityAssertion = params.kind === "owner" && !params.admittedAccess
-        ? await assertSessionOwnerInTx({ ...input, row })
-        : params.kind === "capability"
-            ? await assertSessionCapabilityInTx({ ...input, capability: params.capability, authentication: params.authentication, row })
-            : params.admittedAccess ? { ok: true as const, access: params.admittedAccess } : { ok: false, reason: "unavailable" };
+    const admitted: SessionCapabilityAssertion = params.admittedAccess
+        ? { ok: true, access: params.admittedAccess }
+        : params.kind === "owner"
+            ? await assertSessionOwnerInTx({ ...input, row })
+            : await assertSessionCapabilityInTx({ ...input, capability: params.capability, authentication: params.authentication, row });
     if (!admitted.ok) return { ok: false, error: mapSessionMutationContextFailure(params, admitted.reason) };
     const rawOwnerAccount = row.account as Partial<AccountDisplayProfileRow> | undefined;
     const sessionOwnerAccountProfile: AccountDisplayProfileRow | null =
@@ -946,8 +949,14 @@ async function loadSessionMutationContextForCapabilityInTx(
 }
 
 /** Publisher and storage-owner mutation context never broadens to collaborators. */
-export async function loadSessionOwnerMutationContextInTx(tx: Tx, params: { actorUserId: string; sessionId: string }): Promise<SessionMutationContextResult> {
-    return loadSessionMutationContextInTx(tx, { actorUserId: params.actorUserId, sessionId: params.sessionId, kind: "owner" });
+export async function loadSessionOwnerMutationContextInTx(tx: Tx, params: { actorUserId: string; sessionId: string; admittedAccess?: EffectiveSessionAccess }): Promise<SessionMutationContextResult> {
+    return loadSessionMutationContextInTx(tx, { actorUserId: params.actorUserId, sessionId: params.sessionId,
+        kind: "owner", ...(params.admittedAccess ? { admittedAccess: params.admittedAccess } : {}) });
+}
+
+async function preflightOwnerSessionLifecycleAccess(accountId: string, sessionId: string): Promise<EffectiveSessionAccess | undefined> {
+    const admission = await inReadSnapshot(tx => assertSessionOwnerInTx({ tx, accountId, sessionId }));
+    return admission.ok ? admission.access : undefined;
 }
 
 /** The violated unique constraint as names: its fields (SQLite) or its index name (PostgreSQL, MySQL). */
@@ -2564,11 +2573,13 @@ async function publishCommittedSessionRequestOccurrencesInTx(tx: Tx, input: Read
     agentStateVersion: number;
     source: Readonly<{ latestTurnId: string | null; latestTurnStatus: string | null; seq: number }>;
     occurrences: readonly SessionUserActionRequiredOccurrenceV1[];
+    presetPoolSelections?: SessionLifecyclePoolSelections;
     runtimeComposition?: SubmitSessionActivityRemoteAlertsParams['runtimeComposition'];
 }>): Promise<void> {
     for (const occurrence of input.occurrences) {
         const lifecycleAdmissions = await admitSessionLifecycleAutomationRunsTx({
             tx, accountId: input.ownerAccountId,
+            presetPoolSelections: input.presetPoolSelections,
             sourceSession: input.sourceSession, recipientAccountIds: input.recipientAccountIds,
             occurrence: {
                 v: 1, kind: 'sessionLifecycle', event: 'userActionRequired', sourceSessionId: input.sessionId,
@@ -2615,6 +2626,7 @@ export async function updateSessionAgentState(params: {
     pendingUserActionRequestCount?: number;
     pendingRequestNewestCreatedAt?: number | null;
     userActionRequiredOccurrences?: readonly SessionUserActionRequiredOccurrenceV1[];
+    poolTransport?: SessionLifecyclePoolTransport;
     runtimeComposition?: SubmitSessionActivityRemoteAlertsParams["runtimeComposition"];
     restrictedRuntimePrecondition?: Readonly<{
         publisherAuthority: CurrentSessionPublisherAuthority;
@@ -2643,6 +2655,11 @@ export async function updateSessionAgentState(params: {
     }
 
     try {
+        const admittedAccess = params.poolTransport && parsedUserActionRequiredOccurrences.data.length > 0
+            ? await preflightOwnerSessionLifecycleAccess(actorUserId, sessionId) : undefined;
+        const presetPoolSelections = params.poolTransport && parsedUserActionRequiredOccurrences.data.length > 0 && admittedAccess
+            ? await prepareSessionLifecyclePoolSelections({ sessionId, event: 'userActionRequired', transport: params.poolTransport })
+            : undefined;
         return await inTx(async (tx): Promise<SessionWriteInTxResult<UpdateSessionAgentStateResult>> => {
             if (parsedUserActionRequiredOccurrences.data.length > 0) {
                 await acquireSessionAccountCursorLocksInTx(tx, [sessionId], [], { includeLifecyclePublications: true });
@@ -2668,6 +2685,7 @@ export async function updateSessionAgentState(params: {
             const access = await loadSessionOwnerMutationContextInTx(tx, {
                 actorUserId,
                 sessionId,
+                ...(admittedAccess ? { admittedAccess } : {}),
             });
             if (!access.ok) {
                 return { ok: false, error: access.error };
@@ -2712,6 +2730,7 @@ export async function updateSessionAgentState(params: {
                 sessionId, ownerAccountId: access.sessionOwnerId, source: written.previous,
                 sourceSession: { ...access.sessionState, id: sessionId }, recipientAccountIds: access.recipientAccountIds,
                 agentStateVersion: written.agentState.version, occurrences: parsedUserActionRequiredOccurrences.data,
+                presetPoolSelections,
                 ...(params.runtimeComposition ? { runtimeComposition: params.runtimeComposition } : {}),
             });
             const recipientCursors = await markSessionProjectionRecipientsChanged({
@@ -3360,6 +3379,8 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
         | Readonly<{ kind: "credential"; authentication: SessionAccessAuthentication }>
         | Readonly<{ kind: "session_owner_runtime" }>;
     runtimeComposition?: SubmitSessionActivityRemoteAlertsParams["runtimeComposition"];
+    presetPoolSelections?: SessionLifecyclePoolSelections;
+    admittedAccess?: EffectiveSessionAccess;
 }): Promise<SessionWriteInTxResult<ApplySessionTurnMutationResult>> {
     const tx = params.tx;
     const sessionId = params.turnMutation.sessionId;
@@ -3392,7 +3413,8 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
         actorUserId: params.actorUserId,
         sessionId,
         ...(params.principal.kind === "credential"
-            ? { kind: "capability", capability: "submitAgentInput", authentication: params.principal.authentication } as const
+            ? { kind: "capability", capability: "submitAgentInput", authentication: params.principal.authentication,
+                ...(params.admittedAccess ? { admittedAccess: params.admittedAccess } : {}) } as const
             : { kind: "owner" } as const),
     });
         if (!access.ok) {
@@ -3694,6 +3716,7 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
             const lifecycleAdmissions = await admitSessionLifecycleAutomationRunsTx({
                 tx,
                 accountId: writeAuthority.accountId,
+                presetPoolSelections: params.presetPoolSelections,
                 sourceSession: { ...session, id: sessionId }, recipientAccountIds: access.recipientAccountIds,
                 sourceTurnFacts: parseStoredSessionTurnFacts(appliedTurn),
                 occurrence: {
@@ -3814,11 +3837,30 @@ async function applySessionTurnMutationWithOwnerAccess(params: {
     turnMutation: SessionTurnMutationV1;
     authentication: SessionAccessAuthentication;
     runtimeComposition?: SubmitSessionActivityRemoteAlertsParams["runtimeComposition"];
+    poolTransport?: SessionLifecyclePoolTransport;
 }): Promise<ApplySessionTurnMutationResult> {
+    const hasLifecycleOccurrence = producesAutomationSessionLifecycleOccurrence(params.turnMutation.action);
+    const preflightAccess = params.poolTransport && hasLifecycleOccurrence
+        ? await inReadSnapshot(tx => resolveSessionAccessForOperation(tx, {
+            accountId: params.actorUserId, sessionId: params.turnMutation.sessionId,
+            capability: 'submitAgentInput', authentication: params.authentication,
+        })) : null;
+    const admittedAccess = preflightAccess?.status === 'allowed' ? preflightAccess.access : undefined;
+    const presetPoolSelections = params.poolTransport && hasLifecycleOccurrence && admittedAccess
+        ? await prepareSessionLifecyclePoolSelections({
+            sessionId: params.turnMutation.sessionId,
+            event: params.turnMutation.action === 'begin' ? 'parentTurnStarted'
+                : params.turnMutation.action === 'fail' ? 'parentTurnFailed'
+                : params.turnMutation.action === 'cancel' || params.turnMutation.action === 'end_session'
+                    ? 'parentTurnCancelled' : 'parentTurnCompleted',
+            transport: params.poolTransport,
+        }) : undefined;
     const operation = async () => await inTx(
         async (tx) => await applySessionTurnMutationWithOwnerAccessInTx({
             tx,
             ...params,
+            presetPoolSelections,
+            admittedAccess,
             markParticipants: true,
             principal: { kind: "credential", authentication: params.authentication },
         }),
@@ -3869,6 +3911,8 @@ export async function applyLatestSessionTurnEndInTx(params: Readonly<{
     mutationId: string;
     observedAt: number;
     machineDeleted?: true;
+    presetPoolSelections?: SessionLifecyclePoolSelections;
+    admittedAccess?: EffectiveSessionAccess;
 }>): Promise<ApplySessionTurnMutationResult | null> {
     const session = await params.tx.session.findUnique({
         where: { id: params.sessionId },
@@ -3893,6 +3937,8 @@ export async function applyLatestSessionTurnEndInTx(params: Readonly<{
             : ExactSessionTurnEndMutationV1Schema.parse({ ...end, action: "end_session" }),
         markParticipants: false,
         principal: { kind: "session_owner_runtime" },
+        presetPoolSelections: params.presetPoolSelections,
+        admittedAccess: params.admittedAccess,
     });
     if ("resolveResult" in result) {
         throw new Error("Turn settlement without participant publication returned deferred cursors");
@@ -3905,6 +3951,7 @@ export async function applySessionTurnMutation(params: {
     mutation: unknown;
     authentication: SessionAccessAuthentication;
     runtimeComposition?: SubmitSessionActivityRemoteAlertsParams["runtimeComposition"];
+    poolTransport?: SessionLifecyclePoolTransport;
 }): Promise<ApplySessionTurnMutationResult> {
     const actorUserId = typeof params.actorUserId === "string" ? params.actorUserId : "";
     const mutation = SessionTurnMutationV1Schema.safeParse(params.mutation);
@@ -3919,6 +3966,7 @@ export async function applySessionTurnMutation(params: {
             turnMutation,
             authentication: params.authentication,
             ...(params.runtimeComposition ? { runtimeComposition: params.runtimeComposition } : {}),
+            ...(params.poolTransport ? { poolTransport: params.poolTransport } : {}),
         });
     } catch (error) {
         if (error instanceof InvalidSessionTurnCompletionAnchorError) {
@@ -3943,6 +3991,7 @@ export async function applySessionTurnMutation(params: {
                     turnMutation,
                     authentication: params.authentication,
                     ...(params.runtimeComposition ? { runtimeComposition: params.runtimeComposition } : {}),
+                    ...(params.poolTransport ? { poolTransport: params.poolTransport } : {}),
                 });
             } catch (retryError) {
                 if (retryError instanceof SessionTurnTeamCredentialBindingCurrentnessError) {
@@ -4577,6 +4626,7 @@ export async function updateSessionMetadataEnvelopeTupleInTx(
     params: UpdateSessionMetadataEnvelopeTupleInput,
     preconditions?: SessionMetadataWritePreconditionsV1,
     publication?: Readonly<{ publishCurrentView: true }>,
+    presetPoolSelections?: SessionLifecyclePoolSelections,
 ): Promise<SessionWriteInTxResult<UpdateSessionMetadataEnvelopeTupleResult>> {
     const admitted = parseSessionMetadataEnvelopeTupleInput(params);
     if (admitted === null) {
@@ -4596,7 +4646,7 @@ export async function updateSessionMetadataEnvelopeTupleInTx(
         await acquireSessionAccountCursorLocksInTx(tx, [params.sessionId], [params.actorUserId],
             { includeLifecyclePublications: params.mode === 'owner_team_credential_binding' });
     }
-    return updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(tx, params, preconditions, publication);
+    return updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(tx, params, preconditions, publication, presetPoolSelections);
 }
 
 async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
@@ -4604,6 +4654,8 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
     params: UpdateSessionMetadataEnvelopeTupleInput,
     preconditions?: SessionMetadataWritePreconditionsV1,
     publication?: Readonly<{ publishCurrentView: true }>,
+    presetPoolSelections?: SessionLifecyclePoolSelections,
+    admittedAccess?: EffectiveSessionAccess,
 ): Promise<SessionWriteInTxResult<UpdateSessionMetadataEnvelopeTupleResult>> {
     // Publish the same normalized facts this tuple commits. Native requests use
     // this HTTP writer rather than the legacy update-state socket writer.
@@ -4626,7 +4678,8 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
     }
 
     const access = params.mode !== "shared_editor"
-        ? await loadSessionOwnerMutationContextInTx(tx, params)
+        ? await loadSessionOwnerMutationContextInTx(tx, { ...params,
+            ...(admittedAccess ? { admittedAccess } : {}) })
         : params.mutationIntent === "rename_session"
             ? await loadSessionMutationContextPreservingAccessFailureInTx(tx, { ...params, kind: "capability", capability: "renameSession", preserveAccessFailure: true })
             : await loadSessionMutationContextPreservingAccessFailureInTx(tx, { ...params, kind: "capability", capability: "submitAgentInput", preserveAccessFailure: true });
@@ -4834,6 +4887,7 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
             sourceSession: { ...access.sessionState, id: params.sessionId }, recipientAccountIds: access.recipientAccountIds,
             agentStateVersion: nextAgentStateVersion,
             occurrences: params.activitySummaryV1?.newUserActionRequiredOccurrences ?? [],
+            presetPoolSelections,
         });
         const recipientCursors =
             await markSessionProjectionRecipientsChanged({
@@ -5181,6 +5235,7 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         sourceSession: { ...access.sessionState, id: params.sessionId }, recipientAccountIds: access.recipientAccountIds,
         agentStateVersion: nextAgentStateVersion,
         occurrences: params.activitySummaryV1?.newUserActionRequiredOccurrences ?? [],
+        presetPoolSelections,
     });
     const recipientCursors = await markSessionProjectionRecipientsChanged({
         tx,
@@ -5221,11 +5276,19 @@ export async function updateSessionMetadataEnvelopeTuple(
 export async function updateAdmittedSessionMetadataEnvelopeTuple(
     params: UpdateSessionMetadataEnvelopeTupleInput,
     publication?: Readonly<{ publishCurrentView: true }>,
+    poolTransport?: SessionLifecyclePoolTransport,
 ): Promise<UpdateSessionMetadataEnvelopeTupleResult> {
     try {
+        const admittedAccess = poolTransport && (params.mode === 'owner' || params.mode === 'owner_migration')
+            && (params.activitySummaryV1?.newUserActionRequiredOccurrences?.length ?? 0) > 0
+            ? await preflightOwnerSessionLifecycleAccess(params.actorUserId, params.sessionId) : undefined;
+        const presetPoolSelections = poolTransport && admittedAccess
+            ? await prepareSessionLifecyclePoolSelections({ sessionId: params.sessionId,
+                event: 'userActionRequired', transport: poolTransport }) : undefined;
         const consent = params.mode === "owner_team_credential_binding" ? params.teamVisibilityGrantConsent : undefined;
         return await inTx(async (tx) =>
-            updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(tx, params, undefined, publication), {
+            updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(tx, params, undefined, publication,
+                presetPoolSelections, admittedAccess), {
                 // Consent changes access, so admit its prospective Team audience
                 // with the strongest intent before the shared CAS body. Ordinary
                 // metadata retains its prepared content-audience discovery.

@@ -413,6 +413,7 @@ export function registerEphemeralRunnerRoutes(rawApp: Fastify, env: NodeJS.Proce
             request: request.body,
             authentication: readSessionAccessAuthenticationFromRequest(request),
             env,
+            poolTransport: { io: rawApp.machineDaemonPresence, forwardRpcForUser: rawApp.forwardRpcForUser },
         });
         if (result.status === 'materialized') return reply.send(result);
         if (result.status === 'conflict') return reply.code(409).send({ error: 'materialization_conflict' });

@@ -10,6 +10,7 @@ import { prepareSessionAccountCursorLocks } from "@/app/session/changeTracking/a
 import { clearSessionRuntimeActivityProjectionInTx } from "@/app/session/sessionWriteService";
 import { readRetainedCommittedSessionInputMachineTarget } from "@/app/session/messages/sessionInputAdmission";
 import { transitionSessionArchiveStateInTx } from "@/app/session/archive/transitionSessionArchiveStateInTx";
+import { prepareSessionLifecyclePoolSelections } from '@/app/automations/automationSessionLifecycleAdmission';
 import { isAutomationOriginRunPublisherTx } from "@/app/automations/automationTriggerCauseChain";
 import { PluginInstallationPublisherProofError, verifyPluginInstallationPublisherHeader } from "@/app/plugins/installations/publisherProof";
 import { inTx } from "@/storage/inTx";
@@ -72,6 +73,10 @@ export function registerSessionArchiveRoutes(app: Fastify) {
             if (!originPublisher) return reply.code(403).send({ error: "Forbidden" });
         }
 
+        const presetPoolSelections = await prepareSessionLifecyclePoolSelections({
+            sessionId, event: 'sessionArchived',
+            transport: { io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser },
+        });
         const res = await inTx(async (tx) => {
             if (originRunId !== undefined && (!originPublisher || !await isAutomationOriginRunPublisherTx(tx, {
                 accountId: userId, machineId: originPublisher.machineId, runId: originRunId,
@@ -113,6 +118,7 @@ export function registerSessionArchiveRoutes(app: Fastify) {
                 sessionId,
                 wasArchived: session.archivedAt !== null,
                 archivedAt: new Date(),
+                presetPoolSelections,
                 ...(originRunId !== undefined ? { originRunId } : {}),
             });
             if (!updated.didWrite) {

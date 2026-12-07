@@ -249,7 +249,9 @@ function classifySocketHandshakeException(error: unknown): SocketAuthHandshakeEx
 const SOCKET_IO_PATH = '/v1/updates';
 
 export function startSocket(app: Fastify): () => Promise<void> {
-    const sessionPublisherPresence = createSessionPublisherPresence();
+    const sessionPublisherPresence = createSessionPublisherPresence({
+        poolTransport: () => ({ io, forwardRpcForUser: app.forwardRpcForUser }),
+    });
     const socketAdapterConfig = readSocketAdapterRuntimeConfigFromEnv(process.env, "memory");
     const socketAdapter = socketAdapterConfig.adapter;
     const shouldEnableRedisAdapter = socketAdapterConfig.redisStreamsEnabled;

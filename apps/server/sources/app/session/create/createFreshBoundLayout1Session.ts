@@ -21,6 +21,7 @@ import type {
 } from "./prepareLayout1SessionCreate";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { ManagedCreationBusyError } from '@/app/machines/managed/managedCreationBirth';
+import type { SessionLifecyclePoolSelections } from '@/app/automations/automationSessionLifecycleAdmission';
 
 /**
  * Classifies a throw from Layout-1 Session creation as a domain rejection.
@@ -71,6 +72,7 @@ export async function createFreshBoundLayout1SessionInTx(
         prepared: PreparedLayout1SessionCreate;
         sessionId: string;
         authentication: SessionAccessAuthentication;
+        presetPoolSelections?: SessionLifecyclePoolSelections;
     }>,
 ): Promise<Exclude<Layout1SessionCreateOutcome<FreshBoundLayout1SessionCreateRejection>, { kind: "rejoined" }>> {
     const { prepared, sessionId } = params;
@@ -109,6 +111,7 @@ export async function createFreshBoundLayout1SessionInTx(
         authentication: params.authentication,
         sessionId,
         validatedInitialAccessAudience,
+        presetPoolSelections: params.presetPoolSelections,
     });
     return {
         kind: "created",

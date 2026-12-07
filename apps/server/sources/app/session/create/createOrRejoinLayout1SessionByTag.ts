@@ -32,6 +32,9 @@ import { restoreSessionTagRejoinInTx } from "./restoreSessionTagRejoinInTx";
 import type { SessionCreationExecutionAuthorization } from './apiTokenSessionCreationAuthorization';
 import { readSessionCreationApiTokenIdInTx } from './apiTokenSessionCreationAuthorization';
 import { retainWorkflowRunProducedSessionInTx } from '@/app/automations/automationRunService';
+import { prepareNewbornSessionLifecyclePoolSelections, type SessionLifecyclePoolSelections,
+    type SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
+import { readLayout1SessionCreatePublicationAudienceInTx } from './sessionCreationPublicationAudience';
 
 /**
  * Ordinary released create-or-rejoin identity: `(accountId, tag)` owns
@@ -173,6 +176,7 @@ async function createOrRejoinAdmittedLayout1SessionInTx(
     authentication: SessionAccessAuthentication,
     sessionCreationAuthorization?: SessionCreationExecutionAuthorization,
     validatedInitialAccessAudience?: readonly string[],
+    presetPoolSelections?: SessionLifecyclePoolSelections,
 ): Promise<Layout1SessionCreateOutcome | TransactionResult<Layout1SessionCreateOutcome>> {
     // Both fresh creation and the released tag-rejoin mutation consume the
     // same already-verified invocation inside this transaction.
@@ -192,7 +196,8 @@ async function createOrRejoinAdmittedLayout1SessionInTx(
         return existing;
     }
 
-    return await insertAdmittedLayout1SessionInTx(tx, prepared, authentication, invariants, sessionCreationAuthorization, validatedInitialAccessAudience);
+    return await insertAdmittedLayout1SessionInTx(tx, prepared, authentication, invariants, sessionCreationAuthorization,
+        validatedInitialAccessAudience, presetPoolSelections);
 }
 
 /** Both transactional entries share the same admitted row, placement and publication producer. */
@@ -203,6 +208,7 @@ async function insertAdmittedLayout1SessionInTx(
     invariants: Extract<Layout1SessionCreateInvariants, { ok: true }>,
     sessionCreationAuthorization?: SessionCreationExecutionAuthorization,
     validatedInitialAccessAudience?: readonly string[],
+    presetPoolSelections?: SessionLifecyclePoolSelections,
 ): Promise<Extract<Layout1SessionCreateOutcome, { kind: "created" }>> {
     const { session: created, ownerDataEncryptionKey, machineAccessBindingCommittedFor } = await insertLayout1SessionRowInTx(tx, {
         prepared,
@@ -213,6 +219,7 @@ async function insertAdmittedLayout1SessionInTx(
         authentication,
         sessionCreationAuthorization,
         validatedInitialAccessAudience,
+        presetPoolSelections,
     });
     if (created.originKind === "run_step" && created.originRunId !== null) {
         await retainWorkflowRunProducedSessionInTx({
@@ -264,6 +271,7 @@ async function tryCreateAccountLocalSessionInTx(
     tx: Tx,
     prepared: PreparedLayout1SessionCreate,
     authentication: SessionAccessAuthentication,
+    presetPoolSelections?: SessionLifecyclePoolSelections,
 ): Promise<Layout1SessionCreateOutcome | null> {
     const invariants = await ensureLayout1SessionCreateInvariantsInTx(tx, prepared);
     if (!invariants.ok) return { kind: "rejected", rejection: invariants.rejection };
@@ -272,7 +280,8 @@ async function tryCreateAccountLocalSessionInTx(
         select: { id: true },
     });
     if (existing) return null;
-    return await insertAdmittedLayout1SessionInTx(tx, prepared, authentication, invariants);
+    return await insertAdmittedLayout1SessionInTx(tx, prepared, authentication, invariants,
+        undefined, undefined, presetPoolSelections);
 }
 
 /**
@@ -327,21 +336,30 @@ export async function createOrRejoinLayout1SessionByTag(
     prepared: PreparedLayout1SessionCreate,
     authentication: SessionAccessAuthentication,
     sessionCreationAuthorization?: SessionCreationExecutionAuthorization,
+    poolTransport?: SessionLifecyclePoolTransport,
 ): Promise<Layout1SessionCreateOutcome> {
+    const audience = poolTransport ? await inReadSnapshot(tx =>
+        readLayout1SessionCreatePublicationAudienceInTx(tx, { ...prepared, sessionCreationAuthorization })) : undefined;
+    const presetPoolSelections = poolTransport && audience
+        ? await prepareNewbornSessionLifecyclePoolSelections({ accountId: prepared.accountId,
+            audienceAccountIds: audience.accountIds, initialTriggers: prepared.initialTriggers ?? [],
+            requestKey: `${prepared.accountId}:${prepared.preparedFinalSessionId ?? prepared.tag}:sessionStarted`,
+            transport: poolTransport }) : undefined;
     // Each composed owner rechecks mutable admission during terminal
     // publication, including both sides of the Machine assignment/removal race.
     // Placement deletion holds its existing exclusive Account admission.
     const isolationLevel = "ReadCommitted";
     try {
         const fresh = hasOnlyAccountLocalCreationAdmission(prepared, authentication, sessionCreationAuthorization)
-            ? await inTx(tx => tryCreateAccountLocalSessionInTx(tx, prepared, authentication), {
+            ? await inTx(tx => tryCreateAccountLocalSessionInTx(tx, prepared, authentication, presetPoolSelections), {
                 isolationLevel: "ReadCommitted",
                 transactionClass: "session.private-create",
             })
             : null;
         let validatedInitialAccessAudience: readonly string[] | undefined;
         const outcome = fresh ?? await inTx((tx) => createOrRejoinAdmittedLayout1SessionInTx(
-            tx, prepared, authentication, sessionCreationAuthorization, validatedInitialAccessAudience), {
+            tx, prepared, authentication, sessionCreationAuthorization, validatedInitialAccessAudience,
+            presetPoolSelections), {
             isolationLevel,
             transactionClass: "session.create-or-rejoin",
             prepare: () => prepareLayout1SessionCreatePublicationAdmission({ ...prepared, sessionCreationAuthorization },

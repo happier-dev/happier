@@ -19,7 +19,9 @@ import {
     applyLatestSessionTurnEndInTx,
     writeSessionRuntimeActivityObserverLossInTx,
 } from "@/app/session/sessionWriteService";
-import { inTx, transactionResult } from "@/storage/inTx";
+import { inReadSnapshot, inTx, transactionResult } from "@/storage/inTx";
+import { assertSessionOwnerInTx } from '@/app/session/access/sessionAccess';
+import { prepareSessionLifecyclePoolSelections, type SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
 import { resolveSessionAccountChangePublications } from "@/app/session/changeTracking/markAccountChangesForSessionAccounts";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { resolveSessionTurnUpdateSkipSenderConnection } from "@/app/session/turns/publishSessionTurnMutationUpdate";
@@ -55,7 +57,14 @@ export async function applyReleasedUiV021SessionEnd(params: Readonly<{
     sessionId: string;
     observedAt: number;
     connection?: ClientConnection;
+    poolTransport?: SessionLifecyclePoolTransport;
 }>): Promise<ApplyReleasedUiV021SessionEndResult> {
+    const admission = params.poolTransport ? await inReadSnapshot(tx => assertSessionOwnerInTx({
+        tx, accountId: params.accountId, sessionId: params.sessionId })) : null;
+    const admittedAccess = admission?.ok ? admission.access : undefined;
+    const presetPoolSelections = params.poolTransport && admittedAccess
+        ? await prepareSessionLifecyclePoolSelections({ sessionId: params.sessionId,
+            event: 'parentTurnCancelled', transport: params.poolTransport }) : undefined;
     const result = await inTx(async (tx) => {
         await acquireSessionAccountCursorLocksInTx(tx, [params.sessionId], [], { includeLifecyclePublications: true });
         const session = await tx.session.findUnique({
@@ -100,6 +109,8 @@ export async function applyReleasedUiV021SessionEnd(params: Readonly<{
                 sessionId: params.sessionId,
                 mutationId: `released-ui-v0.2.1:session-end:${params.sessionId}:${params.observedAt}`,
                 observedAt: params.observedAt,
+                presetPoolSelections,
+                admittedAccess,
             })
             : null;
         if (turn && !turn.ok) {
