@@ -456,24 +456,37 @@ test('extension import boundary validator default-denies declared private @happi
         '.': './dist/index.js',
         './agents/runtime': './dist/agents/runtime/index.js',
         './host/registration': './dist/host/registration/index.js',
+        './first-party/runtime': './dist/first-party/runtime/index.js',
       },
     }),
     'utf8',
   );
-  mkdirSync(join(rootDir, 'packages/plugin-ui'), { recursive: true });
+  mkdirSync(join(rootDir, 'packages/plugin-ui/src'), { recursive: true });
   writeFileSync(
     join(rootDir, 'packages/plugin-ui/package.json'),
-    JSON.stringify({ exports: { '.': './dist/index.js' } }),
+    JSON.stringify({
+      name: '@happier-dev/plugin-ui',
+      private: false,
+      exports: {
+        '.': './dist/index.js',
+        './components': './dist/components/index.js',
+        './presentation/typeScale': './dist/presentation/typeScale.js',
+      },
+    }),
     'utf8',
   );
+  writeFileSync(join(rootDir, 'packages/plugin-ui/src/index.ts'), 'export const usePluginUi = () => null;', 'utf8');
   writeFileSync(
     join(rootDir, 'packages/plugins/acme/src/agent/runtime.ts'),
     [
       "import { privateRuntime } from '@happier-dev/agents';",
       "import { createPluginRegistrationScope } from '@happier-dev/plugin-sdk/host/registration';",
+      "import { bundledRuntime } from '@happier-dev/plugin-sdk/first-party/runtime';",
       "import { missingPublicProjection } from '@happier-dev/plugin-sdk/not-public';",
       "import type { AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';",
       "import { usePluginUi } from '@happier-dev/plugin-ui';",
+      "import { Button } from '@happier-dev/plugin-ui/components';",
+      "import { typeScale } from '@happier-dev/plugin-ui/presentation/typeScale';",
       'export const ok: AgentRuntime | null = privateRuntime && createPluginRegistrationScope && missingPublicProjection ? null : usePluginUi;',
       '',
     ].join('\n'),
@@ -492,6 +505,12 @@ test('extension import boundary validator default-denies declared private @happi
       },
       {
         filePath: 'packages/plugins/acme/src/agent/runtime.ts',
+        specifier: '@happier-dev/plugin-sdk/first-party/runtime',
+        kind: 'forbidden-private-happier-import',
+        details: 'External-shaped plugin production code may import only public Plugin SDK/UI paths or public feature-protocol package exports.',
+      },
+      {
+        filePath: 'packages/plugins/acme/src/agent/runtime.ts',
         specifier: '@happier-dev/plugin-sdk/host/registration',
         kind: 'forbidden-private-happier-import',
         details: 'External-shaped plugin production code may import only public Plugin SDK/UI paths or public feature-protocol package exports.',
@@ -499,6 +518,12 @@ test('extension import boundary validator default-denies declared private @happi
       {
         filePath: 'packages/plugins/acme/src/agent/runtime.ts',
         specifier: '@happier-dev/plugin-sdk/not-public',
+        kind: 'forbidden-private-happier-import',
+        details: 'External-shaped plugin production code may import only public Plugin SDK/UI paths or public feature-protocol package exports.',
+      },
+      {
+        filePath: 'packages/plugins/acme/src/agent/runtime.ts',
+        specifier: '@happier-dev/plugin-ui/presentation/typeScale',
         kind: 'forbidden-private-happier-import',
         details: 'External-shaped plugin production code may import only public Plugin SDK/UI paths or public feature-protocol package exports.',
       },

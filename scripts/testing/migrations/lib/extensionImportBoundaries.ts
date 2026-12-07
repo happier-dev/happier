@@ -5,6 +5,7 @@ import { builtinModules } from 'node:module';
 import ts from 'typescript';
 
 import { publicFeatureProtocolPackageSpecifiers } from '../../../../packages/plugin-sdk/src/featureProtocolPackagePolicy.ts';
+import { isAuthorPackageExport } from '../../../api-governance/authorExports.mjs';
 
 import { collectFileInventory } from './collectFileInventory.ts';
 import { type InventoryFile } from './migrationTypes.ts';
@@ -329,37 +330,18 @@ function isAuthoredAgainstPublicSurfaceOnly(
 }
 
 function publicPluginPackageSpecifiers(rootDir: string): ReadonlySet<string> {
-  const specifiers = new Set<string>([
-    '@happier-dev/plugin-sdk',
-    '@happier-dev/plugin-ui',
-  ]);
+  const authorPackages = ['plugin-sdk', 'plugin-ui'];
+  const specifiers = new Set(authorPackages.map(packageName => `@happier-dev/${packageName}`));
 
-  // The SDK's committed package exports are generated from its author
-  // publication specs. Host entrypoints live only under the reserved `./host`
-  // namespace (the API-surface validator rejects any author entrypoint there),
-  // so every other export key is an author entrypoint.
-  const pluginSdkPackageJsonPath = path.join(rootDir, 'packages/plugin-sdk/package.json');
-  if (existsSync(pluginSdkPackageJsonPath)) {
-    const packageJson = JSON.parse(readFileSync(pluginSdkPackageJsonPath, 'utf8')) as {
-      exports?: unknown;
-    };
+  for (const packageName of authorPackages) {
+    const scopedPackageName = `@happier-dev/${packageName}`;
+    const packageJsonPath = path.join(rootDir, 'packages', packageName, 'package.json');
+    if (!existsSync(packageJsonPath)) continue;
+    const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf8')) as WorkspacePackageManifest;
     if (packageJson.exports && typeof packageJson.exports === 'object' && !Array.isArray(packageJson.exports)) {
       for (const exportKey of Object.keys(packageJson.exports)) {
-        if (exportKey === './host' || exportKey.startsWith('./host/')) continue;
-        const specifier = packageSpecifierForExportKey('@happier-dev/plugin-sdk', exportKey);
-        if (specifier) specifiers.add(specifier);
-      }
-    }
-  }
-
-  const pluginUiPackageJsonPath = path.join(rootDir, 'packages/plugin-ui/package.json');
-  if (existsSync(pluginUiPackageJsonPath)) {
-    const packageJson = JSON.parse(readFileSync(pluginUiPackageJsonPath, 'utf8')) as {
-      exports?: unknown;
-    };
-    if (packageJson.exports && typeof packageJson.exports === 'object' && !Array.isArray(packageJson.exports)) {
-      for (const exportKey of Object.keys(packageJson.exports)) {
-        const specifier = packageSpecifierForExportKey('@happier-dev/plugin-ui', exportKey);
+        if (!isAuthorPackageExport(scopedPackageName, exportKey)) continue;
+        const specifier = packageSpecifierForExportKey(scopedPackageName, exportKey);
         if (specifier) specifiers.add(specifier);
       }
     }
@@ -373,6 +355,7 @@ function publicPluginPackageSpecifiers(rootDir: string): ReadonlySet<string> {
       .map((entry) => entry.name)
       .sort((left, right) => left.localeCompare(right));
     for (const packageName of packageNames) {
+      if (authorPackages.includes(packageName)) continue;
       const packageJsonPath = path.join(packagesRoot, packageName, 'package.json');
       if (!existsSync(packageJsonPath)) continue;
       const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf8')) as WorkspacePackageManifest;
