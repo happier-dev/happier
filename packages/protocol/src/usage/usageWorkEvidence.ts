@@ -240,15 +240,25 @@ export function projectUsageSessionStateEvidenceFromRequests(input: Readonly<{
 }>): UsageSessionStateEvidence {
     const permissions: UsageWorkPermissionFact[] = [];
     const waits: UsageWorkIntervalFact[] = [];
+    let agentByTurnId: Map<string, string | null> | undefined;
     for (const { requestId, entry, completion, turnId, requestedAtMs, completedAtMs, answeringClientCategory }
         of readUsagePermissionEntries(input.requests, input.completedRequests)) {
         const workId = JSON.stringify([input.sessionId, turnId]);
         permissions.push({ requestId, workId, requestedAtMs,
             decidedAtMs: completion && completion.status !== 'canceled' ? completedAtMs : null,
             toolId: entry.tool || null, answeringClientCategory });
-        if (turnId && requestedAtMs !== null) waits.push({ workId, evidenceId: requestId,
-            agentId: input.turns.find(turn => turn.turnId === turnId)?.agentId ?? null, machineId: input.machineId,
-            kind: entry.kind === 'user_action' ? 'user_wait' : 'permission_wait', startMs: requestedAtMs, endMs: completedAtMs });
+        if (turnId && requestedAtMs !== null) {
+            if (!agentByTurnId) {
+                agentByTurnId = new Map();
+                for (let index = 0; index < input.turns.length; index++) {
+                    const turn = input.turns[index]!;
+                    if (!agentByTurnId.has(turn.turnId)) agentByTurnId.set(turn.turnId, turn.agentId ?? null);
+                }
+            }
+            waits.push({ workId, evidenceId: requestId,
+                agentId: agentByTurnId.get(turnId) ?? null, machineId: input.machineId,
+                kind: entry.kind === 'user_action' ? 'user_wait' : 'permission_wait', startMs: requestedAtMs, endMs: completedAtMs });
+        }
     }
     return { permissions, waits };
 }

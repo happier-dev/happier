@@ -13,9 +13,11 @@ export type CostOperandsInput = Omit<DatabaseCaptureCostsReadInputV1, 'source'> 
 
 /** Resolve the nearest retained server span using the same trace ancestry as endpoint evidence. */
 const selectedCallRoutes = `
+selectedTraceIds AS MATERIALIZED (SELECT DISTINCT traceId FROM selectedCalls WHERE traceId IS NOT NULL AND traceId <> ''),
 captureEvidence AS MATERIALIZED (
- SELECT id,at,traceId,spanId,parentSpanId,spanKind,endpointMethod,endpointRoute FROM captureSummaries
- WHERE worktree = ? AND traceId IN (SELECT traceId FROM selectedCalls)
+ SELECT s.id,s.at,s.traceId,s.spanId,s.parentSpanId,s.spanKind,s.endpointMethod,s.endpointRoute
+ FROM selectedTraceIds t CROSS JOIN captureSummaries s
+ WHERE s.worktree = ? AND s.traceId = t.traceId
 ),
 ${REQUEST_SPANS_SQL_CTES}
 logicalExecutions AS (SELECT id,traceId,spanId,parentSpanId AS knownParentSpanId,0 AS durationMs FROM selectedCalls),
@@ -23,9 +25,8 @@ ${REQUEST_ANCESTRY_SQL_CTE}
 requestRoutes AS (
  SELECT ancestry.executionId, evidence.endpointMethod, evidence.endpointRoute
  FROM requestAncestry ancestry
- JOIN requestSpanVersions version ON version.traceId = ancestry.traceId AND version.spanId = ancestry.spanId AND version.version = 1
- JOIN captureEvidence evidence ON evidence.id = version.id
- WHERE ancestry.spanKind = 2 AND evidence.endpointMethod IS NOT NULL AND evidence.endpointRoute IS NOT NULL
+ JOIN captureEvidence evidence ON evidence.id = ancestry.requestEvidenceId
+ WHERE evidence.endpointMethod IS NOT NULL AND evidence.endpointRoute IS NOT NULL
 ),
 selected AS (
  SELECT call.*, route.endpointMethod, route.endpointRoute FROM selectedCalls call

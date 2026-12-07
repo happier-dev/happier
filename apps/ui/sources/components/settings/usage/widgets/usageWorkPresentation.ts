@@ -1,4 +1,4 @@
-import { addUsageCostForMode, addUsageMeasuredTokens, aggregateUsageContributionCosts, compareUsageMeasurementsDescending, createEmptyUsageCost, createEmptyUsageTokens } from '@happier-dev/protocol/usage/usageAggregation';
+import { addUsageMeasuredTokens, aggregateUsageContributionCosts, compareUsageMeasurementsDescending, createEmptyUsageCost, createEmptyUsageTokens, createUsageCostPartitionAccumulator, selectResolvedUsageCost, type UsageSelectedCostAccumulator } from '@happier-dev/protocol/usage/usageAggregation';
 import type { UsageAnalyticsTokens } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resolveUsageCostBasis } from '@happier-dev/protocol/usage/usageCostFacts';
 import type { RepositoryCheckpointCommitEvidence } from '@happier-dev/protocol/sessions/changes/types';
@@ -350,11 +350,39 @@ export type UsageWorkSummary = MoneyDisplay & Readonly<{
 const sorted = (values: Iterable<string>) => [...new Set(values)].sort();
 const byAmount = <T extends { amount: number | null }>(left: T, right: T) =>
   compareUsageMeasurementsDescending(left.amount, right.amount);
-type AmountAccumulator = { amount: number | null;
-  contributions?: UsageWorkAllocation['contribution'][]; moneyBasis: UsageWorkMoneyBasis | null; tokensFromParts: boolean };
-const newAmount = (): AmountAccumulator => ({ amount: 0, moneyBasis: null, tokensFromParts: false });
-function accumulate(target: AmountAccumulator, allocation: Pick<UsageWorkAllocation, 'contribution'>, basis: UsageWorkAmount): void {
-  (target.contributions ??= []).push(allocation.contribution);
+type CostPartitionAccumulator = ReturnType<typeof createUsageCostPartitionAccumulator>;
+type AmountAccumulator = {
+  amount: number | null;
+  contributions?: UsageWorkAllocation['contribution'][];
+  costAccumulator?: CostPartitionAccumulator;
+  tokens?: UsageAnalyticsTokens;
+  hasRows: boolean;
+  moneyBasis: UsageWorkMoneyBasis | null;
+  tokensFromParts: boolean;
+};
+const newAmount = (): AmountAccumulator => ({ amount: 0, hasRows: false, moneyBasis: null, tokensFromParts: false });
+function accumulate(
+  target: AmountAccumulator,
+  allocation: Pick<UsageWorkAllocation, 'contribution'>,
+  basis: UsageWorkAmount,
+  hasReportedTotalScope: boolean,
+  admittedSelection?: UsageSelectedCostAccumulator,
+): void {
+  target.hasRows = true;
+  const { contribution } = allocation;
+  if (basis.metric !== 'cost') {
+    target.tokens = target.tokens
+      ? addUsageMeasuredTokens(target.tokens, contribution.tokens)
+      : addUsageMeasuredTokens(createEmptyUsageTokens(), contribution.tokens);
+    return;
+  }
+  if (hasReportedTotalScope) {
+    (target.contributions ??= []).push(contribution);
+    return;
+  }
+  const costAccumulator = target.costAccumulator
+    ?? (target.costAccumulator = createUsageCostPartitionAccumulator(createEmptyUsageCost(), basis.costBasis, createEmptyUsageCost));
+  costAccumulator.add(contribution.cost, admittedSelection);
 }
 
 function measureTokens(contributions: Iterable<UsageWorkAllocation['contribution']>) {
@@ -366,14 +394,16 @@ function measureTokens(contributions: Iterable<UsageWorkAllocation['contribution
 /** Display groups consume complete populations, unlike the Session's witnessed-prefix timeline. */
 function finishAmounts(amounts: Iterable<AmountAccumulator>, basis: UsageWorkAmount): void {
   for (const target of amounts) {
-    if (!target.contributions?.length) continue;
+    if (!target.hasRows) continue;
     if (basis.metric !== 'cost') {
-      const measured = measureTokens(target.contributions);
+      const measured = resolveUsageMeasuredTokens(target.tokens ?? createEmptyUsageTokens());
       target.amount = measured.total;
       target.tokensFromParts = measured.fromParts;
       continue;
     }
-    const cost = aggregateUsageContributionCosts(target.contributions, basis.costBasis);
+    const cost = target.costAccumulator
+      ? target.costAccumulator.value()
+      : aggregateUsageContributionCosts(target.contributions ?? [], basis.costBasis);
     const selected = resolveUsageCostBasis(cost, basis.costBasis);
     target.amount = selected?.amountUsd ?? null;
     target.moneyBasis = selected ? { kind: selected.kind, currency: selected.currency } : null;
@@ -394,10 +424,11 @@ const identities = (marks: Marks): UsageWorkIdentities => ({
   providers: [...marks.providers.values()].sort((a, b) => a.providerId.localeCompare(b.providerId)),
 });
 function addPart(parts: Map<string, AmountAccumulator>, sessionId: string | null,
-  allocation: Pick<UsageWorkAllocation, 'contribution'>, basis: UsageWorkAmount): void {
+  allocation: Pick<UsageWorkAllocation, 'contribution'>, basis: UsageWorkAmount, hasReportedTotalScope: boolean,
+  admittedSelection?: UsageSelectedCostAccumulator): void {
   if (!sessionId) return;
   const part = parts.get(sessionId) ?? newAmount();
-  accumulate(part, allocation, basis);
+  accumulate(part, allocation, basis, hasReportedTotalScope, admittedSelection);
   parts.set(sessionId, part);
 }
 const sessionParts = (parts: Map<string, AmountAccumulator>): UsageWorkSessionPart[] =>
@@ -434,25 +465,37 @@ type BranchGroup = Marks & { branch: UsageWorkBranch; amount: AmountAccumulator;
   linkedPullRequests: Map<string, ScmPullRequestSummary> };
 function groupBranches(allocations: UsageWorkProjection['branchAllocations'], basis: UsageWorkAmount,
   outcomeByContribution: ReadonlyMap<string, UsageWorkProjection['allocations'][number]>,
+  hasReportedTotalScope: boolean,
+  selectionByContribution?: ReadonlyMap<string, UsageSelectedCostAccumulator>,
   anchor: (key: string | null) => string | null = key => key): UsageWorkBranchRow[] {
   const rows = new Map<string, BranchGroup>();
   for (const allocation of allocations) {
     if (!allocation.branch) continue;
     const row: BranchGroup = rows.get(allocation.branch.key) ?? { ...newMarks(), branch: allocation.branch, amount: newAmount(), parts: new Map(),
       projects: new Set(), commits: new Set(), evidence: [], linkedPullRequests: new Map() };
-    accumulate(row.amount, allocation, basis);
-    addPart(row.parts, allocation.contribution.sessionId, allocation, basis);
+    const admittedSelection = selectionByContribution?.get(allocation.contribution.id);
+    accumulate(row.amount, allocation, basis, hasReportedTotalScope, admittedSelection);
+    addPart(row.parts, allocation.contribution.sessionId, allocation, basis, hasReportedTotalScope, admittedSelection);
     witness(row, allocation.contribution);
     row.projects.add(anchor(allocation.contribution.projectKey));
     for (const evidence of allocation.evidence) row.commits.add(evidence.commitSha);
     row.evidence.push(...allocation.evidence);
-    for (const witness of outcomeByContribution.get(allocation.contribution.id)?.evidence ?? []) {
-      // The SCM producer supplied this graph edge. Display it without assigning any PR cost here.
-      if (witness.branches?.some(branch => branch.ref === row.branch.branch.ref && branch.headSha === row.branch.branch.headSha)
-        && allocation.evidence.some(branchWitness => branchWitness.commitSha === witness.commitSha
-          && branchWitness.checkpointCommitSha === witness.checkpointCommitSha
-          && branchWitness.repositoryKey === witness.branchRepositoryKey)) {
-        row.linkedPullRequests.set(JSON.stringify(witness.pullRequest), witness.pullRequest);
+    const outcomeEvidence = outcomeByContribution.get(allocation.contribution.id)?.evidence;
+    if (outcomeEvidence?.length && allocation.evidence.length) {
+      let branchEvidenceKeys: Set<string> | undefined;
+      for (const witness of outcomeEvidence) {
+        // The SCM producer supplied this graph edge. Display it without assigning any PR cost here.
+        if (witness.branchRepositoryKey === undefined
+          || !witness.branches?.some(branch => branch.ref === row.branch.branch.ref && branch.headSha === row.branch.branch.headSha)) continue;
+        if (!branchEvidenceKeys) {
+          branchEvidenceKeys = new Set();
+          for (const branchWitness of allocation.evidence) {
+            branchEvidenceKeys.add(JSON.stringify([branchWitness.commitSha, branchWitness.checkpointCommitSha, branchWitness.repositoryKey]));
+          }
+        }
+        if (branchEvidenceKeys.has(JSON.stringify([witness.commitSha, witness.checkpointCommitSha, witness.branchRepositoryKey]))) {
+          row.linkedPullRequests.set(JSON.stringify(witness.pullRequest), witness.pullRequest);
+        }
       }
     }
     rows.set(allocation.branch.key, row);
@@ -485,6 +528,7 @@ export function summarizeUsageWork(
   anchorOf?: (key: string) => string,
 ): UsageWorkSummary {
   const work = readUsageWorkAllocations(graph, contributions);
+  const hasReportedTotalScope = contributions.some(contribution => contribution.cost.reportedTotalContributionIds !== undefined);
   const anchor = (key: string | null) => key === null || !anchorOf ? key : anchorOf(key);
   const displayProjectKey = (key: string | null) => usageProjectDisplayKey(key, namedProjectKeys, anchorOf);
   const unallocatedAmounts: Record<UsageWorkUnallocatedReason, AmountAccumulator> = {
@@ -537,12 +581,19 @@ export function summarizeUsageWork(
   >();
   const agentAmounts = new Map<string, AmountAccumulator>();
   const outcomeByContribution = new Map<string, UsageWorkProjection['allocations'][number]>();
+  const selectionByContribution = basis.metric === 'cost' && !hasReportedTotalScope
+    ? new Map<string, UsageSelectedCostAccumulator>() : undefined;
   for (const row of work.allocations) {
-    const amount = usageWorkContributionAmount(row, basis);
     const { contribution } = row;
+    const admittedSelection = selectionByContribution
+      ? selectResolvedUsageCost(contribution.cost, basis.costBasis) : undefined;
+    if (admittedSelection) selectionByContribution!.set(contribution.id, admittedSelection);
+    const amount = admittedSelection
+      ? (admittedSelection.available ? admittedSelection.selected?.amountUsd ?? null : null)
+      : usageWorkContributionAmount(row, basis);
     outcomeByContribution.set(contribution.id, row);
-    accumulate(total, row, basis);
-    addPart(agentAmounts, contribution.agentId, row, basis);
+    accumulate(total, row, basis, hasReportedTotalScope, admittedSelection);
+    addPart(agentAmounts, contribution.agentId, row, basis, hasReportedTotalScope, admittedSelection);
     if (basis.metric === 'cost' && amount === null) missingMoneyCount += 1;
     const projectKey = displayProjectKey(contribution.projectKey);
     const project = projectRows.get(projectKey) ?? {
@@ -558,8 +609,8 @@ export function summarizeUsageWork(
       projectKeys: new Set<string | null>(),
     };
     project.projectKeys.add(contribution.projectKey);
-    accumulate(project.amount, row, basis);
-    addPart(project.parts, contribution.sessionId, row, basis);
+    accumulate(project.amount, row, basis, hasReportedTotalScope, admittedSelection);
+    addPart(project.parts, contribution.sessionId, row, basis, hasReportedTotalScope, admittedSelection);
     if (contribution.sessionId) project.sessions.add(contribution.sessionId);
     if (contribution.machineId) project.machines.add(contribution.machineId);
     if (contribution.agentId) project.agents.add(contribution.agentId);
@@ -577,7 +628,7 @@ export function summarizeUsageWork(
         witnessed: false,
         reasons: new Set(),
       };
-      accumulate(session.amount, row, basis);
+      accumulate(session.amount, row, basis, hasReportedTotalScope, admittedSelection);
       recordSessionIdentity(session, contribution);
       if (contribution.agentId) session.agents.add(contribution.agentId);
       if (provider) session.providers.set(JSON.stringify(provider), provider);
@@ -587,13 +638,13 @@ export function summarizeUsageWork(
       sessionRows.set(contribution.sessionId, session);
     }
     if (row.reason !== 'allocated' || !row.outcome) {
-      if (row.reason !== 'allocated') accumulate(unallocatedAmounts[row.reason], row, basis);
-      accumulate(unallocated, row, basis);
-      accumulate(project.unallocated, row, basis);
+      if (row.reason !== 'allocated') accumulate(unallocatedAmounts[row.reason], row, basis, hasReportedTotalScope, admittedSelection);
+      accumulate(unallocated, row, basis, hasReportedTotalScope, admittedSelection);
+      accumulate(project.unallocated, row, basis, hasReportedTotalScope, admittedSelection);
       continue;
     }
-    accumulate(allocated, row, basis);
-    accumulate(project.allocated, row, basis);
+    accumulate(allocated, row, basis, hasReportedTotalScope, admittedSelection);
+    accumulate(project.allocated, row, basis, hasReportedTotalScope, admittedSelection);
     project.outcomes.add(row.outcome.key);
     const outcome = outcomeRows.get(row.outcome.key) ?? {
       outcome: row.outcome,
@@ -602,8 +653,8 @@ export function summarizeUsageWork(
       marks: newMarks(),
       projects: new Set(),
     };
-    accumulate(outcome.amount, row, basis);
-    addPart(outcome.parts, contribution.sessionId, row, basis);
+    accumulate(outcome.amount, row, basis, hasReportedTotalScope, admittedSelection);
+    addPart(outcome.parts, contribution.sessionId, row, basis, hasReportedTotalScope, admittedSelection);
     witness(outcome.marks, contribution);
     outcome.projects.add(anchor(contribution.projectKey));
     outcomeRows.set(row.outcome.key, outcome);
@@ -654,7 +705,7 @@ export function summarizeUsageWork(
         .flatMap((key) => outcomeByKey.get(key) ?? [])
         .sort(byAmount),
       sessions: sessionParts(row.parts),
-      branches: groupBranches(branchesByProject.get(projectKey) ?? [], basis, outcomeByContribution, anchor),
+      branches: groupBranches(branchesByProject.get(projectKey) ?? [], basis, outcomeByContribution, hasReportedTotalScope, selectionByContribution, anchor),
     }))
     .sort(byAmount);
   const sessions = [...sessionRows.entries()]
@@ -684,7 +735,7 @@ export function summarizeUsageWork(
     unallocatedByReason: { missing_turn: unallocatedAmounts.missing_turn.amount, missing_evidence: unallocatedAmounts.missing_evidence.amount,
       ambiguous_outcome: unallocatedAmounts.ambiguous_outcome.amount, uncertain_writers: unallocatedAmounts.uncertain_writers.amount },
     outcomes,
-    branches: groupBranches(work.branchAllocations, basis, outcomeByContribution, anchor),
+    branches: groupBranches(work.branchAllocations, basis, outcomeByContribution, hasReportedTotalScope, selectionByContribution, anchor),
     projects,
     sessions,
     agents: sessionParts(agentAmounts).map((row) => ({ agentId: row.sessionId, amount: row.amount,
@@ -737,14 +788,29 @@ function groupUsageWorkTurns(
   rows: readonly UsageWorkTurnRow[],
   contributionOf: (id: string) => UsageWorkAllocation['contribution'],
   basis: UsageWorkAmount,
+  hasReportedTotalScope: boolean,
 ): UsageWorkTurnRow[] {
   const groups = new Map<string | null, UsageWorkTurnRow[]>();
-  for (const row of rows) groups.set(row.turnId, [...(groups.get(row.turnId) ?? []), row]);
+  for (const row of rows) {
+    let group = groups.get(row.turnId);
+    if (!group) {
+      group = [];
+      groups.set(row.turnId, group);
+    }
+    group.push(row);
+  }
   return [...groups.values()].flatMap((parts): UsageWorkTurnRow[] => {
     const first = parts[0]!;
-    const selected = basis.metric === 'cost'
-      ? resolveUsageCostBasis(aggregateUsageContributionCosts(parts.map(part => contributionOf(part.contributionId)), basis.costBasis), basis.costBasis)
-      : null;
+    let selected: ReturnType<typeof resolveUsageCostBasis> = null;
+    if (basis.metric === 'cost') {
+      if (hasReportedTotalScope) {
+        selected = resolveUsageCostBasis(aggregateUsageContributionCosts(parts.map(part => contributionOf(part.contributionId)), basis.costBasis), basis.costBasis);
+      } else {
+        const accumulator = createUsageCostPartitionAccumulator(createEmptyUsageCost(), basis.costBasis, createEmptyUsageCost);
+        for (const part of parts) accumulator.add(contributionOf(part.contributionId).cost);
+        selected = resolveUsageCostBasis(accumulator.value(), basis.costBasis);
+      }
+    }
     const measured = basis.metric === 'cost' ? null : measureTokens(parts.map(part => contributionOf(part.contributionId)));
     const amount = measured ? measured.total : selected?.amountUsd ?? null;
     if (first.turnId === null && amount === 0) return [];
@@ -811,20 +877,27 @@ export function summarizeUsageWorkSession(
     })
     .sort((left, right) => left.observedAtMs - right.observedAtMs || left.contributionId.localeCompare(right.contributionId));
   const allocations = new Map(work.allocations.map(row => [row.contribution.id, row]));
-  let cumulativeCost = createEmptyUsageCost();
+  let hasReportedTotalScope = false;
+  let costAccumulator = createUsageCostPartitionAccumulator(createEmptyUsageCost(), basis.costBasis, createEmptyUsageCost);
   const cumulativeRows: UsageWorkAllocation['contribution'][] = [];
   let costTimelineBasis: UsageWorkSessionAutopsy['costTimelineBasis'] = null;
   const costTimeline = contributionRows.map(turn => {
     const contribution = allocations.get(turn.contributionId)!.contribution;
     cumulativeRows.push(contribution);
-    cumulativeCost = contribution.cost.reportedTotalContributionIds
-      ? aggregateUsageContributionCosts(cumulativeRows, basis.costBasis)
-      : addUsageCostForMode(cumulativeCost, contribution.cost, basis.costBasis);
-    const selected = resolveUsageCostBasis(cumulativeCost, basis.costBasis);
+    let selected: ReturnType<typeof resolveUsageCostBasis>;
+    if (contribution.cost.reportedTotalContributionIds) {
+      hasReportedTotalScope = true;
+      const cumulativeCost = aggregateUsageContributionCosts(cumulativeRows, basis.costBasis);
+      costAccumulator = createUsageCostPartitionAccumulator(cumulativeCost, basis.costBasis, createEmptyUsageCost);
+      selected = resolveUsageCostBasis(cumulativeCost, basis.costBasis);
+    } else {
+      costAccumulator.add(contribution.cost);
+      selected = resolveUsageCostBasis(costAccumulator.value(), basis.costBasis);
+    }
     if (selected) costTimelineBasis = { kind: selected.kind, currency: selected.currency };
     return { id: turn.contributionId, observedAtMs: turn.observedAtMs,
       amount: selected?.amountUsd ?? null };
   });
-  const turns = groupUsageWorkTurns(contributionRows, id => allocations.get(id)!.contribution, basis);
+  const turns = groupUsageWorkTurns(contributionRows, id => allocations.get(id)!.contribution, basis, hasReportedTotalScope);
   return { turns, costTimeline, costTimelineBasis, outcomes: [...outcomes.values()], ...identities(marks) };
 }

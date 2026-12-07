@@ -267,15 +267,22 @@ export function mergeUsageWorkIntervalSegments(values: readonly UsageWorkInterva
 
 function subtractSegments(busy: readonly UsageWorkIntervalSegment[], waits: readonly UsageWorkIntervalSegment[]) {
     const result: UsageWorkIntervalSegment[] = [];
+    const mergedBusy = mergeUsageWorkIntervalSegments(busy);
     const mergedWaits = mergeUsageWorkIntervalSegments(waits);
-    for (const interval of mergeUsageWorkIntervalSegments(busy)) {
+    let waitIndex = 0;
+    for (let busyIndex = 0; busyIndex < mergedBusy.length; busyIndex++) {
+        const interval = mergedBusy[busyIndex]!;
         let startMs = interval.startMs;
-        for (const wait of mergedWaits) {
-            if (wait.endMs <= startMs) continue;
+        while (waitIndex < mergedWaits.length && mergedWaits[waitIndex]!.endMs <= startMs) waitIndex++;
+        let cursor = waitIndex;
+        while (cursor < mergedWaits.length) {
+            const wait = mergedWaits[cursor]!;
             if (wait.startMs >= interval.endMs) break;
             if (wait.startMs > startMs) result.push({ startMs, endMs: wait.startMs });
             startMs = Math.max(startMs, wait.endMs);
+            if (wait.endMs <= interval.endMs) waitIndex = cursor + 1;
             if (startMs >= interval.endMs) break;
+            cursor++;
         }
         if (startMs < interval.endMs) result.push({ startMs, endMs: interval.endMs });
     }

@@ -184,12 +184,73 @@ export function projectUsageCollaborationToolPayload(value: unknown): Record<str
     return projected;
 }
 
+type SessionTurnEntry = NonNullable<OpenedUsageSession['sessionTurns']>['turns'][number];
+type ClosedTurnInterval = Readonly<{ startedAt: number; terminalAt: number; turn: SessionTurnEntry }>;
+type TurnIntervalIndex = Readonly<{
+    open: readonly SessionTurnEntry[];
+    closed: readonly ClosedTurnInterval[];
+    closedPrefixMaxEnd: readonly number[];
+}>;
+const turnIntervalIndexCache = new WeakMap<readonly SessionTurnEntry[], TurnIntervalIndex>();
+
+function getTurnIntervalIndex(turns: readonly SessionTurnEntry[]): TurnIntervalIndex {
+    const cached = turnIntervalIndexCache.get(turns);
+    if (cached) return cached;
+    const open: SessionTurnEntry[] = [];
+    const closed: ClosedTurnInterval[] = [];
+    for (let index = 0; index < turns.length; index++) {
+        const turn = turns[index]!;
+        if (turn.terminalAt !== undefined) {
+            if (turn.startedAt < turn.terminalAt) closed.push({ startedAt: turn.startedAt, terminalAt: turn.terminalAt, turn });
+        } else if (turn.status === 'in_progress') {
+            open.push(turn);
+        }
+    }
+    open.sort((left, right) => left.startedAt - right.startedAt);
+    closed.sort((left, right) => left.startedAt - right.startedAt);
+    const closedPrefixMaxEnd = new Array<number>(closed.length);
+    let maxEnd = Number.NEGATIVE_INFINITY;
+    for (let index = 0; index < closed.length; index++) {
+        const end = closed[index]!.terminalAt;
+        if (end > maxEnd) maxEnd = end;
+        closedPrefixMaxEnd[index] = maxEnd;
+    }
+    const index: TurnIntervalIndex = { open, closed, closedPrefixMaxEnd };
+    turnIntervalIndexCache.set(turns, index);
+    return index;
+}
+
+function upperBoundByStartedAt(items: readonly { startedAt: number }[], instant: number): number {
+    let low = 0;
+    let high = items.length;
+    while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (items[mid]!.startedAt <= instant) low = mid + 1;
+        else high = mid;
+    }
+    return low;
+}
+
 /** A unique witnessed Turn can identify the Agent at an event time; overlap supplies no relation itself. */
 function turnAt(session: OpenedUsageSession, instant: number | null) {
     if (instant === null || session.sessionTurns?.sessionId !== session.id) return null;
-    const turns = session.sessionTurns.turns.filter(turn => turn.startedAt <= instant
-        && (turn.terminalAt !== undefined ? instant < turn.terminalAt : turn.status === 'in_progress'));
-    return turns.length === 1 ? turns[0]! : null;
+    const index = getTurnIntervalIndex(session.sessionTurns.turns);
+    let matched: SessionTurnEntry | null = null;
+    if (index.open.length > 0) {
+        const openMatches = upperBoundByStartedAt(index.open, instant);
+        if (openMatches > 1) return null;
+        if (openMatches === 1) matched = index.open[0]!;
+    }
+    const closedLimit = upperBoundByStartedAt(index.closed, instant);
+    for (let i = closedLimit - 1; i >= 0; i--) {
+        if (index.closedPrefixMaxEnd[i]! <= instant) break;
+        const entry = index.closed[i]!;
+        if (instant < entry.terminalAt) {
+            if (matched !== null) return null;
+            matched = entry.turn;
+        }
+    }
+    return matched;
 }
 
 /** The metadata relationship owner also supplies timing-only publication without a Session identity. */

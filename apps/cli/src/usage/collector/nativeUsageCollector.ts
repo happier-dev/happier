@@ -8,7 +8,7 @@ import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { AsyncLock } from '@/utils/lock';
 import { isProvenPreDispatchConnectionFailure } from '@/api/client/classifyServerEndpointError';
 import { readHttpStatus } from '@/api/client/httpStatusError';
-import { deriveNativeUsageAccountingIdentity, deriveNativeUsageOverlapIdentity } from './nativeUsageAccountingIdentity';
+import { createNativeUsageAccountingIdentityCache } from './nativeUsageAccountingIdentity';
 import type { NativeUsageSourceDescriptor } from './nativeUsageSourceDiscovery';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -87,17 +87,25 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         return source;
     };
     const isActive = (life: Lifetime) => !life.controller.signal.aborted;
-    const identity = (source: NativeUsageSourceDescriptor, observation?: AgentExternalSessionAccountingObservation) => deriveNativeUsageAccountingIdentity({
-        authority: input.authority, storage: input.storage, agent: source.agent, sourceKey: source.sourceKey,
-        ...(observation ? { nativeSessionId: observation.nativeSessionId, inferenceId: observation.inferenceId ?? observation.observation.key ?? undefined } : {}),
-    });
+    const identityCache = createNativeUsageAccountingIdentityCache({ authority: input.authority, storage: input.storage });
+    const sourceRootKey = (source: NativeUsageSourceDescriptor) => identityCache.sourceRootKey(source.agent, source.sourceKey);
+    const sessionKeyOf = (source: NativeUsageSourceDescriptor, observation: AgentExternalSessionAccountingObservation) =>
+        identityCache.nativeSessionKey(source.agent, source.sourceKey, observation.nativeSessionId);
+    const externalKeyOf = (source: NativeUsageSourceDescriptor, observation: AgentExternalSessionAccountingObservation) =>
+        identityCache.externalKey(source.agent, source.sourceKey, observation.nativeSessionId, observation.inferenceId ?? observation.observation.key ?? undefined);
     const checkSignal = (signal?: AbortSignal) => {
         if (lifetime.signal.aborted || signal?.aborted) throw new Error('usage_source_cancelled');
     };
     function retainPendingThreadLinks(source: NativeUsageCaptureSource): void {
         if (!source.threadLinks) return;
-        const pendingIds = new Map(source.pending.map(row => [row.nativeSessionId, row]));
-        const keys = new Set([...pendingIds.values()].map(row => identity(source, row).nativeSessionKey));
+        const keys = new Set<string>();
+        const seenNativeIds = new Set<string>();
+        for (const row of source.pending) {
+            if (seenNativeIds.has(row.nativeSessionId)) continue;
+            seenNativeIds.add(row.nativeSessionId);
+            const key = sessionKeyOf(source, row);
+            if (key) keys.add(key);
+        }
         for (const key of Object.keys(source.threadLinks)) {
             if (!keys.has(key)) delete source.threadLinks[key];
         }
@@ -140,8 +148,9 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
     type Publication = Readonly<{ acknowledged: ReadonlySet<string>; failure: string | undefined }>;
     function discardAcknowledged(source: NativeUsageCaptureSource, acknowledged: ReadonlySet<string>) {
         if (acknowledged.size) {
-            source.pending = source.pending.filter(row => !acknowledged.has(identity(source, row).externalKey ?? ''));
+            source.pending = source.pending.filter(row => !acknowledged.has(externalKeyOf(source, row) ?? ''));
             retainPendingThreadLinks(source);
+            identityCache.prunePending(source.agent, source.sourceKey, source.pending);
         }
     }
     async function settlePublication(
@@ -181,7 +190,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         const threadLinks = { ...source.threadLinks };
         const unresolved = new Map<string, string>();
         for (const row of source.pending) {
-            const key = identity(source, row).nativeSessionKey;
+            const key = sessionKeyOf(source, row);
             if (key && !Object.hasOwn(threadLinks, key)) unresolved.set(key, row.nativeSessionId);
         }
         if (!unresolved.size) {
@@ -191,7 +200,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         // The Machine backfill gates only admission of a previously unseen
         // external Session link. Publish ready rows first, including proven absences.
         const wasWaiting = (row: NativeUsageCaptureSource['pending'][number]) =>
-            unresolved.has(identity(source, row).nativeSessionKey ?? '');
+            unresolved.has(sessionKeyOf(source, row) ?? '');
         const ready = await publishRows(life, resolveProject, row => !wasWaiting(row));
         if (!isActive(life)) return;
         if (ready?.acknowledged.size) await commit(next => {
@@ -215,7 +224,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         let linked: Publication | undefined;
         if (resolvedCount) {
             linked = await publishRows(life, resolveProject, row => {
-                const key = identity(source, row).nativeSessionKey;
+                const key = sessionKeyOf(source, row);
                 return !!key && unresolved.has(key) && Object.hasOwn(threadLinks, key);
             }, threadLinks);
         }
@@ -291,20 +300,20 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 if (retryHead) break;
                 continue;
             }
-            const keys = identity(source, observation);
-            if (!keys.nativeSessionKey || !keys.externalKey) { failure = 'native_inference_identity_unavailable'; break; }
-            const overlap = deriveNativeUsageOverlapIdentity({ authority: input.authority, storage: input.storage,
-                agent: source.agent, nativeSessionId: observation.nativeSessionId, inferenceId: observation.inferenceId });
+            const nativeSessionKey = sessionKeyOf(source, observation);
+            const externalKey = externalKeyOf(source, observation);
+            if (!nativeSessionKey || !externalKey) { failure = 'native_inference_identity_unavailable'; break; }
+            const overlap = identityCache.overlapIdentity(source.agent, source.sourceKey, observation.nativeSessionId, observation.inferenceId);
             batch.push({
                 subject: { kind: 'native', machineId: input.authority.machineId, agent: source.agent,
-                    sourceRootKey: source.sourceId, nativeSessionKey: keys.nativeSessionKey },
-                nativeSessionLink: source.threadLinks?.[keys.nativeSessionKey] ?? undefined,
-                observation: observation.observation, observedAt: observation.observedAt, externalKey: keys.externalKey,
+                    sourceRootKey: source.sourceId, nativeSessionKey },
+                nativeSessionLink: source.threadLinks?.[nativeSessionKey] ?? undefined,
+                observation: observation.observation, observedAt: observation.observedAt, externalKey,
                 projectKey: observation.projectKey, workspaceId: observation.workspaceId,
                 accounting: { ...observation.accounting, ...overlap, status: source.coverage?.complete ? 'available' : 'partial',
                     ...(source.coverage ? { historyComplete: source.coverage.complete } : {}),
                     ...(source.asOf !== undefined ? { asOfMs: source.asOf } : {}),
-                    ...(observation.inferenceId ? { inferenceKey: keys.externalKey } : {}) },
+                    ...(observation.inferenceId ? { inferenceKey: externalKey } : {}) },
             });
             if (retryHead) {
                 // Acknowledging the isolated head unlocks the tail in this pass.
@@ -356,10 +365,10 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             await commit(next => {
                 if (!isActive(life)) return;
                 const current = next.find(candidate => candidate.sourceId === life.sourceId)!;
-                const retained = new Map(current.pending.map((row, index) => [identity(current, row).externalKey, index]));
+                const retained = new Map(current.pending.map((row, index) => [externalKeyOf(current, row), index]));
                 for (const row of value.observations) {
                     current.asOf = Math.max(current.asOf ?? row.observedAt, row.observedAt);
-                    const key = identity(current, row).externalKey;
+                    const key = externalKeyOf(current, row);
                     const index = key ? retained.get(key) : undefined;
                     if (index !== undefined) current.pending[index] = row;
                     else { current.pending.push(row); if (key) retained.set(key, current.pending.length - 1); }
@@ -540,12 +549,12 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 const descriptors = await input.discoverSources(readSignal);
                 checkSignal(readSignal);
                 // A projection of this discovery only, never persisted or cached with capture custody.
-                const fileCounts = new Map(descriptors.map(descriptor => [identity(descriptor).sourceRootKey, descriptor.discoveredFileCount]));
+                const fileCounts = new Map(descriptors.map(descriptor => [sourceRootKey(descriptor), descriptor.discoveredFileCount]));
                 const currentById = new Map(sources.map(source => [source.sourceId, source]));
                 const updates = new Map<string, NativeUsageSourceDescriptor>();
                 for (const discovered of descriptors) {
                     const descriptor = projectCaptureSourceDescriptor(discovered);
-                    const sourceId = identity(descriptor).sourceRootKey;
+                    const sourceId = sourceRootKey(descriptor);
                     const current = currentById.get(sourceId);
                     if (!current) updates.set(sourceId, descriptor);
                     else {
@@ -590,7 +599,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 const previous = sources.map(view);
                 const descriptor = projectCaptureSourceDescriptor(await input.resolveRoot(old, root));
                 checkSignal(signal);
-                const replacementId = identity(descriptor).sourceRootKey;
+                const replacementId = sourceRootKey(descriptor);
                 await commit(next => {
                     next.find(source => source.sourceId === sourceId)!.consented = false;
                     const current = next.find(source => source.sourceId === replacementId);
@@ -618,6 +627,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                     current.pending = current.pending.filter(row => (range?.startMs !== undefined && row.observedAt < range.startMs)
                         || (range?.endMs !== undefined && row.observedAt > range.endMs));
                     retainPendingThreadLinks(current);
+                    identityCache.prunePending(current.agent, current.sourceKey, current.pending);
                 }, [sourceId]);
                 const current = requireSource(sourceId);
                 if (previous.consented || previous.pending.length !== current.pending.length) input.onSourceChanged?.();
@@ -653,6 +663,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             for (const life of active.values()) life.controller.abort();
             await initialization?.catch(() => {});
             await Promise.all([...active.keys()].map(retire));
+            identityCache.clear();
         },
     };
 }

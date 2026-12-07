@@ -137,7 +137,8 @@ export function attributeDatabaseExecutions(spans: readonly RequestSpanEvidence[
  * summary metadata in the selected requests' traces. Like the in-memory reader,
  * one wire/OTLP pair uses wire timing and the application parent. Ambiguous tags
  * retain every source observation. UNION terminates ancestry cycles just as requestResolver's seen set.
- * Materialize executions once so joining spans cannot rescan their window functions.
+ * Materialize spans, top-down span->request ancestry, and executions once so
+ * joining executions cannot rescan window functions or walk O(Q*D) chains bottom-up.
  * The store supplies captureEvidence; this projection never reads detail bodies. */
 export const REQUEST_SPANS_SQL_CTES = `
 requestSpanVersions AS (
@@ -145,30 +146,32 @@ requestSpanVersions AS (
  ROW_NUMBER() OVER (PARTITION BY traceId,spanId ORDER BY at,id) AS version
  FROM captureEvidence WHERE traceId IS NOT NULL AND traceId <> '' AND spanId IS NOT NULL AND spanId <> '' AND spanKind IS NOT NULL
 ),
-requestSpans AS (SELECT traceId,spanId,parentSpanId,spanKind FROM requestSpanVersions WHERE version = 1),
+requestSpans AS MATERIALIZED (SELECT id,traceId,spanId,parentSpanId,spanKind FROM requestSpanVersions WHERE version = 1),
 `;
 
-/** Nearest server span for each logical execution; shared by queries and exception occurrences. */
-export const REQUEST_ANCESTRY_SQL_CTE = `requestAncestry(executionId,durationMs,traceId,spanId,parentSpanId,spanKind) AS (
- SELECT execution.id,execution.durationMs,span.traceId,span.spanId,span.parentSpanId,span.spanKind
- FROM logicalExecutions execution JOIN requestSpans span ON span.traceId = execution.traceId AND span.spanId =
-  CASE WHEN EXISTS (SELECT 1 FROM requestSpans own WHERE own.traceId = execution.traceId AND own.spanId = execution.spanId)
-   THEN execution.spanId ELSE execution.knownParentSpanId END
+/** Nearest server span for each logical execution; shared by queries, costs, and exception occurrences. */
+export const REQUEST_ANCESTRY_SQL_CTE = `spanToRequest(traceId,spanId,requestSpanId,requestEvidenceId) AS (
+ SELECT traceId,spanId,spanId,id FROM requestSpans WHERE spanKind = 2
  UNION
- SELECT ancestry.executionId,ancestry.durationMs,parent.traceId,parent.spanId,parent.parentSpanId,parent.spanKind
- FROM requestAncestry ancestry JOIN requestSpans parent ON parent.traceId = ancestry.traceId AND parent.spanId = ancestry.parentSpanId
- WHERE ancestry.spanKind <> 2
+ SELECT child.traceId,child.spanId,ancestry.requestSpanId,ancestry.requestEvidenceId
+ FROM spanToRequest ancestry
+ JOIN requestSpans child ON child.traceId = ancestry.traceId AND child.parentSpanId = ancestry.spanId
+ WHERE child.spanKind <> 2
+),
+resolvedSpanRequests AS MATERIALIZED (SELECT traceId,spanId,requestSpanId,requestEvidenceId FROM spanToRequest),
+requestAncestry(executionId,durationMs,traceId,spanId,requestEvidenceId,spanKind) AS (
+ SELECT execution.id,execution.durationMs,resolved.traceId,resolved.requestSpanId,resolved.requestEvidenceId,2
+ FROM logicalExecutions execution
+ LEFT JOIN requestSpans own ON own.traceId = execution.traceId AND own.spanId = execution.spanId
+ JOIN resolvedSpanRequests resolved ON resolved.traceId = execution.traceId
+  AND resolved.spanId = CASE WHEN own.spanId IS NOT NULL THEN execution.spanId ELSE execution.knownParentSpanId END
 ),
 `;
 
 export const REQUEST_DATABASE_TIME_SQL_CTES = `
 ${REQUEST_SPANS_SQL_CTES}
-executionEvidence AS (
- SELECT *,CASE WHEN traceId IS NOT NULL AND traceId <> '' AND spanId IS NOT NULL AND spanId <> '' AND executionIdentity IS NOT NULL AND executionIdentity <> '' THEN 1 ELSE 0 END AS linked
- FROM captureEvidence WHERE kind = 'query' AND source IN ('wire','otlp')
-),
-orderedExecutions AS (
- SELECT *,
+linkedExecutions AS (
+ SELECT id,traceId,spanId,parentSpanId,source,durationMs,executionIdentity,
  COUNT(*) OVER executionGroup AS candidateCount,
  COUNT(*) FILTER (WHERE source = 'wire') OVER executionGroup AS wireCount,
  ROW_NUMBER() OVER (
@@ -177,12 +180,19 @@ orderedExecutions AS (
  FIRST_VALUE(parentSpanId) OVER (
   executionGroup ORDER BY parentSpanId IS NULL,source
  ) AS pairedParentSpanId
- FROM executionEvidence
- WINDOW executionGroup AS (PARTITION BY linked,CASE WHEN linked THEN traceId ELSE id END,CASE WHEN linked THEN spanId ELSE '' END,CASE WHEN linked THEN executionIdentity ELSE '' END)
+ FROM captureEvidence
+ WHERE kind = 'query' AND source IN ('wire','otlp')
+  AND traceId IS NOT NULL AND traceId <> '' AND spanId IS NOT NULL AND spanId <> '' AND executionIdentity IS NOT NULL AND executionIdentity <> ''
+ WINDOW executionGroup AS (PARTITION BY traceId,spanId,executionIdentity)
 ),
 logicalExecutions AS MATERIALIZED (
  SELECT id,traceId,spanId,CASE WHEN candidateCount = 2 AND wireCount = 1 THEN pairedParentSpanId ELSE parentSpanId END AS knownParentSpanId,
- COALESCE(durationMs,0) AS durationMs FROM orderedExecutions WHERE timingOrder = 1 OR candidateCount <> 2 OR wireCount <> 1
+ COALESCE(durationMs,0) AS durationMs FROM linkedExecutions WHERE timingOrder = 1 OR candidateCount <> 2 OR wireCount <> 1
+ UNION ALL
+ SELECT id,traceId,spanId,parentSpanId AS knownParentSpanId,COALESCE(durationMs,0) AS durationMs
+ FROM captureEvidence
+ WHERE kind = 'query' AND source IN ('wire','otlp')
+  AND (traceId IS NULL OR traceId = '' OR spanId IS NULL OR spanId = '' OR executionIdentity IS NULL OR executionIdentity = '')
 ),
 ${REQUEST_ANCESTRY_SQL_CTE}
 requestDatabaseTimes AS (

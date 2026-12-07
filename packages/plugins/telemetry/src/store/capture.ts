@@ -525,16 +525,18 @@ endpointGroups AS (
  SUM(CASE WHEN outcome = 'error' OR httpStatusCode >= 500 THEN 1 ELSE 0 END) AS errorCount,
  SUM(COALESCE(durationMs,0)) AS totalDurationMs FROM endpointCandidates GROUP BY serviceName,method,route
 ),
-selectedEndpoints AS (SELECT * FROM endpointGroups ${after} ORDER BY ${order} LIMIT ?${rankedOffset}),
+selectedEndpoints AS MATERIALIZED (SELECT * FROM endpointGroups ${after} ORDER BY ${order} LIMIT ?${rankedOffset}),
 endpointRequestVersions AS (
  SELECT request.*,ROW_NUMBER() OVER (PARTITION BY traceId,spanId ORDER BY at,id) AS version
  FROM endpointCandidates request
  WHERE traceId IS NOT NULL AND traceId <> '' AND spanId IS NOT NULL AND spanId <> ''
 ),
-endpointRequests AS (SELECT request.* FROM endpointRequestVersions request JOIN selectedEndpoints selected USING(serviceName,method,route) WHERE version = 1),
-captureEvidence AS (
- SELECT id,kind,source,at,traceId,spanId,parentSpanId,spanKind,executionIdentity,durationMs FROM captureSummaries
- WHERE worktree = (SELECT worktree FROM capturePartition) AND traceId IN (SELECT traceId FROM endpointRequests)
+endpointRequests AS MATERIALIZED (SELECT request.* FROM endpointRequestVersions request JOIN selectedEndpoints selected USING(serviceName,method,route) WHERE version = 1),
+selectedTraceIds AS MATERIALIZED (SELECT DISTINCT traceId FROM endpointRequests),
+captureEvidence AS MATERIALIZED (
+ SELECT s.id,s.kind,s.source,s.at,s.traceId,s.spanId,s.parentSpanId,s.spanKind,s.executionIdentity,s.durationMs
+ FROM selectedTraceIds t CROSS JOIN captureSummaries s
+ WHERE s.worktree = (SELECT worktree FROM capturePartition) AND s.traceId = t.traceId
 ),
 ${REQUEST_DATABASE_TIME_SQL_CTES},
 endpointDatabaseTimes AS (
@@ -639,15 +641,15 @@ capturePartition AS (SELECT ? AS worktree),
 candidates AS MATERIALIZED (SELECT ${exceptionFields.join(',')} FROM captureExceptions WHERE ${predicates.join(' AND ')}
  ORDER BY at DESC,id DESC LIMIT (${pageLimit} + 1)),
 selected AS MATERIALIZED (SELECT * FROM candidates ORDER BY at DESC,id DESC LIMIT ${pageLimit}),
-captureEvidence AS MATERIALIZED (SELECT id,at,traceId,spanId,parentSpanId,spanKind,httpStatusCode,durationMs FROM captureSummaries
- WHERE worktree = (SELECT worktree FROM capturePartition) AND traceId IN (SELECT traceId FROM selected)),
+selectedTraceIds AS MATERIALIZED (SELECT DISTINCT traceId FROM selected WHERE traceId IS NOT NULL AND traceId <> ''),
+captureEvidence AS MATERIALIZED (SELECT s.id,s.at,s.traceId,s.spanId,s.parentSpanId,s.spanKind,s.httpStatusCode,s.durationMs
+ FROM selectedTraceIds t CROSS JOIN captureSummaries s
+ WHERE s.worktree = (SELECT worktree FROM capturePartition) AND s.traceId = t.traceId),
 ${REQUEST_SPANS_SQL_CTES}
 logicalExecutions AS (SELECT id,traceId,spanId,NULL AS knownParentSpanId,0 AS durationMs FROM selected),
 ${REQUEST_ANCESTRY_SQL_CTE}
 requestFacts AS (SELECT ancestry.executionId,evidence.httpStatusCode,evidence.durationMs FROM requestAncestry ancestry
- JOIN requestSpanVersions version ON version.traceId = ancestry.traceId AND version.spanId = ancestry.spanId AND version.version = 1
- JOIN captureEvidence evidence ON evidence.traceId = version.traceId AND evidence.spanId = version.spanId AND evidence.id = version.id
- WHERE ancestry.spanKind = 2)
+ JOIN captureEvidence evidence ON evidence.id = ancestry.requestEvidenceId)
 SELECT selected.*,request.httpStatusCode,request.durationMs,
  EXISTS (SELECT 1 FROM candidates LIMIT 1 OFFSET ${pageLimit}) AS hasOlder
 FROM selected LEFT JOIN requestFacts request ON request.executionId = selected.id
