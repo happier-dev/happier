@@ -484,12 +484,16 @@ function flattenManagedServiceCleanupFailures(
 function managedServiceCleanupAggregate(
     failures: readonly unknown[],
     message: string,
+    primaryFailure?: unknown,
 ): AggregateError & Readonly<{ code: string }> {
+    const failureCause = primaryFailure === undefined ? undefined
+        : sanitizedManagedServiceFailure(primaryFailure, 'managed_service.establishment').data.failureCause;
     return Object.assign(new AggregateError(
         flattenManagedServiceCleanupFailures(failures),
         message,
     ), {
         code: 'plugin_managed_service_establishment_failed',
+        ...(failureCause === undefined ? {} : { failureCause }),
     });
 }
 
@@ -4374,6 +4378,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                                     cleanupError,
                                 ],
                                 'Managed-service establishment and credential cleanup failed',
+                                error,
                             );
                         }
                         throw error;
@@ -4397,6 +4402,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                         throw managedServiceCleanupAggregate(
                             [error],
                             'Managed-service establishment cleanup failed',
+                            error,
                         );
                     }
                     return translateError(error);

@@ -2462,7 +2462,7 @@ describe('createManagedServiceProcessSupervisorHost', () => {
             close: closeLog,
         });
         durability.publishEndpointProjection.mockRejectedValueOnce(
-            new Error('/private/projection-secret'),
+            Object.assign(new Error('/private/projection-secret'), { code: 'EACCES' }),
         );
         const processResult = deferred<PluginProcessResult>();
         const process = createProcess(4_243, processResult);
@@ -2486,6 +2486,7 @@ describe('createManagedServiceProcessSupervisorHost', () => {
         });
         const servers = host.bind({
             occurrenceId: 'occurrenceId-post-acquisition-cleanup',
+            sourceCustody: { kind: 'development', registeredRootId: 'fixture-plugin-root' },
             pluginId: 'fixture.plugin',
             contributionId: 'fixture.agent',
             sessionId: 'session-post-acquisition-cleanup',
@@ -2512,7 +2513,9 @@ describe('createManagedServiceProcessSupervisorHost', () => {
         expect(error).toBeInstanceOf(AggregateError);
         expect(error).toMatchObject({
             code: 'plugin_managed_server_cleanup_failed',
+            failureCause: { phase: 'managed_service.establishment', errorCode: 'EACCES' },
         });
+        expect(JSON.stringify(error)).not.toContain('/private/');
         expect((error as AggregateError).errors).toMatchObject([
             {
                 details: { phase: 'establishment' },

@@ -6364,9 +6364,10 @@ describe('managed-services SVC09 owner', () => {
     });
 
     it.each([
-        { kind: 'untyped exception', typedCode: undefined },
-        { kind: 'typed Exec refusal', typedCode: 'plugin_exec_cwd_unavailable' },
-    ])('cleans private files after a $kind and projects only safe startup diagnostics', async ({ typedCode }) => {
+        { kind: 'untyped exception', typedCode: undefined, cleanupFails: false },
+        { kind: 'typed Exec refusal', typedCode: 'plugin_exec_cwd_unavailable', cleanupFails: false },
+        { kind: 'typed Exec refusal with failed cleanup', typedCode: 'plugin_exec_cwd_unavailable', cleanupFails: true },
+    ])('projects only safe startup diagnostics for a $kind', async ({ typedCode, cleanupFails }) => {
         const harness = createHarness();
         const secret = 'must-not-escape';
         const privatePath = '/private/session-one/config';
@@ -6379,6 +6380,7 @@ describe('managed-services SVC09 owner', () => {
             failureCause: projectActionFailureCauseV1(underlying, 'exec.prepare'),
         }, { cause: underlying }) : underlying);
         const releaseFiles = vi.fn(async () => undefined);
+        if (cleanupFails) releaseFiles.mockRejectedValueOnce(new Error(privatePath));
         const services = harness.owner.bindScope(harness.scope, exec, {
             connectedAccounts: createConnectedAccounts(vi.fn(async () => Object.freeze({
                 kind: 'files' as const,
@@ -6431,6 +6433,10 @@ describe('managed-services SVC09 owner', () => {
         expect(JSON.stringify({ failure, attempt })).not.toContain(secret);
         expect(JSON.stringify({ failure, attempt })).not.toContain(privatePath);
         expect(releaseFiles).toHaveBeenCalledTimes(1);
+        if (cleanupFails) {
+            await harness.owner.retireGeneration!(harness.scope.occurrenceId, harness.scope.pluginId);
+            expect(releaseFiles).toHaveBeenCalledTimes(2);
+        }
     });
 
     it('blocks replacement establishment until failed startup file cleanup succeeds', async () => {

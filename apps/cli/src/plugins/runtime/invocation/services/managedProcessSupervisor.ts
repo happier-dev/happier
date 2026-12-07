@@ -2981,10 +2981,10 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 await cleanup();
                 cleanupCustody?.release();
             } catch (cleanupError) {
-                throw managedServiceCleanupAggregate([
+                throw Object.assign(managedServiceCleanupAggregate([
                     { phase: 'establishment', cause: error },
                     { phase: 'establishment', cause: cleanupError },
-                ]);
+                ]), { failureCause: projectActionFailureCauseV1(error, 'managed_service.establishment') });
             }
             throw error;
         }
