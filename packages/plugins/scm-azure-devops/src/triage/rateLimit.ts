@@ -1,5 +1,5 @@
-import { parseRetryAfterValue } from '@happier-dev/plugin-sdk/connected-accounts';
 import { readTriageResponseHeaderV1 } from '@happier-dev/triage-protocol/v1';
+import { parseRetryAfterNotBeforeMsV1 } from '@happier-dev/triage-sources/runtime';
 
 import type { AzureDevOpsRateLimitEvidence } from './types.js';
 
@@ -12,16 +12,8 @@ import type { AzureDevOpsRateLimitEvidence } from './types.js';
 export function readAzureDevOpsRateLimitEvidence(
   headers: Readonly<Record<string, string>>,
 ): AzureDevOpsRateLimitEvidence {
-  const retryAfter = readTriageResponseHeaderV1(headers, 'retry-after');
-  const retryAfterEvidence = parseRetryAfterValue(retryAfter);
-  const retryAfterSeconds = retryAfter !== null && /^\d+(?:\.\d+)?$/u.test(retryAfter)
-    ? retryAfterEvidence.seconds
-    : null;
   return {
-    retryAfterSeconds,
-    // RFC 9110 also permits an HTTP-date; Azure documents delta-seconds but the date form
-    // is honored rather than discarded.
-    retryAfterAtEpochMs: retryAfterSeconds === null ? retryAfterEvidence.dateMs : null,
+    retryAfter: readTriageResponseHeaderV1(headers, 'retry-after'),
     resetEpochSeconds: readNonNegativeNumber(readTriageResponseHeaderV1(headers, 'x-ratelimit-reset')),
     remaining: readNonNegativeNumber(readTriageResponseHeaderV1(headers, 'x-ratelimit-remaining')),
     limit: readNonNegativeNumber(readTriageResponseHeaderV1(headers, 'x-ratelimit-limit')),
@@ -49,14 +41,9 @@ export function resolveAzureDevOpsRetryNotBeforeMs(
 ): number | null {
   if (!Number.isFinite(nowMs)) return null;
 
-  if (evidence.retryAfterSeconds !== null) {
-    // Azure documents delta-seconds as an integer but the header is provider text: a
-    // fractional value still has to leave here as the whole epoch millisecond the
-    // contract declares (`TriageSourceFailureV1.retryNotBeforeMs` is an integer).
-    return Math.round(nowMs + evidence.retryAfterSeconds * 1000);
-  }
-  if (evidence.retryAfterAtEpochMs !== null && evidence.retryAfterAtEpochMs > nowMs) {
-    return Math.round(evidence.retryAfterAtEpochMs);
+  const retryAfterMs = parseRetryAfterNotBeforeMsV1(evidence.retryAfter, nowMs);
+  if (retryAfterMs !== null) {
+    return retryAfterMs;
   }
   if (evidence.resetEpochSeconds !== null) {
     const resetMs = evidence.resetEpochSeconds * 1000;

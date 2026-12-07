@@ -152,10 +152,8 @@ export type AzureDevOpsRoute =
  * absolute deadline: only the mapping using the injected clock turns it into one.
  */
 export type AzureDevOpsRateLimitEvidence = Readonly<{
-  /** `Retry-After` expressed as delta-seconds. */
-  retryAfterSeconds: number | null;
-  /** `Retry-After` expressed as an HTTP-date, already absolute. */
-  retryAfterAtEpochMs: number | null;
+  /** Raw `Retry-After` header value, if present. */
+  retryAfter: string | null;
   /** `X-RateLimit-Reset` — Unix epoch **seconds**. */
   resetEpochSeconds: number | null;
   /** Diagnostic only. Never authorizes a wait or a persisted limiter. */

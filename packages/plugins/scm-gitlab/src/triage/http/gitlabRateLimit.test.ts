@@ -20,8 +20,22 @@ describe('readGitlabRetryEvidence', () => {
     });
   });
 
-  it('keeps Retry-After limited to integer seconds and preserves reset fallback', () => {
-    for (const value of ['1.5', '-5', 'Tue, 05 Jan 2021 11:00:00 GMT']) {
+  it('honors an HTTP-date Retry-After and prefers it over RateLimit-Reset', () => {
+    const evidence = readGitlabRetryEvidence(
+      createGitlabResponseHeaders({
+        'Retry-After': 'Tue, 05 Jan 2021 11:00:00 GMT',
+        'RateLimit-Reset': '1609845000',
+      }),
+      NOW_MS,
+    );
+    expect(evidence).toEqual({
+      retryNotBeforeMs: 1_609_844_400_000,
+      source: 'retry-after',
+    });
+  });
+
+  it('rejects non-integer, negative, and elapsed Retry-After values and preserves reset fallback', () => {
+    for (const value of ['1.5', '-5', 'Tue, 05 Jan 2021 10:50:00 GMT']) {
       expect(readGitlabRetryEvidence(
         createGitlabResponseHeaders({ 'Retry-After': value }),
         NOW_MS,

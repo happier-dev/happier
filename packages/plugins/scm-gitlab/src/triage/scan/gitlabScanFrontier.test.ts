@@ -638,4 +638,39 @@ describe('runGitlabScan', () => {
     expect(maxInFlight).toBe(frontier.lanes.length);
     expect(result.entries.map((entry) => entry.identity.entryId)).toEqual(['4', '3', '2', '1']);
   });
+
+  it('batches ready lanes concurrently in unsorted scan while preserving lane order and continuation determinism', async () => {
+    const { requests, unavailable } = mergeRequestLanes();
+    const frontier = createGitlabScanFrontier({ scanLimit: 400, origin: GITLAB_COM, lanes: requests });
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const rowsByUrl = new Map<string, readonly unknown[]>(
+      frontier.lanes.map((lane, index) => [lane.nextUrl, [mergeRequestRow(index + 1)]]),
+    );
+    const fetcher = vi.fn<GitlabHttpFetcher>(async (url) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      inFlight -= 1;
+      return {
+        status: 200,
+        statusText: '',
+        headers: createGitlabResponseHeaders({}),
+        text: async () => JSON.stringify(rowsByUrl.get(url) ?? []),
+      };
+    });
+
+    const result = await runGitlabScan({
+      invocation: AUTHORIZED,
+      frontier,
+      unavailableLanes: unavailable,
+      fetcher,
+      signal: new AbortController().signal,
+      nowMs: NOW_MS,
+    });
+    if (result.kind !== 'settled') throw new Error('expected a settled unsorted scan');
+    expect(maxInFlight).toBe(frontier.lanes.length);
+    expect(result.entries.map((entry) => entry.identity.entryId)).toEqual(['1', '2', '3', '4']);
+    expect(hasOpenGitlabLane(frontier)).toBe(false);
+  });
 });

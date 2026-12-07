@@ -153,17 +153,22 @@ export type GitlabScanInput = Readonly<{
   nowMs: number;
 }>;
 
-function selectNextLane(frontier: GitlabScanFrontier): GitlabLaneFrontier | null {
+function selectNextLaneBatch(frontier: GitlabScanFrontier, maxBatch: number): GitlabLaneFrontier[] {
   const total = frontier.lanes.length;
-  for (let step = 0; step < total; step += 1) {
+  const batch: GitlabLaneFrontier[] = [];
+  let lastSelectedIndex = -1;
+  for (let step = 0; step < total && batch.length < maxBatch; step += 1) {
     const index = (frontier.nextLaneIndex + step) % total;
     const lane = frontier.lanes[index];
     if (lane && !lane.ended) {
-      frontier.nextLaneIndex = (index + 1) % total;
-      return lane;
+      batch.push(lane);
+      lastSelectedIndex = index;
     }
   }
-  return null;
+  if (lastSelectedIndex !== -1) {
+    frontier.nextLaneIndex = (lastSelectedIndex + 1) % total;
+  }
+  return batch;
 }
 
 /**
@@ -307,83 +312,87 @@ export async function runGitlabScan(input: GitlabScanInput): Promise<GitlabScanR
       continue;
     }
 
-    const lane = selectNextLane(frontier);
-    if (!lane) break;
-    fetched.add(lane);
+    const maxBatch = Math.floor((frontier.scanLimit - consumedItemCount) / frontier.nativePageSize);
+    const batch = selectNextLaneBatch(frontier, maxBatch);
+    if (batch.length === 0) break;
+    for (const lane of batch) fetched.add(lane);
 
-    const result = await requestGitlabJson({
+    const results = await Promise.all(batch.map((lane) => requestGitlabJson({
       invocation: input.invocation,
       url: lane.nextUrl,
       fetcher: input.fetcher,
       signal: input.signal,
       nowMs: input.nowMs,
-    });
-    if (result.kind === 'failed') {
-      // A rate limit or deadline settles as the ordinary failed result. It never
-      // retains continuation custody and never waits through a provider reset.
-      return { kind: 'failed', failure: result.failure };
+    })));
+    if (input.signal.aborted) {
+      return { kind: 'failed', failure: { class: 'transient', code: 'cancelled' } };
     }
 
-    // GitLab accepted the fixed `per_page` geometry. More raw rows than that —
-    // or more than this call's remaining public budget — is provider
-    // overdelivery, not data this source may push into the aggregate envelope.
-    // Reject before decoding/mapping or advancing the frontier, so the failure
-    // is atomic at this source boundary rather than at the host envelope.
-    const rawItemCount = result.response.rawItemCount;
-    if (rawItemCount !== null && (rawItemCount > frontier.nativePageSize
-      || (sort === undefined && consumedItemCount + rawItemCount > frontier.scanLimit))) {
-      return {
-        kind: 'failed',
-        failure: { class: 'unsupportedContract', code: 'provider-overdelivery' },
-      };
-    }
+    for (let index = 0; index < batch.length; index += 1) {
+      const lane = batch[index]!;
+      const result = results[index]!;
+      if (result.kind === 'failed') {
+        // A rate limit or deadline settles as the ordinary failed result. It never
+        // retains continuation custody and never waits through a provider reset.
+        return { kind: 'failed', failure: result.failure };
+      }
 
-    const decoded = decodeGitlabPage({
-      kindId: lane.request.kindId,
-      origin: input.invocation.origin,
-      body: result.response.body,
-      laneInvolvement: lane.request.involvement,
-      ...(lane.request.nativeRowFact ? { laneRowFact: lane.request.nativeRowFact } : {}),
-    });
-    if (!decoded) {
-      return {
-        kind: 'failed',
-        failure: { class: 'unsupportedContract', code: 'unexpected-page-shape' },
-      };
-    }
+      // GitLab accepted the fixed `per_page` geometry. More raw rows than that —
+      // or more than this call's remaining public budget — is provider
+      // overdelivery, not data this source may push into the aggregate envelope.
+      // Reject before decoding/mapping or advancing the frontier, so the failure
+      // is atomic at this source boundary rather than at the host envelope.
+      const rawItemCount = result.response.rawItemCount;
+      if (rawItemCount !== null && (rawItemCount > frontier.nativePageSize
+        || consumedItemCount + rawItemCount > frontier.scanLimit)) {
+        return {
+          kind: 'failed',
+          failure: { class: 'unsupportedContract', code: 'provider-overdelivery' },
+        };
+      }
 
-    if (sort === undefined) {
+      const decoded = decodeGitlabPage({
+        kindId: lane.request.kindId,
+        origin: input.invocation.origin,
+        body: result.response.body,
+        laneInvolvement: lane.request.involvement,
+        ...(lane.request.nativeRowFact ? { laneRowFact: lane.request.nativeRowFact } : {}),
+      });
+      if (!decoded) {
+        return {
+          kind: 'failed',
+          failure: { class: 'unsupportedContract', code: 'unexpected-page-shape' },
+        };
+      }
+
       entries.push(...decoded.entries);
       undecodableCount += decoded.undecodableCount;
       if (decoded.undecodableCount > 0) frontier.walkHealth.add('undecodable-items');
       consumedItemCount += decoded.rawItemCount;
-    } else if (Array.isArray(result.response.body)) {
-      lane.pending.push(...result.response.body);
-    }
 
-    const selection = selectGitlabNextPageUrl(
-      result.response.headers,
-      input.invocation.origin.normalized,
-    );
-    const advanced = selection.kind === 'next' && isGitlabPageWithinResource(selection.url, sort === undefined ? lane.nextUrl
-      : buildGitlabScanLaneUrl(input.invocation.origin, lane.request, frontier.nativePageSize), sort !== undefined)
-      ? advanceCursorCycleWalkV1(
-        { cursor: lane.nextUrl, probe: lane.cycleProbe },
-        selection.url,
-      )
-      : null;
-    if (selection.kind === 'next' && advanced?.kind === 'advanced') {
-      lane.nextUrl = advanced.walk.cursor;
-      lane.cycleProbe = advanced.walk.probe;
-    } else {
-      lane.ended = true;
-      // GitLab named a next page this invocation may not follow — a cross-origin or
-      // otherwise inadmissible `Link`. The lane stops either way, but it stopped
-      // UNFINISHED, and a lane that stopped unfinished is not a lane that ran out.
-      // Without this the walk settles `complete`/`walkFinished` and tells the reader
-      // their inbox is whole over a lane that was cut off.
-      if (selection.kind === 'refused' || selection.kind === 'malformed' || selection.kind === 'next') {
-        frontier.walkHealth.add('lane-unresolved');
+      const selection = selectGitlabNextPageUrl(
+        result.response.headers,
+        input.invocation.origin.normalized,
+      );
+      const advanced = selection.kind === 'next' && isGitlabPageWithinResource(selection.url, lane.nextUrl, false)
+        ? advanceCursorCycleWalkV1(
+          { cursor: lane.nextUrl, probe: lane.cycleProbe },
+          selection.url,
+        )
+        : null;
+      if (selection.kind === 'next' && advanced?.kind === 'advanced') {
+        lane.nextUrl = advanced.walk.cursor;
+        lane.cycleProbe = advanced.walk.probe;
+      } else {
+        lane.ended = true;
+        // GitLab named a next page this invocation may not follow — a cross-origin or
+        // otherwise inadmissible `Link`. The lane stops either way, but it stopped
+        // UNFINISHED, and a lane that stopped unfinished is not a lane that ran out.
+        // Without this the walk settles `complete`/`walkFinished` and tells the reader
+        // their inbox is whole over a lane that was cut off.
+        if (selection.kind === 'refused' || selection.kind === 'malformed' || selection.kind === 'next') {
+          frontier.walkHealth.add('lane-unresolved');
+        }
       }
     }
   }

@@ -16,7 +16,7 @@
  * deadline rather than an invented one.
  */
 
-import { parseRetryAfterValue } from '@happier-dev/plugin-sdk/connected-accounts';
+import { parseRetryAfterNotBeforeMsV1 } from '@happier-dev/triage-sources/runtime';
 
 import type { GitlabResponseHeaders } from './gitlabHeaders.js';
 
@@ -59,15 +59,9 @@ export function readGitlabRetryEvidence(
   nowMs: number,
 ): GitlabRetryEvidence | null {
   // `Retry-After` is the response's own instruction and wins when present.
-  const retryAfter = headers.get('retry-after')?.trim();
-  const retryAfterSeconds = retryAfter !== undefined && /^\d+$/u.test(retryAfter)
-    ? parseRetryAfterValue(retryAfter).seconds
-    : null;
-  if (retryAfterSeconds !== null) {
-    const retryNotBeforeMs = nowMs + retryAfterSeconds * 1000;
-    if (Number.isSafeInteger(retryNotBeforeMs)) {
-      return { retryNotBeforeMs, source: 'retry-after' };
-    }
+  const retryAfterMs = parseRetryAfterNotBeforeMsV1(headers.get('retry-after'), nowMs);
+  if (retryAfterMs !== null) {
+    return { retryNotBeforeMs: retryAfterMs, source: 'retry-after' };
   }
 
   const resetSeconds = readEpochSeconds(headers.get('ratelimit-reset'));
