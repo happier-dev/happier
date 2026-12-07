@@ -135,7 +135,7 @@ it.each(['Source CAS', 'transaction helper'] as const)('%s retires only preview 
     expect((await db.automation.findUniqueOrThrow({ where: { id: cleanup.id } })).templateCiphertext).toBe(cleanup.templateCiphertext);
     expect(await inTx(tx => createDeploymentEnvironmentInTx(tx, owner.id, { ...childInput,
         requestKey: crypto.randomUUID(), preview: { ...childInput.preview, pullRequestId: 'opaque-pr-18' } })))
-        .toMatchObject({ ok: false, error: 'deployment_conflict' });
+        .toMatchObject({ ok: false, error: 'deployment_preview_not_enrolled' });
     expect(await inTx(tx => createDeploymentEnvironmentInTx(tx, owner.id, childInput)))
         .toEqual({ ...child, replayed: true });
     expect(await inTx(tx => updateProjectSourceInTx(tx, owner.id, replacement))).toMatchObject({ ok: false, error: 'source_conflict' });
