@@ -1152,8 +1152,7 @@ describe('deployment detail admission cost', () => {
         expect(actorResult.ok).toBe(true);
         if (!actorResult.ok) throw new Error(actorResult.error);
         expect(actorResult.items.map(item => item.id).sort()).toEqual([linkEnvId, personalEnvId, teamEnvId].sort());
-        expect(actorResult.totalCount).toBe(3);
-        expect(actorResult.nextCursor).toBeNull();
+        expect(actorResult).toMatchObject({ totalCount: 3, nextCursor: null });
         expect(actorEnvQueries.length, 'must scope DeploymentEnvironment in SQL without multi-batch foreign-tenant scan').toBeLessThanOrEqual(2);
 
         // Outsider with zero accessible ProjectSources and zero Link grants performs 0 DeploymentEnvironment reads.
