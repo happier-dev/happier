@@ -29,6 +29,8 @@ import { resolveHappierCollectionSpaceStripRevealX } from '../collection/Collect
 import type { HappierUiTheme } from '../../environment/types.js';
 import type { HappierScrollEvent } from '../portableTypes.js';
 import { HappierScrollArea } from '../layout/Layout.js';
+import { useHappierColumnEdgePx, useHappierColumnEdgeRemainder } from '../layout/columnEdge.js';
+import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
 import { useOptionalPluginUiPresentationHost } from '../../presentationHost/context.js';
 import {
   HappierRetainedScrollAnchorContextInternal,
@@ -416,6 +418,12 @@ export function HappierTabs(props: Readonly<{
   const plain = HAPPIER_SEGMENTED_METRICS.plain;
   const pageTabSelected = useOptionalHappierUiPalette(props.theme)?.pageTabSelected ?? props.theme.colors.control;
   const stripGap = pageStrip ? plain.gapPx : props.theme.spacing.large;
+  // An underline strip in a page column that draws only its row gutter (a plugin page: fills 8, text 20) puts its first
+  // label on the page text edge with the title and section titles; its hairline still spans the column. A host that
+  // draws no column edge (a widget, a pane body that pads itself) keeps the strip on its own edge.
+  const columnEdgePx = useHappierColumnEdgePx();
+  const pageTextRemainderPx = useHappierColumnEdgeRemainder(HAPPIER_PAGE_METRICS.pageTextInsetPx);
+  const stripLeadPx = pageStrip || columnEdgePx === 0 ? 0 : pageTextRemainderPx;
   const stripWidths = useRef<{ content: number | null; viewport: number | null }>({ content: null, viewport: null });
   const reportStrip = (part: 'content' | 'viewport', width: number): void => {
     stripWidths.current[part] = width;
@@ -619,7 +627,7 @@ export function HappierTabs(props: Readonly<{
           // The strip scrolls rather than wraps: a wrapped tablist reflows the
           // panel below it every time a source adds or withdraws a tab.
           // The tabs are spaced, not boxed: each underline is its label's own width.
-          style={{ flexDirection: 'row', flexWrap: 'nowrap', gap: stripGap }}
+          style={{ flexDirection: 'row', flexWrap: 'nowrap', gap: stripGap, ...(stripLeadPx === 0 ? null : { [rtl ? 'paddingRight' : 'paddingLeft']: stripLeadPx }) }}
         >
           {stripTabs.map((tab, stripIndex) => {
             const tabIndex = tabs.indexOf(tab);

@@ -576,10 +576,11 @@ export type ItemProps = Readonly<{
   subtitle?: string;
   detail?: string;
   /**
-   * The title and detail name code (a stack frame's function and its `file:line`): set in the mono face at the
-   * row's own size and ink. Labels and descriptions stay in the interface face.
+   * `true`: the title and detail name code (a stack frame's function and its `file:line`): set in the mono face at
+   * the row's own size and ink. `'subtitle'`: only the subtitle names code (a column's type under its name, "int4 ·
+   * primary key"). Labels and descriptions stay in the interface face.
    */
-  identifier?: boolean;
+  identifier?: boolean | 'subtitle';
   /**
    * Optional line bounds for the three semantic text slots, off unless asked
    * for.
@@ -2475,7 +2476,7 @@ function renderListItem(
   const identifierContent = identifier === true ? {
     ...(item.title ? { titleContent: <IdentifierRun text={item.title} /> } : {}),
     ...(item.detail ? { detailContent: <IdentifierRun text={item.detail} /> } : {}),
-  } : null;
+  } : identifier === 'subtitle' && item.subtitle ? { subtitleContent: <IdentifierRun text={item.subtitle} /> } : null;
   const hasSecondaryActions =
     secondaryActions !== undefined &&
     secondaryActions.length > 0 &&

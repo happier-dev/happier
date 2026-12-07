@@ -2835,8 +2835,11 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const restingRows = useContext(HappierCollectionRestingRowsContext);
   const ruledInsetPx = wrapTitles && restingRows !== 'air' ? ruledRowInset(theme, restingRows) : null;
   const restingRuled = wrapTitles && restingRows === 'ruled';
-  const restingTextInsetPx = resolveRestingTextInsetPx(useHappierColumnEdgePx());
-  const restingStyles = useMemo(() => restingListContentStyles(restingTextInsetPx), [restingTextInsetPx]);
+  const columnEdgePx = useHappierColumnEdgePx();
+  // The page sheet edge, less what the page's column already draws (a plugin page's column owns it, so the
+  // toolbar above and the sheets below share one edge instead of the sheets insetting a second time).
+  const pageSheetInsetPx = useHappierColumnEdgeRemainder(HAPPIER_PAGE_METRICS.sheetInsetPx);
+  const pageGutterInsetPx = useHappierColumnEdgeRemainder(HAPPIER_COLLECTION_LIST_METRICS.rowInset);
   const narrowRows = wrapTitles && isHappierPageRowNarrow(size?.width ?? null);
   // Standalone tables lie on the page. A section's sheet, if present, supplies the one outer frame.
   // Page-section lists still use their own sheet where the section anatomy calls for it. Totals sum every row, so a
@@ -2845,6 +2848,19 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const totalsTable = pageScroll && (props.summaryRows?.length ?? 0) > 0;
   const sheetTable = palette !== null && enclosingPageSheet === null && !onBodyEdge && !catalogDirectory
     && (rowGeometry === 'table' ? totalsTable : pageSections && (!narrowRows || totalsTable));
+  // A standalone page table has the page sheet edge even when it recomposes as a list, and so does every table in its
+  // sheet. A section's sheet already owns that edge (the configurator's size table, a Machine's Sandboxes list): the
+  // rows share its content edge with the section's own rows and actions (MACH-UI-GAPS-1120).
+  const stageOnSheetEdge = enclosingPageSheet === null
+    && (pageSections || sheetTable || (pageScroll && presentation === 'table' && palette !== null));
+  // A page table with no sheet of its own lies on the page like any table: its row fills on the column's row gutter and
+  // its text on the page text edge with the title (lab polish-1130 D12/D16: fill 8, text 20), not a sheet inset further
+  // in. A sheet the collection draws (page sections, a totals table) keeps the sheet edge.
+  const stageEdgeInsetPx = pageSections || sheetTable ? pageSheetInsetPx : pageGutterInsetPx;
+  // Resting as the list (a phone), that table's rows stand on the same page text edge from wherever the stage stands.
+  const restingOnPageSheet = wrapTitles && stageOnSheetEdge && !pageSections;
+  const restingTextInsetPx = resolveRestingTextInsetPx(restingOnPageSheet ? columnEdgePx + stageEdgeInsetPx : columnEdgePx);
+  const restingStyles = useMemo(() => restingListContentStyles(restingTextInsetPx), [restingTextInsetPx]);
   // A page-section list's `listColumn` fields stand as end columns where the row has room (never on a phone, where the
   // byline carries them); a page table keeps its own bar.
   const columnsShown = pageSections && !pageTable && !catalogDirectory && rowGeometry === 'list'
@@ -3015,7 +3031,9 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const flatBrowseColors = useMemo(() => palette === null || palette.listRowRule === undefined ? palette
     : { ...palette, rowDivider: palette.listRowRule }, [palette]);
   const dividedKeys = useMemo(() => {
-    if (!pageSections || catalogDirectory || (flatBrowseSheet && oneLineRows)) {
+    // A page table resting as the list lies flat on its page sheet like a phone's browse list, and rules its rows of two
+    // or more lines alike (owner 2026-11-15); a one-line list parts by spacing alone.
+    if (!(pageSections || (restingOnPageSheet && !oneLineRows)) || catalogDirectory || (flatBrowseSheet && oneLineRows)) {
       previousDividedKeys.current = null;
       return null;
     }
@@ -3029,7 +3047,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     const next = new Set(keys);
     previousDividedKeys.current = next;
     return next;
-  }, [catalogDirectory, drawnSections, flatBrowseSheet, model.keyOf, oneLineRows, pageSections, sheetTable]);
+  }, [catalogDirectory, drawnSections, flatBrowseSheet, model.keyOf, oneLineRows, pageSections, restingOnPageSheet, sheetTable]);
   // An ungrouped page list (a phone, a narrow page) keeps the table's header recomposed on its sheet: what the rows
   // are on the left, the order they are in on the right (lab `rp` Hp "Started by Happier · Memory ↓").
   const sort = props.sort;
@@ -3399,9 +3417,6 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // Keep the touch control's row in place while the first selectable rows are loading.
   const selectionMode = useListSelectionModeControl(multipleStore, selectableKeys.length > 0 || props.loading === true);
   const pageChrome = useHappierPageChromeInternal();
-  // The page sheet edge, less what the page's column already draws (a plugin page's column owns it, so the
-  // toolbar above and the sheets below share one edge instead of the sheets insetting a second time).
-  const pageSheetInsetPx = useHappierColumnEdgeRemainder(HAPPIER_PAGE_METRICS.sheetInsetPx);
   // Too narrow for the one toolbar row (a phone, or a list narrowed beside a details pane): the toolbar folds into its
   // two calm rows (`CollectionToolbar`) and the search fills its row, instead of wrapping control by control. Before
   // the first measurement the host's phone header (it shows the title) already says so, so the first frame composes
@@ -3822,11 +3837,6 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // is a column of its own, which draws its whole edge (`DetailsPaneBody`).
   const pageColumnEdgePx = useHappierColumnEdgePx();
   const detailColumnEdgePx = pushedPage ? pageColumnEdgePx : 0;
-  // A standalone page table has the page sheet edge even when it recomposes as a list, and so does every table in its
-  // sheet. A section's sheet already owns that edge (the configurator's size table, a Machine's Sandboxes list): the
-  // rows share its content edge with the section's own rows and actions (MACH-UI-GAPS-1120).
-  const stageOnSheetEdge = enclosingPageSheet === null
-    && (pageSections || sheetTable || (pageScroll && presentation === 'table' && palette !== null));
   // The pause before a page table's sheet replaces space rather than adding to it (LAYOUT-ACCEPT-1120): under the page's
   // purpose line the sheet is the page's first group and keeps the group pause (DESIGN.md "Shell grid"; UI refinements
   // "first-group gap 28"); under a count or filter line it stays close. A lone group's title above the sheet brings that
@@ -3952,7 +3962,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         <PageColumn maxWidthPx={pageColumnMaxWidthPx} fill={!pageScroll}>
         <View ref={stageRef} testID={props.testID === undefined ? undefined : `${props.testID}:stage`} onLayout={onLayout}
           style={[pageScroll ? pageStageStyle : rootStyle,
-            stageOnSheetEdge ? { marginHorizontal: pageSheetInsetPx } : null,
+            stageOnSheetEdge ? { marginHorizontal: stageEdgeInsetPx } : null,
             stageLeadPx > 0 ? { paddingTop: stageLeadPx } : null]}>
         <driver.AnimatedView value={progress} tracks={fadeTracks} style={pageScroll ? pageStageRowStyle : stageStyle}>
             <View
@@ -4054,7 +4064,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
                     ) : stageOnSheetEdge ? (
                       // The stage already stands on the sheet edge, so a line in the empty slot steps only the rest of
                       // the way to the page's text edge (WAVE-ACCEPT-1117C: it sat a whole text inset further in).
-                      <HappierColumnEdgeContext.Provider value={pageColumnEdgePx + pageSheetInsetPx}>{props.empty}</HappierColumnEdgeContext.Provider>
+                      <HappierColumnEdgeContext.Provider value={pageColumnEdgePx + stageEdgeInsetPx}>{props.empty}</HappierColumnEdgeContext.Provider>
                     ) : props.empty}
                     footer={(pageSections || gridScroll || props.footer === undefined) && (gridScroll || footerLine === null) && summaryRows === null ? undefined : (
                       <>

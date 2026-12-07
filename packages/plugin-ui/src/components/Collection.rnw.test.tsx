@@ -4673,6 +4673,32 @@ describe('row hairlines', () => {
     }
   });
 
+  it("stands a page table's rows on the page text edge, as a table and resting as the list, and rules two-line list rows (D10)", () => {
+    // DBW Structure: a `table` page collection with no sheet of its own stood its rows a sheet inset past the text edge
+    // (28 against 20 inside a plugin page column that draws 8; 395 against 387 wide) and its phone list parted its
+    // two-line rows by air.
+    const columnEdgePx = 8;
+    const marked: CollectionAnatomy<Entry> = { ...anatomy, glyph: (entry) => <Text testID={`mark:${entry.id}`}>•</Text> };
+    const view = mount({ presentation: 'table', scroll: 'page', detail: 'none', grouped: false, columnEdgePx, anatomy: marked });
+    const markEdge = () => {
+      let insetPx = 0;
+      for (let node: HTMLElement | null = view.query('mark:a')!.parentElement!.parentElement; node !== null; node = node.parentElement) {
+        insetPx += (Number.parseFloat(node.style.paddingLeft || '0') || 0) + (Number.parseFloat(node.style.marginLeft || '0') || 0);
+      }
+      // The row's press target draws a 1 pt edge of its own before its content.
+      return columnEdgePx + insetPx + 1;
+    };
+    try {
+      view.measure(1440);
+      expect(markEdge()).toBe(HAPPIER_PAGE_METRICS.pageTextInsetPx);
+      view.measure(300);
+      expect(markEdge()).toBe(HAPPIER_PAGE_METRICS.pageTextInsetPx);
+      expect(ruled(view)).toEqual({ a: true, b: true, c: false });
+    } finally {
+      view.unmount();
+    }
+  });
+
   // PRESETS-ACCEPT-1119 fix 6: a page list's rule stopped where its row's "…" cell began (x≈1318 of a 1360 row), while
   // the header's rule ran on to the row's end. Where the "…" is a laid-out cell (its 28 trigger and its 12 end inset) the
   // rule runs on under it; where it overlays the row's end (a touch resting list) the rule already ends there.

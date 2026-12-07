@@ -34,4 +34,16 @@ describe('an Item that names code', () => {
       expect(runOf(mount.container, 'Plain title').style.fontFamily).not.toBe(code);
     } finally { mount.unmount(); }
   });
+
+  it("sets only a subtitle that names code in the code face: a column's type under its name", () => {
+    const { context, mount } = mountSurface(
+      <Item identifier="subtitle" title="customer_id" subtitle="int8 · references customers" detail="42" />,
+    );
+    try {
+      const code = context.theme.typography.code.fontFamily;
+      expect(runOf(mount.container, 'int8 · references customers').style.fontFamily).toBe(code);
+      expect(runOf(mount.container, 'customer_id').style.fontFamily).not.toBe(code);
+      expect(runOf(mount.container, '42').style.fontFamily).not.toBe(code);
+    } finally { mount.unmount(); }
+  });
 });

@@ -44,6 +44,9 @@ export function CountedDisclosureItem(props: CountedDisclosureItemProps): ReactE
           subtitleNumberOfLines={state.subtitleNumberOfLines}
           icon={state.icon}
           detail={state.detail}
+          // One name with its parts apart: the title, then its count or summary ("Where Happier looked, 1"), never
+          // the runs read together.
+          accessibilityLabel={[state.title, state.detail, state.subtitle].filter((part) => part !== undefined && part !== '').join(', ')}
           onPress={state.headerProps.onPress}
           accessibilityRole={state.headerProps.accessibilityRole}
           accessibilityExpanded={state.expanded}

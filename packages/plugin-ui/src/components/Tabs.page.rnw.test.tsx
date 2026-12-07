@@ -9,6 +9,8 @@ import { Text } from './Text.js';
 import { PluginUiProvider } from './PluginUiProvider.js';
 import type { PluginUiPageNavigationV1 } from '@happier-dev/plugin-sdk/ui';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { HappierColumnEdgeContext } from '../presentation/layout/columnEdge.js';
+import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
 
 // These suites assert panel and Action semantics, not press timing: without a frame clock a press reaches its owner
 // at once (`useHappierTabSelection`; the frame hand-off has its own test in Tabs.rnw.test.tsx).
@@ -42,6 +44,29 @@ describe('page Tabs host projection', () => {
     expect(page.fill).not.toBe('');
     expect(page.fill).not.toBe('rgba(0, 0, 0, 0)');
     expect(inBody.underline).toBe('2px');
+  });
+  it("puts an in-body strip's first label on the page text edge inside a column that draws its row gutter", async () => {
+    // DBW Insights: the strip's "Statements" stood on the plugin column's gutter (8) while the title stood on 20.
+    const leadPx = async (columnEdgePx: number) => {
+      const mount = mountThroughReactNativeWeb(
+        <PluginUiProvider hostApi={createHostApiStub(createSurfaceContext())} context={createSurfaceContext()}>
+          <HappierColumnEdgeContext.Provider value={columnEdgePx}>
+            <Tabs value="overview" onValueChange={() => {}} ariaLabel="Entry">
+              <Tabs.Item value="overview" title="Overview"><Text value="Overview body" /></Tabs.Item>
+              <Tabs.Item value="files" title="Files"><Text value="Files body" /></Tabs.Item>
+            </Tabs>
+          </HappierColumnEdgeContext.Provider>
+        </PluginUiProvider>,
+      );
+      try {
+        await act(async () => {});
+        const list = mount.container.querySelector('[role="tablist"]') as HTMLElement;
+        return Number.parseFloat(list.style.paddingLeft || '0') || 0;
+      } finally { mount.unmount(); }
+    };
+    expect(8 + await leadPx(8)).toBe(HAPPIER_PAGE_METRICS.pageTextInsetPx);
+    // A host that draws no column edge (a widget, a pane body that pads itself) keeps the strip on its own edge.
+    expect(await leadPx(0)).toBe(0);
   });
   it('keeps local tabs usable and diagnoses a failed optional page declaration', async () => {
     class Recovery extends Component<{ children: ReactNode }, { failed: boolean }> {
