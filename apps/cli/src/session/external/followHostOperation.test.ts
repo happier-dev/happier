@@ -827,7 +827,9 @@ describe('createExternalSessionFollowHostOperation', () => {
                 try {
                     if (kind === 'oversized_native_row') {
                         // A record beyond the read allowance fails explicitly (JSONL_RECORD_TOO_LARGE) instead of looping a no-progress resync.
-                        expect(result).toMatchObject({ status: 'unavailable', code: 'plugin_external_follow_acquisition_failed' });
+                        expect(result).toMatchObject({
+                            status: 'unavailable', code: 'JSONL_RECORD_TOO_LARGE', retryable: false,
+                        });
                         expect(observed).toEqual([]);
                         return;
                     }

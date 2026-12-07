@@ -24,7 +24,7 @@ import type {
     HostExternalTranscriptFollowEvent,
     HostExternalTranscriptFollowResult,
 } from './privateContract';
-import type { ExternalSessionExecutionSurface } from './providerOps';
+import { isExternalSessionProviderFailureError, type ExternalSessionExecutionSurface } from './providerOps';
 import type { ExternalSessionHostAccountContext } from './hostOperationOwner';
 import { admitProviderSessionFollowSource } from './admitProviderSessionFollowSource';
 import { reportExternalSessionFollowAcquisitionFailure, type ExternalSessionFollowReplayDiagnostic } from './followFailureDiagnostic';
@@ -561,6 +561,10 @@ export function createExternalSessionFollowHostOperation(params: Readonly<{
             } catch (error) {
                 await release();
                 const terminalAdmissionFailureCode = readTerminalAdmissionFailureCode(error);
+                const providerFailure = !combinedSignal.aborted
+                    && replayFailure?.operation !== 'listener_delivery'
+                    && isExternalSessionProviderFailureError(error)
+                    ? error : null;
                 const code = isPluginError(error)
                     ? error.code
                     : terminalAdmissionFailureCode
@@ -569,12 +573,12 @@ export function createExternalSessionFollowHostOperation(params: Readonly<{
                                 ? request.options.signal?.aborted
                                     ? 'plugin_operation_aborted'
                                     : 'plugin_generation_retired'
-                                : 'plugin_external_follow_acquisition_failed'
+                                : providerFailure?.code ?? 'plugin_external_follow_acquisition_failed'
                         );
                 const data = reportExternalSessionFollowAcquisitionFailure({ error, code, phase: failurePhase,
                     ...(replayFailure ? { replay: replayFailure } : {}) });
                 return Object.freeze({ status: 'unavailable', code, data,
-                    retryable: terminalAdmissionFailureCode === null && !combinedSignal.aborted,
+                    retryable: providerFailure?.retryable ?? (terminalAdmissionFailureCode === null && !combinedSignal.aborted),
                 });
             }
             if (!isRequestCurrent(request)) {

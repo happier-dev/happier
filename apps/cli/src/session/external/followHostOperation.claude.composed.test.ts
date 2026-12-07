@@ -1005,7 +1005,8 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
       }
       if (kind === 'oversized_native_row' || kind === 'admission_failure') {
         // A record beyond the read allowance fails explicitly (JSONL_RECORD_TOO_LARGE) instead of looping a no-progress resync.
-        expect(result).toMatchObject({ status: 'unavailable', code: 'plugin_external_follow_acquisition_failed' });
+        expect(result).toMatchObject({ status: 'unavailable', code: 'JSONL_RECORD_TOO_LARGE', retryable: false,
+          data: { code: 'JSONL_RECORD_TOO_LARGE' } });
         expect(result).toMatchObject({ data: { details: { requestId: expect.any(String),
           cause: { phase: kind === 'admission_failure' ? 'admission' : 'replay', errorClass: 'Error' } } } });
         if (kind === 'oversized_native_row') expect(result).toMatchObject({ data: { details: { cause: {
