@@ -148,16 +148,28 @@ describe('native Claude permission presentation', () => {
         expect(parseClaudeNativePermissionScreen(SCREEN.replace('1. Yes\n', '1. Yes, probe clarification only\n'))?.amended).toBe(true);
     });
 
-    it('preserves wrapped native file-permission choices', () => {
+    it.each([
+        ['Esc to cancel · Tab to amend', 0],
+        // Claude Code 2.1.336 at 80 columns, on the one-time and session-wide approval rows.
+        ['Esc to cancel · Tab to amend · ctrl+x r to report unwanted prompt', 0],
+        ['Esc to cancel · ctrl+x r to report unwanted prompt', 1],
+    ] as const)('preserves wrapped native file-permission choices with footer %s', (footer, focusedIndex) => {
         const write = [
-            '──────────────────', ' Create file', ' native-write-probe.txt',
-            '  1 native write probe', ' Do you want to create native-write-probe.txt?',
-            ' ❯ 1. Yes',
-            '   2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session',
-            '      (shift+tab)', '   3. No', '', ' Esc to cancel · Tab to amend',
+            '  39 +35. Placeholder line thirty-five.', '╌╌╌╌╌╌╌╌╌╌╌╌',
+            ' Do you want to overwrite probe.md?',
+            focusedIndex === 0 ? ' ❯ 1. Yes' : '   1. Yes',
+            `${focusedIndex === 1 ? ' ❯' : '  '} 2. Yes, and always allow access to`,
+            '      /tmp/write-approval-probe/outside for this session',
+            '      (shift+tab)', '   3. No', ' ↑ 66 more lines', ` ${footer}`,
         ].join('\n');
-        expect(parseClaudeNativePermissionScreen(write)?.options[1]?.label).toBe(
-            'Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)',
-        );
+        expect(parseClaudeNativePermissionScreen(write)).toMatchObject({
+            kind: 'tool',
+            amended: false,
+            options: [
+                { label: 'Yes', focused: focusedIndex === 0 },
+                { label: 'Yes, and always allow access to /tmp/write-approval-probe/outside for this session (shift+tab)', focused: focusedIndex === 1 },
+                { label: 'No', focused: false },
+            ],
+        });
     });
 });

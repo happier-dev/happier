@@ -63,9 +63,16 @@ try {
             const containerId = current.Status.ContainerStatus?.ContainerID;
             if (!containerId) throw new Error(`Dokploy rollout container read path is unavailable: ${target.service}`);
             const container = await inspect(containerId, target.serverId);
-            if (!container?.State?.Health) throw new Error(`Dokploy rollout requires a readable container health check: ${target.service}`);
-            if (container.State.Health.Status === 'unhealthy') throw new Error(`Dokploy rollout replica is unhealthy: ${target.service}`);
-            if (!container.State.Running || container.State.Health.Status !== 'healthy') ready = false;
+            const health = container?.State?.Health;
+            if (!health) {
+              // A declared check must be observable. Without one (the precheck accepted the
+              // update monitor), the completed Swarm update on the exact image is the signal.
+              if (service.Spec.TaskTemplate?.ContainerSpec?.Healthcheck) throw new Error(`Dokploy rollout requires a readable container health check: ${target.service}`);
+              if (!container?.State?.Running) ready = false;
+              continue;
+            }
+            if (health.Status === 'unhealthy') throw new Error(`Dokploy rollout replica is unhealthy: ${target.service}`);
+            if (!container.State.Running || health.Status !== 'healthy') ready = false;
           }
           if (ready) {
             console.log(`Dokploy rollout confirmed: ${target.service} ${target.dockerImage}`);

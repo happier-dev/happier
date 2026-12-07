@@ -87,11 +87,11 @@ describe('built-in ACP config', () => {
     expect(getBuiltInAcpConfig('kimi')).toMatchObject({
       launcher: { command: 'kimi', args: ['acp'] },
       supportsLoadSession: true,
-      supportsModes: 'no',
+      supportsModes: 'yes',
+      agentModeIds: ['plan'],
       supportsModels: 'yes',
       mcpServers: 'pass',
     });
-    expect(getBuiltInAcpConfig('kimi')).not.toHaveProperty('permissionModeMapping');
   });
 
   it('keeps first-class Grok provider wiring out of the generic ACP catalog', () => {

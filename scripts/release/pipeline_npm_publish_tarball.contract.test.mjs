@@ -55,36 +55,12 @@ if (args[0] === 'view' && args[2] === 'dist.integrity') {
   }
   state.integrityQueries = (state.integrityQueries ?? 0) + 1;
   writeState();
-  if (mode === 'publish-network-failure') {
-    process.stderr.write('npm ERR! code E503\\n');
-    process.exit(1);
-  }
-  if ((mode === 'publish-delayed-visibility' || mode === 'publish-early-tag') && state.integrityQueries <= 11) {
-    process.stderr.write('npm ERR! code E404\\n');
-    process.exit(1);
-  }
-  if (mode === 'publish-mismatch') {
-    process.stdout.write(JSON.stringify('sha512-mismatch') + '\\n');
-    process.exit(0);
-  }
   process.stdout.write(JSON.stringify(state.remoteIntegrity ?? integrity) + '\\n');
   process.exit(0);
 }
 if (args[0] === 'view' && args[2] === 'dist-tags') {
   state.distTagQueries = (state.distTagQueries ?? 0) + 1;
   writeState();
-  if (mode === 'publish-tag-network-failure' || (mode === 'publish-tag-not-found' && state.distTagQueries === 1)) {
-    process.stderr.write(mode === 'publish-tag-network-failure' ? 'npm ERR! code E503\\n' : 'npm ERR! code E404\\n');
-    process.exit(1);
-  }
-  if (mode === 'publish-delayed-tag' && state.distTagQueries === 1) {
-    process.stdout.write(JSON.stringify(state.previousDistTags ?? {}) + '\\n');
-    process.exit(0);
-  }
-  if (mode === 'publish-delayed-visibility' && state.distTagQueries <= 10) {
-    process.stdout.write(JSON.stringify(state.previousDistTags ?? {}) + '\\n');
-    process.exit(0);
-  }
   if (mode === 'stale-tag' && state.distTagAdds > 0 && state.distTagQueries === 2) {
     process.stdout.write(JSON.stringify(state.previousDistTags ?? {}) + '\\n');
     process.exit(0);
@@ -306,46 +282,15 @@ test('pipeline npm publish tolerates a stale read after an already-applied dist-
   assert.equal(distTagReads.every((args) => args.includes('--prefer-online')), true, 'every verification read must bypass stale npm cache data');
 });
 
-test('accepted npm publication waits beyond the old attempt budget for exact integrity and tag visibility', () => {
-  for (const mode of ['publish-delayed-visibility', 'publish-early-tag']) {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-npm-publish-visibility-'));
-    const result = runNpmPublication(tmpDir, mode, {
-      distTags: { latest: '1.2.2' },
-      integrityQueries: 0,
-    });
-    assert.equal(result.error, undefined);
-    assert.equal(result.state.publishCalls, 1);
-    assert.equal(result.state.distTagAdds ?? 0, 0, 'accepted publication must only reconcile reads');
-    assert.ok(result.state.integrityQueries > 11, 'an early correct tag must not bypass hidden integrity');
-    assert.ok(result.state.waits.length > 8, 'valid processing must survive the old attempt ceiling');
-    assert.ok(result.calls.filter((args) => args[0] === 'view').every((args) => args.includes('--prefer-online')));
-  }
-});
-
-test('accepted npm publication fails on mismatched integrity or registry failure without another mutation', () => {
-  for (const mode of ['publish-mismatch', 'publish-network-failure', 'publish-tag-network-failure']) {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-npm-publish-terminal-'));
-    const result = runNpmPublication(tmpDir, mode, { distTags: {}, integrityQueries: 0 });
-    assert.notEqual(result.error, undefined);
-    assert.match(String(result.error?.stderr), mode === 'publish-mismatch' ? /different integrity/ : /E503/);
-    assert.equal(result.state.publishCalls, 1);
-    assert.equal(result.state.distTagAdds ?? 0, 0);
-    assert.equal(result.state.waits?.length ?? 0, 0, 'terminal errors must not be treated as processing');
-  }
-});
-
-test('accepted npm publication tolerates a hidden tag response and remains natively cancellable', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-npm-publish-tag-hidden-'));
-  const visible = runNpmPublication(tmpDir, 'publish-tag-not-found', { distTags: {}, integrityQueries: 0 });
-  assert.equal(visible.error, undefined);
-  assert.equal(visible.state.publishCalls, 1);
-  assert.equal(visible.state.distTagAdds ?? 0, 0);
-  const cancelledDir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-npm-publish-cancel-'));
-  const cancelled = runNpmPublication(cancelledDir, 'publish-early-tag', { distTags: {}, integrityQueries: 0 }, { cancelOnWait: true });
-  assert.equal(cancelled.error?.signal, 'SIGTERM');
-  assert.match(String(cancelled.error?.stdout), /visibility pending/);
-  assert.equal(cancelled.state.publishCalls, 1);
-  assert.equal(cancelled.state.distTagAdds ?? 0, 0);
+test('accepted npm publication completes without registry readback or another mutation', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-npm-publish-accepted-'));
+  const result = runNpmPublication(tmpDir, 'publish-accepted', { distTags: {}, integrityQueries: 0 }, { cancelOnWait: true });
+  assert.equal(result.error, undefined, 'npm publish success must finish without waiting for registry reads');
+  assert.equal(result.state.publishCalls, 1);
+  assert.equal(result.state.integrityQueries, 1, 'only the existing-version preflight reads integrity');
+  assert.equal(result.state.distTagQueries ?? 0, 0, 'successful publish already applied the requested dist-tag');
+  assert.equal(result.state.distTagAdds ?? 0, 0);
+  assert.equal(result.state.waits?.length ?? 0, 0);
 });
 
 test('pipeline npm publish refuses an unrepairable existing dist-tag mismatch without mutating it', () => {

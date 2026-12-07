@@ -3,7 +3,7 @@ import type { CodexSessionMetaPayload } from './rolloutDiscovery';
 
 type CodexRolloutHistoryLineage =
   | Readonly<{ kind: 'unverified' | 'legacy' | 'self-contained' | 'invalid-base' }>
-  | Readonly<{ kind: 'inherited'; baseRolloutId: string; endByteOffset: number }>;
+  | Readonly<{ kind: 'inherited'; baseRolloutId: string; endByteOffset: number; endOrdinal: number }>;
 
 /** Codex 0.159.2 HistoryPosition identifies an immutable rollout prefix, independent of the logical fork parent. */
 export function readCodexRolloutHistoryLineage(metadata: CodexSessionMetaPayload | null): CodexRolloutHistoryLineage {
@@ -24,5 +24,5 @@ export function readCodexRolloutHistoryLineage(metadata: CodexSessionMetaPayload
     || typeof endOrdinal !== 'number' || !Number.isSafeInteger(endOrdinal) || endOrdinal < 0) {
     return { kind: 'invalid-base' };
   }
-  return { kind: 'inherited', baseRolloutId, endByteOffset };
+  return { kind: 'inherited', baseRolloutId, endByteOffset, endOrdinal };
 }

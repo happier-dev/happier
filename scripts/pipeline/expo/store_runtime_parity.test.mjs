@@ -51,13 +51,10 @@ if (args.includes('fingerprint:generate')) {
   });
 }
 
-for (const [platform, expectedLegacy] of [
-  ['android', ['035d9fae05889441524323f0631e70e9665b823c', '282cb2462b67e2d98209616ac9554c7312028e91']],
-  ['ios', ['cc977ef9c28521658facc255d7ffd68b6af5b6fa']],
-]) {
-  test(`stable OTA targets fixed and installed legacy ${platform} store runtimes`, async () => {
+for (const platform of ['android', 'ios']) {
+  test(`stable OTA excludes incompatible legacy ${platform} store runtimes`, async () => {
     const { resolveMobileOtaRuntimeVersions } = await import('./mobile-release-environments.mjs');
-    assert.deepEqual(resolveMobileOtaRuntimeVersions('production', platform), [fixedRuntime, ...expectedLegacy]);
+    assert.deepEqual(resolveMobileOtaRuntimeVersions('production', platform), [fixedRuntime]);
     assert.deepEqual(resolveMobileOtaRuntimeVersions('internalpreview', platform), [fixedRuntime]);
     assert.deepEqual(resolveMobileOtaRuntimeVersions('production', platform, 'explicit-runtime'), ['explicit-runtime']);
   });

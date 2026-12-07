@@ -155,6 +155,13 @@ Broader installer, platform, provider, mobile, and historical-version checks
 remain risk-selected deep certification. No suite name emits a general
 compatibility verdict.
 
+The root `release_preflight` runner admits repository, workflow ref,
+workflow-control SHA, actor and exact source once. The channel's `plan` runner
+resolves resume evidence, plans the candidate, projects its release notes,
+admits shared validation evidence and computes deploy intent. Reusable
+descendants inherit the admitted root's GitHub-owned caller identity; direct
+dispatches retain their own ref and actor admission.
+
 The contract is public so callers can select and verify the right evidence;
 the operating procedure is private. Resolve it for an absolute checkout with:
 
@@ -600,6 +607,16 @@ Local `--dry-run` planning uses
 remote-advertised identities and object-only fetches, so it does not update or
 prune local branch, remote-tracking, or tag refs.
 
+Immutable candidate verification reads metadata and asset IDs through the shared
+transfer helper, with three attempts by default for transport or parse failures.
+HTTP 403 and 404 fail immediately. Retries replace partial asset files and retain
+the existing before/after release snapshot and source identity checks.
+
+A successful `npm publish` completes tarball publication without registry/CDN
+readback. Resume still checks existing-version integrity and repairs a stale
+dist-tag when authorized. A failed publish still checks whether its exact tarball
+landed before reporting failure.
+
 When a hosted run fails, use native failed-job rerun if workflow code and
 candidate bytes are unchanged. If workflow control changed, resume the failed
 operation through `hmaint release resume`; a new attempt reuses exact published
@@ -754,11 +771,13 @@ The Sherpa JNI CMake owner passes both max-page-size and common-page-size 16384
 to the linker; changing the NDK alone does not repair already built libraries.
 
 On Android, the submit owner validates the Play API credential and the bound
-notes before EAS upload. EAS stages the exact AAB as a production-track draft;
-the Play Publisher owner then commits its approved localized notes and
+notes before upload. For production, the Play Publisher owner uploads the exact
+verified AAB directly through [bundles.upload](https://developers.google.com/android-publisher/api-ref/rest/v3/edits.bundles/upload)
+and commits its approved localized notes and
 `status=completed` together, without a staged `userFraction` or country targeting.
 The track update contains only the new release, superseding the previous completed
-release; existing localized notes on the target release are preserved. Google defines the full-rollout policy in the
+release; publication-only recovery preserves existing localized notes on the target
+release. Prerelease tracks continue using EAS with `--no-wait`. Google defines the full-rollout policy in the
 [tracks API](https://developers.google.com/android-publisher/api-ref/rest/v3/edits.tracks).
 An accepted edit still reports public availability as unverified: Google review
 and [managed publishing](https://support.google.com/googleplay/android-developer/answer/9859654?hl=en)

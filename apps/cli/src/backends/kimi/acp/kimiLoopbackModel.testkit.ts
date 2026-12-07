@@ -8,6 +8,26 @@ export const KIMI_FIXTURE_FOREGROUND = 'KIMI_FIXTURE_FOREGROUND_COMPLETE';
 export const KIMI_FIXTURE_BACKGROUND = 'KIMI_FIXTURE_BACKGROUND_COMPLETE';
 export const KIMI_FIXTURE_NESTED_BACKGROUND = 'KIMI_FIXTURE_NESTED_BACKGROUND_COMPLETE';
 export const KIMI_FIXTURE_SECOND_FOREGROUND = 'KIMI_FIXTURE_SECOND_FOREGROUND_COMPLETE';
+export const KIMI_FIXTURE_QUESTIONS = [
+    {
+        question: 'Which work should we prioritize?',
+        header: 'Scope',
+        options: [
+            { label: 'Tests', description: 'Run the regression suite.' },
+            { label: 'Docs', description: 'Update usage examples.' },
+        ],
+    },
+    {
+        question: 'Choose all affected clients.\nWhich clients are in scope?',
+        header: 'Scope',
+        multi_select: true,
+        options: [
+            { label: 'CLI', description: 'Terminal client.' },
+            { label: 'Web', description: 'Browser client.' },
+            { label: 'Mobile', description: 'Mobile app.' },
+        ],
+    },
+] as const;
 
 /** Keep every official fixture process on its loopback config, regardless of the invoking shell. */
 export function createKimiLoopbackEnvironment(home: string, executable: string): {
@@ -23,6 +43,8 @@ export function createKimiLoopbackEnvironment(home: string, executable: string):
 }
 
 export type KimiLoopbackModelOptions = Readonly<{
+    planReview?: boolean;
+    askUserQuestion?: boolean;
     continuationPlan?: boolean;
     holdAfterPlan?: boolean;
     filesystem?: Readonly<{ tool: 'Read' | 'Write'; path: string; content?: string }>;
@@ -76,7 +98,25 @@ export async function createKimiLoopbackModel(directory: string, options: KimiLo
                 }) },
             }] } : { role: 'assistant', content: KIMI_FIXTURE_FOREGROUND };
             if (index === 1) finishReason = 'tool_calls';
-        } else if (options.plain) {
+        } else if (options.askUserQuestion) {
+            delta = index === 1 ? { role: 'assistant', tool_calls: [{
+                index: 0, id: 'call_question_fixture', type: 'function',
+                function: {
+                    name: 'AskUserQuestion',
+                    arguments: JSON.stringify({ questions: KIMI_FIXTURE_QUESTIONS }),
+                },
+            }] } : { role: 'assistant', content: KIMI_FIXTURE_FOREGROUND };
+            if (index === 1) finishReason = 'tool_calls';
+        } else if (options.planReview && index <= 2) {
+            const planPath = /Plan file: ([^\n]+)/.exec(JSON.stringify(body.messages ?? []).replaceAll('\\n', '\n'))?.[1]?.trim();
+            const tool = index === 1 ? 'Write' : 'ExitPlanMode';
+            const args = index === 1 ? { path: planPath, content: '# Fixture plan\n\nDocument the example.' } : {};
+            delta = { role: 'assistant', tool_calls: [{
+                index: 0, id: `call_plan_${index}`, type: 'function',
+                function: { name: tool, arguments: JSON.stringify(args) },
+            }] };
+            finishReason = 'tool_calls';
+        } else if (options.plain || options.planReview) {
             delta = { role: 'assistant', content: KIMI_FIXTURE_FOREGROUND };
         } else if (options.mcpTool && index === 1) {
             delta = mcpToolName ? { role: 'assistant', tool_calls: [{

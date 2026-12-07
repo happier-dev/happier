@@ -58,9 +58,19 @@ For the shared user guide, see [Provider authentication](/agents/provider-authen
 happier kimi
 ```
 
+## Planning and questions
+
+In the development integration, Kimi Code 2.9.0 or newer can expose **Plan** in the session mode picker. Choose **Plan** before asking Kimi to prepare a plan. When Kimi requests review, use its choices in the plan card. Choose **Revise** to continue planning, or approve an option or choose **Reject and Exit** to return to **Build**.
+
+Choose Kimi’s approval behavior in **Permissions**. **Default** starts Kimi in its native manual approval mode. **Safe YOLO** uses Kimi’s **Ask When Needed** mode, which approves routine actions automatically and still asks when its rules require confirmation. **YOLO** uses Kimi’s **Never Ask** mode, which also skips Kimi’s structured questions. Happier displays the approvals and questions that Kimi sends.
+
+Kimi uses manual approval during **Plan** and for any work it continues in the same turn after plan review. Happier restores your selected approval mode before the next Build prompt. Older Kimi versions can use the native approval modes they advertise even when they do not support the Plan picker.
+
+When Kimi sends a structured question, Happier shows its choices in the session. You can select one or several answers as requested.
+
 ## Background continuations
 
-In the development integration, a continuation started by a background task makes the session active again. Happier displays its output and approvals, then returns to idle after publishing the result. The continuation retains the permission policy of the turn that started its task, even if a later turn uses a different policy.
+In the development integration, a continuation started by a background task makes the session active again. Happier displays its output and approvals, then returns to idle after publishing the result. Happier evaluates host permission requests under the policy of the turn that started the task. Kimi applies its current native approval mode to work running in the main agent, including background continuations.
 
 Cancelling the session stops pending background tasks and active continuations. The same session remains available for another prompt. A detached shell waiting for work does not itself keep the session marked active.
 
@@ -70,7 +80,6 @@ Cancelling the session stops pending background tasks and active continuations. 
 - When creating a new session, the **Resume** field can browse session IDs reported by `kimi acp` through ACP `session/list`, filtered to the selected directory, and use one as the session to resume. Those entries are resume-only. Listing them does not establish that Kimi's interactive terminal uses the same IDs, and Happier does not provide live takeover, writer safety, transcript following or import, or terminal attachment for them. When the live Kimi ACP connection also advertises `session/delete`, the resume picker offers a confirmed delete action for the provider-owned candidate. This does not delete a persisted Happier session.
 - Models come from the active ACP session. Happier does not translate them into top-level Kimi flags.
 - MCP servers use standard ACP descriptors, including stdio, HTTP, and SSE transports supported by Kimi.
-- Happier keeps Kimi in manual approval mode and applies the Happier permission policy. Native automatic-approval mode controls are not exposed.
 - Tool calls are normalized to canonical Happier tool renderers.
 
 Update an existing current installation with:

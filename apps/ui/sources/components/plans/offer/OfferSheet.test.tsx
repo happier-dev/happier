@@ -79,6 +79,25 @@ describe('OfferSheet', () => {
         expect(url.searchParams.get('amount')).toBe('1000');
     });
 
+    it('links the privacy policy and the terms under the purchase, Apple\'s EULA on iOS', async () => {
+        const { OfferSheet } = await import('./OfferSheet');
+        const pressLink = async (screen: Awaited<ReturnType<typeof renderScreen>>, id: string) => {
+            const link = screen.root.find((node) => node.props.testID === id && typeof node.props.onPress === 'function');
+            await act(async () => link.props.onPress());
+        };
+
+        const web = await renderScreen(<OfferSheet onClose={() => {}} offer={offer} accountId="acct-1" allowCodePaste={false} prefilledCode={null} />);
+        await pressLink(web, 'purchase-legal-privacy');
+        await pressLink(web, 'purchase-legal-terms');
+        expect(opened).toEqual(['https://docs.happier.dev/legal/privacy', 'https://docs.happier.dev/legal/terms-of-sale']);
+
+        opened.length = 0;
+        Platform.OS = 'ios';
+        const ios = await renderScreen(<OfferSheet onClose={() => {}} offer={offer} accountId="acct-1" allowCodePaste={false} prefilledCode={null} />);
+        await pressLink(ios, 'purchase-legal-terms');
+        expect(opened).toEqual(['https://www.apple.com/legal/internet-services/itunes/dev/stdeula/']);
+    });
+
     it('opens a self-hosted offer with only a one-time link without checking for a purchase', async () => {
         upsertAndActivateServer({ serverUrl: 'https://self-hosted.example.test' });
         setRuntimeFetch(async () => {

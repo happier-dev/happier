@@ -84,9 +84,10 @@ jobs:
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/main") ;;
             *) echo "Untrusted workflow control ref: $WORKFLOW_REF" >&2; exit 1 ;;
           esac
+    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
 
   release_actor_guard:
-    if: ${{ !(github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
+    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
     needs: [trusted_ref_guard]
     name: Release actor guard
     permissions:
@@ -109,8 +110,10 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   publish:
-    if: ${{ !cancelled() && needs.trusted_ref_guard.result == 'success' && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
-    needs: [trusted_ref_guard, release_actor_guard]
+    if: ${{ !cancelled() && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    needs:
+      - trusted_ref_guard
+      - release_actor_guard
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     environment: release-shared
@@ -125,12 +128,10 @@ jobs:
           ref: ${{ job.workflow_sha }}
           fetch-depth: 0
           persist-credentials: false
-
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-
       - name: Validate publish inputs
         env:
           INPUT_TAG: ${{ inputs.tag }}
@@ -193,7 +194,6 @@ jobs:
           if [ -n "$INPUT_ASSETS_ARTIFACT" ]; then
             require_safe_dist_path assets_artifact_path "$INPUT_ASSETS_ARTIFACT_PATH"
           fi
-
       - name: Create GitHub App token (release bot)
         id: app_token
         uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
@@ -204,7 +204,6 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
-
       - name: Configure git remote auth (release bot)
         if: ${{ steps.app_token.outcome == 'success' && steps.app_token.outputs.token != '' }}
         env:
@@ -214,14 +213,12 @@ jobs:
           git remote set-url origin "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           # Ensure we aren't still using GITHUB_TOKEN credentials from checkout.
           git config --local --unset-all http.https://github.com/.extraheader 2>/dev/null || true
-
       - name: Download release assets artifact
         if: ${{ inputs.assets_artifact != '' }}
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: ${{ inputs.assets_artifact }}
           path: ${{ inputs.assets_artifact_path }}
-
       - name: Publish GitHub release (pipeline)
         env:
           GH_TOKEN: ${{ (steps.app_token.outputs.token != '' && steps.app_token.outputs.token) || github.token }}

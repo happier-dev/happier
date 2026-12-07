@@ -309,6 +309,7 @@ export function createTmuxTerminalHostAdapter(params?: Readonly<{
       const handleTmux = tmuxForHandle(handle);
       return createTmuxTerminalControlPort({
         target: targetFromHandle(handle),
+        hostKind: handle.kind,
         executor: (args, options) => handleTmux.executeTmuxCommand(
           [...args],
           undefined,

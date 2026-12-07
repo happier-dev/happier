@@ -104,20 +104,22 @@ async function resolveDesktopWindowChromePolicy(): Promise<DesktopWindowChromePo
         return normalizeDesktopWindowChromePolicy(
             await invokeTauri<DesktopWindowChromePolicy>(DESKTOP_WINDOW_CHROME_POLICY_COMMAND),
         );
-    } catch {
+    } catch (error) {
+        console.warn('[desktopWindowBridge] Native command rejected', DESKTOP_WINDOW_CHROME_POLICY_COMMAND, error);
         return DISABLED_DESKTOP_WINDOW_CHROME_POLICY;
     }
 }
 
 async function invokeDesktopWindowCommand(command: string): Promise<boolean> {
-    const policy = await resolveDesktopWindowChromePolicy();
-    if (!desktopWindowChromePolicySupportsControls(policy)) {
+    if (!isTauriDesktop()) {
         return false;
     }
 
+    // The host checks the target window as it handles the command. A policy read only drives presentation.
     try {
         return (await invokeTauri<boolean>(command)) === true;
-    } catch {
+    } catch (error) {
+        console.warn('[desktopWindowBridge] Native command rejected', command, error);
         return false;
     }
 }

@@ -1,3 +1,5 @@
+import { normalizeHerdrCoreTerminalIdentity } from '@happier-dev/protocol';
+
 import { buildTerminalHostHandleFromAttachmentMetadata } from '@/agent/runtime/terminal/attachmentMetadata';
 import type { Metadata } from '@/api/types';
 import { formatTmuxSessionIdentifier, parseTmuxSessionIdentifier } from '@/integrations/tmux';
@@ -20,6 +22,12 @@ export type TerminalAttachPlan =
     }
   | {
       type: 'herdr';
+      sessionName: string;
+      socketPath: string;
+      terminalId: string;
+    }
+  | {
+      type: 'herdr_core';
       sessionName: string;
       socketPath: string;
       terminalId: string;
@@ -150,6 +158,14 @@ export function createTerminalAttachPlan(params: {
       ],
       directAttachStdio: onSameServer ? 'ignore' : 'inherit',
     };
+  }
+
+  if (params.terminal.mode === 'herdr_core') {
+    const identity = normalizeHerdrCoreTerminalIdentity(params.terminal.herdrCore);
+    if (!identity) {
+      return { type: 'not-attachable', reason: 'Session does not include a complete herdr-core terminal identity.' };
+    }
+    return { type: 'herdr_core', ...identity };
   }
 
   const target = params.terminal.tmux?.target;

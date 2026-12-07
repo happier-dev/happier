@@ -214,9 +214,10 @@ jobs:
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/main") ;;
             *) echo "Untrusted workflow control ref: $WORKFLOW_REF" >&2; exit 1 ;;
           esac
+    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
 
   release_actor_guard:
-    if: ${{ !(github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
+    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
     needs: [trusted_ref_guard]
     name: Release actor guard
     permissions:
@@ -238,8 +239,10 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   resolve_source:
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.trusted_ref_guard.result == 'success' }}
-    needs: ["release_actor_guard","trusted_ref_guard"]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    needs:
+      - release_actor_guard
+      - trusted_ref_guard
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -326,8 +329,11 @@ jobs:
             --source-ref "$SOURCE_REF" --remote origin --github-output "$GITHUB_OUTPUT"
 
   apply_bump:
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.resolve_source.result == 'success' && needs.trusted_ref_guard.result == 'success' }}
-    needs: ["release_actor_guard","resolve_source","trusted_ref_guard"]
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && needs.resolve_source.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
+    needs:
+      - release_actor_guard
+      - resolve_source
+      - trusted_ref_guard
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: release-shared
@@ -549,8 +555,14 @@ jobs:
       hosted_services: ui
 
   promote:
-    if: ${{ needs.trusted_ref_guard.result == 'success' && (!cancelled() && !inputs.preparation_only && needs.validate_candidate.result == 'success' && (needs.publish_hosted.result == 'success' || needs.publish_hosted.result == 'skipped')) }}
-    needs: ["release_actor_guard","resolve_source","apply_bump","validate_candidate","publish_hosted","trusted_ref_guard"]
+    if: ${{ (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (!cancelled() && !inputs.preparation_only && needs.validate_candidate.result == 'success' && (needs.publish_hosted.result == 'success' || needs.publish_hosted.result == 'skipped')) }}
+    needs:
+      - release_actor_guard
+      - resolve_source
+      - apply_bump
+      - validate_candidate
+      - publish_hosted
+      - trusted_ref_guard
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: release-shared
@@ -584,7 +596,7 @@ jobs:
         env:
           YARN_PRODUCTION: "false"
           npm_config_production: "false"
-          HAPPIER_INSTALL_SCOPE: "ui,protocol,release-runtime"
+          HAPPIER_INSTALL_SCOPE: ui,protocol,release-runtime
           HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
         uses: ./.github/actions/install-yarn-dependencies
         with:

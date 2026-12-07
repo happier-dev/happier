@@ -34,7 +34,7 @@ export type AcpExtensionHandlerContext = Readonly<{
   agentName: string;
   turnId?: string;
   plans?: Pick<AcpPlanProjection, 'project'>;
-  toolCalls?: Pick<AcpToolCallTracker, 'enrich'>;
+  toolCalls?: Pick<AcpToolCallTracker, 'enrich' | 'get'>;
   promptCompletion?: Readonly<{
     settle: (params: Readonly<{
       correlationId: string;

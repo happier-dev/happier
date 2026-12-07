@@ -130,6 +130,18 @@ describe('resolveTerminalSpawnOptions', () => {
         });
     });
 
+    it('stores herdr-core as the account default or a machine override outside the closed-enum fields', () => {
+        const chosen = applySettings(settingsDefaults, buildAccountTerminalSettingsPatch('herdr_core'));
+        expect(chosen).toMatchObject({ sessionTerminalHost: 'legacy', sessionUseTmux: false, sessionExtendedTerminalHost: 'herdr_core' });
+        expect(resolveTerminalSpawnOptions({ settings: chosen, machineId: 'm1' })).toEqual({ mode: 'herdr_core' });
+
+        const machine = applySettings(settingsDefaults, buildMachineTerminalSettingsPatch({ settings: settingsDefaults, machineId: 'a', host: 'herdr_core' }));
+        expect(machine.sessionTerminalHostByMachineId).toEqual({});
+        expect(machine.sessionExtendedTerminalHostByMachineId).toEqual({ a: 'herdr_core' });
+        expect(resolveTerminalSpawnOptions({ settings: machine, machineId: 'a' })).toEqual({ mode: 'herdr_core' });
+        expect(resolveTerminalHost({ settings: machine, machineId: 'b' })).toBe('none');
+    });
+
     it('lets a machine choose Zellij independently of the global host', () => {
         const settings = {
             ...settingsDefaults,

@@ -2,7 +2,7 @@ import { readdir, stat } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 
 import { readCodexSessionMetaFromRollout } from '../localControl/rolloutDiscovery';
-import { isCodexRolloutCandidate, isMatchingCodexRolloutFileName, isMatchingCodexRolloutIdentity, parseCodexRolloutFilename } from '../utils/codexSessionFiles';
+import { isCodexRolloutCandidate, isMatchingCodexRolloutFileName, isMatchingCodexRolloutIdentity, parseCodexRolloutFilename, readCodexPhysicalRolloutId } from '../utils/codexSessionFiles';
 
 export type CodexRolloutFile = Readonly<{ filePath: string; fileRelPath: string; sortMs: number; mtimeMs: number; fileIdentity?: string }>;
 
@@ -80,7 +80,7 @@ function buildLikelyRolloutDayDirs(params: Readonly<{ codexHome: string; remoteS
   return results;
 }
 
-async function collectRolloutMatchesFromFlatDir(params: Readonly<{ codexHome: string; dir: string; remoteSessionId: string; includeCompressed: boolean }>): Promise<CodexRolloutFile[]> {
+async function collectRolloutMatchesFromFlatDir(params: Readonly<{ codexHome: string; dir: string; matches: (filePath: string) => boolean | Promise<boolean>; includeCompressed: boolean }>): Promise<CodexRolloutFile[]> {
   let entries: any[];
   try {
     entries = await readdir(params.dir, { withFileTypes: true });
@@ -95,7 +95,7 @@ async function collectRolloutMatchesFromFlatDir(params: Readonly<{ codexHome: st
     const name = typeof entry.name === 'string' ? entry.name : String(entry.name);
     if (!isCodexRolloutCandidate(name, fileNames, params.includeCompressed)) continue;
     const filePath = join(params.dir, name);
-    if (!(await isMatchingRolloutFile(filePath, params.remoteSessionId))) continue;
+    if (!(await params.matches(filePath))) continue;
     try {
       const s = await stat(filePath);
       const fromName = parseRolloutTimestampFromFilename(filePath);
@@ -124,19 +124,39 @@ async function isMatchingRolloutFile(filePath: string, remoteSessionId: string):
   return isMatchingRolloutMetadata(filePath, remoteSessionId);
 }
 
-export async function collectCodexSessionRolloutFiles(params: Readonly<{ codexHome: string; remoteSessionId: string; includeCompressed?: boolean }>): Promise<CodexRolloutFile[]> {
-  // Raw mirror and handoff consumers require seekable provider files.
+type CodexRolloutDiscoveryOptions = Readonly<{ codexHome: string; includeCompressed?: boolean }>;
+
+export async function collectCodexSessionRolloutFiles(
+  params: CodexRolloutDiscoveryOptions & Readonly<{ remoteSessionId: string }>,
+): Promise<CodexRolloutFile[]> {
+  return await collectCodexRolloutFiles(params, params.remoteSessionId, filePath => isMatchingRolloutFile(filePath, params.remoteSessionId));
+}
+
+/** Resolve one immutable history reference using the same rollout discovery as the current thread. */
+export async function resolveCodexHistoryBaseRollout(
+  params: CodexRolloutDiscoveryOptions & Readonly<{ rolloutId: string }>,
+): Promise<CodexRolloutFile | null> {
+  const matches = await collectCodexRolloutFiles(params, params.rolloutId,
+    filePath => isMatchingCodexRolloutIdentity(readCodexPhysicalRolloutId(filePath), params.rolloutId));
+  return matches.length === 1 ? matches[0]! : null;
+}
+
+async function collectCodexRolloutFiles(
+  params: CodexRolloutDiscoveryOptions,
+  id: string,
+  matchesRollout: (filePath: string) => boolean | Promise<boolean>,
+): Promise<CodexRolloutFile[]> {
   const includeCompressed = params.includeCompressed === true;
   const targetedMatches = (
     await Promise.all(
       buildLikelyRolloutDayDirs({
         codexHome: params.codexHome,
-        remoteSessionId: params.remoteSessionId,
+        remoteSessionId: id,
         env: process.env,
       }).map((dir) => collectRolloutMatchesFromFlatDir({
         codexHome: params.codexHome,
         dir,
-        remoteSessionId: params.remoteSessionId,
+        matches: matchesRollout,
         includeCompressed,
       })),
     )
@@ -167,7 +187,7 @@ export async function collectCodexSessionRolloutFiles(params: Readonly<{ codexHo
       }
       if (!entry.isFile()) continue;
       if (!isCodexRolloutCandidate(name, fileNames, includeCompressed)) continue;
-      if (!(await isMatchingRolloutFile(full, params.remoteSessionId))) continue;
+      if (!(await matchesRollout(full))) continue;
       try {
         const s = await stat(full);
         const fromName = parseRolloutTimestampFromFilename(full);

@@ -19,6 +19,7 @@ import { t } from '@/text';
 
 import { formatMinorAmount, formatSupporterNumber } from '../planSurfaceCopy';
 import { PlanTextLink } from '../PlanTextLink';
+import { PurchaseLegalLinks } from '../PurchaseLegalLinks';
 import { SupporterPass } from '../pass/SupporterPass';
 import { SupporterPassStylePicker } from '../pass/SupporterPassStylePicker';
 import { SupporterThanksForAccount } from './SupporterThanks';
@@ -267,6 +268,7 @@ export function OfferSheet(props: OfferSheetProps) {
                     ))}
                 </>
             )}
+            <Text style={[styles.reason, styles.centered]}><PurchaseLegalLinks /></Text>
             {error ? <Text style={styles.error} testID="supporter-offer-error">{error}</Text> : null}
             {hosted || props.allowCodePaste ? (
                 // One footer for the two quiet ways in, aligned on one row: an existing supporter's

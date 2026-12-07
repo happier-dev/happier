@@ -26,12 +26,12 @@ async function scenario(t, { sourceType = 'docker', failure = '', images, overri
       const id = url.searchParams.get('containerId');
       const image = (images ?? { api: 'ghcr.io/happier-dev/relay-server:0.2.0-preview-abc', worker: 'ghcr.io/happier-dev/relay-server:0.2.0-preview-abc' })[id?.startsWith('worker') ? 'worker' : 'api'];
       if (rollout.readDenied) res.writeHead(403).end('{}');
-      else if (id?.endsWith('-container')) res.end(JSON.stringify({ Config: { Image: image }, State: { Running: true, Health: rollout.noHealth ? undefined : { Status: rollout.unhealthy && id.endsWith('-2-container') ? 'unhealthy' : rollout.starting && observations === 1 ? 'starting' : 'healthy' } } }));
+      else if (id?.endsWith('-container')) res.end(JSON.stringify({ Config: { Image: image }, State: { Running: true, Health: rollout.noHealth || rollout.noServiceHealthcheck ? undefined : { Status: rollout.unhealthy && id.endsWith('-2-container') ? 'unhealthy' : rollout.starting && observations === 1 ? 'starting' : 'healthy' } } }));
       else if (id?.endsWith('-task')) res.end(JSON.stringify({ Spec: { ContainerSpec: { Image: rollout.mixed && id.endsWith('-2-task') ? 'ghcr.io/happier-dev/relay-server:old' : image } }, Status: { State: 'running', ContainerStatus: { ContainerID: id.replace('-task', '-container') } } }));
       else {
         if (deployed.has(id)) observations++;
         const deployedImage = deployed.has(id) && (!rollout.pending || observations > 1) ? image : 'ghcr.io/happier-dev/relay-server:previous';
-        res.end(JSON.stringify({ Version: { Index: deployed.has(id) ? 2 : 1 }, Spec: { TaskTemplate: { ContainerSpec: { Image: deployedImage, Healthcheck: { Interval: 1000000 } } }, Mode: { Replicated: { Replicas: rollout.scaledZero ? 0 : 2 } } }, UpdateStatus: { State: deployed.has(id) && rollout.rollback ? 'rollback_completed' : observations === 1 && rollout.pending ? 'updating' : 'completed' } }));
+        res.end(JSON.stringify({ Version: { Index: deployed.has(id) ? 2 : 1 }, Spec: { TaskTemplate: { ContainerSpec: { Image: deployedImage, ...(rollout.noServiceHealthcheck ? {} : { Healthcheck: { Interval: 1000000 } }) } }, ...(rollout.noServiceHealthcheck ? { UpdateConfig: { Monitor: 1000000 } } : {}), Mode: { Replicated: { Replicas: rollout.scaledZero ? 0 : 2 } } }, UpdateStatus: { State: deployed.has(id) && rollout.rollback ? 'rollback_completed' : observations === 1 && rollout.pending ? 'updating' : 'completed' } }));
       }
     } else if (url.pathname.endsWith('docker.getServiceContainersByAppName')) {
       const id = url.searchParams.get('appName');
@@ -188,6 +188,14 @@ test('unhealthy replicas and missing health checks fail visibly', async (t) => {
   }
 });
 
+
+test('a service without a health check is confirmed by its completed Swarm update on the exact image', async (t) => {
+  // Production worker (2026-12-07): no service or image health check; Swarm's update monitor owns liveness.
+  const result = await scenario(t, { rollout: { noServiceHealthcheck: true, pending: true } });
+  assert.equal(result.code, 0, result.output);
+  assert.match(result.output, /rollout confirmed: api/);
+  assert.match(result.output, /rollout confirmed: worker/);
+});
 
 test('container health starting keeps the rollout pending until healthy', async (t) => {
   const result = await scenario(t, { rollout: { starting: true } });

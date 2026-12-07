@@ -17,7 +17,7 @@ function context({ waive_ci = false, resume = false, dry_run = false } = {}) {
     npm_publish_cli_needed: 'true', npm_publish_stack_needed: 'true', npm_publish_server_needed: 'true',
   });
   Object.assign(needs.verify_candidates.outputs, { cli_verified: 'true', stack_verified: 'true', server_verified: 'true' });
-  needs.deploy_plan.outputs.deploy_ui_expo_action = 'native_submit';
+  needs.plan.outputs.deploy_ui_expo_action = 'native_submit';
   needs.publish_cli_binaries.outputs.version = '0.2.27';
   return { needs, inputs: { waive_ci, resume_run_id: resume ? '46757004913' : '', dry_run,
     shared_ci_result: waive_ci ? 'skipped' : 'success', environment: 'production' } };
@@ -29,11 +29,10 @@ test('admission reaches its CI decision owner and requested publishers run for f
   for (const waive_ci of [false, true]) for (const resume of [false, true]) for (const dry_run of [false, true]) {
     const { inputs, needs } = context({ waive_ci, resume, dry_run });
     const scenario = JSON.stringify({ waive_ci, resume, dry_run });
-    const admitted = evaluate(workflow.jobs.release_admission.if, inputs, needs);
+    const admission = workflow.jobs.plan.steps.find(step => step.run?.includes('admit-release.mjs'));
+    const admitted = evaluate(admission.if ?? '${{ true }}', inputs, needs);
     if (!dry_run) assert.equal(admitted, true, `admission must reach admit-release.mjs: ${scenario}`);
-    needs.release_admission.result = admitted ? 'success' : 'skipped';
-    // Candidate preparation is downstream of admission, as on Actions.
-    needs.prepare_release_candidate.result = admitted && !dry_run ? 'success' : 'skipped';
+    needs.plan.result = admitted || dry_run ? 'success' : 'failure';
     for (const [id, job] of publishers) assert.equal(evaluate(job.if, inputs, needs), !dry_run, `${id}: ${scenario}`);
   }
 });
@@ -42,18 +41,20 @@ test('admission owns failed or skipped CI results instead of its job condition r
   for (const shared_ci_result of ['failure', 'cancelled', 'skipped']) {
     const { inputs, needs } = context();
     inputs.shared_ci_result = shared_ci_result;
-    assert.equal(evaluate(workflow.jobs.release_admission.if, inputs, needs), true, shared_ci_result);
+    const admission = workflow.jobs.plan.steps.find(step => step.run?.includes('admit-release.mjs'));
+    assert.equal(evaluate(admission.if ?? '${{ true }}', inputs, needs), true, shared_ci_result);
   }
   const { inputs, needs } = context();
   needs.plan.result = 'failure';
-  assert.equal(evaluate(workflow.jobs.release_admission.if, inputs, needs), false);
+  needs.verify_candidates = { result: 'skipped', outputs: {} };
+  for (const [id, job] of Object.entries(workflow.jobs).filter(([id]) => id.startsWith('publish_'))) assert.equal(evaluate(job.if, inputs, needs), false, id);
 });
 
 test('completed npm and Docker resume work is skipped while unfinished work remains eligible', () => {
   const { inputs, needs } = context({ resume: true, waive_ci: true });
   for (const [id, output] of [['publish_npm', 'npm_complete'], ['publish_docker', 'docker_complete']]) {
     assert.equal(evaluate(workflow.jobs[id].if, inputs, needs), true, id);
-    needs.resolve_resume.outputs[output] = 'true';
+    needs.plan.outputs['resume_' + output] = 'true';
     assert.equal(evaluate(workflow.jobs[id].if, inputs, needs), false, id);
   }
 });

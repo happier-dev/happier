@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
+import { evaluate as evaluateCondition } from './releaseConditionsTestkit.mjs';
 import { summarizeReleaseStatus } from '../pipeline/release/summarize-release-status.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -128,13 +129,17 @@ test('the reusable channel retains the canonical top-level OIDC caller identity'
   const env = { ...process.env, CALLER_REPOSITORY: 'happier-dev/happier', WORKFLOW_REPOSITORY: 'happier-dev/happier',
     WORKFLOW_REF: 'happier-dev/happier/.github/workflows/release-channel.yml@refs/heads/dev',
     CALLER_WORKFLOW_REF: 'happier-dev/happier/.github/workflows/release.yml@refs/heads/dev' };
-  const guard = channel.jobs.trusted_ref_guard.steps[0].run;
-  const run = overrides => spawnSync('bash', ['-c', guard], { env: { ...env, ...overrides }, encoding: 'utf8' });
-  assert.equal(run({}).status, 0);
+  const admitted = overrides => evaluateCondition(channel.jobs.plan.if, {}, {}, {
+    repository: overrides.CALLER_REPOSITORY ?? env.CALLER_REPOSITORY,
+    workflow_ref: overrides.CALLER_WORKFLOW_REF ?? env.CALLER_WORKFLOW_REF,
+    event_name: 'workflow_dispatch', ref: 'refs/heads/dev',
+  });
+  assert.equal(admitted({}), true);
   for (const caller of ['release-channel.yml', 'release-preview-and-production.yml']) {
-    assert.notEqual(run({ CALLER_WORKFLOW_REF: `happier-dev/happier/.github/workflows/${caller}@refs/heads/dev` }).status, 0);
+    assert.equal(admitted({ CALLER_WORKFLOW_REF: `happier-dev/happier/.github/workflows/${caller}@refs/heads/dev` }), false);
   }
-  assert.notEqual(run({ WORKFLOW_REF: env.WORKFLOW_REF.replace('heads/dev', 'heads/topic/untrusted') }).status, 0);
+  assert.equal(admitted({ CALLER_REPOSITORY: 'fork/happier' }), false);
+
 });
 
 

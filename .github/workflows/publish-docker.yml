@@ -122,7 +122,7 @@ concurrency:
 
 jobs:
   trusted_ref_guard:
-    if: ${{ inputs.build_only != true }}
+    if: ${{ (inputs.build_only != true) && !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
     name: Trust called workflow repository and ref
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -131,28 +131,11 @@ jobs:
     steps:
       - name: Reject cross-repository or untrusted workflow control
         env:
-          BUILD_RELAY: ${{ inputs.build_relay }}
-          BUILD_DEV_BOX: ${{ inputs.build_dev_box }}
-          SERVER_VERSION: ${{ inputs.server_version }}
-          CLI_VERSION: ${{ inputs.cli_version }}
-          CHANNEL: ${{ inputs.channel }}
           CALLER_REPOSITORY: ${{ github.repository }}
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_REF: ${{ job.workflow_ref }}
         run: |
           set -euo pipefail
-          case "$CHANNEL" in
-            stable|preview|dev) ;;
-            *) echo "Noncanonical Docker publisher channel: $CHANNEL" >&2; exit 1 ;;
-          esac
-          if [ "$BUILD_RELAY" = "true" ] && [ -z "$SERVER_VERSION" ]; then
-            echo "An exact server artifact version is required when build_relay is enabled." >&2
-            exit 1
-          fi
-          if [ "$BUILD_DEV_BOX" = "true" ] && [ -z "$CLI_VERSION" ]; then
-            echo "An exact CLI artifact version is required when build_dev_box is enabled." >&2
-            exit 1
-          fi
           test "$CALLER_REPOSITORY" = "$WORKFLOW_REPOSITORY"
           case "$WORKFLOW_REF" in
             "$WORKFLOW_REPOSITORY/.github/workflows/publish-docker.yml@refs/heads/dev"|\
@@ -162,7 +145,7 @@ jobs:
           esac
 
   release_actor_guard:
-    if: ${{ !((github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-server.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))) }}
+    if: ${{ !((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-server.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))) }}
     name: Release actor guard
     needs: [trusted_ref_guard]
     permissions:
@@ -184,9 +167,11 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   prepare_candidate:
-    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-server.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.trusted_ref_guard.result == 'success' }}
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-server.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) }}
     name: Prepare exact Docker source candidate
-    needs: ["release_actor_guard","trusted_ref_guard"]
+    needs:
+      - release_actor_guard
+      - trusted_ref_guard
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -194,6 +179,27 @@ jobs:
     outputs:
       source_sha: ${{ steps.source.outputs.source_sha }}
     steps:
+      - name: Validate publisher inputs
+        env:
+          BUILD_RELAY: ${{ inputs.build_relay }}
+          BUILD_DEV_BOX: ${{ inputs.build_dev_box }}
+          SERVER_VERSION: ${{ inputs.server_version }}
+          CLI_VERSION: ${{ inputs.cli_version }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          set -euo pipefail
+          case "$CHANNEL" in
+            stable|preview|dev) ;;
+            *) echo "Noncanonical Docker publisher channel: $CHANNEL" >&2; exit 1 ;;
+          esac
+          if [ "$BUILD_RELAY" = "true" ] && [ -z "$SERVER_VERSION" ]; then
+            echo "An exact server artifact version is required when build_relay is enabled." >&2
+            exit 1
+          fi
+          if [ "$BUILD_DEV_BOX" = "true" ] && [ -z "$CLI_VERSION" ]; then
+            echo "An exact CLI artifact version is required when build_dev_box is enabled." >&2
+            exit 1
+          fi
       - name: Checkout trusted workflow control bytes
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -201,12 +207,10 @@ jobs:
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
-
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-
       - name: Resolve channel metadata
         id: channel_meta
         env:
@@ -219,7 +223,6 @@ jobs:
             --channel "$CHANNEL" \
             --source-ref "$SOURCE_REF" \
             --github-output "$GITHUB_OUTPUT"
-
       - name: Checkout exact candidate source as inert data
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -228,7 +231,6 @@ jobs:
           path: .candidate-source
           fetch-depth: 1
           persist-credentials: false
-
       - name: Freeze and verify candidate source SHA
         id: source
         working-directory: .candidate-source
@@ -239,7 +241,6 @@ jobs:
           source_sha="$(git rev-parse HEAD)"
           if [ -n "$AUTHORIZED_SHA" ]; then test "$source_sha" = "$AUTHORIZED_SHA"; fi
           echo "source_sha=$source_sha" >> "$GITHUB_OUTPUT"
-
       - name: Verify admitted publication source
         if: ${{ inputs.promotion_source_ref != '' || (inputs.channel == 'stable' && (inputs.build_relay || inputs.build_dev_box)) }}
         working-directory: .candidate-source
@@ -260,13 +261,11 @@ jobs:
           node "$GITHUB_WORKSPACE/scripts/pipeline/github/resolve-authorized-release-source.mjs" \
             --source-ref "refs/heads/$source_ref" \
             --authorized-sha "$AUTHORIZED_SHA" "${args[@]}"
-
       - name: Pack exact candidate source as data
         working-directory: .candidate-source
         run: |
           set -euo pipefail
           git archive --format=tar.gz --output="$RUNNER_TEMP/docker-source.tar.gz" HEAD
-
       - name: Upload exact candidate source
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

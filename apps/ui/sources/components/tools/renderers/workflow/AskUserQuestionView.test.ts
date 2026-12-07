@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import type { ToolCall } from '@/sync/domains/messages/messageTypes';
 import { makeToolCall, makeToolViewProps } from '@/dev/testkit';
 import { changeTextTestInstance, findTestInstanceByTypeContainingText, invokeTestInstanceHandler, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
+import type { AttachedSessionTerminalUnavailableReason } from '@/components/sessions/terminal/openAttachedSessionTerminal';
 import { installWorkflowRendererCommonModuleMocks } from './workflowRendererTestHelpers';
 
 
@@ -19,7 +20,7 @@ const setResumeChoice = vi.fn();
 let supportsAnswersInPermission = true;
 let supportsStructuredQuestionAnswersV1 = false;
 let attachedSessionTerminalAvailable = true;
-let attachedSessionTerminalUnavailableReason: 'missing_machine' | 'terminal_disabled' | 'cli_update_required' | null = null;
+let attachedSessionTerminalUnavailableReason: AttachedSessionTerminalUnavailableReason | null = null;
 let activeAskUserQuestionRequest: { tool: string; kind?: 'user_action'; source?: string } | null = null;
 let activeAskUserQuestionRequestId = 'toolu_1';
 
@@ -300,36 +301,15 @@ describe('AskUserQuestionView', () => {
         expect(screen.findAllByProps({ testID: 'ask-user-question.submit' })).toHaveLength(0);
     });
 
-    it('fails closed when the connected CLI cannot open an attached Claude terminal', async () => {
+    it.each([
+        ['cli_update_required', 'deps.ui.notAvailableUpdateCli'],
+        ['missing_machine', 'terminalEmbedded.errors.missingMachineTarget'],
+        ['terminal_disabled_local', 'terminalEmbedded.errors.disabledLocally'],
+        ['terminal_disabled_server', 'terminalEmbedded.errors.disabledOnServer'],
+        ['terminal_disabled_unavailable', 'terminalEmbedded.errors.disabledUnavailable'],
+    ] as const)('shows the corresponding terminal notice for %s', async (reason, messageKey) => {
         attachedSessionTerminalAvailable = false;
-        attachedSessionTerminalUnavailableReason = 'cli_update_required';
-        const screen = await renderView(makeTool({
-            input: {
-                happierDialog: {
-                    kind: 'unrecognized',
-                    mode: 'notice',
-                    dialogId: 'unrecognized_confirmation',
-                    action: 'open_terminal',
-                },
-                questions: [{
-                    header: 'Claude dialog',
-                    question: 'Open the terminal?',
-                    multiSelect: false,
-                    options: [],
-                }],
-            },
-        }));
-
-        expect(screen.findAllByProps({ testID: 'ask-user-question.open-claude-terminal' })).toHaveLength(0);
-        expect(screen.findByProps({ testID: 'ask-user-question.attached-terminal-unavailable' })).toBeTruthy();
-        expect(findTestInstanceByTypeContainingText(screen, 'Text', 'deps.ui.notAvailableUpdateCli')).toBeTruthy();
-        expect(screen.findAllByProps({ testID: 'ask-user-question.submit' })).toHaveLength(0);
-        expect(sessionAllowWithAnswers).toHaveBeenCalledTimes(0);
-    });
-
-    it('reports a missing machine target without suggesting a CLI update', async () => {
-        attachedSessionTerminalAvailable = false;
-        attachedSessionTerminalUnavailableReason = 'missing_machine';
+        attachedSessionTerminalUnavailableReason = reason;
         const screen = await renderView(makeTool({
             input: {
                 happierDialog: {
@@ -342,12 +322,10 @@ describe('AskUserQuestionView', () => {
             },
         }));
 
-        expect(findTestInstanceByTypeContainingText(
-            screen,
-            'Text',
-            'terminalEmbedded.errors.missingMachineTarget',
-        )).toBeTruthy();
-        expect(findTestInstanceByTypeContainingText(screen, 'Text', 'deps.ui.notAvailableUpdateCli')).toBeUndefined();
+        expect(screen.findByProps({ testID: 'ask-user-question.attached-terminal-unavailable' }).props.children).toBe(messageKey);
+        expect(screen.findAllByProps({ testID: 'ask-user-question.open-claude-terminal' })).toHaveLength(0);
+        expect(screen.findAllByProps({ testID: 'ask-user-question.submit' })).toHaveLength(0);
+        expect(sessionAllowWithAnswers).not.toHaveBeenCalled();
     });
 
     it('does not suggest a CLI update when terminal navigation is blocked only by read-only access', async () => {

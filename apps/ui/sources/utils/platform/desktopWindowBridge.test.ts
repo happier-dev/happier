@@ -17,6 +17,7 @@ describe('desktopWindowBridge', () => {
         tauriState.isDesktop = false;
         tauriState.invoke.mockReset();
         tauriState.listen.mockReset();
+        vi.restoreAllMocks();
     });
 
     it('disables window chrome safely outside Tauri', async () => {
@@ -37,28 +38,19 @@ describe('desktopWindowBridge', () => {
         expect(tauriState.listen).not.toHaveBeenCalled();
     });
 
-    it('normalizes malformed native policy and state payloads', async () => {
+    it('uses the disabled policy and default state for an unsupported native strategy', async () => {
         tauriState.isDesktop = true;
         tauriState.invoke.mockImplementation(async (command: string) => {
             if (command === 'desktop_get_window_chrome_policy') {
                 return { strategy: 'unsupported' };
             }
-            if (command === 'desktop_get_window_state') {
-                return { isMaximized: 'yes' };
-            }
-            return true;
+            throw new Error(`Unexpected command: ${command}`);
         });
 
         const bridge = await import('./desktopWindowBridge');
 
         expect(await bridge.getDesktopWindowChromePolicy()).toEqual({ strategy: 'none' });
         expect(await bridge.getDesktopWindowState()).toEqual({ isMaximized: false });
-        await bridge.startDesktopWindowDragging();
-        expect(tauriState.invoke.mock.calls.map(([command]) => command)).toEqual([
-            'desktop_get_window_chrome_policy',
-            'desktop_get_window_chrome_policy',
-            'desktop_get_window_chrome_policy',
-        ]);
     });
 
     it('recognizes the native Windows frame without disabling window actions', async () => {
@@ -78,7 +70,40 @@ describe('desktopWindowBridge', () => {
         expect(tauriState.invoke.mock.calls.map(([command]) => command)).toContain('desktop_close_window');
     });
 
-    it('guards native commands behind a supported chrome policy', async () => {
+    it('lets the native host minimize the window when the chrome policy read fails', async () => {
+        tauriState.isDesktop = true;
+        let minimized = false;
+        tauriState.invoke.mockImplementation(async (command: string) => {
+            if (command === 'desktop_get_window_chrome_policy') throw new Error('policy unavailable');
+            if (command !== 'desktop_minimize_window') throw new Error(`Unexpected command: ${command}`);
+            minimized = true;
+            return true;
+        });
+
+        const { minimizeDesktopWindow } = await import('./desktopWindowBridge');
+        await minimizeDesktopWindow();
+
+        expect(minimized).toBe(true);
+    });
+
+    it('reports rejected policy reads and window actions without breaking the renderer', async () => {
+        tauriState.isDesktop = true;
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const policyError = new Error('window policy unavailable');
+        const actionError = new Error('native window operation failed');
+        tauriState.invoke.mockImplementation(async (command: string) => {
+            throw command === 'desktop_get_window_chrome_policy' ? policyError : actionError;
+        });
+
+        const { closeDesktopWindow, getDesktopWindowChromePolicy } = await import('./desktopWindowBridge');
+        await expect(getDesktopWindowChromePolicy()).resolves.toEqual({ strategy: 'none' });
+        await expect(closeDesktopWindow()).resolves.toBeUndefined();
+
+        expect(warn).toHaveBeenCalledWith(expect.any(String), 'desktop_get_window_chrome_policy', policyError);
+        expect(warn).toHaveBeenCalledWith(expect.any(String), 'desktop_close_window', actionError);
+    });
+
+    it('delivers window actions and reads the native presentation state', async () => {
         tauriState.isDesktop = true;
         tauriState.invoke.mockImplementation(async (command: string) => {
             if (command === 'desktop_get_window_chrome_policy') {
@@ -101,13 +126,9 @@ describe('desktopWindowBridge', () => {
         expect(tauriState.invoke.mock.calls.map(([command]) => command)).toEqual([
             'desktop_get_window_chrome_policy',
             'desktop_get_window_state',
-            'desktop_get_window_chrome_policy',
             'desktop_minimize_window',
-            'desktop_get_window_chrome_policy',
             'desktop_toggle_window_maximize',
-            'desktop_get_window_chrome_policy',
             'desktop_close_window',
-            'desktop_get_window_chrome_policy',
             'desktop_start_window_dragging',
         ]);
     });

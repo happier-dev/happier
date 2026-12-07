@@ -103,6 +103,11 @@ describe('resolveTerminalRequestFromSpawnOptions', () => {
 
     expect(resolveTerminalRequestFromSpawnOptions({
       happyHomeDir: '/home/user/.happy',
+      terminal: { mode: 'herdr_core' },
+    })).toEqual({ requested: 'herdr_core' });
+
+    expect(resolveTerminalRequestFromSpawnOptions({
+      happyHomeDir: '/home/user/.happy',
       terminal: { mode: 'zellij' },
     })).toEqual({ requested: 'zellij' });
 

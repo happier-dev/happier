@@ -78,6 +78,10 @@ export interface CreateAcpBackendOptions {
   /** Provider-owned projection/application for model metadata not standardized by ACP. */
   sessionModelAdapter?: AcpSessionModelAdapter;
   sessionModesEnabled?: AcpBackendOptions['sessionModesEnabled'];
+  isSessionModeAllowed?: AcpBackendOptions['isSessionModeAllowed'];
+  isWorkflowSessionMode?: AcpBackendOptions['isWorkflowSessionMode'];
+  resolveBuildSessionModeId?: AcpBackendOptions['resolveBuildSessionModeId'];
+  projectPlanReview?: AcpBackendOptions['projectPlanReview'];
   initialSessionModeId?: AcpBackendOptions['initialSessionModeId'];
 
   /** Configured-catalog policy for session/load. Undefined retains built-in provider behavior. */
@@ -131,6 +135,10 @@ export function createAcpBackend(options: CreateAcpBackendOptions): AcpBackend {
     formElicitation: options.formElicitation,
     sessionModelAdapter: options.sessionModelAdapter,
     sessionModesEnabled: options.sessionModesEnabled,
+    isSessionModeAllowed: options.isSessionModeAllowed,
+    isWorkflowSessionMode: options.isWorkflowSessionMode,
+    resolveBuildSessionModeId: options.resolveBuildSessionModeId,
+    projectPlanReview: options.projectPlanReview,
     initialSessionModeId: options.initialSessionModeId,
     declaredSessionLoadSupport: options.declaredSessionLoadSupport,
   };

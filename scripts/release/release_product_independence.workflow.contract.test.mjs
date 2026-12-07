@@ -12,7 +12,7 @@ test('one shared verification preserves each product promotion despite sibling f
     assert.ok(verifier, `${product} is included in shared verification`);
     assert.equal(verifier.uses, './.github/workflows/release-verify.yml');
     assert.ok(verifier.needs.includes(`publish_${publisher}`));
-    assert.ok(verifier.needs.includes('prepare_release_candidate'));
+    assert.ok(verifier.needs.includes('plan'));
     assert.match(verifier.with[`candidate_${product}_version`], new RegExp(`needs\\.publish_${publisher}\\.outputs\\.version`));
     const promotion = workflow.jobs[`promote_${publisher}`];
     assert.ok(promotion.needs.includes('verify_candidates'));
@@ -22,8 +22,6 @@ test('one shared verification preserves each product promotion despite sibling f
     }
     const needs = Object.fromEntries(Object.keys(workflow.jobs).map((id) => [id, { result: 'failure', outputs: {} }]));
     needs.plan.result = 'success';
-    needs.prepare_release_candidate.result = 'success';
-    needs.resolve_resume = { result: 'success', outputs: {} };
     needs.verify_candidates.outputs[`${product}_verified`] = 'true';
     needs[`publish_${publisher}`] = { result: 'success', outputs: { version: '1.2.3-preview.4' } };
     assert.equal(evaluate(verifier.if, needs), true, `${product} verifies despite sibling failure`);
@@ -35,7 +33,7 @@ test('one shared verification preserves each product promotion despite sibling f
     needs.verify_candidates.outputs[`${product}_verified`] = 'false';
     assert.equal(evaluate(promotion.if, needs), false, `${product} refuses its own failed signature/platform verification`);
     needs.verify_candidates.outputs[`${product}_verified`] = 'true';
-    needs.resolve_resume.outputs[`${product === 'stack' ? 'stack' : product}_rolling_complete`] = 'true';
+    needs.plan.outputs[`resume_${product}_rolling_complete`] = 'true';
     assert.equal(evaluate(promotion.if, needs), false, `${product} does not republish completed work`);
   }
 });
@@ -52,11 +50,10 @@ test('web deployment has no native/CLI candidate barrier and aggregate acquires 
 
 test('web deployment requires its signed candidate while unrelated products may fail', () => {
   const needs = Object.fromEntries(Object.keys(workflow.jobs).map((id) => [id, { result: 'failure', outputs: {} }]));
-  for (const id of ['plan', 'release_admission', 'prepare_release_candidate', 'deploy_plan']) needs[id].result = 'success';
-  needs.resolve_resume.result = 'success';
+  needs.plan.result = 'success';
   needs.prepare_ui.result = 'skipped';
   needs.promote_preview.result = 'success';
-  needs.deploy_plan.outputs = { deploy_ui_requested: 'true', deploy_ui_web: 'true' };
+  needs.plan.outputs = { deploy_ui_requested: 'true', deploy_ui_web: 'true' };
   for (const result of ['false', '']) {
     needs.verify_candidates.outputs.ui_web_verified = result;
     assert.equal(evaluate(workflow.jobs.deploy_ui.if, needs), false, `web deployment refuses ${result} signature/identity verification`);
@@ -64,7 +61,7 @@ test('web deployment requires its signed candidate while unrelated products may 
   needs.verify_candidates.outputs.ui_web_verified = 'true';
   assert.equal(evaluate(workflow.jobs.deploy_ui.if, needs), true, 'verified web can deploy despite failed siblings');
   assert.ok(workflow.jobs.deploy_ui.needs.includes('verify_candidates'));
-  needs.deploy_plan.outputs.deploy_ui_web = 'false';
+  needs.plan.outputs.deploy_ui_web = 'false';
   needs.verify_candidates.outputs.ui_web_verified = '';
   assert.equal(evaluate(workflow.jobs.deploy_ui.if, needs), true, 'native-only promotion needs no web artifact');
 });

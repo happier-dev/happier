@@ -1110,6 +1110,7 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
       happyHomeDir: configuration.happyHomeDir,
       sessionId,
       expectedAttachmentInfo: existing.attachmentInfo,
+      ...(hostResolution.status === 'resolved' ? { adapter: hostResolution.adapter } : {}),
       readAttachmentInfo: opts.readTerminalHostAttachmentInfo ?? readTerminalAttachmentInfo,
       ...(opts.removeTerminalHostAttachmentInfo
         ? {

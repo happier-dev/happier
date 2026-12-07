@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const workflow = (name) => YAML.parse(readFileSync(resolve(root, `.github/workflows/${name}.yml`), 'utf8'));
@@ -21,7 +22,7 @@ function prerequisites(jobs, name, seen = new Set()) {
 test('native preparation overlaps immutable component verification while credential-bearing consumers retain admission', () => {
   for (const [name, preparationJobs, publicationJobs, gate, sourceGate] of [
     ['nightly-dev', ['prepare_ui_mobile', 'prepare_ui_desktop'], ['ui_mobile', 'ui_desktop'], 'release_verify', 'verify_source_ci'],
-    ['release-channel', ['prepare_ui'], ['deploy_ui'], 'verify_release_candidates', 'release_admission'],
+    ['release-channel', ['prepare_ui'], ['deploy_ui'], 'verify_release_candidates', 'plan'],
   ]) {
     const { jobs } = workflow(name);
     for (const job of preparationJobs) {
@@ -30,7 +31,7 @@ test('native preparation overlaps immutable component verification while credent
       const dependencies = prerequisites(jobs, job);
       assert.ok(dependencies.has(sourceGate), `${name}/${job} must retain exact-source admission`);
       assert.ok(!dependencies.has(gate), `${name}/${job} must not wait for unrelated components`);
-      assert.match(jobs[job].with.source_ref, /prepare_release_candidate.outputs.source_sha/);
+      assert.match(jobs[job].with.source_ref, name === 'nightly-dev' ? /prepare_release_candidate.outputs.source_sha/ : /plan.outputs.source_sha/);
     }
     for (const job of publicationJobs) {
       const dependencies = prerequisites(jobs, job);
@@ -54,14 +55,14 @@ test('native preparation overlaps immutable component verification while credent
 test('web-only UI release keeps one preparation while OTA and desktop select the early phase', () => {
   const release = workflow('release-channel');
   const needs = Object.fromEntries(release.jobs.prepare_ui.needs.map((name) => [name, { result: 'success', outputs: {} }]));
-  needs.deploy_plan.outputs = { deploy_ui_resume_complete: 'false', deploy_ui_requested: 'true',
+  needs.plan.outputs = { deploy_ui_resume_complete: 'false', deploy_ui_requested: 'true',
     deploy_ui_desktop_mode: 'none', deploy_ui_expo_action: 'none' };
-  const admits = (job) => Function('needs', 'inputs', 'always', `return ${job.if}`)(needs, { environment: 'preview', dry_run: false }, () => true);
+  const admits = (job) => evaluate(job.if, { environment: 'preview', dry_run: false }, needs);
   assert.equal(admits(release.jobs.prepare_ui), false, 'web-only has no early native preparation');
-  needs.deploy_plan.outputs.deploy_ui_expo_action = 'ota';
+  needs.plan.outputs.deploy_ui_expo_action = 'ota';
   assert.equal(admits(release.jobs.prepare_ui), true);
-  needs.deploy_plan.outputs.deploy_ui_expo_action = 'none';
-  needs.deploy_plan.outputs.deploy_ui_desktop_mode = 'build_and_publish';
+  needs.plan.outputs.deploy_ui_expo_action = 'none';
+  needs.plan.outputs.deploy_ui_desktop_mode = 'build_and_publish';
   assert.equal(admits(release.jobs.prepare_ui), true);
   const ui = workflow('promote-ui');
   for (const name of ['Enable Corepack', 'Install candidate dependencies', 'Verify generated Mermaid WebView bundle', 'Generate release notes manifest', 'Build release notes assets']) {

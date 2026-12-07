@@ -397,6 +397,8 @@ Current state:
 
 This keeps the pipeline coherent (everything renders through one tool registry) while leaving room to introduce a future, universal Task model if needed.
 
+In development source, ACP approval inputs use the same canonical command and file fields as tool calls. The permission extractor reads the full command and working directory from Kimi's approval display blocks. ACP file locations and diffs supply paths and edit previews when the request lacks those fields. The forwarding bridge preserves the extracted input for the shared approval renderers.
+
 ---
 
 ## Updating normalization when providers drift

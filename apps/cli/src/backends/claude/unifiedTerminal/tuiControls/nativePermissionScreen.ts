@@ -71,7 +71,7 @@ export function parseClaudeNativePermissionScreen(text: string): ClaudeNativePer
             feedback: { optionIndex: options.length - 1, placeholder, text: feedbackText },
         };
     }
-    const footer = lastLineIndex(lines, /^\s*Esc to cancel(?: · Tab to amend)?\s*$/u);
+    const footer = lastLineIndex(lines, /^\s*Esc to cancel(?: · Tab to amend)?(?: · ctrl\+x r to report unwanted prompt)?\s*$/u);
     if (footer < 0 || lines.slice(footer + 1).some((line) => line.trim())) return null;
     const question = lastLineIndex(lines.slice(0, footer), /^\s*(?:Do you want to .+|Allow .+)\?\s*$/u);
     if (question < 0) return null;

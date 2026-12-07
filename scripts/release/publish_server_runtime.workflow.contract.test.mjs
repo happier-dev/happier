@@ -40,7 +40,7 @@ test('publish-server-runtime supports dev and resolves auto source_ref from the 
   assert.match(raw, /options:[\s\S]*?- preview[\s\S]*?- dev[\s\S]*?- stable/);
   assert.match(raw, /node scripts\/pipeline\/release\/resolve-public-release-channel-meta\.mjs/);
   assert.match(raw, /id:\s*channel_meta/);
-  assert.match(raw, /ref:\s*\$\{\{\s*needs\.release_actor_guard\.outputs\.authorized_sha\s*\}\}/);
+  assert.match(raw, /ref:\s*\$\{\{\s*needs\.prepare\.outputs\.authorized_sha\s*\}\}/);
   assert.doesNotMatch(
     raw,
     /if \[ "\$src" = "auto" \]; then[\s\S]*?src="dev"[\s\S]*?src="preview"[\s\S]*?src="main"/,
@@ -52,7 +52,7 @@ test('publish-server-runtime embeds build feature policy defaults by channel', a
 
   assert.match(
     raw,
-    /HAPPIER_EMBEDDED_POLICY_ENV:\s*\$\{\{\s*needs\.release_actor_guard\.outputs\.embedded_policy_env\s*\}\}/,
+    /HAPPIER_EMBEDDED_POLICY_ENV:\s*\$\{\{\s*needs\.prepare\.outputs\.embedded_policy_env\s*\}\}/,
     'server runtime publishing should set HAPPIER_EMBEDDED_POLICY_ENV to production for stable artifacts',
   );
   assert.doesNotMatch(raw, /inputs\.channel\s*==\s*'publicdev'/);
@@ -109,7 +109,7 @@ test('workflow guards trusted control identity before every secret or environmen
   assert.ok(workflow.jobs.trusted_ref_guard);
   assert.equal(Object.keys(workflow.jobs)[0], 'trusted_ref_guard');
   assert.doesNotMatch(JSON.stringify(workflow.jobs.trusted_ref_guard), /secrets\.|environment|uses/);
-  assert.deepEqual(workflow.jobs.release_actor_guard.needs, ['trusted_ref_guard']);
+  assert.deepEqual(workflow.jobs.prepare.needs, ['trusted_ref_guard']);
   assert.ok(workflow.jobs.finalize_publish.needs.includes('trusted_ref_guard'));
   assert.match(raw, /github\.repository.*job\.workflow_repository|CALLER_REPOSITORY.*WORKFLOW_REPOSITORY/s);
   assert.match(raw, /refs\/heads\/(?:dev|preview|main)/);
@@ -140,7 +140,7 @@ test('workflow never interpolates raw inputs into shell and validates adversaria
     }
   }
   assert.equal(workflow.on.workflow_call.inputs.authorized_sha.default, '');
-  assert.match(JSON.stringify(workflow.jobs.release_actor_guard), /AUTHORIZED_SHA/);
+  assert.match(JSON.stringify(workflow.jobs.prepare), /AUTHORIZED_SHA/);
 });
 
 test('workflow serializes each called-repository channel and keeps automatic tokens read-only', async () => {
@@ -153,8 +153,7 @@ test('workflow serializes each called-repository channel and keeps automatic tok
 
 test('first secret-free guard rejects every noncanonical workflow channel alias before serialization', async () => {
   const workflow = YAML.parse(await loadWorkflow('publish-server-runtime.yml'));
-  const guard = workflow.jobs.trusted_ref_guard;
-  const step = guard.steps[0];
+  const step = workflow.jobs.prepare.steps.find(step => step.name === 'Validate publisher inputs');
   assert.equal(step.env.CHANNEL, '${{ inputs.channel }}');
 
   const baseEnv = {

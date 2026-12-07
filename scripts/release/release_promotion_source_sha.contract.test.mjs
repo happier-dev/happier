@@ -286,9 +286,9 @@ test('both release snapshot paths bind issue eligibility to the cumulative candi
   const single = parse(await readFile(resolve(repoRoot, '.github/workflows/release-channel.yml'), 'utf8'));
   const combined = parse(await readFile(resolve(repoRoot, '.github/workflows/release.yml'), 'utf8'));
   const snapshot = single.jobs.snapshot_release_issues;
-  assert.ok(snapshot.needs.includes('release_preflight'));
+  assert.ok(snapshot.needs.includes('plan'));
   const step = snapshot.steps.find((item) => item.id === 'snapshot');
-  assert.equal(step.env.CANDIDATE_SHA, '${{ needs.release_preflight.outputs.source_sha }}');
+  assert.equal(step.env.CANDIDATE_SHA, '${{ needs.plan.outputs.source_sha }}');
   assert.equal(step.env.BASE_SHA, undefined);
   for (const job of [snapshot, combined.jobs.snapshot_release_issues]) {
     const run = job.steps.find((item) => item.id === 'snapshot').run;
@@ -326,9 +326,9 @@ test('release workflow admits one authorized promotion-source SHA and passes it 
   const channelRaw = await readFile(resolve(repoRoot, '.github/workflows/release-channel.yml'), 'utf8');
   assert.match(
     channelRaw,
-    /Checkout authorized release planning source[\s\S]*?ref: \$\{\{ needs\.release_preflight\.outputs\.source_sha \}\}/,
+    /Checkout authorized release planning source[\s\S]*?ref: \$\{\{ inputs\.authorized_promotion_source_sha \}\}/,
   );
   assert.match(channelRaw, /promote_main:[\s\S]*?source_sha: \$\{\{[^\n]+\}\}/);
   assert.match(channelRaw, /promote_preview:[\s\S]*?source_sha: \$\{\{[^\n]+\}\}/);
-  assert.match(channelRaw, /sync_dev:[\s\S]*?source_sha: \$\{\{ needs\.prepare_release_candidate\.outputs\.source_sha \}\}/);
+  assert.match(channelRaw, /sync_dev:[\s\S]*?source_sha: \$\{\{ needs\.plan\.outputs\.source_sha \}\}/);
 });

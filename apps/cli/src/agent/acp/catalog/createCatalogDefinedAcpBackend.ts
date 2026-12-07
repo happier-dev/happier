@@ -1,4 +1,4 @@
-import { type AgentId, getBuiltInAcpConfig, resolveAcpSessionMode } from '@happier-dev/agents';
+import { type AgentId, getBuiltInAcpConfig, normalizePermissionModeForAgent, resolveAcpAgentModeId, resolveAcpSessionMode } from '@happier-dev/agents';
 
 import type { AcpBackendOptions, AcpPermissionHandler } from '@/agent/acp/AcpBackend';
 import { HAPPIER_SESSION_ID_ENV_KEY, withCurrentHappierSessionId } from '@/agent/runtime/session/currentSessionIdEnv';
@@ -6,6 +6,7 @@ import type { PermissionMode } from '@/api/types';
 import { createAcpBackend } from '@/agent/acp/createAcpBackend';
 import type { AgentBackend, AgentFactoryOptions, AgentSessionOpenOptions, McpServerConfig, SessionId, StartSessionResult } from '@/agent/core';
 import { requireProviderCliLaunchSpec } from '@/runtime/managedTools/requireProviderCliLaunchSpec';
+import { SessionControlApplyError } from '@/agent/runtime/sessionControlApplyError';
 import { resolveAcpCatalogTransportHandler } from './transport/resolveAcpCatalogTransportHandler';
 
 type CatalogLaunch = Readonly<{ command: string; args: readonly string[] }>;
@@ -27,6 +28,8 @@ export type CatalogDefinedAcpBackendOptions = AgentFactoryOptions & Readonly<{
   isAuthenticationSetupFailure?: AcpBackendOptions['isAuthenticationSetupFailure'];
   sessionModelAdapter?: AcpBackendOptions['sessionModelAdapter'];
   initialSessionModeId?: AcpBackendOptions['initialSessionModeId'];
+  canUseAgentModes?: (agentVersion: string | undefined) => boolean;
+  projectPlanReview?: AcpBackendOptions['projectPlanReview'];
   /** Provider-owned transport policy; defaults to the catalog transport profile. */
   transportHandler?: AcpBackendOptions['transportHandler'];
   launch?: CatalogLaunch | PrepareCatalogLaunch;
@@ -53,6 +56,19 @@ export function createCatalogDefinedAcpBackend(
   const launch = typeof options.launch === 'function' ? undefined : options.launch ?? resolveDefaultLaunch();
 
   const env = { ...options.env, NODE_ENV: 'production', DEBUG: '' };
+  const canUseAgentModes = options.canUseAgentModes;
+  const permissionModeIds = new Set(Object.values(config.permissionModeMapping ?? {}).flatMap((mapping) => mapping ?? []));
+  const isWorkflowMode = (modeId: string) => resolveAcpAgentModeId(agentId, modeId) !== null;
+  const currentPermissionMode = () => options.getPermissionMode?.() ?? options.permissionMode ?? 'default';
+  const resolveSessionMode = (agentModeId: string | null, availableModes: ReadonlyArray<{ id: string }>) => {
+    const permissionMode = currentPermissionMode();
+    return resolveAcpSessionMode({
+      agentId,
+      agentModeId,
+      permissionMode: canUseAgentModes ? normalizePermissionModeForAgent({ agentId, mode: permissionMode }) : permissionMode,
+      availableModes,
+    });
+  };
   const backend: AgentBackend = createAcpBackend({
     agentName: agentId,
     cwd: options.cwd,
@@ -70,6 +86,19 @@ export function createCatalogDefinedAcpBackend(
     isAuthenticationSetupFailure: options.isAuthenticationSetupFailure,
     sessionModelAdapter: options.sessionModelAdapter,
     sessionModesEnabled: config.supportsModes !== 'no',
+    isSessionModeAllowed: canUseAgentModes
+      ? (modeId, version) => modeId === options.initialSessionModeId
+        || permissionModeIds.has(modeId)
+        || (canUseAgentModes(version) && isWorkflowMode(modeId))
+      : undefined,
+    isWorkflowSessionMode: canUseAgentModes ? isWorkflowMode : undefined,
+    resolveBuildSessionModeId: canUseAgentModes && config.permissionModeMapping
+      ? (availableModes) => {
+        const mode = resolveSessionMode(null, availableModes);
+        return mode.kind === 'mode' ? mode.modeId : null;
+      }
+      : undefined,
+    projectPlanReview: options.projectPlanReview,
     initialSessionModeId: options.initialSessionModeId,
     mcpServers: config.mcpServers === 'drop' ? undefined : options.mcpServers,
     permissionHandler: options.permissionHandler,
@@ -88,7 +117,7 @@ export function createCatalogDefinedAcpBackend(
     clearSessionModeOverride?: (sessionId: SessionId) => Promise<void>;
     applyPermissionModeInPlace?: (sessionId: SessionId) => Promise<boolean>;
     rebasePermissionPolicyOnLiveWork?: () => void;
-    getSessionModeState?: () => { availableModes: ReadonlyArray<{ id: string }> } | null;
+    getSessionModeState?: () => { currentModeId: string; availableModes: ReadonlyArray<{ id: string }> } | null;
   };
   if (typeof configurable.setSessionMode !== 'function') return backend;
 
@@ -96,36 +125,45 @@ export function createCatalogDefinedAcpBackend(
   // The agent mode this session runs, and whether Happier replaced the agent's own approval policy on it.
   let agentModeOverride: string | null = null;
   let nativeModeWritten = false;
-  const currentPermissionMode = () => options.getPermissionMode?.() ?? options.permissionMode ?? 'default';
-  const resolveSessionMode = (agentModeId: string | null) => resolveAcpSessionMode({
-    agentId,
-    agentModeId,
-    permissionMode: currentPermissionMode(),
-    availableModes: configurable.getSessionModeState?.()?.availableModes ?? [],
-  });
+  const resolveLiveSessionMode = (agentModeId: string | null) =>
+    resolveSessionMode(agentModeId, configurable.getSessionModeState?.()?.availableModes ?? []);
   const applySessionMode = async (sessionId: SessionId, agentModeId: string | null): Promise<void> => {
-    const resolution = resolveSessionMode(agentModeId);
+    const resolution = resolveLiveSessionMode(agentModeId);
     if (resolution.kind === 'unavailable') {
       throw new Error(`Agent '${agentId}' has no advertised permission mode for '${currentPermissionMode()}'`);
     }
-    agentModeOverride = agentModeId;
     // Provider policy delegates to the agent; it does not imply a native reset token.
-    if (resolution.kind === 'provider-policy') return;
-    await setNativeSessionMode(sessionId, resolution.modeId);
-    nativeModeWritten = true;
+    if (resolution.kind === 'mode') {
+      await setNativeSessionMode(sessionId, resolution.modeId);
+      nativeModeWritten = true;
+    }
+    agentModeOverride = agentModeId;
   };
   const applyPermissionMode = (sessionId: SessionId): Promise<void> => applySessionMode(sessionId, null);
-  configurable.setSessionMode = applySessionMode;
+  configurable.setSessionMode = async (sessionId, modeId) => {
+    if (canUseAgentModes && modeId.trim() !== options.initialSessionModeId && !isWorkflowMode(modeId)) {
+      throw SessionControlApplyError.definitive(new Error('Session mode is unavailable or disabled by provider policy'));
+    }
+    await applySessionMode(sessionId, modeId);
+  };
   configurable.clearSessionModeOverride = applyPermissionMode;
   // A mapped mode is a live native write. The agent's own policy cannot be restored once Happier replaced it,
   // so a permission mode that leaves Build to the agent's policy needs a fresh native session.
   configurable.applyPermissionModeInPlace = async (sessionId: SessionId): Promise<boolean> => {
-    const build = resolveSessionMode(null);
+    const build = resolveLiveSessionMode(null);
     if (build.kind === 'unavailable' || (build.kind === 'provider-policy' && nativeModeWritten)) return false;
-    await applySessionMode(sessionId, agentModeOverride);
+    // Restricted workflow modes can finish inside the provider. Its observed state owns that transition.
+    const activeWorkflowMode = canUseAgentModes
+      ? resolveAcpAgentModeId(agentId, configurable.getSessionModeState?.()?.currentModeId)
+      : agentModeOverride;
+    await applySessionMode(sessionId, activeWorkflowMode);
     configurable.rebasePermissionPolicyOnLiveWork?.();
     return true;
   };
+
+  // The restricted backend applies the same Build policy while opening the native session,
+  // before publishing controls or sending an initial prompt. This also covers fork and reopen.
+  if (canUseAgentModes) return backend;
 
   const applyMode = async (result: StartSessionResult): Promise<StartSessionResult> => {
     nativeModeWritten = false;

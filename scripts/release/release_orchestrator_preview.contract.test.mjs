@@ -4,6 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
+import { everyTruthyPathRequires } from './guardAdmissionTestkit.mjs';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 
 import { validateReleaseDispatch } from '../pipeline/release/validate-release-dispatch.mjs';
 
@@ -21,18 +23,15 @@ async function loadFile(rel) {
 test('release workflow only promotes and publishes the exact prepared candidate source', async () => {
   const raw = await loadWorkflow('release-channel.yml');
 
-  // If CI gate fails, checks is skipped; downstream must not treat that as OK to promote/deploy.
-  assert.doesNotMatch(
-    raw,
-    /needs\.plan\.result == 'success' \|\| needs\.plan\.result == 'skipped'/,
-    'release orchestrator must not treat skipped checks as eligible for promotion/deploy',
-  );
-
-  // promote_main must remain reachable after plan success; final releases never create a post-admission bump commit.
-  assert.match(
-    raw,
-    /promote_main:[\s\S]*?if:\s*always\(\)\s*&&[\s\S]*?inputs\.dry_run != true && inputs\.environment == 'production'[\s\S]*?needs\.plan\.result == 'success'/,
-  );
+  const jobs = parse(raw).jobs;
+  for (const [id, job] of Object.entries(jobs)) {
+    if (!String(job.if).includes("needs.plan.result == 'skipped'")) continue;
+    assert.ok(everyTruthyPathRequires(job.if, (atom) => atom === "needs.plan.result == 'success'"),
+      `${id} must not treat skipped admission as eligible for promotion/deploy`);
+  }
+  for (const required of ["needs.plan.result == 'success'", "inputs.dry_run != true", "inputs.environment == 'production'"]) {
+    assert.ok(everyTruthyPathRequires(jobs.promote_main.if, (atom) => atom === required), `main promotion requires ${required}`);
+  }
   assert.doesNotMatch(raw, /^  bump_versions_dev:/m);
   assert.doesNotMatch(raw, /needs\.bump_versions_dev/);
   assert.match(raw, /node scripts\/pipeline\/release\/validate-release-dispatch\.mjs/);
@@ -50,13 +49,12 @@ test('release workflow only promotes and publishes the exact prepared candidate 
     /no longer receives updates/u,
   );
 
-  assert.match(raw, /source_ref:\s*\$\{\{ needs\.prepare_release_candidate\.outputs\.source_sha \}\}/);
-  assert.match(raw, /publish_npm:[\s\S]*?source_ref:\s*\$\{\{ needs\.prepare_release_candidate\.outputs\.source_sha \}\}/);
+  assert.match(raw, /source_ref:\s*\$\{\{ needs\.plan\.outputs\.source_sha \}\}/);
+  assert.match(raw, /publish_npm:[\s\S]*?source_ref:\s*\$\{\{ needs\.plan\.outputs\.source_sha \}\}/);
   assert.match(raw, /deploy_ui:[\s\S]*?bump:\s*none/);
-  assert.match(
-    raw,
-    /sync_dev:[\s\S]*?if:\s*\$\{\{\s*inputs\.validation_profile != 'hotfix' && inputs\.dry_run != true && inputs\.environment == 'production'[\s\S]*?needs\.release_verify\.result == 'success'/,
-  );
+  for (const required of ["inputs.dry_run != true", "inputs.environment == 'production'", "needs.release_verify.result == 'success'"]) {
+    assert.ok(everyTruthyPathRequires(jobs.sync_dev.if, (atom) => atom === required), `dev synchronization requires ${required}`);
+  }
   assert.doesNotMatch(raw, /needs\.release_verify\.result == 'skipped'/, 'production sync must not accept skipped release verification');
   assert.match(raw, /Compute versioned component changes \(latest release tags\.\.release head\)[\s\S]*?compute-versioned-component-changes\.mjs/);
   assert.match(raw, /VERSIONED_APP_CHANGED:\s*\$\{\{\s*steps\.versioned_plan\.outputs\.changed_app\s*\}\}/);
@@ -83,7 +81,7 @@ test('release workflow publishes server runner only when explicitly requested', 
   );
   assert.match(
     raw,
-    /publish_server_runtime:[\s\S]*?source_ref:\s*\$\{\{\s*needs\.prepare_release_candidate\.outputs\.source_sha\s*\}\}/,
+    /publish_server_runtime:[\s\S]*?source_ref:\s*\$\{\{\s*needs\.plan\.outputs\.source_sha\s*\}\}/,
     'server runtime publishing should build from the exact prepared candidate',
   );
   assert.match(
@@ -131,7 +129,7 @@ test('release workflow fans a versioned Stack target through immutable publicati
 
   assert.equal(publisher?.uses, './.github/workflows/publish-hstack-binaries.yml');
   assert.match(String(publisher?.if ?? ''), /needs\.plan\.outputs\.publish_stack == 'true'/);
-  assert.match(String(publisher?.with?.authorized_sha ?? ''), /needs\.prepare_release_candidate\.outputs\.source_sha/);
+  assert.match(String(publisher?.with?.authorized_sha ?? ''), /needs\.plan\.outputs\.source_sha/);
   assert.equal(publisher?.with?.publish_rolling, false);
 
   assert.ok(candidateVerifier?.needs?.includes('publish_hstack_binaries'));
@@ -182,7 +180,7 @@ test('release workflow can publish self-host UI web bundle via a dedicated workf
   );
   assert.match(
     raw,
-    /publish_ui_web:[\s\S]*?source_ref:\s*\$\{\{\s*needs\.prepare_release_candidate\.outputs\.source_sha\s*\}\}/,
+    /publish_ui_web:[\s\S]*?source_ref:\s*\$\{\{\s*needs\.plan\.outputs\.source_sha\s*\}\}/,
     'ui web bundle publishing should build from the exact prepared candidate',
   );
   assert.match(
@@ -201,7 +199,7 @@ test('release workflow routes docker publishing through stable for production an
   );
   assert.match(
     raw,
-    /publish_docker:[\s\S]*?source_ref:\s*\$\{\{\s*needs\.prepare_release_candidate\.outputs\.source_sha\s*\}\}/,
+    /publish_docker:[\s\S]*?source_ref:\s*\$\{\{\s*needs\.plan\.outputs\.source_sha\s*\}\}/,
     'docker publishing should build from the exact prepared candidate',
   );
 });

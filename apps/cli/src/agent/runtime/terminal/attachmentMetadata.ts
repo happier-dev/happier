@@ -1,3 +1,5 @@
+import { normalizeHerdrCoreTerminalIdentity } from '@happier-dev/protocol';
+
 import type { Metadata } from '@/api/types';
 import type { TerminalHostHandle } from '@/integrations/terminalHost/_types';
 
@@ -13,6 +15,11 @@ export function resolveInheritedTerminalHostLifecycle(metadata: Readonly<{
 export function buildTerminalAttachmentMetadataFromHostHandle(
   handle: TerminalHostHandle,
 ): NonNullable<Metadata['terminal']> | null {
+  if (handle.kind === 'herdr_core') {
+    const herdrCore = normalizeHerdrCoreTerminalIdentity(handle);
+    return herdrCore ? { mode: 'herdr_core', herdrCore } : null;
+  }
+
   const sessionName = handle.sessionName.trim();
   if (!sessionName) return null;
 
@@ -129,6 +136,23 @@ export function buildTerminalHostHandleFromAttachmentMetadata(
         attachStrategy: 'terminal_host',
         // Happier created the row, so it owns the row's whole tmux session.
         topology: 'exclusive',
+        locality: 'same_machine',
+        maxClients: null,
+        requiresLocalAttachmentInfo: true,
+        liveProbe: 'required',
+      },
+    };
+  }
+  if (terminal.mode === 'herdr_core') {
+    const identity = normalizeHerdrCoreTerminalIdentity(terminal.herdrCore);
+    if (!identity) return null;
+    return {
+      kind: 'herdr_core',
+      ...identity,
+      paneId: identity.terminalId,
+      attachMetadata: {
+        attachStrategy: 'terminal_host',
+        topology: 'shared',
         locality: 'same_machine',
         maxClients: null,
         requiresLocalAttachmentInfo: true,
