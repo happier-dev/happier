@@ -12,6 +12,7 @@ import { redactPublicShareCapabilityUrl } from '@happier-dev/protocol/crypto/pub
 import { usePluginPageExplicitNavigation } from '@/components/plugins/pages/pluginPageNavigation';
 import { matchWorkspaceDestinationRoute, workspacePluginAppPageRouteKey } from '@/components/appShell/workspace/workspaceRoutes';
 import { getThemeTryOnOwner } from '@/theme/profiles/themeTryOnRuntime';
+import { skipWebThemePreferenceTransition } from '@/components/settings/appearance/themePreferenceTransition';
 
 /**
  * Runs route observation and window effects for the app root layout.
@@ -56,6 +57,9 @@ const selectRouteServerId = (params: Readonly<Record<string, string | string[] |
 
 function LocalRootLayoutNavigationEffects(): React.ReactElement | null {
     const pathname = useCurrentRoutePathname();
+    React.useLayoutEffect(() => {
+        if (Platform.OS === 'web') return skipWebThemePreferenceTransition;
+    }, [pathname]);
     const routerServerId = useCurrentRouteParamsSelector(selectRouteServerId);
     const debugRouterEnabled = process.env.EXPO_PUBLIC_DEBUG === '1';
     const route = matchWorkspaceDestinationRoute(pathname);

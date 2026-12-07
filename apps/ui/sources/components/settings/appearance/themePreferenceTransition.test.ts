@@ -59,7 +59,7 @@ describe('theme preference transitions', () => {
         const animate = vi.fn();
         const startViewTransition = vi.fn((update: () => void) => {
             update();
-            return { ready: Promise.resolve() };
+            return { ready: Promise.resolve(), finished: Promise.resolve() };
         });
         const documentLike = {
             documentElement: { animate },
@@ -94,7 +94,7 @@ describe('theme preference transitions', () => {
         const animate = vi.fn();
         const startViewTransition = vi.fn((update: () => void) => {
             update();
-            return { ready: Promise.resolve() };
+            return { ready: Promise.resolve(), finished: Promise.resolve() };
         });
         const prepare = vi.fn();
         const unregister = registerWebThemePreferenceChoreography({ prepare });
@@ -119,7 +119,8 @@ describe('theme preference transitions', () => {
             visibilityState: 'visible', documentElement: { animate },
             startViewTransition: (update: () => void) => {
                 update();
-                return { ready: ready.promise, updateCallbackDone: Promise.resolve() };
+                const updateCallbackDone = Promise.resolve();
+                return { ready: ready.promise, updateCallbackDone, finished: updateCallbackDone };
             },
         };
         const run = runThemePreferenceChange({
@@ -140,7 +141,7 @@ describe('theme preference transitions', () => {
             visibilityState: 'visible', documentElement: { animate: vi.fn() },
             startViewTransition: (update: () => void) => {
                 const done = Promise.resolve().then(update);
-                return { ready: done.then(() => { throw new DOMException('Skipped', 'InvalidStateError'); }), updateCallbackDone: done };
+                return { ready: done.then(() => { throw new DOMException('Skipped', 'InvalidStateError'); }), updateCallbackDone: done, finished: done };
             },
         };
         await expect(runThemePreferenceChange({
@@ -153,7 +154,7 @@ describe('theme preference transitions', () => {
     it('hands the web reveal to a registered choreography, prepared before the old view is captured', async () => {
         const events: string[] = [];
         const animate = vi.fn();
-        const transition = { ready: Promise.resolve() };
+        const transition = { ready: Promise.resolve(), finished: Promise.resolve() };
         const startViewTransition = vi.fn((update: () => void) => {
             events.push('start');
             update();
@@ -200,6 +201,7 @@ describe('theme preference transitions', () => {
             const updateResult = update();
             events.push(updateResult instanceof Promise ? 'update:async' : 'update:sync');
             return {
+                finished: Promise.resolve(updateResult),
                 ready: Promise.resolve(updateResult).then(() => {
                     events.push('ready');
                 }),

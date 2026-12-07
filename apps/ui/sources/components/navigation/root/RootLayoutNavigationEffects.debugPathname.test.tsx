@@ -42,6 +42,7 @@ vi.mock('@/components/ui/text/Text', () => ({ Text: 'Text' }));
 // Compile the real root graph before the per-case behavior deadline.
 const { RootLayoutNavigationEffects } = await import('./RootLayoutNavigationEffects');
 const { CurrentRouteLocationProvider } = await import('@/components/appShell/workspace/currentRouteLocation');
+const { runThemePreferenceChange } = await import('@/components/settings/appearance/themePreferenceTransition');
 const { getThemeTryOnOwner } = await import('@/theme/profiles/themeTryOnRuntime');
 const { createThemeProfileDraft } = await import('@/theme/profiles/createThemeProfileDraft');
 const { parseThemeProfileDocument } = await import('@happier-dev/protocol/account/settings/themeProfiles');
@@ -62,6 +63,37 @@ it('keeps a capability link\'s bearer out of the debug pathname readout', async 
     const text = rendered.getTextContent();
     expect(text).toContain('/join/');
     expect(text).not.toContain(INVITATION_TOKEN);
+});
+
+it('releases the theme capture when the destination changes, preserving the preference update', async () => {
+    let finish!: () => void;
+    const finished = new Promise<void>(resolve => { finish = resolve; });
+    const skipTransition = vi.fn(finish);
+    const mutation = vi.fn();
+    const page = {
+        documentElement: { animate: vi.fn() },
+        startViewTransition: (update: () => void | Promise<void>) => {
+            const updateCallbackDone = Promise.resolve(update());
+            return { ready: updateCallbackDone, updateCallbackDone, finished, skipTransition };
+        },
+    } as unknown as Document;
+    const surface = (pathname: string, panel: string) => <CurrentRouteLocationProvider value={{ pathname, params: { panel } }}>
+        <RootLayoutNavigationEffects />
+    </CurrentRouteLocationProvider>;
+    const screen = await renderScreen(surface('/settings/appearance', 'closed'));
+    try {
+        await runThemePreferenceChange({ platform: 'web', currentPreference: 'light', nextPreference: 'dark',
+            systemTheme: 'light', reduceMotion: false, mutation, webMutationCommit: apply => apply(), document: page });
+        await screen.update(surface('/settings/appearance', 'open'));
+        expect(skipTransition).not.toHaveBeenCalled();
+
+        await screen.update(surface('/settings/usage', 'plans'));
+        expect(skipTransition).toHaveBeenCalledOnce();
+        expect(mutation).toHaveBeenCalledOnce();
+    } finally {
+        finish();
+        await screen.unmount();
+    }
 });
 
 it('ends Store try-on only when the current destination leaves Store, preserving agent and editor previews', async () => {
