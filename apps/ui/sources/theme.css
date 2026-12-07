@@ -75,6 +75,17 @@ html:not([data-happier-input-modality="keyboard"]) :focus {
 }
 
 /*
+ * A heading or region that script focuses as a landing (an opened detail's title, a pane, a step) is
+ * never a Tab stop (`tabindex="-1"`) and never a control: the move is announced, not drawn. Chromium
+ * makes it `:focus-visible` as soon as any key is pressed while it holds focus (J to the next row),
+ * so it keeps no ring then either. Roving controls (tabs, rows, options) carry their own roles and
+ * keep the keyboard ring.
+ */
+:is(h1, h2, h3, h4, h5, h6, [role="heading"], section, main, article, [role="region"], [role="main"], [role="article"])[tabindex="-1"]:focus {
+    outline: none;
+}
+
+/*
  * Product inputs intentionally have no normal-mode focus ring, border, glow,
  * or shadow. In forced-colors mode the browser is communicating an explicit
  * accessibility need, so restore one system-colored keyboard focus cue. The

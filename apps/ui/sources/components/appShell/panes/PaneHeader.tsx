@@ -27,6 +27,7 @@ import type { PaneHeaderLine, PaneHeaderLineSegment } from './paneHeaderSlot';
 import { PaneHeaderShade } from './paneHeaderScroll';
 import { PANE_HEADER_BAND_TRAILING_PADDING_PX, resolvePaneHeaderColumnMaxWidthPx } from './paneHeaderColumn';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 
 export type { PaneHeaderLine, PaneHeaderLineSegment } from './paneHeaderSlot';
 
@@ -532,10 +533,13 @@ const NAVIGATION_BAND_POINTER_CONTROL: HeaderControlMetrics = Object.freeze({ si
  */
 function useNavigationBandEdges(): Readonly<{ paddingLeft: number; paddingRight: number }> {
     const control = useHeaderControlMetrics(NAVIGATION_BAND_POINTER_CONTROL);
+    // The band stands in the page column's top corner, where the Side Chat launcher floats: its trailing actions end
+    // before the launcher instead of under it (DBW 390: the launcher covered "More actions").
+    const launcherReservePx = useSideChatLauncherReservePx();
     return React.useMemo(() => ({
         paddingLeft: HAPPIER_PAGE_METRICS.pageTextInsetPx - BACK_GLYPH_INK_INSET_PX,
-        paddingRight: HAPPIER_PAGE_METRICS.pageTextInsetPx - (control.sizePx - control.glyphPx) / 2,
-    }), [control.glyphPx, control.sizePx]);
+        paddingRight: HAPPIER_PAGE_METRICS.pageTextInsetPx - (control.sizePx - control.glyphPx) / 2 + launcherReservePx,
+    }), [control.glyphPx, control.sizePx, launcherReservePx]);
 }
 
 const stylesheet = StyleSheet.create((theme) => ({

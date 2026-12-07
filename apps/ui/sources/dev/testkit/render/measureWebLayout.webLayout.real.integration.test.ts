@@ -68,6 +68,49 @@ describe('real browser layout convergence', () => {
         }
     });
 
+    it('never rings a heading or region that script focused as a landing, even after a key press', async () => {
+        const container = document.createElement('div');
+        const heading = document.createElement('h1');
+        heading.dataset.testid = 'heading';
+        heading.tabIndex = -1;
+        heading.textContent = 'id 3';
+        const region = document.createElement('section');
+        region.dataset.testid = 'region';
+        region.tabIndex = -1;
+        region.textContent = 'Tables';
+        const control = document.createElement('div');
+        control.dataset.testid = 'control';
+        control.setAttribute('role', 'tab');
+        control.tabIndex = -1;
+        control.textContent = 'Structure';
+        container.append(heading, region, control);
+        document.body.append(container);
+        const html = document.documentElement;
+        const previousModality = html.getAttribute('data-happier-input-modality');
+        const previousStyle = html.getAttribute('style');
+        const theme = document.createElement('style');
+        theme.textContent = readFileSync(resolve(process.cwd(), 'sources/theme.css'), 'utf8');
+        document.head.append(theme);
+        html.style.setProperty('--colors-border-focus', '#0a84ff');
+        try {
+            // A key pressed while the landing holds focus (J to move a row) makes it `:focus-visible` in Chromium.
+            html.setAttribute('data-happier-input-modality', 'keyboard');
+            for (const testId of ['heading', 'region']) {
+                const landed = await measureWebLayout(container, { viewport: { width: 390, height: 300 }, focusedTestId: testId, keyAfterFocus: 'j' });
+                expect(landed.rect(testId).outlineStyle).toBe('none');
+            }
+            // A roving control reached by arrow keys has tabindex -1 too, and keeps its keyboard ring.
+            const roving = await measureWebLayout(container, { viewport: { width: 390, height: 300 }, focusedTestId: 'control', keyAfterFocus: 'j' });
+            expect(roving.rect('control').outlineStyle).toBe('solid');
+        } finally {
+            theme.remove();
+            if (previousModality === null) html.removeAttribute('data-happier-input-modality');
+            else html.setAttribute('data-happier-input-modality', previousModality);
+            if (previousStyle === null) html.removeAttribute('style');
+            else html.setAttribute('style', previousStyle);
+        }
+    });
+
     it('measures the final browser geometry after the layout feedback settles', async () => {
         const { container, field } = createChangingLayout();
         let pass = 0;

@@ -188,6 +188,8 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
     texts?: readonly string[];
     /** Apply real browser focus to the already-rendered control when measuring its visible ring. */
     focusedTestId?: string;
+    /** A key pressed once the control holds focus, as a reader does while a landing still holds it. */
+    keyAfterFocus?: string;
     /** Test ids whose box sides are hit-tested too (`receivesPointerAtEdges`). */
     edgeProbeTestIds?: readonly string[];
     /** Optional visual evidence of the same settled layout measured below. */
@@ -285,6 +287,7 @@ export async function measureWebLayout(container: HTMLElement, options: Readonly
         }
         await page.setContent(serialize(container, options.viewport.width));
         if (options.focusedTestId) await page.getByTestId(options.focusedTestId).focus();
+        if (options.keyAfterFocus) await page.keyboard.press(options.keyAfterFocus);
         if (process.env.HAPPIER_TEST_WEB_LAYOUT_DEBUG) {
             console.log('DEBUG', await page.evaluate((selector: string) => Array.from(document.querySelectorAll(selector)).map((element) => {
                 const chain: string[] = [];

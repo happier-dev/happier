@@ -37,6 +37,20 @@ describe('PaneHeader band', () => {
     expect((band.gap ?? 0) + (actions.marginLeft ?? 0)).toBeGreaterThanOrEqual(6);
   });
 
+  it("ends a phone navigation band's trailing actions before the Side Chat launcher over its corner", async () => {
+    const { SideChatLauncherReserveContext } = await import('@/components/sessions/sideChat/sideChatLauncherReserve');
+    const paddingRight = async (reservePx: number) => {
+      const screen = await renderScreen(
+        <SideChatLauncherReserveContext.Provider value={reservePx}>
+          <PaneHeader testID="header" title="invoices" navigation={{ onBack: () => {} }} actions={<View testID="more" />} />
+        </SideChatLauncherReserveContext.Provider>,
+      );
+      return (StyleSheet.flatten(screen.findHostByTestId('header')!.props.style) as { paddingRight?: number }).paddingRight ?? 0;
+    };
+    // DBW 390: the launcher (354–382) sat on the band's "More actions" (342–374).
+    expect(await paddingRight(36) - await paddingRight(0)).toBe(36);
+  });
+
   it('bounds Back to half of the band gap before the identity block, so the mark beside it never covers its reach', async () => {
     const { HappierUiPlatformProvider } = await import('@happier-dev/plugin-ui/environment');
     const { layoutHitArea } = await import('@/dev/testkit/harness/hitFrameReach');

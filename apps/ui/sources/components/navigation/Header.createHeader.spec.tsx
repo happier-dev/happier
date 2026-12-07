@@ -175,6 +175,22 @@ describe('createHeader', () => {
         await expect(renderScreen(header as React.ReactElement)).resolves.toBeTruthy();
     });
 
+    it("ends the header's trailing actions before the Side Chat launcher over its corner", async () => {
+        const { Header } = await import('./Header');
+        const { SideChatLauncherReserveContext } = await import('@/components/sessions/sideChat/sideChatLauncherReserve');
+        const { View } = await import('react-native');
+        const trailingEnd = async (reservePx: number) => {
+            const screen = await renderScreen(
+                <SideChatLauncherReserveContext.Provider value={reservePx}>
+                    <Header title="invoices" headerRight={() => <View testID="more" />} />
+                </SideChatLauncherReserveContext.Provider>,
+            );
+            return mergeStyle(screen.findByTestId('more')?.parent?.props.style).marginRight ?? 0;
+        };
+        // DBW 390: the launcher (354–382) sat on the header's "More actions" (342–374).
+        expect(Number(await trailingEnd(36)) - Number(await trailingEnd(0))).toBe(36);
+    });
+
     it('starts window dragging from non-interactive route header space', async () => {
         const { createHeader } = await import('./Header');
         const header = createHeader({

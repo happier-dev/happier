@@ -36,6 +36,7 @@ import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { t } from '@/text';
 
 import { SideChatContext, type SideChatTarget } from './SideChatProvider';
+import { SideChatLauncherReserveContext } from './sideChatLauncherReserve';
 import { SideChatFloatingFrame } from './SideChatFloatingFrame';
 import { SideChatSheetGrabber, SideChatWindowSurface, SideChatWindowTitle } from './SideChatWindowChrome';
 import type { SideChatSheetDetentChange } from './sideChatSheetDetent';
@@ -291,7 +292,9 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                 {/* The launcher belongs to the page column: a docked or draft column beside it, or a floating window over
                     it, keeps its own header controls on top (W5 Chromium hit-tested the docked Close to the launcher). */}
                 <View style={styles.page} testID="side-chat-page">
-                    {children}
+                    <SideChatLauncherReserveContext.Provider value={presentation && lifetime && !desktop ? HAPPIER_ICON_BUTTON_SIZE + theme.space.s2 : 0}>
+                        {children}
+                    </SideChatLauncherReserveContext.Provider>
                     {presentation && lifetime ? <View ref={launcher}
                         style={[styles.launcher, { top: insets.top + theme.space.s8, right: insets.right + theme.space.s8 }]}>
                         <IconButton iconName="sparkle" accessibilityLabel={t('sideChat.openSwitcher')}

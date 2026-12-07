@@ -18,6 +18,7 @@ import { HEADER_BAND_SUBTITLE_TEXT } from '@/components/ui/layout/headerBand';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { useStackHeaderActionsClaimed, useStackHeaderActionsPublisher } from '@/components/navigation/stackHeaderActions';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 
 
 interface HeaderProps {
@@ -63,6 +64,9 @@ export const Header = React.memo((props: HeaderProps) => {
     const paddingTop = safeAreaEnabled ? insets.top : 0;
     const headerHeight = useHeaderHeight();
     const desktopDragProps = useDesktopWindowDragMouseProps();
+    // The header stands in the page column's top corner, where the Side Chat launcher floats on a phone: its trailing
+    // actions end before the launcher instead of under it (DBW 390: the launcher covered "More actions").
+    const launcherReservePx = useSideChatLauncherReservePx();
 
     const containerStyle = [
         styles.container,
@@ -122,7 +126,8 @@ export const Header = React.memo((props: HeaderProps) => {
                         ) : title}
                     </View>
 
-                    <View pointerEvents="box-none" style={[styles.rightContainer, title ? null : styles.rightContainerUntitled]}>
+                    <View pointerEvents="box-none" style={[styles.rightContainer, title ? null : styles.rightContainerUntitled,
+                        launcherReservePx > 0 ? { marginRight: launcherReservePx } : null]}>
                         {headerRight && headerRight()}
                     </View>
                 </View>
