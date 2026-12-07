@@ -7,6 +7,7 @@ import { encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../crypto/
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { normalizeServerIdentityIdCapability } from '../features/payload/capabilities/serverIdentityCapabilities.js';
 import { TeamInvitationAccountAdmissionV1Schema } from './accountAdmission.js';
+import { HostedTermsAcceptanceSchema } from './hostedTermsAcceptance.js';
 
 const ExpectedAccountIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
 const ChallengeIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(128)));
@@ -135,6 +136,7 @@ export const KeyChallengeV1AuthRequestSchema = lazyZodSchema(() => z.strictObjec
     contentPublicKeySig: z.optional(z.string()),
     expectedAccountId: z.optional(ExpectedAccountIdSchema),
     admission: z.optional(TeamInvitationAccountAdmissionV1Schema),
+    termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
   }).check(z.superRefine(validateContentKeyPair)));
 export type KeyChallengeV1AuthRequest = z.infer<
   typeof KeyChallengeV1AuthRequestSchema
@@ -150,6 +152,7 @@ export const KeyChallengeV2AuthRequestSchema = lazyZodSchema(() => z.strictObjec
     expectedAccountId: z.optional(ExpectedAccountIdSchema),
     admission: z.optional(TeamInvitationAccountAdmissionV1Schema),
     requireExistingAccount: z.optional(z.literal(true)),
+    termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
     /** Narrows a Home login to a terminal credential; never widens authority. */
     credentialKind: z.optional(z.literal('terminal')),
   }).check(

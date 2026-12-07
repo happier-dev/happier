@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { HostedTermsAcceptanceSchema } from './hostedTermsAcceptance.js';
 import { KEY_CHALLENGE_SIGNATURE_MAX_BASE64_LENGTH, KeyChallengeProofSuiteSchema, KeyChallengeV2IssueResponseSchema, type KeyChallengeContinuationV1 } from './keyChallenge.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
@@ -142,6 +143,7 @@ export const NativeEmailPasswordProvisionRequestV1Schema = z.strictObject({
     email: RequestedEmailSchema,
     admission: NativeEmailPasswordProvisionAdmissionV1Schema,
     account: NativeEmailPasswordProvisionAccountV1Schema,
+    termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
     /** As on login: the new Account signs in to the account service rather than to the Home. */
     credentialTarget: z.optional(z.literal('account_directory')),
     credentialKind: z.optional(z.literal('terminal')),
@@ -156,7 +158,7 @@ export const NativeEmailPasswordProvisionResponseV1Schema = z.strictObject({
 export type NativeEmailPasswordProvisionResponseV1 = z.infer<typeof NativeEmailPasswordProvisionResponseV1Schema>;
 
 export const NativeEmailPasswordProvisionErrorResponseV1Schema = z.strictObject({
-    error: z.enum(['authentication_failed', 'method_not_available', 'password_hash_overloaded', 'email_mismatch']),
+    error: z.enum(['authentication_failed', 'method_not_available', 'password_hash_overloaded', 'email_mismatch', 'terms_acceptance_required']),
 });
 export type NativeEmailPasswordProvisionErrorResponseV1 = z.infer<typeof NativeEmailPasswordProvisionErrorResponseV1Schema>;
 
@@ -165,6 +167,7 @@ export const NativeEmailPasswordErrorResponseV1Schema = z.union([
         'authentication_failed', 'method_not_available', 'account-disabled',
         'invalid-token', 'not-eligible', 'upstream_error', 'password_hash_overloaded',
         'challenge_unavailable',
+        'terms_acceptance_required',
     ]) }),
     z.strictObject({ error: z.literal('provider-required'), provider: z.string() }),
 ]);

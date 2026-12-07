@@ -267,6 +267,7 @@ export function registerNativeEmailPasswordRoutes(app: Fastify, params: Readonly
                 abortFreshAccountProvision("key_challenge_not_current");
             }
             const account = await provisionFreshAccountInTx(tx, {
+                termsAcceptance: body.termsAcceptance,
                 insertSemantics: { kind: "must_create", accountId },
                 publicKey: e2eeAdmission?.publicKeyHex ?? null,
                 encryptionMode: e2eeAdmission ? "e2ee" : "plain",
@@ -316,7 +317,10 @@ export function registerNativeEmailPasswordRoutes(app: Fastify, params: Readonly
         }, { isolationLevel: "Serializable" /* Native provisioning composes Home policy, invitation admission, identity and directory writes. */ }).catch((error) => {
             if (error instanceof TeamInvitationAcceptanceAbort) return null;
             if (error instanceof TeamInvitationFreshAccountAdmissionAbort) return null;
-            if (error instanceof FreshAccountProvisionAbort) return null;
+            if (error instanceof FreshAccountProvisionAbort) {
+                if (error.code === 'terms_acceptance_required') return { error: error.code };
+                return null;
+            }
             if (error instanceof ProviderAlreadyLinkedError) return null;
             if (isPrismaUniqueConstraintError(error)) return null;
             throw error;

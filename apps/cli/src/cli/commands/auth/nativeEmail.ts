@@ -36,6 +36,8 @@ import {
 } from '@/auth/nativeEmailPasswordCrypto';
 import { assertCommandArguments, readFlagValue, readRawFlagValue } from '@/cli/commands/shared/argvFlags';
 import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
+import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
 import { promptSecretInput } from '@/terminal/prompts/promptInput';
 import { logger } from '@/ui/logger';
@@ -61,6 +63,7 @@ class NativeEmailCommandError extends Error {
       'method_not_available': 'Email/password is not available for this operation on the selected Home.',
       'invalid-token': 'This link is invalid, expired, or already used. Request a new one.',
       'not-eligible': 'This operation is no longer eligible. Return to the selected Home and try again.',
+      terms_acceptance_required: 'Read https://docs.happier.dev/legal/terms and retry with --accept-terms. Happier Cloud provides tools, not managed IT. Liability is capped at the greater of US$100 or the fees you paid in the prior 12 months, subject to the stated legal exceptions.',
       password_hash_overloaded: 'The Home is temporarily unable to process passwords. Try again shortly.',
       challenge_unavailable: 'The Home could not issue the required key challenge. Try again.',
       history_unavailable: 'This Home could not verify the Account recovery history. Retry with your current recovery key.',
@@ -584,9 +587,9 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
     signal?.throwIfAborted();
     assertCommandArguments(args, {
       usage:
-        'Usage: happier auth email provision --email <email> [--mode plain|e2ee --password <password> --verification-token <token>] [--invitation-token <token>] [--json]',
+        'Usage: happier auth email provision --email <email> [--mode plain|e2ee --password <password> --verification-token <token>] [--invitation-token <token>] [--accept-terms] [--json]',
       startIndex: 0,
-      booleanFlags: ['--json'],
+      booleanFlags: ['--json', '--accept-terms'],
       valueFlags: ['--email', '--mode', '--password', '--verification-token', '--invitation-token'],
       maxPositionals: 0,
     });
@@ -596,6 +599,8 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
     if (mode !== 'plain' && mode !== 'e2ee') throw new NativeEmailCommandError('invalid_arguments', NATIVE_EMAIL_USAGE);
     const verificationToken = readFlagValue(args, '--verification-token');
     const captured = await captureNativeAttempt(args, emailFlag);
+    const cloudTermsAcceptance = isHappierCloudServerUrl(captured.serverUrl) && args.includes('--accept-terms')
+      ? { version: HAPPIER_CLOUD_TERMS_VERSION } : undefined;
     const suppliedPassword = readRawFlagValue(args, '--password');
     if (!verificationToken && suppliedPassword === null) {
       // Bounded authority: a verification proof authorizes exactly one bounded
@@ -625,6 +630,9 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
       }
       return;
     }
+    if (isHappierCloudServerUrl(captured.serverUrl) && !cloudTermsAcceptance) {
+      throw new NativeEmailCommandError('terms_acceptance_required');
+    }
     const password = await readSecretFlagOrPrompt(args, '--password', 'Choose a password: ', wantsJson(args));
     // Strict must-create provision: the shared Account-insert owner never
     // reuses a pre-existing Account, public key, or identity. Email-bound
@@ -647,6 +655,7 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
         email: emailFlag,
         admission,
         account: { mode: 'plain', password },
+        ...(cloudTermsAcceptance ? { termsAcceptance: cloudTermsAcceptance } : {}),
       });
     } else {
       recoverySecret = new Uint8Array(randomBytes(32));
@@ -703,6 +712,7 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
               contentPublicKeySig: prepared.contentPublicKeySig,
             },
           },
+          ...(cloudTermsAcceptance ? { termsAcceptance: cloudTermsAcceptance } : {}),
         });
       } finally {
         signingKeyPair.secretKey.fill(0);

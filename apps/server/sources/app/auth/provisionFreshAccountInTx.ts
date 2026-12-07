@@ -22,6 +22,8 @@ import type { TeamOAuthAdmissionSource } from "@/app/teams/memberships/teamOAuth
 import { acceptTeamInvitationAdmissionReferenceInTx } from "@/app/teams/invitations/accept";
 import { changeUsernameInTx, type UsernameChange } from "@/app/social/usernameUpdate";
 import { acquireTeamMutationAccountAdmissionInTx } from "@/app/teams/memberships/sessionAccessEffects";
+import { HAPPIER_CLOUD_TERMS_VERSION, type HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { recordTermsAcceptanceInTx, requiresHappierCloudTerms } from '@/app/legal/termsAcceptance';
 
 export type FreshAccountInsertSemantics =
     | Readonly<{ kind: "must_create"; accountId: string }>
@@ -47,6 +49,7 @@ export interface PreparedFreshAccount {
     /** Required for must-create keyed admission; idempotent admission owns its verified key in the semantic. */
     publicKey?: string | null;
     encryptionMode: "plain" | "e2ee";
+    termsAcceptance?: HostedTermsAcceptance;
     usernameChange?: Extract<UsernameChange, { kind: "manual_set" | "identity_fill" }>;
     usernamePolicyEnv?: NodeJS.ProcessEnv;
     contentKeyBinding?: VerifiedAccountContentKeyBinding | null;
@@ -71,6 +74,7 @@ export interface PreparedFreshAccount {
  * finalizer issues its credential only after the transaction has committed.
  */
 export async function provisionFreshAccountInTx(tx: Tx, prepared: PreparedFreshAccount) {
+    const hostedTermsRequired = requiresHappierCloudTerms(process.env);
     const publicKey = prepared.insertSemantics.kind === "idempotent_verified_signing_identity"
         ? prepared.insertSemantics.publicKey
         : prepared.publicKey ?? null;
@@ -87,6 +91,9 @@ export async function provisionFreshAccountInTx(tx: Tx, prepared: PreparedFreshA
     };
     const existing = prepared.insertSemantics.kind === "idempotent_verified_signing_identity"
         ? await tx.account.findUnique({ where: { publicKey: prepared.insertSemantics.publicKey }, select: { id: true } }) : null;
+    if (!existing && hostedTermsRequired && prepared.termsAcceptance?.version !== HAPPIER_CLOUD_TERMS_VERSION) {
+        abortFreshAccountProvision('terms_acceptance_required');
+    }
     const accountIds = [existing?.id ?? data.id];
     const recheckAdmission = prepared.teamInvitationTeamId
         ? await acquireTeamMutationAccountAdmissionInTx(tx, {
@@ -110,6 +117,14 @@ export async function provisionFreshAccountInTx(tx: Tx, prepared: PreparedFreshA
             create: data,
         })
         : await tx.account.create({ data });
+    if (!existing && hostedTermsRequired) {
+        await recordTermsAcceptanceInTx(tx, {
+            accountId: account.id,
+            version: HAPPIER_CLOUD_TERMS_VERSION,
+            context: 'signup',
+            acceptedAt: new Date(),
+        });
+    }
     await acquireAccountSessionOwnerMetadataFenceInTx(tx, account.id, "exclusive");
     await recheckAdmission();
     if (prepared.usernameChange) {

@@ -1,6 +1,7 @@
 import { KeyChallengeV2IssueResponseSchema, canonicalizeKeyChallengeV2AudienceOrigin } from '@happier-dev/protocol/auth/keyChallenge';
 import { createNativeEmailProvisionContinuationV1, NATIVE_AUTH_EMAIL_PROVISION_PATH_V1, NativeEmailPasswordProvisionResponseV1Schema, type NativeAccountAdmissionV1, type NativeEmailPasswordProvisionResponseV1 } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
 import { encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { z } from 'zod/mini';
 
 import { authChallengeProofV3 } from '@/auth/flows/challenge';
@@ -28,6 +29,7 @@ export type EmailPasswordProvisionInput = Readonly<{
     /** Exactly the mode the Home's effective `provision` action admits. */
     accountMode: 'plain' | 'e2ee';
     admission: NativeAccountAdmissionV1;
+    termsAcceptance?: HostedTermsAcceptance;
     signal?: AbortSignal;
     isCurrent?: () => boolean;
     /** Create the Account for account-service sign-in: the server answers with its Directory credential. */
@@ -95,6 +97,7 @@ export async function provisionEmailPasswordAccount(
             v: 1,
             email: input.email,
             admission: input.admission,
+            ...(input.termsAcceptance ? { termsAcceptance: input.termsAcceptance } : {}),
             account: { mode: 'plain', password: input.password },
             ...(input.credentialTarget ? { credentialTarget: input.credentialTarget } : {}),
         });
@@ -152,6 +155,7 @@ export async function provisionEmailPasswordAccount(
             v: 1,
             email: input.email,
             admission: input.admission,
+            ...(input.termsAcceptance ? { termsAcceptance: input.termsAcceptance } : {}),
             account: {
                 mode: 'e2ee',
                 authKey: prepared.authKey,

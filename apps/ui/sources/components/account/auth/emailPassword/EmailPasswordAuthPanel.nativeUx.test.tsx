@@ -96,6 +96,27 @@ it('collects the password once the mailbox is already proven and creates the Acc
     });
 });
 
+it('requires a deliberate Terms click before creating a Happier Cloud Account', async () => {
+    const admission = { kind: 'native_email_verification', token: 'C'.repeat(43) } as const;
+    screen = await renderPanel({ action: 'provision', admission, target: {
+        ...TARGET,
+        canonicalServerUrl: 'https://api.happier.dev',
+        addressAnchorUrl: 'https://api.happier.dev',
+    } });
+    await act(async () => {
+        screen!.findByTestId('email-password-email')!.props.onChangeText('person@example.test');
+        screen!.findByTestId('email-password-password')!.props.onChangeText('a sufficiently long password');
+        screen!.findByTestId('email-password-confirm')!.props.onChangeText('a sufficiently long password');
+    });
+    await screen.pressByTestIdAsync('email-password-create');
+    expect(homes.requestsFor('/v1/auth/email/provision')).toHaveLength(0);
+    await screen.pressByTestIdAsync('email-password-terms-accept');
+    await screen.pressByTestIdAsync('email-password-create');
+    expect(NativeEmailPasswordProvisionRequestV1Schema.parse(homes.requestsFor('/v1/auth/email/provision')[0]?.input)).toMatchObject({
+        termsAcceptance: { version: '2026-12-06' },
+    });
+});
+
 it('marks its own actions busy until authentication answers, in every host', async () => {
     let release = (): void => {};
     homes.answer(TARGET.serverId, '/v1/auth/email/login', { body: NativeEmailPasswordLoginResponseV1Schema.parse({ token: 'signed-in' }), respondAfter: new Promise<void>(resolve => { release = resolve; }) });

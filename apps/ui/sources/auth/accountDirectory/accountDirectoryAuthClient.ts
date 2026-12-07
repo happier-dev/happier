@@ -22,6 +22,7 @@ import { encodeHex } from '@/encryption/hex';
 import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
 import { finalizeKeyedExternalOAuth } from '@/auth/flows/finalizeKeyedExternalOAuth';
 import { canonicalizeKeyChallengeV2AudienceOrigin } from '@happier-dev/protocol/auth/keyChallenge';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { createAccountServiceReturn } from './accountDirectoryNavigation';
 import { normalizeInternalReturnPath } from '@/utils/path/routeUtils';
 import { HappyError } from '@/utils/errors/errors';
@@ -103,6 +104,7 @@ export type AccountDirectoryOAuthExchangeInput = Readonly<{
     pendingKey: string;
     mode: string | null;
     pending: PendingAccountDirectoryAuth | null;
+    termsAcceptance?: { version: typeof HAPPIER_CLOUD_TERMS_VERSION };
     /** Non-secret presentation boundary: cancellation is no longer clean once credential persistence starts. */
     onCredentialCommitStarted?: () => void;
     signal?: AbortSignal;
@@ -754,7 +756,8 @@ export const accountDirectoryAuthClient = {
                 response = await request(
                     `/v1/auth/external/${encodeURIComponent(input.providerId)}/finalize-keyless`,
                     { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ pending: input.pendingKey, proof: pending.proof }), signal: input.signal },
+                        body: JSON.stringify({ pending: input.pendingKey, proof: pending.proof,
+                            ...(input.termsAcceptance ? { termsAcceptance: input.termsAcceptance } : {}) }), signal: input.signal },
                     { includeAuth: false, retry: 'none' },
                 );
             } else {
@@ -767,7 +770,8 @@ export const accountDirectoryAuthClient = {
                     // Accounts use the Directory recovery-key sign-in with their actual key.
                     response = await finalizeKeyedExternalOAuth({
                         providerId: input.providerId,
-                        pending: { pending: input.pendingKey, ...(pending.proof ? { proof: pending.proof } : {}) },
+                        pending: { pending: input.pendingKey, ...(pending.proof ? { proof: pending.proof } : {}),
+                            ...(input.termsAcceptance ? { termsAcceptance: input.termsAcceptance } : {}) },
                         secret,
                         expectedAudience: { origin, serverIdentityId: pending.serverIdentityId },
                         credentialKind: 'account_directory', bootstrapping: true,

@@ -14,6 +14,7 @@ import { canonicalizeKeyChallengeV2AudienceOrigin, KeyChallengeV2IssueResponseSc
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import type { TeamInvitationAccountAdmissionV1 } from '@happier-dev/protocol/auth/accountAdmission';
+import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { HappyError } from '@/utils/errors/errors';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
@@ -47,6 +48,7 @@ type AuthTokenCoreParams = Readonly<{
     expectedAccountId?: string;
     expectedServerIdentityId?: string;
     admission?: TeamInvitationAccountAdmissionV1;
+    termsAcceptance?: HostedTermsAcceptance;
     requireExistingAccount?: true;
     /** Existing Account bearer carried only on the Home proof redemption. */
     replacesBearer?: string;
@@ -224,6 +226,7 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
                 publicKey: encodeBase64(assertion.publicKey),
                 ...(params.expectedAccountId ? { expectedAccountId: params.expectedAccountId } : {}),
                 ...(params.admission ? { admission: params.admission } : {}),
+                ...(params.termsAcceptance ? { termsAcceptance: params.termsAcceptance } : {}),
                 ...(params.requireExistingAccount ? { requireExistingAccount: true } : {}),
             };
         }
@@ -236,6 +239,7 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
             publicKey: encodeBase64(assertion.publicKey),
             ...(params.expectedAccountId ? { expectedAccountId: params.expectedAccountId } : {}),
             ...(params.admission ? { admission: params.admission } : {}),
+            ...(params.termsAcceptance ? { termsAcceptance: params.termsAcceptance } : {}),
         };
     };
 

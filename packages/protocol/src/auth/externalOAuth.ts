@@ -3,6 +3,7 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { KEY_CHALLENGE_SIGNATURE_MAX_BASE64_LENGTH, KeyChallengeProofSuiteSchema, type KeyChallengeContinuationV1 } from './keyChallenge.js';
 import { z } from '../zodRuntimePolicy.js';
 import { TeamInvitationPostAuthContinuationV1Schema } from '../teams/invitation.js';
+import { HostedTermsAcceptanceSchema } from './hostedTermsAcceptance.js';
 
 const ExternalOAuthParamsBaseResponseSchema = z.strictObject({
   url: z.string().check(z.minLength(1)),
@@ -41,6 +42,7 @@ export const ExternalOAuthFinalizeAuthRequestSchema = z.strictObject({
     proof: z.optional(z.string().check(z.minLength(1))),
     reset: z.optional(z.boolean()),
     username: z.optional(z.string().check(z.minLength(1))),
+    termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
     publicKey: z.string().check(z.minLength(1)),
     challengeId: z.string().check(z.minLength(1), z.maxLength(128)),
     proofSuite: KeyChallengeProofSuiteSchema,

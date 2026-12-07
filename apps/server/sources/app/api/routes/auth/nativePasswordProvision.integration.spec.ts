@@ -91,6 +91,39 @@ describe("native fresh Account admission through the registered method", () => {
         return { team, token: result.value.token, invitation: result.value.invitation };
     }
 
+    it("requires current Terms acceptance only for Happier Cloud signup and records it with the Account", async () => {
+        harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: "https://api.happier.dev" });
+        const server = app();
+        try {
+            const missingProof = await proof("missing-terms@example.test");
+            const missing = await server.inject({ method: "POST", url: "/v1/auth/email/provision", payload: {
+                v: 1, email: "missing-terms@example.test",
+                admission: { kind: "native_email_verification", token: missingProof.rawBearer },
+                account: { mode: "plain", password },
+            } });
+            expect(missing.statusCode).toBe(403);
+            expect(missing.json()).toEqual({ error: "terms_acceptance_required" });
+            expect(await db.account.count()).toBe(0);
+
+            const acceptedProof = await proof("accepted-terms@example.test");
+            const accepted = await server.inject({ method: "POST", url: "/v1/auth/email/provision", payload: {
+                v: 1, email: "accepted-terms@example.test",
+                admission: { kind: "native_email_verification", token: acceptedProof.rawBearer },
+                account: { mode: "plain", password },
+                termsAcceptance: { version: "2026-12-06" },
+            } });
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            expect(await db.account.findUniqueOrThrow({ where: { id: accepted.json().accountId } })).toMatchObject({
+                acceptedTermsVersion: "2026-12-06",
+                acceptedTermsAt: expect.any(Date),
+            });
+            expect(await db.accountLegalAcceptance.findMany({ where: { accountId: accepted.json().accountId } })).toEqual([
+                expect.objectContaining({ accountId: accepted.json().accountId, termsVersion: "2026-12-06",
+                    acceptedAt: expect.any(Date), context: "signup" }),
+            ]);
+        } finally { await server.close(); }
+    });
+
     it("consumes proven email with a keyless Account, locator and password, then issues a narrowed terminal token", async () => {
         const issued = await proof();
         const server = app();

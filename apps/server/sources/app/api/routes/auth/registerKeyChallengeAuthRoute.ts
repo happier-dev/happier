@@ -32,7 +32,7 @@ import {
 } from "@/app/accountDirectory/accountDirectoryService";
 import { accountDirectoryAuthErrorHandler } from "@/app/accountDirectory/accountDirectoryErrors";
 import { inTx, type Tx } from "@/storage/inTx";
-import { provisionFreshAccountInTx } from "@/app/auth/provisionFreshAccountInTx";
+import { FreshAccountProvisionAbort, provisionFreshAccountInTx } from "@/app/auth/provisionFreshAccountInTx";
 import {
     isEffectiveHomeAuthMethodActionEnabled,
     isEffectiveHomeAuthMethodActionEnabledInTx,
@@ -598,6 +598,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
                                 publicKey: publicKeyHex,
                             },
                             encryptionMode: freshEncryptionMode,
+                            termsAcceptance: authRequest.termsAcceptance,
                             contentKeyBinding,
                             directoryPreparation: sameServiceBootstrapPreparation,
                             ...(invitation ? { teamInvitationTeamId: invitation.teamId } : {}),
@@ -617,6 +618,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
                             publicKey: publicKeyHex,
                         },
                         encryptionMode: effectiveDefaultEncryptionMode,
+                        termsAcceptance: authRequest.termsAcceptance,
                         contentKeyBinding,
                         directoryPreparation: sameServiceBootstrapPreparation,
                     });
@@ -624,6 +626,9 @@ function registerKeyChallengeAuthRoutesForPurpose(
                     return mintSignInInTx(tx, account.id);
                 }, { isolationLevel: "Serializable" /* Account provisioning composes Home policy, invitation/Team admission and directory preferences. */ });
             } catch (error) {
+                if (error instanceof FreshAccountProvisionAbort && error.code === 'terms_acceptance_required') {
+                    return reply.code(403).send({ error: 'terms_acceptance_required' });
+                }
                 if (error instanceof InvalidAccountKeyChallengeProof) {
                     return reply.code(401).send({ error: "Invalid signature" });
                 }

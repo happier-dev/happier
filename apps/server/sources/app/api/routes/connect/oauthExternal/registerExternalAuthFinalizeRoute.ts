@@ -90,7 +90,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                 200: ExternalOAuthFinalizeAuthSuccessResponseSchema,
                 400: z.object({ error: z.enum(["invalid-pending", "invalid-proof", "invalid-public-key", "invalid-signature", "username-required", "invalid-username"]) }),
                 403: z.union([
-                    z.object({ error: z.enum(["signup-provider-disabled", "forbidden", "not-eligible", RECOVERY_DISABLED_ERROR, "team_authentication_required", "home_governance_forbidden"]) }),
+                    z.object({ error: z.enum(["signup-provider-disabled", "forbidden", "not-eligible", RECOVERY_DISABLED_ERROR, "team_authentication_required", "home_governance_forbidden", "terms_acceptance_required"]) }),
                     AccountDirectoryRouteErrorResponseV1Schema,
                 ]),
                 503: z.object({ error: z.literal("team_authentication_unavailable") }),
@@ -672,6 +672,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                         insertSemantics: { kind: "must_create", accountId: proposedAccountId },
                         publicKey: publicKeyHex,
                         encryptionMode: "e2ee",
+                        termsAcceptance: request.body.termsAcceptance,
                         usernameChange: usernameProvidedRaw
                             ? { kind: 'manual_set', username: desiredUsername }
                             : { kind: 'identity_fill', suggestion: desiredUsername },

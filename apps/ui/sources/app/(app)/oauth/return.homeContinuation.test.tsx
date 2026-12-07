@@ -457,6 +457,35 @@ it.each(['oauth', 'mtls-claim', 'mtls-redirect', 'mtls-web'] as const)('presents
     expect(getCurrentAuth()?.credentials).toBeNull();
 });
 
+it('asks for a deliberate Terms click after hosted OAuth identifies a new Account, then retries the same pending signup', async () => {
+    const fixture = createDirectoryHttpFixture();
+    const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor,
+        source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
+    boundary.params.accountMode = 'plain';
+    await TokenStorage.setPendingExternalAuth({ provider: 'github', proof: 'proof-b', serverUrl: home.serverUrl,
+        serverId: home.id, returnTo: '/setup/wizard' }, { serverUrl: home.serverUrl, serverId: home.id });
+    const requests: unknown[] = [];
+    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (path === '/v1/auth/external/github/finalize-keyless') {
+            expect(endpoint).toBe(home.serverUrl);
+            const body: unknown = JSON.parse(String(init?.body));
+            requests.push(body);
+            if (requests.length === 1) return Response.json({ error: 'terms_acceptance_required' }, { status: 403 });
+            return Response.json({ success: true, token: fixture.token, accountCreated: true });
+        }
+        return fixture.request(endpoint, path, init);
+    });
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+    await vi.waitFor(() => expect(screen?.findByTestId('oauth-terms-accept')).not.toBeNull());
+    expect(requests).toHaveLength(1);
+    await screen.pressByTestIdAsync('oauth-terms-continue');
+    expect(requests).toHaveLength(1);
+    await screen.pressByTestIdAsync('oauth-terms-accept');
+    await screen.pressByTestIdAsync('oauth-terms-continue');
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[1]).toMatchObject({ termsAcceptance: { version: '2026-12-06' } });
+});
+
 it.each([
     { provider: 'github', superseded: false, restoreRequired: false, accountCredentialReplaced: false },
     { provider: 'mtls', superseded: false, restoreRequired: false, accountCredentialReplaced: false },

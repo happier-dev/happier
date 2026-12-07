@@ -19,6 +19,7 @@ datasource db {
 //
 
 model Account {
+    legalAcceptances AccountLegalAcceptance[]
     signIns AccountSignIn[]
     referralAttribution AccountReferralAttribution?
     billingRevenueEntries BillingRevenueEntry[]
@@ -87,6 +88,8 @@ model Account {
     changesFloor     Int        @default(0)
     feedSeq         BigInt      @default(0)
     createdAt       DateTime    @default(now())
+    acceptedTermsVersion String?
+    acceptedTermsAt DateTime?
     updatedAt       DateTime    @updatedAt
     settings        String?
     settingsVersion Int         @default(0)
@@ -244,6 +247,18 @@ model Account {
     DiscussionReadStates          DiscussionReadState[]
     AccountSessionReadStates      AccountSessionReadState[]
     @@index([plan, planEndsAt])
+}
+
+model AccountLegalAcceptance {
+    id String @id @default(cuid())
+    accountId String
+    termsVersion String
+    acceptedAt DateTime @default(now())
+    context String
+    account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+    @@unique([accountId, termsVersion, context])
+    @@index([accountId, acceptedAt])
 }
 
 enum HomeRole {

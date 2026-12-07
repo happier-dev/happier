@@ -8,7 +8,7 @@ import { confirmAlternateIssuedHomeAddress } from './homeAddressTrust';
 
 export async function finalizeKeyedExternalOAuth(input: Readonly<{
     providerId: string;
-    pending: Pick<ExternalOAuthFinalizeAuthRequest, 'pending' | 'proof' | 'username' | 'reset' | 'contentPublicKey' | 'contentPublicKeySig'>;
+    pending: Pick<ExternalOAuthFinalizeAuthRequest, 'pending' | 'proof' | 'username' | 'reset' | 'contentPublicKey' | 'contentPublicKeySig' | 'termsAcceptance'>;
     secret: Uint8Array;
     expectedAudience: Required<KeyChallengeV2Audience>;
     credentialKind: 'account' | 'account_directory';

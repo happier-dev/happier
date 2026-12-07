@@ -54,6 +54,8 @@ import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { Text } from '@/components/ui/text/Text';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { trackAccountCreated, trackAccountRestored } from '@/track';
+import { HostedTermsConsent } from '@/components/account/auth/HostedTermsConsent';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 
 import { AuthRouteStepFrame } from '@/components/onboarding/ui/AuthRouteStepFrame';
 import { StepMark } from '@/components/onboarding/unauthShell/StepMark';
@@ -300,6 +302,11 @@ function OAuthProviderReturnBody() {
     const [usernameHint, setUsernameHint] = React.useState<string | null>(null);
     const [usernameValue, setUsernameValue] = React.useState<string>('');
     const [provisioningChoiceOpen, setProvisioningChoiceOpen] = React.useState(false);
+    const [termsRequiredMode, setTermsRequiredMode] = React.useState<'plain' | 'e2ee' | null>(null);
+    const [termsAccepted, setTermsAccepted] = React.useState(false);
+    const [termsProblem, setTermsProblem] = React.useState(false);
+    const [directoryTermsRequired, setDirectoryTermsRequired] = React.useState(false);
+    const [directoryTermsAccepted, setDirectoryTermsAccepted] = React.useState(false);
     const [accountDirectoryJourney, setAccountDirectoryJourney] =
         React.useState<AccountDirectoryCallbackState | null>(null);
     const [persistedAccountDirectoryReturn, setPersistedAccountDirectoryReturn] =
@@ -397,7 +404,7 @@ function OAuthProviderReturnBody() {
         return true;
     }, [router]);
 
-    const finalizeAuth = React.useCallback((params: { mode: 'plain' | 'e2ee' }) => {
+    const finalizeAuth = React.useCallback((params: { mode: 'plain' | 'e2ee'; termsAcceptance?: { version: typeof HAPPIER_CLOUD_TERMS_VERSION } }) => {
         const ctx = pendingAuthContextRef.current;
         if (!ctx) {
             router.replace('/');
@@ -497,6 +504,7 @@ function OAuthProviderReturnBody() {
                 }, { includeAuth: false, retry: 'none' });
                 const pending = {
                     pending: ctx.pending,
+                    ...(params.termsAcceptance ? { termsAcceptance: params.termsAcceptance } : {}),
                     ...(ctx.proof ? { proof: ctx.proof } : {}),
                     ...(ctx.username ? { username: ctx.username } : {}),
                 };
@@ -607,6 +615,7 @@ function OAuthProviderReturnBody() {
                             pendingAuthContextRef.current = null;
                             setUsernameHint(null);
                             setProvisioningChoiceOpen(false);
+                            setTermsRequiredMode(null);
                             if (ctx.accountContinuation) {
                                 const destination = createAccountServiceReturn(ctx.accountContinuation);
                                 if (!destination) throw new Error('Invalid Home authentication return');
@@ -640,6 +649,10 @@ function OAuthProviderReturnBody() {
                 }
 
                 const err = typeof json?.error === 'string' ? json.error : 'token-exchange-failed';
+                if (err === 'terms_acceptance_required') {
+                    setTermsRequiredMode(params.mode);
+                    return;
+                }
                 if (err === 'provider-already-linked') {
                     await TokenStorage.clearPendingExternalAuth();
                     pendingAuthContextRef.current = null;
@@ -1067,6 +1080,7 @@ function OAuthProviderReturnBody() {
                         pendingKey: resolvedPending,
                         mode: resolvedMode,
                         pending: pendingDirectoryAuth,
+                        ...(directoryTermsAccepted ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
                         onCredentialCommitStarted: () => {
                             accountDirectoryCredentialCommitStartedRef.current = true;
                             setDirectoryStage('signing_in');
@@ -1085,6 +1099,10 @@ function OAuthProviderReturnBody() {
                             const destination = createAccountServiceReturn(pendingDirectoryAuth);
                             if (destination) router.replace(admitInternalRouteHref(destination));
                         }
+                        return;
+                    }
+                    if (result.kind === 'failed' && result.code === 'terms_acceptance_required') {
+                        setDirectoryTermsRequired(true);
                         return;
                     }
 
@@ -1754,6 +1772,7 @@ function OAuthProviderReturnBody() {
         resolvedEndpointIdentity,
         resolvedCanonicalServerUrl,
         resolvedDirectoryReturn,
+        directoryTermsAccepted,
         auth.login,
         auth.loginWithCredentials,
         resolvedFlow === 'auth' ? '' : homeAccountCredentialScope(
@@ -1837,14 +1856,18 @@ function OAuthProviderReturnBody() {
     }, [busy, router]);
 
     const wizardTitle =
-        provisioningChoiceOpen
+        termsRequiredMode
+            ? t('settingsAccount.nativePassword.createTitle')
+            : provisioningChoiceOpen
             ? t('welcome.chooseEncryptionTitle')
             : usernameHint != null
                 ? t('profile.username')
                 : t('setupOnboarding.resumeIntentTitle');
 
     const wizardSubtitle =
-        provisioningChoiceOpen
+        termsRequiredMode
+            ? t('settings.termsOfService')
+            : provisioningChoiceOpen
             ? t('welcome.chooseEncryptionBody')
             : usernameHint != null
                 ? usernameHint
@@ -1852,7 +1875,17 @@ function OAuthProviderReturnBody() {
 
     // The return lands in the step frame (the welcome pane signed out): its choices and field are
     // the shared button and field owners on the frame's column, not a centred island of their own.
-    const body = provisioningChoiceOpen ? (
+    const body = termsRequiredMode ? (
+        <View style={{ width: '100%', gap: theme.space.s16 }}>
+            <HostedTermsConsent testID="oauth-terms-accept" checked={termsAccepted}
+                onChange={(checked) => { setTermsAccepted(checked); setTermsProblem(false); }} showRequired={termsProblem} />
+            <RoundButton testID="oauth-terms-continue" size="normal" title={t('common.continue')}
+                disabled={busy} action={async () => {
+                    if (!termsAccepted) { setTermsProblem(true); return; }
+                    await finalizeAuth({ mode: termsRequiredMode, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } });
+                }} />
+        </View>
+    ) : provisioningChoiceOpen ? (
         <View style={{ width: '100%', gap: theme.space.s12 }}>
             <RoundButton
                 testID="oauth-provisioning-choice-e2ee"
@@ -1941,6 +1974,25 @@ function OAuthProviderReturnBody() {
                 {null}
             </AuthRouteStepFrame>
         );
+    }
+
+    if (directoryTermsRequired) {
+        return <AuthRouteStepFrame
+            testID="oauth-account-directory-terms"
+            mark={<StepMark iconName="file-text" />}
+            title={t('settingsAccount.nativePassword.createTitle')}
+            subtitle={t('settings.termsOfService')}
+            onBack={() => { void cancelAccountDirectoryJourney(); }}
+            primary={{ testID: 'oauth-account-directory-terms-continue', label: t('common.continue'), disabled: busy,
+                onPress: () => {
+                    if (!termsAccepted) { setTermsProblem(true); return; }
+                    setDirectoryTermsRequired(false);
+                    setDirectoryTermsAccepted(true);
+                } }}
+        >
+            <HostedTermsConsent testID="oauth-account-directory-terms-accept" checked={termsAccepted}
+                onChange={(checked) => { setTermsAccepted(checked); setTermsProblem(false); }} showRequired={termsProblem} />
+        </AuthRouteStepFrame>;
     }
 
     if (visibleAccountDirectoryJourney) {

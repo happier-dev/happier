@@ -2,6 +2,8 @@ import * as React from 'react';
 import { AccountCredentialJourney } from '@/components/account/auth/AccountCredentialJourney';
 import { useRouter } from 'expo-router';
 import type { NativeAccountAdmissionV1 } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -13,6 +15,7 @@ import {
 } from '@/auth/password/provisionEmailPasswordAccount';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
+import { HostedTermsConsent } from '@/components/account/auth/HostedTermsConsent';
 import { WelcomeActionCard } from '@/components/onboarding/preAuth/WelcomeActionCard';
 import {
     WelcomeActionAdmissionContext,
@@ -167,6 +170,9 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
     const permittedModes = React.useMemo(() => resolveEmailPasswordProvisionModes(props.mode), [props.mode]);
     const defaultAccountMode = resolveEmailPasswordProvisionDefault(props.mode, props.recommendedProvisionMode);
     const [accountMode, setAccountMode] = React.useState<'plain' | 'e2ee'>(defaultAccountMode);
+    const [acceptedTerms, setAcceptedTerms] = React.useState(false);
+    const [termsProblem, setTermsProblem] = React.useState(false);
+    const hostedTermsRequired = isHappierCloudServerUrl(props.target.canonicalServerUrl);
     const [problem, setProblem] = React.useState<EmailPasswordProblem | null>(null);
     const [busy, setBusy] = React.useState(false);
     const [pendingActionId, setPendingActionId] = React.useState<string | null>(null);
@@ -197,6 +203,8 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
         setView({ kind: entryView });
         // Another Home (or a changed Home policy) starts from its own recommendation.
         setAccountMode(defaultAccountMode);
+        setAcceptedTerms(false);
+        setTermsProblem(false);
     }, [defaultAccountMode, entryView, props.initialEmail, targetScope]);
     React.useEffect(() => {
         // A late permitted-mode narrowing must never leave a selection the Home
@@ -326,12 +334,17 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
             setView({ kind: 'verification_sent', email: validated.email });
             return;
         }
+        if (hostedTermsRequired && !acceptedTerms) {
+            setTermsProblem(true);
+            return;
+        }
         const created = await provisionEmailPasswordAccount({
             target: props.target,
             email: validated.email,
             password: validated.password,
             accountMode,
             admission: props.admission,
+            ...(hostedTermsRequired ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
             ...(props.credentialTarget ? { credentialTarget: props.credentialTarget } : {}),
             ...(props.signal ? { signal: props.signal } : {}),
             isCurrent,
@@ -349,9 +362,11 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
         await props.onAuthenticated(created);
     }), [
         accountMode,
+        acceptedTerms,
         captureCurrentTarget,
         draft,
         focusProblem,
+        hostedTermsRequired,
         mailboxProofFirst,
         props,
         publicRequest,
@@ -443,6 +458,11 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
         >
             {problemMessage}
         </Text>
+    ) : null;
+
+    const termsConsent = hostedTermsRequired ? (
+        <HostedTermsConsent testID="email-password-terms-accept" checked={acceptedTerms}
+            onChange={(checked) => { setAcceptedTerms(checked); setTermsProblem(false); }} showRequired={termsProblem} />
     ) : null;
 
     const progressNotice = showProgress ? (
@@ -543,6 +563,7 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
                 : t('settingsAccount.nativePassword.protectionPlainDetail')}
         </Text>
     ) : null}
+    {provisioning && collectsCredentials ? termsConsent : null}
         </>
     );
     // The signed-out Welcome's step (lab direction A): each view is one step with its mark, centred heading and the

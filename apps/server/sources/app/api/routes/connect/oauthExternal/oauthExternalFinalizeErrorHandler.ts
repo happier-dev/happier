@@ -5,10 +5,14 @@ import { deleteOAuthPendingBestEffort } from "../connectRoutes.oauthPending";
 import { AUTH_PROVIDER_CONFIGURATION_CHANGED_ERROR, ExternalOAuthAccountProofRejected, OAuthProviderConfigurationChangedError } from "./oauthExternalErrors";
 import { TeamOAuthAdmissionAbort } from "@/app/teams/memberships/teamOAuthAdmission";
 import { InvalidUsernameError, UsernameTakenError } from "@/app/social/usernameUpdate";
+import { FreshAccountProvisionAbort } from '@/app/auth/provisionFreshAccountInTx';
 
 export async function oauthExternalFinalizeErrorHandler(error: FastifyError, request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
     if (error.validation) {
         return reply.code(400).send({ error: 'invalid-proof' });
+    }
+    if (error instanceof FreshAccountProvisionAbort && error.code === 'terms_acceptance_required') {
+        return reply.code(403).send({ error: 'terms_acceptance_required' });
     }
     if (error instanceof ExternalOAuthAccountProofRejected) {
         reply.code(400).send({ error: 'invalid-signature' });

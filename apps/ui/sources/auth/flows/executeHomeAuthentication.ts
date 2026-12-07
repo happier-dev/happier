@@ -25,6 +25,9 @@ import { HappyError } from '@/utils/errors/errors';
 import { desktopHostKind } from '@/utils/platform/desktopHost';
 import { resolveAppUrlScheme } from '@/utils/url/appScheme';
 import { t } from '@/text';
+import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
 
 import {
     isPersonalHomeAuthenticationTarget,
@@ -250,6 +253,8 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
     if (request.execution.kind === 'generated_key') {
         let secret: Uint8Array | undefined;
         try {
+            const hostedTermsRequired = isHappierCloudServerUrl(resolvedTarget.canonicalServerUrl);
+            if (hostedTermsRequired && !await requestHostedTermsAcceptance(options.signal)) return;
             let mayStart = false;
             await presentFirstKeyCredentialLifecycle({
                 run: async () => {
@@ -265,6 +270,7 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
                 ...transportFields(options.transport),
                 signal: options.signal,
                 secret,
+                ...(hostedTermsRequired ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
                 requireKeyChallengeV2: options.keyChallengeV2Available === true,
                 ...(options.teamAdmission?.invitationToken
                     ? { admission: { kind: 'team_invitation' as const, token: options.teamAdmission.invitationToken } }

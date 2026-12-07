@@ -31,6 +31,7 @@ import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { isCurrentAccountDirectoryOAuthTarget } from "./accountDirectoryOAuthTarget";
 import { AccountDirectoryRouteErrorResponseV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { ExternalOAuthFinalizeAuthSuccessResponseSchema } from '@happier-dev/protocol/auth/externalOAuth';
+import { HostedTermsAcceptanceSchema } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { oauthExternalFinalizeErrorHandler } from "./oauthExternalFinalizeErrorHandler";
 import {
     isTeamOwnedConnectionAdmission,
@@ -64,6 +65,7 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
                 pending: z.string().check(z.minLength(1)),
                 proof: z.string().check(z.minLength(1)),
                 username: z.optional(z.string().check(z.minLength(1))),
+                termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
             }),
             response: {
                 200: ExternalOAuthFinalizeAuthSuccessResponseSchema,
@@ -75,6 +77,7 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
                     "keyed-authentication-required",
                     "signup-provider-disabled",
                     "team_authentication_required",
+                    "terms_acceptance_required",
                 ]) })]),
                 404: z.object({ error: z.literal("unsupported-provider") }),
                 409: z.union([AccountDirectoryRouteErrorResponseV1Schema, z.object({ error: z.enum(["restore-required", "username-taken", "auth_provider_configuration_changed"]) })]),
@@ -502,6 +505,7 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
                     insertSemantics: { kind: "must_create", accountId },
                     publicKey: null,
                     encryptionMode: currentEligibility.encryptionMode,
+                    termsAcceptance: request.body.termsAcceptance,
                     usernameChange: desiredUsername ? (usernameProvidedRaw
                         ? { kind: 'manual_set', username: desiredUsername }
                         : { kind: 'identity_fill', suggestion: desiredUsername }) : undefined,
