@@ -49,7 +49,10 @@ type DatabaseMigrationReadTransaction = DaemonDatabaseMigrationReadTransaction;
 type DatabaseMigration = DaemonDatabaseMigration;
 type DatabaseIncumbentQueryFixture = DaemonDatabaseIncumbentQueryFixture;
 type DatabaseOpenOptions = Parameters<DaemonDatabaseService['database']>[1];
-type ActiveDatabaseTransaction = DatabaseTransaction & Readonly<{
+type ActiveDatabaseTransaction = Readonly<{
+    handle: DatabaseTransaction;
+    queryClassified<TRow extends DatabaseRow>(sql: string, values: readonly DatabaseValue[],
+        options: DatabaseCancellation | undefined, classification: ReturnType<typeof assertClassifiedPluginStatement>): Promise<readonly TRow[]>;
     assertCommittable: () => void;
     end: () => void;
 }>;
@@ -618,24 +621,6 @@ function assertClassifiedPluginStatement(params: Readonly<{
             || keyword === 'REPLACE'
             || (keyword === 'WITH' && !isReadOnly)),
     });
-}
-
-function cloneResultRows<TRow extends DatabaseRow>(
-    rows: readonly unknown[],
-): readonly TRow[] {
-    const normalizedRows: TRow[] = [];
-    for (const rawRow of rows) {
-        if (!rawRow || typeof rawRow !== 'object' || Array.isArray(rawRow)) {
-            fail('daemon_database_result_invalid', 'SQLite query returned an invalid row');
-        }
-        const row = Object.create(null) as Record<string, DatabaseValue>;
-        for (const [key, value] of Object.entries(rawRow)) {
-            assertDatabaseValue(value);
-            row[key] = value instanceof Uint8Array ? new Uint8Array(value) : value;
-        }
-        normalizedRows.push(row as TRow);
-    }
-    return Object.freeze(normalizedRows);
 }
 
 function workerResultOptions(
@@ -1222,17 +1207,18 @@ function createTransactionHandle(params: Readonly<{
         }
         params.assertHostTransactionUsable(operationSignal);
     };
-    const query = async <TRow extends DatabaseRow = DatabaseRow>(
+    const queryClassified = async <TRow extends DatabaseRow = DatabaseRow>(
         sql: string,
-        values: readonly DatabaseValue[] = [],
+        values: readonly DatabaseValue[],
         options?: DatabaseCancellation,
+        admitted?: ReturnType<typeof assertClassifiedPluginStatement>,
     ): Promise<readonly TRow[]> => {
         assertUsable(options?.signal);
-        const classification = assertClassifiedPluginStatement({ sql, mode: params.mode, limits: params.limits });
+        const classification = admitted ?? assertClassifiedPluginStatement({ sql, mode: params.mode, limits: params.limits });
         assertParameters(values, params.limits.maximumInputBytes, sql);
         try {
             const workerOptions = workerResultOptions(params.limits, params.requestOptionsFor(options?.signal));
-            let rows: readonly unknown[];
+            let rows: readonly DatabaseRow[];
             if (classification.mutatesRows) {
                 const result = await params.worker.allWithChanges(sql, values, workerOptions);
                 normalizeExecutionResult({ changes: result.changes }, params.limits.maximumAffectedRows);
@@ -1241,7 +1227,7 @@ function createTransactionHandle(params: Readonly<{
                 rows = await params.worker.all(sql, values, workerOptions);
             }
             assertUsable(options?.signal);
-            return cloneResultRows<TRow>(rows);
+            return rows as readonly TRow[];
         } catch (error) {
             markRollbackOnly(classification.mayMutate, error);
             throw error;
@@ -1270,9 +1256,14 @@ function createTransactionHandle(params: Readonly<{
             throw error;
         }
     };
-    const handle = Object.freeze({ query, execute });
+    const handle: DatabaseTransaction = Object.freeze({
+        query: <TRow extends DatabaseRow = DatabaseRow>(sql: string, values: readonly DatabaseValue[] = [],
+            options?: DatabaseCancellation) => queryClassified<TRow>(sql, values, options),
+        execute,
+    });
     return Object.freeze({
-        ...handle,
+        handle,
+        queryClassified,
         assertCommittable: () => {
             if (rollbackOnly) throw rollbackOnlyError;
         },
@@ -1318,7 +1309,7 @@ function createPublicDatabaseHandle(params: Readonly<{
     };
     const runTransaction = async <T>(
         access: HostDatabaseAccess,
-        operation: (transaction: DatabaseTransaction) => Promise<T>,
+        operation: (transaction: ActiveDatabaseTransaction) => Promise<T>,
     ): Promise<T> => await withHostTransaction({
         ...access,
         reserveQuota: params.reserveQuota,
@@ -1351,7 +1342,7 @@ function createPublicDatabaseHandle(params: Readonly<{
         ): Promise<readonly TRow[]> => await queueOperation(async (access) => {
             const classification = assertClassifiedPluginStatement({ sql, mode: 'ordinary', limits: params.limits });
             if (classification.mayMutate) {
-                return await runTransaction(access, async (transaction) => await transaction.query<TRow>(sql, values, options));
+                return await runTransaction(access, async (transaction) => await transaction.queryClassified<TRow>(sql, values, options, classification));
             }
             assertParameters(values, params.limits.maximumInputBytes, sql);
             return await withHostDatabase(access, async (context) => {
@@ -1361,7 +1352,7 @@ function createPublicDatabaseHandle(params: Readonly<{
                     workerResultOptions(params.limits, context.requestOptionsFor()),
                 );
                 context.assertUsable();
-                return cloneResultRows<TRow>(rows);
+                return rows as readonly TRow[];
             });
         }, options),
         execute: async (
@@ -1369,13 +1360,13 @@ function createPublicDatabaseHandle(params: Readonly<{
             values: readonly DatabaseValue[] = [],
             options?: DatabaseCancellation,
         ): Promise<DatabaseExecutionResult> => await queueOperation(
-            async (access) => await runTransaction(access, async (transaction) => await transaction.execute(sql, values, options)),
+            async (access) => await runTransaction(access, async (transaction) => await transaction.handle.execute(sql, values, options)),
             options,
         ),
         transaction: async <T>(
             operation: (transaction: DatabaseTransaction) => Promise<T>,
             options?: DatabaseCancellation,
-        ): Promise<T> => await queueOperation(async (access) => await runTransaction(access, operation), options),
+        ): Promise<T> => await queueOperation(async (access) => await runTransaction(access, transaction => operation(transaction.handle)), options),
     });
 }
 
@@ -1591,7 +1582,7 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
                 try {
                     await databaseOperationContext.run(new Set([entry]), async () => {
                         for (const migration of pending) {
-                            await migration.up(migrationTransaction);
+                            await migration.up(migrationTransaction.handle);
                             migrationTransaction.assertCommittable();
                             assertOwnerUsable(options.signal);
                             await runStatement(
@@ -1623,7 +1614,7 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
                     });
                     try {
                         await databaseOperationContext.run(new Set([entry]), async () => {
-                            await incumbentFixture.run(fixtureTransaction);
+                            await incumbentFixture.run(fixtureTransaction.handle);
                         });
                     } catch (error) {
                         if (

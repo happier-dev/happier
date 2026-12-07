@@ -1,3 +1,4 @@
+import { Session } from 'node:inspector';
 import { copyFile, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1136,10 +1137,38 @@ describe('plugin daemon database owner', () => {
             await database.execute('INSERT INTO records (value) VALUES (?)', ['persisted']);
             await database.execute('INSERT INTO records (value) VALUES (?)', ['second']);
 
-            await expect(database.query('SELECT value FROM records')).resolves.toEqual([
-                { value: 'persisted' },
-                { value: 'second' },
-            ]);
+            const inspector = new Session();
+            const post = <T>(method: string, params = {}) => new Promise<T>((resolve, reject) => {
+                inspector.post(method, params, (error, value) => error ? reject(error) : resolve(value as T));
+            });
+            inspector.connect();
+            try {
+                await post('Profiler.enable');
+                await post('Profiler.startPreciseCoverage', { callCount: true, detailed: false });
+                await post('Profiler.takePreciseCoverage');
+                const read = await database.query("SELECT value, x'01AB' AS blob FROM records ORDER BY value");
+                const changed = await database.query("UPDATE records SET value = value WHERE value = 'second' RETURNING value");
+                expect(read).toEqual([
+                    { value: 'persisted', blob: new Uint8Array([1, 171]) },
+                    { value: 'second', blob: new Uint8Array([1, 171]) },
+                ]);
+                expect(Object.isFrozen(read)).toBe(true);
+                expect(Object.getPrototypeOf(read[0])).toBeNull();
+                expect(read[0]?.blob).not.toBe(read[1]?.blob);
+                expect(changed).toEqual([{ value: 'second' }]);
+                const coverage = await post<{ result: Array<{ url: string; functions: Array<{
+                    functionName: string; ranges: Array<{ count: number }>;
+                }> }> }>('Profiler.takePreciseCoverage');
+                const ownerFunctions = coverage.result.filter(script => script.url.endsWith('/daemonDatabase.ts'))
+                    .flatMap(script => script.functions);
+                const calls = (name: string) => ownerFunctions.filter(fn => fn.functionName === name)
+                    .reduce((count, fn) => count + (fn.ranges[0]?.count ?? 0), 0);
+                expect({ classifications: calls('assertClassifiedPluginStatement'), secondPasses: calls('cloneResultRows') })
+                    .toEqual({ classifications: 2, secondPasses: 0 });
+            } finally {
+                await post('Profiler.stopPreciseCoverage');
+                inspector.disconnect();
+            }
             await expect(database.query('SELECT * FROM _happier_plugin_schema')).rejects.toMatchObject({
                 code: 'daemon_database_reserved_schema',
             });

@@ -341,6 +341,11 @@ comparison JSON/Markdown and CI summary. Absent buckets are zero only when the
 capture has `transfer.measured: 1`; unknown measurements remain `null`.
 These measurements are report-only until PERFCI calibration; this adds no gate.
 
+In the daemon-local SQLite workload, a finite statement is admitted once and
+worker rows are decoded once. An ordinary SELECT and UPDATE RETURNING should
+use two statement classifications total. In the retained Capture fixture,
+each byte-bounded Show older page uses one SQL statement.
+
 For SQLite Home with `HAPPIER_WEB_LATENCY_TRACE=1`, the completed HTTP trace
 reports `sqliteStatementAttempts` when the request reached SQLite. The count
 includes transaction framing and retries at the driver boundary. The capture
