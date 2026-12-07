@@ -2,7 +2,8 @@ import { brokerFailureForBindingRejection } from './brokerBindingFailure';
 export { openTeamCredentialActionBroker, admitTeamCredentialActionBrokerRequest } from './actionBrokerAdmission';
 import { z } from 'zod/mini';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
-import { PROVIDER_BROKER_TEAM_POLICY_REFUSAL_PHASE, ProviderBrokerTeamPolicyRefusalV1Schema, PROVIDER_BROKER_ROUTE_AUDIENCE_V1, ProviderBrokerOpenRequestV1Schema, ProviderBrokerRequestAdmissionV1Schema, SignedProviderBrokerModelRouteGrantV1Schema, type ProviderBrokerAdmissionFailureCodeV1, type ProviderBrokerOpenRequestV1, type ProviderBrokerOpenResponseV1, type ProviderBrokerRequestAdmissionV1, type ProviderBrokerRequestPolicyProjectionV1, type SignedProviderBrokerModelRouteGrantV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { PROVIDER_BROKER_TEAM_POLICY_REFUSAL_PHASE, ProviderBrokerTeamPolicyRefusalV1Schema, PROVIDER_BROKER_ROUTE_AUDIENCE_V1, ProviderBrokerOpenRequestV1Schema, ProviderBrokerRequestAdmissionV1Schema, SignedProviderBrokerModelRouteGrantV1Schema, type ProviderBrokerAdmissionFailureCodeV1, type ProviderBrokerOpenRequestV1, type ProviderBrokerOpenResponseV1, type ProviderBrokerRequestAdmissionV1, type ProviderBrokerRequestPolicyProjectionV1, type ProviderBrokerSourceOpenFailureReasonV1, type SignedProviderBrokerModelRouteGrantV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import type { ProviderErrorCodeV1 } from '@happier-dev/protocol/providers/errors';
 import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
 import { IrohEndpointDescriptorV1Schema } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
 import type { MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
@@ -90,6 +91,7 @@ export const PROVIDER_BROKER_ROUTE_GRANT_TTL_MS =
     DIRECT_ROUTE_GRANT_TTL_MS.directTcpTunnel;
 
 type BrokerRefusalReason = Extract<TeamCredentialBrokerPlacementResolution, { error: 'broker_unavailable' }>['refusalReason']
+    | ProviderBrokerSourceOpenFailureReasonV1 | ProviderErrorCodeV1
     | 'binding_broker_unavailable' | 'broker_endpoint_changed' | 'preparation_endpoint_changed'
     | 'initiator_endpoint_missing' | 'initiator_offline' | 'initiator_presence_unknown'
     | 'placement_endpoint_missing' | 'presence_read_failed' | 'eligibility_read_failed' | 'eligibility_aborted'
@@ -215,6 +217,16 @@ function brokerUnavailable(refusalReason: BrokerRefusalReason): Failure {
 
 function closedFailure(reasonCode: Failure['reasonCode'], refusalReason: BrokerRefusalReason): Failure {
     return { ok: false, reasonCode, refusalReason };
+}
+
+/** Preserve the deciding prerequisite for an already entitled broker-open caller. */
+function unavailableBrokerOpen(
+    refusalReason: 'resource_corrupt' | ProviderBrokerSourceOpenFailureReasonV1 | ProviderErrorCodeV1,
+): Failure {
+    return { ok: false, reasonCode: 'resource_unavailable', refusalReason, failureCause: {
+        phase: 'providers.team_credential.broker_admission',
+        errorClass: 'Error', errorCode: refusalReason, httpStatus: null,
+    } };
 }
 
 function resourceChanged(refusalReason: BrokerRefusalReason,
@@ -582,7 +594,7 @@ async function authorizeTeamCredentialProviderBrokerOpenDurableInTx(
     // distinct Account/Machine/endpoint identities still use the normal path.
     if (resource.custodianAccountId === input.actorAccountId) return failure('resource_unavailable');
     const policy = readBrokerRequestPolicy(resource.requestPolicyJson);
-    if (!policy) return failure('resource_unavailable');
+    if (!policy) return unavailableBrokerOpen('resource_corrupt');
     const sourceData = admitted.sourceBinding;
     if (borrowed && (sourceData.kind !== 'connected_account'
         || !pluginJsonValuesEqual(sourceData.target.account.service, borrowed.poolService))) {
@@ -677,7 +689,7 @@ async function prepareBrokerOpenPlacement(
             { machineId: parsedRequest.initiatorMachineId, endpointId: initiatorEndpoint.endpointId },
             { machineId: broker.machineId, endpointId: broker.endpointAuthority.endpointId },
         );
-        if (!topology.ok) return topology;
+        if (!topology.ok) return unavailableBrokerOpen('broker_machine_mismatch');
     }
     return {
         request: authorized.request,
@@ -700,7 +712,7 @@ function finalizePreparedBrokerOpen(
     projectionResponse: unknown,
 ): TeamCredentialProviderBrokerOpenResult {
     if (prepared.broker === null) return brokerUnavailable('broker_selection_missing');
-    const selection = projectTeamCredentialProviderModels({
+    const projection = projectTeamCredentialProviderModels({
         response: projectionResponse,
         resourceId: prepared.request.resourceId,
         teamId: prepared.resource.teamId,
@@ -710,16 +722,23 @@ function finalizePreparedBrokerOpen(
         allowedModelIds: prepared.allowedModelIds,
         source: prepared.source,
         deliveryMode: 'brokered',
-    }).models.find(candidate => (
+    });
+    const selection = projection.models.find(candidate => (
         candidate.selection.modelId === prepared.request.modelId
         && (prepared.poolRequest !== undefined || candidate.sourceRevision === prepared.request.sourceRevision)
         && pluginJsonValuesEqual(candidate.application, prepared.request.application)
     ));
     if (!selection) {
-        return failure(prepared.request.refreshAuthority
+        if (prepared.request.refreshAuthority
             && prepared.request.consumer.kind === 'session'
-            && !isTeamCredentialModelAllowed(prepared.allowedModelIds, prepared.request.modelId)
-            ? 'model_not_allowed' : 'resource_unavailable');
+            && !isTeamCredentialModelAllowed(prepared.allowedModelIds, prepared.request.modelId)) {
+            return failure('model_not_allowed');
+        }
+        if (projection.status === 'unavailable') {
+            return unavailableBrokerOpen(projection.error?.code
+                ?? (projection.reason === 'incompatible' ? 'application_unavailable' : 'provider_catalog_unavailable'));
+        }
+        return unavailableBrokerOpen('projection_not_current');
     }
     const brokerPlacementFingerprint = resolveTeamCredentialBrokerJobFingerprint(
         resolveTeamCredentialBrokerPlacementFingerprint({ ...prepared.resource, id: prepared.request.resourceId }),
@@ -997,7 +1016,7 @@ async function openTeamCredentialProviderBrokerWithPrincipal(
             application: preProjection.request.application,
         });
     } catch {
-        return failure('resource_unavailable');
+        return unavailableBrokerOpen('provider_catalog_unavailable');
     }
 
     const [finalRun, currentPresence] = await Promise.all([

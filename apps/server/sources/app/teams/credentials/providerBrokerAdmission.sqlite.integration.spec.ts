@@ -44,6 +44,7 @@ import { setTeamMembershipStatusInTx } from '../memberships/membershipService';
 import { deleteTeamCredentialResourceInTx } from './resourceDelete';
 import { upsertTeamCredentialUsageLimitInTx } from './resourceLimits';
 import { readTeamCredentialCatalogInTx, readTeamCredentialResourceAdministrationInTx } from './resourceRead';
+import { resolveTeamCredentialEntitlementInTx } from './resourceAccess';
 import { hashPasswordMaterial } from '@/app/auth/password/passwordMaterialVerifier';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { resolvePeerMediationGrantSigningConfig } from '@/app/machines/peer/mediation/mintDirectRouteGrantV1';
@@ -2080,7 +2081,10 @@ describe('Team credential Provider broker admission', () => {
             expect(response.statusCode).toBe(200);
             if (topology === 'endpoint') {
                 expect({ body: response.json(), projectionReads }).toEqual({
-                    body: { ok: false, reasonCode: 'resource_unavailable' }, projectionReads: 0,
+                    body: { ok: false, reasonCode: 'resource_unavailable', failureCause: {
+                        phase: 'providers.team_credential.broker_admission',
+                        errorClass: 'Error', errorCode: 'broker_machine_mismatch', httpStatus: null,
+                    } }, projectionReads: 0,
                 });
             } else {
                 const opened = response.json();
@@ -2131,6 +2135,67 @@ describe('Team credential Provider broker admission', () => {
         await fixture.suspendRequester();
         await expect(fixture.catalog({ authority: opened.authority, resource }))
             .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
+    });
+
+    it.each([
+        { condition: 'an exact, current Chat-only model', refusal: null },
+        { condition: 'an unreadable persisted request policy', refusal: 'resource_corrupt' },
+        { condition: 'a conflicting Iroh endpoint identity', refusal: 'broker_machine_mismatch' },
+        { condition: 'an unavailable custodian catalog transport', refusal: 'provider_catalog_unavailable' },
+        { condition: 'a stale Chat model projection', refusal: 'projection_not_current' },
+    ] as const)('opens or explains a single-model Grok share with $condition', async ({ refusal }) => {
+        const application = {
+            agentTargetKey: 'agent:happier.agent.grok/grok',
+            implementationIdentity: { pluginId: 'happier.provider.openai', localId: 'openai' },
+            endpointTemplateId: 'openai-chat',
+            protocol: 'openai-chat',
+        } as const;
+        const modelId = 'muse-spark-1.3-contributor';
+        const connectionId = 'connection-grok-chat';
+        const fixture = await createBrokerFixture('grok-chat', { application });
+        const saved = await fixture.createResource(connectionId);
+        const resource = await db.teamCredentialResource.update({ where: { id: saved.id }, data: {
+            sessionUsePolicy: 'team_context_required',
+            requestPolicyJson: JSON.stringify({ allowedModelIds: [modelId], allowedProtocolKinds: null, reasoningEffort: null }),
+        } });
+        await expect(inTx(tx => resolveTeamCredentialEntitlementInTx(tx, {
+            resourceId: resource.id, accountId: fixture.requester.id,
+        }))).resolves.toMatchObject({ ok: true, mayBroker: true, mayReceiveDirect: false });
+        const session = await fixture.createSession();
+        await db.session.update({ where: { id: session.id }, data: { primaryTeamId: fixture.team.id } });
+        await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
+
+        if (refusal === 'resource_corrupt') {
+            await db.teamCredentialResource.update({ where: { id: resource.id }, data: { requestPolicyJson: '{}' } });
+        }
+        if (refusal === 'broker_machine_mismatch') {
+            await db.machine.update({ where: { id: fixture.broker.id }, data: {
+                operationProtocolCapabilities: {
+                    providerBrokerIngress: { protocolVersions: [1] },
+                    irohMachineEndpoint: { protocolVersions: [1], endpointId: '1'.repeat(64) },
+                },
+                operationProtocolCapabilitiesRevision: 2,
+            } });
+        }
+        const projection = fixtureProviderProjection(connectionId, [modelId], application);
+        if (refusal === 'projection_not_current') projection.groups[0]!.sourceRevision = 'source-revision-2';
+        const result = await fixture.open({
+            resource, modelId, sessionId: session.id, authentication: TEST_AUTHENTICATION,
+            readProviderProjection: async ({ custodianAccountId }) => {
+                expect(custodianAccountId).toBe(fixture.custodian.id);
+                if (refusal === 'provider_catalog_unavailable') throw new Error('RPC transport unavailable');
+                return projection;
+            },
+        });
+        if (refusal) {
+            expect(result).toMatchObject({ ok: false, reasonCode: 'resource_unavailable', failureCause: {
+                phase: 'providers.team_credential.broker_admission', errorCode: refusal,
+            } });
+        } else {
+            expect(result).toMatchObject({ ok: true, authority: { payload: {
+                application, initiator: { accountId: fixture.requester.id }, target: { custodianAccountId: fixture.custodian.id },
+            } } });
+        }
     });
 
     it.each(['account', 'terminal'] as const)('ends broker authority when its exact %s credential is revoked', async kind => {
@@ -2497,10 +2562,14 @@ describe('Team credential Provider broker admission', () => {
             consumer: { kind: 'execution_run', executionRunId: 'run-without-home-authority' },
         }, projection())).resolves.toEqual({ ok: false, reasonCode: 'execution_run_authority_unavailable' });
         await expect(tryOpen({ ...openRequest, expectedResourceRevision: resource.revision + 1 }, projection())).resolves.toEqual({ ok: false, reasonCode: 'resource_changed' });
-        await expect(tryOpen({ ...openRequest, modelId: 'forged' }, projection())).resolves.toEqual({ ok: false, reasonCode: 'resource_unavailable' });
-        await expect(tryOpen({ ...openRequest, sourceRevision: 'forged' }, projection())).resolves.toEqual({ ok: false, reasonCode: 'resource_unavailable' });
-        await expect(tryOpen({ ...openRequest, application: { ...canonicalApplication, endpointTemplateId: 'forged' } }, projection())).resolves.toEqual({ ok: false, reasonCode: 'resource_unavailable' });
-        await expect(tryOpen(openRequest, projection(true))).resolves.toEqual({ ok: false, reasonCode: 'resource_unavailable' });
+        const unavailable = (errorCode: string) => ({
+            ok: false, reasonCode: 'resource_unavailable', failureCause: { errorCode },
+        });
+        await expect(tryOpen({ ...openRequest, modelId: 'forged' }, projection())).resolves.toMatchObject(unavailable('projection_not_current'));
+        await expect(tryOpen({ ...openRequest, sourceRevision: 'forged' }, projection())).resolves.toMatchObject(unavailable('projection_not_current'));
+        await expect(tryOpen({ ...openRequest, application: { ...canonicalApplication, endpointTemplateId: 'forged' } }, projection()))
+            .resolves.toMatchObject(unavailable('application_unavailable'));
+        await expect(tryOpen(openRequest, projection(true))).resolves.toMatchObject(unavailable('provider_catalog_unavailable'));
         expect(await db.usageEvent.count({ where: { teamCredentialResourceId: resource.id } })).toBe(0);
 
         const currentnessSigningKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
