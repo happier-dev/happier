@@ -8,12 +8,18 @@ import { type TeamCredentialPreparationOutputV1 } from '@happier-dev/protocol/te
 
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { acquireAccountChangePublicationLocksInTx } from "@/app/changes/markAccountChanged";
 import { acquireTeamMutationAccountAdmissionInTx } from "../memberships/sessionAccessEffects";
 import { admitTeamCredentialWithdrawalInTx } from "./resourceWithdrawalAdmission";
 import { readSessionAccountCursorAudienceInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { acquireTeamMutationLockInTx, resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } from "../actorContext";
-import { resolveTeamCredentialEntitlementInTx, resolveTeamCredentialEntitlementsInTx } from "./resourceAccess";
+import {
+    TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT,
+    resolveTeamCredentialEntitlementInTx,
+    resolveTeamCredentialEntitlementsForResourceInTx,
+    resolveTeamCredentialEntitlementsInTx,
+} from "./resourceAccess";
 import { qualifyTeamCredentialOperationInTx } from "./resourceRead";
 import {
     parsePublishedTeamCredentialSourceVersions,
@@ -107,11 +113,7 @@ async function readTeamCredentialCensusBasisInTx(tx: Tx, input: TeamCredentialCe
     const resource = await tx.teamCredentialResource.findUnique({
         where: { id: input.resourceId },
         select: {
-            id: true,
-            teamId: true,
-            custodianAccountId: true,
-            enabled: true,
-            revision: true,
+            ...TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT,
             sourceBindingJson: true,
             directSourceVersionsJson: true,
         },
@@ -167,8 +169,9 @@ async function readTeamCredentialCensusPageInTx(
             recipientContentPublicKeyFingerprint: true,
         },
     });
-    const entitlements = await resolveTeamCredentialEntitlementsInTx(tx, {
-        resourceId: resource.id, accountIds: page.map(membership => membership.accountId),
+    const rowsByRecipientMember = new Map(rows.map(row => [`${row.recipientAccountId}\u0000${row.sourceMemberKey}`, row] as const));
+    const entitlements = await resolveTeamCredentialEntitlementsForResourceInTx(tx, {
+        resource, accountIds: page.map(membership => membership.accountId),
     });
     const recipients = [];
     for (const membership of page) {
@@ -179,15 +182,14 @@ async function readTeamCredentialCensusPageInTx(
             recipients.push({ recipientAccountId: membership.accountId, readiness: "recipient_binding_changed" as const });
             continue;
         }
-        const ready = memberKeys.length > 0 && memberKeys.every(memberKey => rows.some(row => (
-            row.recipientAccountId === membership.accountId
-            && row.sourceMemberKey === memberKey
-            && isStoredTeamCredentialRecipientTupleCurrent(row, {
+        const ready = memberKeys.length > 0 && memberKeys.every(memberKey => {
+            const row = rowsByRecipientMember.get(`${membership.accountId}\u0000${memberKey}`);
+            return row !== undefined && isStoredTeamCredentialRecipientTupleCurrent(row, {
                 publishedSourceVersion: published[memberKey],
                 homeSourceVersion: sourceVersions.get(memberKey),
                 recipient: encryption.currentness,
-            })
-        )));
+            });
+        });
         recipients.push({
             recipientAccountId: membership.accountId,
             readiness: ready ? "ready" as const : "preparing" as const,
@@ -663,6 +665,393 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
         stored: material.stored,
         recipientContentPublicKeyFingerprint: currentness.currentness.contentPublicKeyFingerprint,
     };
+}
+
+export type TeamCredentialRecipientMaterialBatchItemInput = Readonly<{
+    recipientAccountId: string;
+    sourceMemberKey: string;
+    sourceVersion: string;
+    recipientMode: RecipientMode;
+    recipientContentPublicKeyFingerprint: string | null;
+    stored: unknown;
+    expectedResourceRevision: number;
+    expectedStoredSourceVersion: string | null;
+    expectedPublishedSourceVersion: string | null;
+}>;
+
+export type TeamCredentialRecipientMaterialBatchUpsertResult =
+    | Readonly<{ ok: true; results: readonly TeamCredentialRecipientMaterialUpsertResult[]; changedAnyTuple: boolean }>
+    | Readonly<{ ok: false; error: "resource_not_found" | "team_authentication_required" | "team_authentication_policy_unavailable" }>;
+
+/**
+ * Batch form of {@link upsertTeamCredentialRecipientMaterialInTx}. Acquires
+ * complete Account admission, Team lock, custodian qualification, recipient
+ * entitlements, Account encryption bindings, source-member currentness, and
+ * existing material tuples once per batch instead of repeating them per item.
+ */
+export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
+    tx: Tx,
+    input: Readonly<{
+        actorAccountId: string;
+        teamId: string;
+        resourceId: string;
+        items: readonly TeamCredentialRecipientMaterialBatchItemInput[];
+        authentication?: TeamOperationAuthenticationContext;
+    }>,
+): Promise<TeamCredentialRecipientMaterialBatchUpsertResult> {
+    const identity = await tx.teamCredentialResource.findUnique({
+        where: { id: input.resourceId },
+        select: { teamId: true },
+    });
+    if (!identity || identity.teamId !== input.teamId) {
+        return { ok: false, error: "resource_not_found" };
+    }
+    const distinctRecipientIds = [...new Set(input.items.map(item => item.recipientAccountId))];
+    const recheckAdmission = await acquireTeamMutationAccountAdmissionInTx(tx, {
+        teamId: identity.teamId,
+        accountIds: [input.actorAccountId, ...distinctRecipientIds],
+    });
+    if (input.items.length === 0) {
+        return { ok: true, results: [], changedAnyTuple: false };
+    }
+    await acquireTeamMutationLockInTx(tx, identity.teamId);
+    await recheckAdmission();
+
+    const resource = await tx.teamCredentialResource.findUnique({
+        where: { id: input.resourceId },
+        select: {
+            ...TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT,
+            sourceBindingJson: true,
+            directSourceVersionsJson: true,
+        },
+    });
+    if (!resource) return { ok: false, error: "resource_not_found" };
+    if (resource.teamId !== identity.teamId) {
+        throw new TransactionReplayRequiredError("transaction-account-audience-changed");
+    }
+    if (resource.custodianAccountId !== input.actorAccountId) {
+        return {
+            ok: true,
+            results: input.items.map(() => ({ ok: false as const, reason: "source_owner_required" as const })),
+            changedAnyTuple: false,
+        };
+    }
+    const qualification = await qualifyCurrentTeamCredentialSourceCustodianInTx(tx, {
+        teamId: resource.teamId,
+        actorAccountId: input.actorAccountId,
+        authentication: input.authentication,
+    });
+    if (!qualification.ok) {
+        if (qualification.reason === "team_authentication_required"
+            || qualification.reason === "team_authentication_policy_unavailable") {
+            return { ok: false, error: qualification.reason };
+        }
+        return {
+            ok: true,
+            results: input.items.map(() => ({ ok: false as const, reason: qualification.reason })),
+            changedAnyTuple: false,
+        };
+    }
+    if (!resource.enabled) {
+        return {
+            ok: true,
+            results: input.items.map(() => ({ ok: false as const, reason: "disabled" as const })),
+            changedAnyTuple: false,
+        };
+    }
+
+    const matchingRevisionRecipientIds = [...new Set(
+        input.items.filter(item => item.expectedResourceRevision === resource.revision).map(item => item.recipientAccountId),
+    )];
+    const entitlements = matchingRevisionRecipientIds.length === 0
+        ? new Map<string, Awaited<ReturnType<typeof resolveTeamCredentialEntitlementInTx>>>()
+        : await resolveTeamCredentialEntitlementsForResourceInTx(tx, {
+            resource,
+            accountIds: matchingRevisionRecipientIds,
+        });
+    const entitledRecipientIds = matchingRevisionRecipientIds.filter(accountId => {
+        const entitlement = entitlements.get(accountId);
+        return entitlement?.ok === true && entitlement.mayReceiveDirect;
+    });
+    const recipientAccountsById = new Map<string, Readonly<{
+        id: string;
+        publicKey: string | null;
+        encryptionMode: string;
+        contentPublicKey: Uint8Array | null;
+        contentPublicKeySig: Uint8Array | null;
+    }>>();
+    for (const chunk of portableQueryChunks({ values: entitledRecipientIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const accounts = await tx.account.findMany({
+            where: { id: { in: [...chunk] } },
+            select: { id: true, publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
+        });
+        for (const account of accounts) recipientAccountsById.set(account.id, account);
+    }
+
+    const source = parseResourceSource(resource.sourceBindingJson);
+    const parsedPublishedSourceVersions = parsePublishedTeamCredentialSourceVersions(resource.directSourceVersionsJson);
+    const currentPublishedSourceVersions = parsedPublishedSourceVersions ? { ...parsedPublishedSourceVersions } : null;
+    let currentDirectSourceVersionsJson = resource.directSourceVersionsJson;
+
+    const distinctSourceMemberKeys = [...new Set(
+        input.items
+            .filter(item => item.expectedResourceRevision === resource.revision && recipientAccountsById.has(item.recipientAccountId))
+            .map(item => item.sourceMemberKey),
+    )];
+    const sourceCurrentnessByKey = new Map<string, Awaited<ReturnType<typeof resolveTeamCredentialSourceMemberCurrentnessInTx>>>();
+    if (source !== null) {
+        for (const sourceMemberKey of distinctSourceMemberKeys) {
+            sourceCurrentnessByKey.set(sourceMemberKey, await resolveTeamCredentialSourceMemberCurrentnessInTx(tx, {
+                deliveryMode: "direct",
+                custodianAccountId: resource.custodianAccountId,
+                source,
+                sourceMemberKey,
+            }));
+        }
+    }
+
+    type ExistingMaterialRow = {
+        sourceVersion: string;
+        recipientMode: string;
+        recipientContentPublicKeyFingerprint: string | null;
+    };
+    const existingByTupleKey = new Map<string, ExistingMaterialRow>();
+    if (entitledRecipientIds.length > 0 && distinctSourceMemberKeys.length > 0) {
+        const fixedBindings = distinctSourceMemberKeys.length + 2;
+        for (const chunk of portableQueryChunks({ values: entitledRecipientIds, bindingsPerValue: 1, fixedBindings })) {
+            const existingRows = await tx.teamCredentialRecipientMaterial.findMany({
+                where: {
+                    resourceId: resource.id,
+                    recipientAccountId: { in: [...chunk] },
+                    sourceMemberKey: { in: distinctSourceMemberKeys },
+                },
+                select: {
+                    recipientAccountId: true,
+                    sourceMemberKey: true,
+                    sourceVersion: true,
+                    recipientMode: true,
+                    recipientContentPublicKeyFingerprint: true,
+                },
+            });
+            for (const row of existingRows) {
+                existingByTupleKey.set(`${row.recipientAccountId}\u0000${row.sourceMemberKey}`, {
+                    sourceVersion: row.sourceVersion,
+                    recipientMode: row.recipientMode,
+                    recipientContentPublicKeyFingerprint: row.recipientContentPublicKeyFingerprint,
+                });
+            }
+        }
+    }
+
+    type PendingCreate = {
+        resourceId: string;
+        recipientAccountId: string;
+        sourceMemberKey: string;
+        sourceVersion: string;
+        recipientMode: RecipientMode;
+        recipientContentPublicKeyFingerprint: string | null;
+        storedMaterial: Uint8Array<ArrayBuffer>;
+    };
+    const pendingCreates: PendingCreate[] = [];
+    const pendingCreateKeys = new Set<string>();
+    const flushPendingCreates = async () => {
+        if (pendingCreates.length === 0) return;
+        const batch = pendingCreates.splice(0, pendingCreates.length);
+        pendingCreateKeys.clear();
+        for (const chunk of portableQueryChunks({ values: batch, bindingsPerValue: 7 })) {
+            await tx.teamCredentialRecipientMaterial.createMany({ data: [...chunk] });
+        }
+    };
+
+    const results: TeamCredentialRecipientMaterialUpsertResult[] = [];
+    let changedAnyTuple = false;
+
+    for (const item of input.items) {
+        if (resource.revision !== item.expectedResourceRevision) {
+            results.push({ ok: false, reason: "resource_changed" });
+            continue;
+        }
+        const entitlement = entitlements.get(item.recipientAccountId);
+        if (!entitlement?.ok || !entitlement.mayReceiveDirect) {
+            results.push({
+                ok: false,
+                reason: entitlement && !entitlement.ok && entitlement.reason === "team_seat_required"
+                    ? entitlement.reason
+                    : "access_removed",
+            });
+            continue;
+        }
+        const recipient = recipientAccountsById.get(item.recipientAccountId);
+        if (!recipient) {
+            results.push({ ok: false, reason: "resource_corrupt" });
+            continue;
+        }
+        const recipientCurrentness = deriveAccountEncryptionCurrentnessFromRow(recipient);
+        if (recipientCurrentness.status !== "ready"
+            || recipientCurrentness.currentness.encryptionMode !== item.recipientMode) {
+            results.push({ ok: false, reason: "recipient_binding_changed" });
+            continue;
+        }
+        let stored: TeamCredentialDirectMaterialStoredV1;
+        try {
+            parseTeamCredentialSourceVersionV1(item.sourceVersion);
+            stored = parseTeamCredentialDirectMaterialStoredV1(item.stored);
+        } catch {
+            results.push({ ok: false, reason: "invalid_material" });
+            continue;
+        }
+        if (!isModeCompatible(item.recipientMode, stored)) {
+            results.push({ ok: false, reason: "invalid_material" });
+            continue;
+        }
+        if (!source) {
+            results.push({ ok: false, reason: "resource_corrupt" });
+            continue;
+        }
+        const sourceCurrentness = sourceCurrentnessByKey.get(item.sourceMemberKey);
+        if (!sourceCurrentness
+            || sourceCurrentness.status !== "current"
+            || (stored.t === "plain"
+                && computeTeamCredentialSourceMemberKeyV1(stored.v.sourceMember) !== item.sourceMemberKey)) {
+            results.push({ ok: false, reason: "source_changed" });
+            continue;
+        }
+        if (sourceCurrentness.sourceVersion !== null
+            && !matchesTeamCredentialSourceVersionBasisV1(item.sourceVersion, sourceCurrentness.sourceVersion)) {
+            results.push({ ok: false, reason: "source_changed" });
+            continue;
+        }
+        if (!currentPublishedSourceVersions) {
+            results.push({ ok: false, reason: "resource_corrupt" });
+            continue;
+        }
+        const publishedSourceVersion = currentPublishedSourceVersions[item.sourceMemberKey] ?? null;
+        const advancesPublication = publishedSourceVersion !== item.sourceVersion;
+        if (advancesPublication && publishedSourceVersion !== item.expectedPublishedSourceVersion) {
+            results.push({ ok: false, reason: "source_changed" });
+            continue;
+        }
+        if (item.recipientMode === "plain" && item.recipientContentPublicKeyFingerprint !== null) {
+            results.push({ ok: false, reason: "invalid_material" });
+            continue;
+        }
+        if (item.recipientMode === "e2ee" && (
+            !item.recipientContentPublicKeyFingerprint
+            || item.recipientContentPublicKeyFingerprint !== recipientCurrentness.currentness.contentPublicKeyFingerprint
+        )) {
+            results.push({ ok: false, reason: "recipient_binding_changed" });
+            continue;
+        }
+        if (stored.t === "plain" && (
+            stored.v.homeServerIdentityId.length === 0
+            || stored.v.teamId !== resource.teamId
+            || stored.v.resourceId !== input.resourceId
+            || stored.v.resourceRevision !== resource.revision
+            || stored.v.recipientAccountId !== item.recipientAccountId
+            || stored.v.sourceVersion !== item.sourceVersion
+            || computeTeamCredentialSourceMemberKeyV1(stored.v.sourceMember) !== item.sourceMemberKey
+        )) {
+            results.push({ ok: false, reason: "invalid_material" });
+            continue;
+        }
+        const tupleKey = `${item.recipientAccountId}\u0000${item.sourceMemberKey}`;
+        const existing = existingByTupleKey.get(tupleKey);
+        if ((existing?.sourceVersion ?? null) !== item.expectedStoredSourceVersion) {
+            results.push({ ok: false, reason: "source_changed" });
+            continue;
+        }
+        if (existing
+            && !advancesPublication
+            && existing.sourceVersion === item.sourceVersion
+            && existing.recipientMode === item.recipientMode
+            && existing.recipientContentPublicKeyFingerprint === item.recipientContentPublicKeyFingerprint) {
+            results.push({
+                ok: true,
+                resourceId: input.resourceId,
+                recipientAccountId: item.recipientAccountId,
+                sourceMemberKey: item.sourceMemberKey,
+                sourceVersion: item.sourceVersion,
+                changed: false,
+            });
+            continue;
+        }
+        if (advancesPublication) {
+            const nextPublished = {
+                ...currentPublishedSourceVersions,
+                [item.sourceMemberKey]: item.sourceVersion,
+            };
+            const nextPublishedSourceVersions = JSON.stringify(nextPublished);
+            const published = await tx.teamCredentialResource.updateMany({
+                where: {
+                    id: resource.id,
+                    revision: resource.revision,
+                    directSourceVersionsJson: currentDirectSourceVersionsJson,
+                },
+                data: { directSourceVersionsJson: nextPublishedSourceVersions },
+            });
+            if (published.count !== 1) {
+                results.push({ ok: false, reason: "source_changed" });
+                continue;
+            }
+            currentPublishedSourceVersions[item.sourceMemberKey] = item.sourceVersion;
+            currentDirectSourceVersionsJson = nextPublishedSourceVersions;
+        }
+        const storedMaterial = encodeTeamCredentialRecipientMaterial({
+            resourceId: input.resourceId,
+            recipientAccountId: item.recipientAccountId,
+            sourceMemberKey: item.sourceMemberKey,
+        }, stored);
+        if (existing) {
+            if (pendingCreateKeys.has(tupleKey)) {
+                await flushPendingCreates();
+            }
+            const updated = await tx.teamCredentialRecipientMaterial.updateMany({
+                where: {
+                    resourceId: input.resourceId,
+                    recipientAccountId: item.recipientAccountId,
+                    sourceMemberKey: item.sourceMemberKey,
+                    sourceVersion: item.expectedStoredSourceVersion!,
+                },
+                data: {
+                    sourceVersion: item.sourceVersion,
+                    recipientMode: item.recipientMode,
+                    recipientContentPublicKeyFingerprint: item.recipientContentPublicKeyFingerprint,
+                    storedMaterial,
+                },
+            });
+            if (updated.count !== 1) {
+                results.push({ ok: false, reason: "source_changed" });
+                continue;
+            }
+        } else {
+            pendingCreates.push({
+                resourceId: input.resourceId,
+                recipientAccountId: item.recipientAccountId,
+                sourceMemberKey: item.sourceMemberKey,
+                sourceVersion: item.sourceVersion,
+                recipientMode: item.recipientMode,
+                recipientContentPublicKeyFingerprint: item.recipientContentPublicKeyFingerprint,
+                storedMaterial,
+            });
+            pendingCreateKeys.add(tupleKey);
+        }
+        existingByTupleKey.set(tupleKey, {
+            sourceVersion: item.sourceVersion,
+            recipientMode: item.recipientMode,
+            recipientContentPublicKeyFingerprint: item.recipientContentPublicKeyFingerprint,
+        });
+        changedAnyTuple = true;
+        results.push({
+            ok: true,
+            resourceId: input.resourceId,
+            recipientAccountId: item.recipientAccountId,
+            sourceMemberKey: item.sourceMemberKey,
+            sourceVersion: item.sourceVersion,
+            changed: true,
+        });
+    }
+    await flushPendingCreates();
+    return { ok: true, results, changedAnyTuple };
 }
 
 /**

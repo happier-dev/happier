@@ -13,7 +13,7 @@ import {
     readAccountAlwaysOnCapacityInTx,
 } from '@/app/plans/accountPlanEntitlement';
 import { DEFAULT_PLAN_RETURN_URL } from '@/app/plans/planReturnUrl';
-import { inTx } from '@/storage/inTx';
+import { inReadSnapshot } from '@/storage/inTx';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 
 import { PolarRequestError, type createPolarClient } from './polarClient';
@@ -42,7 +42,7 @@ export function registerAlwaysOnAddOnRoutes(app: Fastify, input: Readonly<{
         if (!table.ok || !table.config?.alwaysOn) return reply.code(409).send(unavailable);
         const addOns = table.config.alwaysOn;
         try {
-            const capacity = await inTx(async tx =>
+            const capacity = await inReadSnapshot(async tx =>
                 await readAccountAlwaysOnCapacityInTx(tx, accountId, table, await readTransactionDatabaseTime(tx)));
             if (!capacity || (capacity.status !== 'active' && units > 0)) return reply.code(409).send(unavailable);
             const allowance = capacity[addOn];
@@ -52,12 +52,12 @@ export function registerAlwaysOnAddOnRoutes(app: Fastify, input: Readonly<{
             if (subscription === null) return reply.code(409).send(unavailable);
             const decrease = units < Math.max(subscription?.units ?? 0, allowance.addOnUnits);
             if (decrease) {
-                const limitFailure = await inTx(async tx => {
+                const limitFailure = await inReadSnapshot(async tx => {
                     const active = await (addOn === 'managedServers' ? countAccountManagedServersInTx(tx, accountId)
                         : countAccountServerMonitorsInTx(tx, accountId));
                     return (allowance.included ?? 0) + units * alwaysOnUnitsPerPack(addOn) < active
                         ? alwaysOnLimitFailure(capacity, addOn, active) : null;
-                });
+                }, { singleStatementRead: true });
                 if (limitFailure) return reply.code(409).send(limitFailure);
             }
             if (!subscription && units > 0) {

@@ -1,6 +1,7 @@
 import type { Tx } from "@/storage/inTx";
 import { acquireTeamMembershipAccountAdmissionInTx } from "../memberships/membershipService";
 import {
+    hasAdmittedTeamSessionAccessScopeInTx,
     withTeamSessionAccessEffectsInTx,
     type TeamSessionAccessImpacts,
 } from "../memberships/sessionAccessEffects";
@@ -86,11 +87,22 @@ export async function applyTeamGroupContributionInTx(
         sessionAccessImpacts?: TeamSessionAccessImpacts;
     }>,
 ): Promise<TeamGroupContributionResult> {
-    await acquireTeamMembershipAccountAdmissionInTx(tx, { teamId: input.teamId, accountIds: [], membershipIds: [input.teamMembershipId],
-        membershipChange: { kind: "teamGroupMembership", teamId: input.teamId, teamGroupIds: [input.teamGroupId] } });
+    const groupChange = { kind: "teamGroupMembership" as const, teamId: input.teamId, teamGroupIds: [input.teamGroupId] };
+    let member = input.sessionAccessImpacts
+        ? await tx.teamMembership.findUnique({ where: { id: input.teamMembershipId }, select: { accountId: true } })
+        : null;
+    if (!member || !hasAdmittedTeamSessionAccessScopeInTx(tx, input.sessionAccessImpacts, {
+        teamId: input.teamId,
+        accountIds: [member.accountId],
+        change: groupChange,
+    })) {
+        await acquireTeamMembershipAccountAdmissionInTx(tx, {
+            teamId: input.teamId, accountIds: [], membershipIds: [input.teamMembershipId], membershipChange: groupChange,
+        });
+        member = await tx.teamMembership.findUnique({ where: { id: input.teamMembershipId }, select: { accountId: true } });
+    }
     const key = { teamGroupId: input.teamGroupId, teamMembershipId: input.teamMembershipId };
     const existing = await readContributionStateInTx(tx, key);
-    const member = await tx.teamMembership.findUnique({ where: { id: input.teamMembershipId }, select: { accountId: true } });
     return withTeamSessionAccessEffectsInTx(tx, {
         teamId: input.teamId,
         teamGroupId: input.teamGroupId,

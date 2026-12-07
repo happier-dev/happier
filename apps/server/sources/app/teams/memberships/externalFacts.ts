@@ -8,7 +8,7 @@ import { isSeatedTeamRole } from "./effectiveMembership";
 import { hasActiveTeamPlan } from "./teamGrowth";
 import { sessionHistoryAccessOf } from "./sessionHistory";
 import { acquireAccountChangePublicationLocksInTx, assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication } from "@/app/changes/markAccountChanged";
-import { acquireTeamMutationAccountAdmissionInTx, withTeamSessionAccessEffectsInTx, type TeamMutationAdmissionScope, type TeamSessionAccessImpacts } from "./sessionAccessEffects";
+import { acquireTeamMutationAccountAdmissionInTx, hasAdmittedTeamSessionAccessScopeInTx, withTeamSessionAccessEffectsInTx, type TeamMutationAdmissionScope, type TeamSessionAccessImpacts } from "./sessionAccessEffects";
 import {
     TeamExternalGroupBindingMode,
     TeamMembershipStatus,
@@ -126,7 +126,14 @@ export async function applyExternalTeamMembershipInTx(
         publishChange?: boolean;
     }>,
 ): Promise<ExternalMembershipResult> {
-    await acquireTeamMutationAccountAdmissionInTx(tx, { teamId: input.teamId, accountIds: [input.accountId], affectedAccountIds: [input.accountId], membershipChange: { kind: "teamMembership", teamId: input.teamId } });
+    const membershipChange = { kind: "teamMembership" as const, teamId: input.teamId };
+    if (!hasAdmittedTeamSessionAccessScopeInTx(tx, input.sessionAccessImpacts, {
+        teamId: input.teamId, accountIds: [input.accountId], change: membershipChange,
+    })) {
+        await acquireTeamMutationAccountAdmissionInTx(tx, {
+            teamId: input.teamId, accountIds: [input.accountId], affectedAccountIds: [input.accountId], membershipChange,
+        });
+    }
     if (input.source.kind === "directory_source") {
         if (!await readSourceInTx(tx, {
             teamId: input.teamId,
@@ -437,7 +444,14 @@ export async function applyExternalGroupContributionInTx(
         publishChange?: boolean;
     }>,
 ): Promise<ExternalGroupContributionResult> {
-    await acquireTeamMutationAccountAdmissionInTx(tx, { teamId: input.teamId, accountIds: [input.accountId], affectedAccountIds: [input.accountId], membershipChange: { kind: "teamGroupMembership", teamId: input.teamId, teamGroupIds: [input.groupId] } });
+    const groupChange = { kind: "teamGroupMembership" as const, teamId: input.teamId, teamGroupIds: [input.groupId] };
+    if (!hasAdmittedTeamSessionAccessScopeInTx(tx, input.sessionAccessImpacts, {
+        teamId: input.teamId, accountIds: [input.accountId], change: groupChange,
+    })) {
+        await acquireTeamMutationAccountAdmissionInTx(tx, {
+            teamId: input.teamId, accountIds: [input.accountId], affectedAccountIds: [input.accountId], membershipChange: groupChange,
+        });
+    }
     const binding = await tx.teamExternalGroupBinding.findUnique({
         where: { id: input.externalGroupBindingId },
         select: {

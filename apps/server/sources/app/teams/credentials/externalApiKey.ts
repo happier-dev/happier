@@ -14,7 +14,10 @@ import {
 } from "@happier-dev/protocol/teams";
 import { AuthTokenAuthenticationEvidenceSnapshotV1Schema } from '@happier-dev/protocol/auth/authToken';
 import { parseAuthenticationEvidenceSnapshot, resolveCurrentAuthenticationEvidenceInTx } from "@/app/auth/authenticationEvidence";
-import { qualifyTeamAuthenticationInTx } from "@/app/auth/entry/qualifyTeamAuthentication";
+import { qualifyTeamAuthenticationInTx, qualifyTeamAuthenticationsInTx } from "@/app/auth/entry/qualifyTeamAuthentication";
+import type { TeamAuthenticationReadCapture } from "@/app/auth/entry/teamAuthenticationReadCapture";
+import { readHomeGovernancePolicyInTx } from "@/app/home/governance/governancePolicy";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { getActivePrismaRuntime } from "@/storage/prisma";
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { acquireTeamMembershipAccountAdmissionInTx } from "../memberships/membershipService";
@@ -108,18 +111,93 @@ function digestMatches(storedDigest: string, suppliedSecret: string): boolean {
     return sha256SecretDigestMatches(storedDigest, suppliedSecret);
 }
 
+async function captureExternalApiKeyListAuthReadsInTx(
+    tx: Tx,
+    input: Readonly<{ teamId: string; accountIds: readonly string[] }>,
+): Promise<ReadonlyMap<string, TeamAuthenticationReadCapture>> {
+    const accountIds = [...new Set(input.accountIds)];
+    if (accountIds.length === 0) return new Map();
+    const [home, providers, connections] = await Promise.all([
+        readHomeGovernancePolicyInTx(tx),
+        tx.identityProviderInstance.findMany({ orderBy: [{ createdAt: "asc" }, { id: "asc" }] }),
+        tx.teamIdentityConnection.findMany({
+            where: {
+                OR: [
+                    { teamId: null },
+                    { teamId: input.teamId },
+                    { providerInstance: { kind: "workos_sso" } },
+                ],
+            },
+            orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        }),
+    ]);
+    const installationIds = [...new Set(providers.flatMap(provider =>
+        provider.githubAppInstallationId ? [provider.githubAppInstallationId] : [],
+    ))];
+    const installations = installationIds.length === 0
+        ? []
+        : await tx.gitHubAppInstallation.findMany({
+            where: { id: { in: installationIds } },
+            include: { registration: true },
+        });
+    const accountsById = new Map<string, NonNullable<TeamAuthenticationReadCapture["account"]>>();
+    const passwordAccountIds = new Set<string>();
+    const identitiesByAccountId = new Map<string, TeamAuthenticationReadCapture["identities"][number][]>();
+    for (const chunk of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const [accounts, passwords, identities] = await Promise.all([
+            tx.account.findMany({
+                where: { id: { in: [...chunk] } },
+                select: { id: true, status: true, publicKey: true, encryptionMode: true },
+            }),
+            tx.accountPasswordCredential.findMany({
+                where: { accountId: { in: [...chunk] } },
+                select: { accountId: true },
+            }),
+            tx.accountIdentity.findMany({
+                where: { accountId: { in: [...chunk] } },
+                select: { id: true, accountId: true, provider: true, eligibilityStatus: true },
+            }),
+        ]);
+        for (const account of accounts) accountsById.set(account.id, account);
+        for (const password of passwords) passwordAccountIds.add(password.accountId);
+        for (const identity of identities) {
+            const list = identitiesByAccountId.get(identity.accountId);
+            if (list) list.push(identity);
+            else identitiesByAccountId.set(identity.accountId, [identity]);
+        }
+    }
+    return new Map(accountIds.map(accountId => [accountId, {
+        home,
+        providers,
+        connections,
+        installations,
+        account: accountsById.get(accountId) ?? null,
+        hasPasswordCredential: passwordAccountIds.has(accountId),
+        identities: identitiesByAccountId.get(accountId) ?? [],
+    } satisfies TeamAuthenticationReadCapture]));
+}
+
 async function project(
     tx: Tx,
     row: ExternalApiKeyRow,
     actorAccountId: string,
     ownEntitlement: TeamCredentialEntitlementDecision | null,
     env = process.env,
+    readCapture?: TeamAuthenticationReadCapture,
 ): Promise<TeamCredentialExternalApiKeySummaryV1 | null> {
-    const qualification = await qualifyTeamAuthenticationInTx(tx, {
-        env, team: row.resource.team, accountId: row.membership.accountId,
-        verifiedCredentialEvidence: parseAuthenticationEvidenceSnapshot(row.authenticationEvidence)?.evidence,
-        operationContext: { kind: "account_automation" },
-    });
+    const qualification = readCapture
+        ? (await qualifyTeamAuthenticationsInTx(tx, {
+            env,
+            teams: [row.resource.team],
+            accountId: row.membership.accountId,
+            verifiedCredentialEvidence: parseAuthenticationEvidenceSnapshot(row.authenticationEvidence)?.evidence,
+            operationContext: { kind: "account_automation" },
+        }, readCapture)).get(row.resource.team.id) ?? { status: "unavailable" as const }
+        : await qualifyTeamAuthenticationInTx(tx, {
+            env, team: row.resource.team, accountId: row.membership.accountId,
+            verifiedCredentialEvidence: parseAuthenticationEvidenceSnapshot(row.authenticationEvidence)?.evidence,
+            operationContext: { kind: "account_automation" },
+        });
     const label = projectTeamCredentialExternalApiKeyLabelForRecipient({
         serialized: row.label,
         recipientAccountId: actorAccountId,
@@ -316,7 +394,20 @@ export async function listTeamCredentialExternalApiKeysInTx(
     if (manager && rows.some(row => row.membership.accountId === input.actorAccountId)) {
         entitlement = await resolveTeamCredentialEntitlementInTx(tx, { resourceId: resource.id, accountId: input.actorAccountId });
     }
-    const keys = await Promise.all(rows.map(row => project(tx, row, input.actorAccountId, entitlement, input.authentication.env)));
+    const readCaptureByAccountId = rows.length > 1 && rows[0]!.resource.team.authenticationPolicy !== null
+        ? await captureExternalApiKeyListAuthReadsInTx(tx, {
+            teamId: resource.teamId,
+            accountIds: rows.map(row => row.membership.accountId),
+        })
+        : null;
+    const keys = await Promise.all(rows.map(row => project(
+        tx,
+        row,
+        input.actorAccountId,
+        entitlement,
+        input.authentication.env,
+        readCaptureByAccountId?.get(row.membership.accountId),
+    )));
     return keys.some((key) => key === null)
         ? { ok: false, error: 'resource_corrupt' }
         : { ok: true, keys: keys.filter((key): key is TeamCredentialExternalApiKeySummaryV1 => key !== null) };

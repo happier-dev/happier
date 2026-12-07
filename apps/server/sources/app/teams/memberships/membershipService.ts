@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
-import { acquireTeamMutationAccountAdmissionInTx, withTeamSessionAccessEffectsInTx, type TeamMutationAdmissionScope, type TeamSessionAccessImpacts } from "./sessionAccessEffects";
+import { acquireTeamMutationAccountAdmissionInTx, hasAdmittedTeamSessionAccessScopeInTx, withTeamSessionAccessEffectsInTx, type TeamMutationAdmissionScope, type TeamSessionAccessImpacts } from "./sessionAccessEffects";
 import {
     AccountStatus,
     type SessionHistoryAccess,
@@ -174,8 +174,14 @@ async function admitTeamMemberWithConfirmedRequestInTx(
     tx: Tx,
     params: TeamMemberAdmissionParams & Readonly<{ confirmedSeatRequestId?: string }>,
 ): Promise<TeamMemberAdmissionResult> {
-    await acquireTeamMutationAccountAdmissionInTx(tx, { teamId: params.teamId, accountIds: [params.accountId],
-        affectedAccountIds: [params.accountId], membershipChange: { kind: "teamMembership", teamId: params.teamId } });
+    const membershipChange = { kind: "teamMembership" as const, teamId: params.teamId };
+    if (!hasAdmittedTeamSessionAccessScopeInTx(tx, params.sessionAccessImpacts, {
+        teamId: params.teamId, accountIds: [params.accountId], change: membershipChange,
+    })) {
+        await acquireTeamMutationAccountAdmissionInTx(tx, {
+            teamId: params.teamId, accountIds: [params.accountId], affectedAccountIds: [params.accountId], membershipChange,
+        });
+    }
     // This membership leaf is the effect-time feature boundary shared by native,
     // invitation, directory, OAuth, and mTLS admission. Callers may also use the
     // same function below as a cheap preflight before starting an external flow,
@@ -308,8 +314,14 @@ export async function setTeamMembershipStatusInTx(
         sessionAccessImpacts?: TeamSessionAccessImpacts;
     }>,
 ): Promise<void> {
-    await acquireTeamMutationAccountAdmissionInTx(tx, { teamId: params.teamId, accountIds: [params.accountId],
-        affectedAccountIds: [params.accountId], membershipChange: { kind: "teamMembership", teamId: params.teamId } });
+    const membershipChange = { kind: "teamMembership" as const, teamId: params.teamId };
+    if (!hasAdmittedTeamSessionAccessScopeInTx(tx, params.sessionAccessImpacts, {
+        teamId: params.teamId, accountIds: [params.accountId], change: membershipChange,
+    })) {
+        await acquireTeamMutationAccountAdmissionInTx(tx, {
+            teamId: params.teamId, accountIds: [params.accountId], affectedAccountIds: [params.accountId], membershipChange,
+        });
+    }
     await withTeamSessionAccessEffectsInTx(tx, {
         teamId: params.teamId,
         accountIds: [params.accountId],

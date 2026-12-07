@@ -27,7 +27,6 @@ import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity
 import { readTeamOperationAuthenticationFromRequest } from "../actorContext";
 import { readTeamCredentialCustodianResourcePageInTx } from './resourceCustodianRead';
 import { publishTeamCredentialMaterialChangedInTx } from "../teamChanges";
-import { acquireTeamMutationAccountAdmissionInTx } from "../memberships/sessionAccessEffects";
 import { classifyMachineDaemonPresence, getMachineDaemonPresenceInventory, type MachineDaemonPresenceInventory } from "@/app/machines/machineDaemonPresence";
 import {
     getMachinePoolCandidateSnapshot,
@@ -61,7 +60,7 @@ import {
     readTeamCredentialDirectMaterialCensusInTx,
     readTeamCredentialPreparationInTx,
     readCurrentTeamCredentialRecipientMaterialInTx,
-    upsertTeamCredentialRecipientMaterialInTx,
+    upsertTeamCredentialRecipientMaterialsBatchInTx,
     withdrawTeamCredentialRecipientMaterialInTx,
 } from "./recipientMaterial";
 import {
@@ -214,24 +213,37 @@ async function projectTeamCredentialBrokerAdministrationReadiness(
     resources: readonly TeamCredentialResourceSummary[],
     privateReadinessResources?: ReadonlyMap<string, TeamCredentialResourceSummary>,
 ): Promise<TeamCredentialResourceSummary[]> {
-    const sourceViews = (await Promise.all(resources.map(async resource => {
+    const missingForProjection = resources.filter(resource =>
+        privateReadinessResources?.get(resource.id) === undefined
+        && !(resource.custodianAccountId === viewerAccountId && resource.source !== null),
+    );
+    const projectedMissingById = new Map<string, TeamCredentialResourceSummary>();
+    if (missingForProjection.length > 0) {
+        await inReadSnapshot(async tx => {
+            for (const resource of missingForProjection) {
+                const projected = await projectTeamCredentialResourceSummaryInTx(
+                    tx,
+                    resource.id,
+                    resource.custodianAccountId,
+                    resource.sourceOwnerDisplayName,
+                );
+                if (projected.ok && projected.resource.source !== null) {
+                    projectedMissingById.set(resource.id, projected.resource);
+                }
+            }
+        });
+    }
+    const sourceViews = resources.flatMap(resource => {
         const prepared = privateReadinessResources?.get(resource.id);
         if (prepared !== undefined) {
-            return { visible: resource, sourceView: prepared, revealPlacement: resource.custodianAccountId === viewerAccountId } as const;
+            return [{ visible: resource, sourceView: prepared, revealPlacement: resource.custodianAccountId === viewerAccountId } as const];
         }
         if (resource.custodianAccountId === viewerAccountId && resource.source !== null) {
-            return { visible: resource, sourceView: resource, revealPlacement: true } as const;
+            return [{ visible: resource, sourceView: resource, revealPlacement: true } as const];
         }
-        const projected = await inReadSnapshot(tx => projectTeamCredentialResourceSummaryInTx(
-            tx,
-            resource.id,
-            resource.custodianAccountId,
-            resource.sourceOwnerDisplayName,
-        ));
-        return projected.ok && projected.resource.source !== null
-            ? { visible: resource, sourceView: projected.resource, revealPlacement: false } as const
-            : null;
-    }))).filter(entry => entry !== null);
+        const projected = projectedMissingById.get(resource.id);
+        return projected ? [{ visible: resource, sourceView: projected, revealPlacement: false } as const] : [];
+    });
     if (sourceViews.length === 0) return [...resources];
     const presenceByAccountId = new Map<string, Awaited<ReturnType<typeof getMachineDaemonPresenceInventory>>>();
     await Promise.all([...new Set(sourceViews.map(entry => entry.sourceView.custodianAccountId))].map(async accountId => {
@@ -709,34 +721,17 @@ export function registerTeamCredentialResourceRoutes(
         const body = TeamCredentialDirectMaterialUpsertRequestV1Schema.safeParse(request.body);
         if (request.validationError || !params.success || !body.success) return fail(reply, "invalid_resource_input");
         const results = await inTx(async tx => {
-            const resource = await tx.teamCredentialResource.findUnique({
-                where: { id: params.data.resourceId },
-                select: { teamId: true },
-            });
-            if (resource?.teamId !== params.data.teamId) {
-                return { ok: false as const, error: "resource_not_found" as const };
-            }
-            // Admit every batch recipient before the first tuple takes the
-            // Team guard; later unavailable recipients still need Account order.
-            await acquireTeamMutationAccountAdmissionInTx(tx, {
+            const batch = await upsertTeamCredentialRecipientMaterialsBatchInTx(tx, {
+                actorAccountId: request.userId,
                 teamId: params.data.teamId,
-                accountIds: [request.userId, ...body.data.items.map(item => item.recipientAccountId)],
+                resourceId: params.data.resourceId,
+                items: body.data.items,
+                authentication: readTeamOperationAuthenticationFromRequest(request),
             });
-            const itemResults: z.infer<typeof TeamCredentialDirectMaterialUpsertResponseV1Schema>["results"] = [];
-            let changedAnyTuple = false;
-            for (const item of body.data.items) {
-                const result = await upsertTeamCredentialRecipientMaterialInTx(tx, {
-                    actorAccountId: request.userId,
-                    resourceId: params.data.resourceId,
-                    authentication: readTeamOperationAuthenticationFromRequest(request),
-                    ...item,
-                });
-                if (!result.ok && (result.reason === "team_authentication_required"
-                    || result.reason === "team_authentication_policy_unavailable")) {
-                    return { ok: false as const, error: result.reason };
-                }
-                if (result.ok && result.changed) changedAnyTuple = true;
-                itemResults.push(result.ok ? {
+            if (!batch.ok) return batch;
+            const itemResults: z.infer<typeof TeamCredentialDirectMaterialUpsertResponseV1Schema>["results"] = batch.results.map((result, index) => {
+                const item = body.data.items[index]!;
+                return result.ok ? {
                     status: "stored" as const,
                     recipientAccountId: result.recipientAccountId,
                     sourceMemberKey: result.sourceMemberKey,
@@ -752,12 +747,12 @@ export function registerTeamCredentialResourceRoutes(
                             : result.reason === "team_authentication_required"
                                 || result.reason === "team_authentication_policy_unavailable"
                                 ? "temporarily_unavailable" as const
-                            : result.reason,
-                });
-            }
+                                : result.reason,
+                };
+            });
             // Only changed material is news to its readers. It does not change
             // source authority and must not start another source census.
-            if (changedAnyTuple) {
+            if (batch.changedAnyTuple) {
                 await publishTeamCredentialMaterialChangedInTx(tx, { teamId: params.data.teamId });
             }
             return { ok: true as const, results: itemResults };

@@ -1052,7 +1052,7 @@ describe("Team credential recipient material", () => {
             })).toMatchObject({ ok: true, status: "ready", counts: { pending: 0 } });
             const sourceReads = measured.reads.filter(read => /^(connectedServiceAuthGroup|serviceAccountToken)\./.test(read));
             expect(sourceReads).toEqual(["connectedServiceAuthGroup.findUnique"]);
-            expect(measured.reads.filter(read => read === "teamCredentialResource.findUnique")).toHaveLength(3);
+            expect(measured.reads.filter(read => read === "teamCredentialResource.findUnique")).toHaveLength(1);
         });
         await db.connectedServiceAuthGroupMember.updateMany({
             where: { groupDbId: pool.id, credentialId: credential.id },

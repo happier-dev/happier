@@ -43,15 +43,17 @@ async function qualifyTeamBillingOwnerInTx(tx: Tx, input: Readonly<{
     const context = await resolveTeamActorContextInTx(tx, input);
     if (!context?.teamCapabilities.viewTeam) return { ok: false, error: "team_not_found" } as const;
     if (!context.teamCapabilities.manageOwners) return { ok: false, error: "team_forbidden" } as const;
-    return qualifyTeamOperationAuthenticationInTx(tx, { context, ...input.authentication });
+    const qualified = await qualifyTeamOperationAuthenticationInTx(tx, { context, ...input.authentication });
+    return qualified.ok ? { ok: true as const, team: context.team } : qualified;
 }
 
-async function readTeamBillingOfferInTx(tx: Tx, teamId: string, env: NodeJS.ProcessEnv) {
+async function readTeamBillingOfferInTx(
+    tx: Tx,
+    team: Readonly<{ paidSeats: number; planEndsAt: Date | null; autoApproveSeats: boolean }>,
+    env: NodeJS.ProcessEnv,
+) {
     const offer = readHostedTeamOffer(env);
     if (!offer) return null;
-    const team = await tx.team.findUniqueOrThrow({
-        where: { id: teamId }, select: { paidSeats: true, planEndsAt: true, autoApproveSeats: true },
-    });
     const active = hasActiveTeamPlan(team, await readTransactionDatabaseTime(tx));
     const maxMembers = readPlansFeatureEnv(env).teamsMaxMembers;
     const checkoutAvailable = !active
@@ -133,7 +135,7 @@ export function registerTeamBillingRoutes(
                 teamId, actorAccountId: request.userId, authentication: readTeamOperationAuthenticationFromRequest(request, env),
             });
             if (!qualified.ok) return qualified;
-            const billing = await readTeamBillingOfferInTx(tx, teamId, env);
+            const billing = await readTeamBillingOfferInTx(tx, qualified.team, env);
             if (!billing) return { ok: false, error: "teams_unavailable" } as const;
             const members = await tx.teamMembership.findMany({
                 where: { teamId, status: "active" },
@@ -178,13 +180,13 @@ export function registerTeamBillingRoutes(
         const env = await readHomeEffectiveEnv({ env: input.env, request });
         if (!isServerFeatureEnabledForRequest("plans", env)) return reply.code(503).send({ error: "teams_unavailable" });
         const { teamId } = request.params;
-        const admission = await inTx(async tx => {
+        const admission = await inReadSnapshot(async tx => {
             const qualified = await qualifyTeamBillingOwnerInTx(tx, {
                 teamId, actorAccountId: request.userId, authentication: readTeamOperationAuthenticationFromRequest(request, env),
             });
             if (!qualified.ok) return qualified;
             if (!input.canVerifyCheckout) return null;
-            const billing = await readTeamBillingOfferInTx(tx, teamId, env);
+            const billing = await readTeamBillingOfferInTx(tx, qualified.team, env);
             if (!billing?.checkoutAvailable) return null;
             const activeSeats = await countActiveTeamSeats(tx, teamId);
             return { productId: billing.offer.polarProductId, units: resolveTeamSubscriptionUnits(activeSeats) };

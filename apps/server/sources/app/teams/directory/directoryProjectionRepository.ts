@@ -1000,45 +1000,344 @@ async function applyNativeDirectoryFactsInTx(
             boundAccountId: scope && !event ? { in: [...scope.accountIds] } : { not: null },
             ...(userIds === null ? {} : { externalUserId: { in: [...userIds] } }),
         },
-        select: { externalUserId: true, boundAccountId: true, state: true },
+        select: { externalUserId: true, boundAccountId: true, state: true, teamMembershipId: true },
     })))).flat();
     const groupBatches = event
         ? portableQueryChunks({ values: [...event.groups.keys()], bindingsPerValue: 1, fixedBindings: 1 })
         : [null];
-    const bindingSelect = { id: true, teamGroupId: true, externalGroupId: true } as const;
+    const bindingSelect = { id: true, teamGroupId: true, externalGroupId: true, bindingMode: true } as const;
     const bindings = (await Promise.all(groupBatches.map(async groupIds => {
         const where = {
             directorySourceId: sourceId,
             ...(groupIds === null ? {} : { externalGroupId: { in: [...groupIds] } }),
         };
         if (scope) {
-            const selected = await tx.teamExternalGroupBinding.findMany({ where, select: bindingSelect });
-            return selected.map(binding => ({ ...binding, group: null }));
+            const selected = await tx.teamExternalGroupBinding.findMany({
+                where,
+                select: {
+                    ...bindingSelect,
+                    group: { select: { archivedAt: true } },
+                },
+            });
+            return selected.map(binding => ({
+                ...binding,
+                group: { archivedAt: binding.group.archivedAt, memberships: null },
+            }));
         }
         return tx.teamExternalGroupBinding.findMany({
             where,
             select: {
                 ...bindingSelect,
-                group: { select: { memberships: { select: { teamMembership: { select: { accountId: true } } } } } },
+                group: {
+                    select: {
+                        archivedAt: true,
+                        memberships: { select: { teamMembership: { select: { accountId: true } } } },
+                    },
+                },
             },
         });
     }))).flat();
     if (identities.length === 0 && bindings.length === 0) {
         return { published: false, pendingSeatRequestId: null };
     }
+    const existingMembershipByAccountId = new Map<string, Readonly<{
+        id: string;
+        status: string;
+        hasIdentityConnectionManagement: boolean;
+    }>>();
+    const identityAccountIds = [...new Set(identities.flatMap(identity => identity.boundAccountId ?? []))];
+    for (const ids of portableQueryChunks({ values: identityAccountIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.teamMembership.findMany({
+            where: { teamId: current.teamId, accountId: { in: [...ids] } },
+            select: {
+                id: true,
+                accountId: true,
+                status: true,
+                identityConnectionManagement: { select: { teamIdentityConnectionId: true } },
+            },
+        });
+        for (const row of rows) {
+            existingMembershipByAccountId.set(row.accountId, {
+                id: row.id,
+                status: row.status,
+                hasIdentityConnectionManagement: row.identityConnectionManagement !== null,
+            });
+        }
+    }
+    const identitiesToApply = identities.filter((identity) => {
+        if (!identity.boundAccountId) return false;
+        const existing = existingMembershipByAccountId.get(identity.boundAccountId);
+        if (!existing) return true;
+        if (identity.teamMembershipId === null) {
+            // Owned natively or by another source: applyExternalTeamMembershipInTx returns
+            // `managed_elsewhere` / `unchanged` with no writes.
+            return false;
+        }
+        const steadyStateOwned = identity.teamMembershipId === existing.id
+            && !existing.hasIdentityConnectionManagement
+            && ((identity.state === "active" && existing.status === "active")
+                || (identity.state === "suspended" && existing.status === "suspended"));
+        return !steadyStateOwned;
+    });
+
+    const projectedGroupByExternalId = new Map<string, Readonly<{ state: string; externalDisplayName: string }>>();
+    const bindingExternalGroupIds = [...new Set(bindings.map(binding => binding.externalGroupId))];
+    for (const externalGroupIds of portableQueryChunks({ values: bindingExternalGroupIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const projectedGroups = await tx.teamDirectoryGroup.findMany({
+            where: {
+                directorySourceId: sourceId,
+                externalGroupId: { in: [...externalGroupIds] },
+            },
+            select: { externalGroupId: true, state: true, externalDisplayName: true },
+        });
+        for (const group of projectedGroups) {
+            projectedGroupByExternalId.set(group.externalGroupId, {
+                state: group.state,
+                externalDisplayName: group.externalDisplayName,
+            });
+        }
+    }
+
     const accountIds = scope?.accountIds ?? [
         ...identities.flatMap(identity => identity.boundAccountId ?? []),
-        ...bindings.flatMap(binding => binding.group?.memberships.map(member => member.teamMembership.accountId) ?? []),
+        ...bindings.flatMap(binding => binding.group.memberships?.map(member => member.teamMembership.accountId) ?? []),
     ];
     // The whole delta is one Team change. Every leaf below is told not to
     // publish, the affected Accounts are accumulated, and the audience is
     // woken exactly once at the end instead of once per materialized row.
     const changedAccountIds = new Set<string>();
     let teamChanged = false;
+
+    const loadBindingMemberSetsInTx = async (
+        targetBindings: readonly (typeof bindings)[number][],
+    ): Promise<Map<string, Readonly<{ desiredAccountIds: Set<string>; existingAccountIds: Set<string> }>>> => {
+        const result = new Map<string, Readonly<{ desiredAccountIds: Set<string>; existingAccountIds: Set<string> }>>();
+        if (targetBindings.length === 0) return result;
+        if (!scope) {
+            for (const binding of targetBindings) {
+                result.set(binding.id, { desiredAccountIds: new Set<string>(), existingAccountIds: new Set<string>() });
+            }
+            const byExternalGroupId = new Map<string, string[]>();
+            for (const binding of targetBindings) {
+                const list = byExternalGroupId.get(binding.externalGroupId) ?? [];
+                list.push(binding.id);
+                byExternalGroupId.set(binding.externalGroupId, list);
+            }
+            const extGroupIds = [...byExternalGroupId.keys()];
+            for (const groupChunk of portableQueryChunks({ values: extGroupIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+                const projectedMembers = await tx.teamDirectoryGroupMember.findMany({
+                    where: {
+                        directorySourceId: sourceId,
+                        externalGroupId: { in: [...groupChunk] },
+                        identity: directoryGroupContributorIdentityWhere(),
+                    },
+                    select: { externalGroupId: true, identity: { select: { boundAccountId: true } } },
+                });
+                for (const row of projectedMembers) {
+                    if (!row.identity.boundAccountId) continue;
+                    for (const bindingId of byExternalGroupId.get(row.externalGroupId) ?? []) {
+                        result.get(bindingId)!.desiredAccountIds.add(row.identity.boundAccountId);
+                    }
+                }
+            }
+            const bindingIds = targetBindings.map(binding => binding.id);
+            for (const bindingChunk of portableQueryChunks({ values: bindingIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+                const currentContributions = await tx.teamGroupMembershipExternalContribution.findMany({
+                    where: { externalGroupBindingId: { in: [...bindingChunk] } },
+                    select: {
+                        externalGroupBindingId: true,
+                        membership: { select: { teamMembership: { select: { accountId: true } } } },
+                    },
+                });
+                for (const row of currentContributions) {
+                    result.get(row.externalGroupBindingId)?.existingAccountIds.add(row.membership.teamMembership.accountId);
+                }
+            }
+            return result;
+        }
+        for (const binding of targetBindings) {
+            const selectedAccounts = event ? event.groups.get(binding.externalGroupId) : scope?.accountIds;
+            const accountBatches = selectedAccounts
+                ? portableQueryChunks({ values: [...selectedAccounts], bindingsPerValue: 1, fixedBindings: 4 })
+                : [null];
+            const desiredAccountIds = new Set<string>();
+            const existingAccountIds = new Set<string>();
+            for (const accounts of accountBatches) {
+                const accountWhere = accounts === null ? undefined : { in: [...accounts] };
+                const [projectedMembers, currentContributions] = await Promise.all([
+                    tx.teamDirectoryGroupMember.findMany({
+                        where: {
+                            directorySourceId: sourceId,
+                            externalGroupId: binding.externalGroupId,
+                            identity: {
+                                ...directoryGroupContributorIdentityWhere(),
+                                ...(accountWhere ? { boundAccountId: accountWhere } : {}),
+                            },
+                        },
+                        select: { identity: { select: { boundAccountId: true } } },
+                    }),
+                    tx.teamGroupMembershipExternalContribution.findMany({
+                        where: {
+                            externalGroupBindingId: binding.id,
+                            ...(accountWhere ? { membership: { teamMembership: { accountId: accountWhere } } } : {}),
+                        },
+                        select: { membership: { select: { teamMembership: { select: { accountId: true } } } } },
+                    }),
+                ]);
+                for (const { identity } of projectedMembers) {
+                    if (identity.boundAccountId) desiredAccountIds.add(identity.boundAccountId);
+                }
+                for (const { membership } of currentContributions) existingAccountIds.add(membership.teamMembership.accountId);
+            }
+            result.set(binding.id, { desiredAccountIds, existingAccountIds });
+        }
+        return result;
+    };
+
+    if (identitiesToApply.length === 0) {
+        const activeBindings: (typeof bindings)[number][] = [];
+        let requiresFullAudienceEffects = false;
+        const metadataBindings: (typeof bindings)[number][] = [];
+        const removalBindings: (typeof bindings)[number][] = [];
+
+        for (const binding of bindings) {
+            const projectedGroup = projectedGroupByExternalId.get(binding.externalGroupId) ?? null;
+            const wantsMetadata = event ? event.metadataGroupIds.has(binding.externalGroupId) : !scope;
+            if (wantsMetadata) {
+                if (!projectedGroup || projectedGroup.state !== "active") {
+                    removalBindings.push(binding);
+                    requiresFullAudienceEffects = true;
+                    continue;
+                }
+                if (binding.bindingMode === "directory_created") {
+                    metadataBindings.push(binding);
+                    if (binding.group.archivedAt !== null) requiresFullAudienceEffects = true;
+                }
+            } else if (projectedGroup?.state !== "active") {
+                continue;
+            }
+            activeBindings.push(binding);
+        }
+
+        const memberSets = await loadBindingMemberSetsInTx(activeBindings);
+        const mutatedAccountIds = new Set<string>();
+        const pendingAddsByBinding = new Map<string, string[]>();
+        const pendingRemovesByBinding = new Map<string, string[]>();
+        for (const binding of activeBindings) {
+            const sets = memberSets.get(binding.id)!;
+            const adds: string[] = [];
+            const removes: string[] = [];
+            for (const accountId of sets.desiredAccountIds) {
+                if (!sets.existingAccountIds.has(accountId)) {
+                    adds.push(accountId);
+                    mutatedAccountIds.add(accountId);
+                }
+            }
+            for (const accountId of sets.existingAccountIds) {
+                if (!sets.desiredAccountIds.has(accountId)) {
+                    removes.push(accountId);
+                    mutatedAccountIds.add(accountId);
+                }
+            }
+            if (adds.length > 0) pendingAddsByBinding.set(binding.id, adds);
+            if (removes.length > 0) pendingRemovesByBinding.set(binding.id, removes);
+        }
+
+        const applyMetadataAndBindings = async (sessionAccessImpacts?: Parameters<typeof applyExternalGroupContributionInTx>[1]["sessionAccessImpacts"]) => {
+            for (const binding of removalBindings) {
+                const removed = await removeExternalGroupBindingInTx(tx, {
+                    teamId: current.teamId,
+                    bindingId: binding.id,
+                    sessionAccessImpacts,
+                    publishChange: false,
+                });
+                if (removed.status === "already_absent") {
+                    throw new DirectoryProjectionInvariantError("directory Group binding disappeared during reconciliation");
+                }
+                teamChanged = true;
+                for (const accountId of removed.affectedAccountIds) changedAccountIds.add(accountId);
+            }
+            for (const binding of metadataBindings) {
+                const projectedGroup = projectedGroupByExternalId.get(binding.externalGroupId)!;
+                const metadata = await applyExternalManagedGroupInTx(tx, {
+                    teamId: current.teamId,
+                    externalGroupBindingId: binding.id,
+                    desired: "active",
+                    sessionAccessImpacts,
+                    sourceDisplayName: projectedGroup.externalDisplayName,
+                    publishChange: false,
+                });
+                if (metadata.status === "binding_not_found") {
+                    throw new DirectoryProjectionInvariantError("directory Group binding lost its target");
+                }
+                if (metadata.status === "applied") teamChanged = true;
+            }
+            for (const binding of activeBindings) {
+                for (const accountId of pendingAddsByBinding.get(binding.id) ?? []) {
+                    const contribution = await applyExternalGroupContributionInTx(tx, {
+                        teamId: current.teamId,
+                        groupId: binding.teamGroupId,
+                        accountId,
+                        externalGroupBindingId: binding.id,
+                        desired: "present",
+                        historyAccess: current.team.defaultSessionHistoryAccess,
+                        sessionAccessImpacts,
+                        publishChange: false,
+                    });
+                    if (contribution.status === "group_archived") continue;
+                    if (contribution.status === "not_team_member") continue;
+                    if (contribution.status !== "ok") {
+                        throw new DirectoryProjectionInvariantError("directory Group contribution lost its binding or Team membership");
+                    }
+                    if (contribution.outcome !== "unchanged") {
+                        teamChanged = true;
+                        changedAccountIds.add(accountId);
+                    }
+                }
+                for (const accountId of pendingRemovesByBinding.get(binding.id) ?? []) {
+                    const contribution = await applyExternalGroupContributionInTx(tx, {
+                        teamId: current.teamId,
+                        groupId: binding.teamGroupId,
+                        accountId,
+                        externalGroupBindingId: binding.id,
+                        desired: "absent",
+                        historyAccess: current.team.defaultSessionHistoryAccess,
+                        sessionAccessImpacts,
+                        publishChange: false,
+                    });
+                    if (contribution.status !== "ok") {
+                        throw new DirectoryProjectionInvariantError("existing directory Group contribution became invalid");
+                    }
+                    if (contribution.outcome !== "unchanged") {
+                        teamChanged = true;
+                        changedAccountIds.add(accountId);
+                    }
+                }
+            }
+        };
+
+        if (requiresFullAudienceEffects || mutatedAccountIds.size > 0) {
+            const effectAccountIds = requiresFullAudienceEffects ? accountIds : [...mutatedAccountIds];
+            await withTeamSessionAccessEffectsInTx(tx, {
+                teamId: current.teamId, accountIds: effectAccountIds, change: event?.membershipChange,
+            }, async (sessionAccessImpacts) => {
+                await applyMetadataAndBindings(sessionAccessImpacts);
+            });
+        } else {
+            await applyMetadataAndBindings(undefined);
+        }
+        if (!teamChanged) return { published: false, pendingSeatRequestId };
+        await publishTeamChangedInTx(tx, {
+            teamId: current.teamId,
+            additionalAccountIds: [...changedAccountIds],
+        });
+        return { published: true, pendingSeatRequestId };
+    }
+
     await withTeamSessionAccessEffectsInTx(tx, {
         teamId: current.teamId, accountIds, change: event?.membershipChange,
     }, async (sessionAccessImpacts) => {
-        for (const identity of identities) {
+        for (const identity of identitiesToApply) {
             if (!identity.boundAccountId) continue;
             const applied = await applyExternalTeamMembershipInTx(tx, {
                 teamId: current.teamId,
@@ -1074,17 +1373,9 @@ async function applyNativeDirectoryFactsInTx(
             }
         }
 
+        const activeBindings: (typeof bindings)[number][] = [];
         for (const binding of bindings) {
-            const selectedAccounts = event ? event.groups.get(binding.externalGroupId) : scope?.accountIds;
-            const projectedGroup = await tx.teamDirectoryGroup.findUnique({
-                where: {
-                    directorySourceId_externalGroupId: {
-                        directorySourceId: sourceId,
-                        externalGroupId: binding.externalGroupId,
-                    },
-                },
-                select: { state: true, externalDisplayName: true },
-            });
+            const projectedGroup = projectedGroupByExternalId.get(binding.externalGroupId) ?? null;
             if (event ? event.metadataGroupIds.has(binding.externalGroupId) : !scope) {
                 if (!projectedGroup || projectedGroup.state !== "active") {
                     const removed = await removeExternalGroupBindingInTx(tx, {
@@ -1100,60 +1391,33 @@ async function applyNativeDirectoryFactsInTx(
                     for (const accountId of removed.affectedAccountIds) changedAccountIds.add(accountId);
                     continue;
                 }
-                const metadata = await applyExternalManagedGroupInTx(tx, {
-                    teamId: current.teamId,
-                    externalGroupBindingId: binding.id,
-                    desired: "active",
-                    sessionAccessImpacts,
-                    sourceDisplayName: projectedGroup.externalDisplayName,
-                    publishChange: false,
-                });
-                if (metadata.status === "binding_not_found") {
-                    throw new DirectoryProjectionInvariantError("directory Group binding lost its target");
+                if (binding.bindingMode === "directory_created") {
+                    const metadata = await applyExternalManagedGroupInTx(tx, {
+                        teamId: current.teamId,
+                        externalGroupBindingId: binding.id,
+                        desired: "active",
+                        sessionAccessImpacts,
+                        sourceDisplayName: projectedGroup.externalDisplayName,
+                        publishChange: false,
+                    });
+                    if (metadata.status === "binding_not_found") {
+                        throw new DirectoryProjectionInvariantError("directory Group binding lost its target");
+                    }
+                    if (metadata.status === "applied") teamChanged = true;
                 }
-                if (metadata.status === "applied") teamChanged = true;
             } else if (projectedGroup?.state !== "active") {
                 // A Group the last complete observation did not confirm cannot
                 // contribute a roster member during sign-in.
                 continue;
             }
+            activeBindings.push(binding);
+        }
 
-            const accountBatches = selectedAccounts
-                ? portableQueryChunks({ values: [...selectedAccounts], bindingsPerValue: 1, fixedBindings: 4 })
-                : [null];
-            const desiredAccountIds = new Set<string>();
-            const existingAccountIds = new Set<string>();
-            for (const accounts of accountBatches) {
-                const accountWhere = accounts === null ? undefined : { in: [...accounts] };
-                const [projectedMembers, currentContributions] = await Promise.all([
-                    tx.teamDirectoryGroupMember.findMany({
-                        where: {
-                            directorySourceId: sourceId,
-                            externalGroupId: binding.externalGroupId,
-                            identity: {
-                                ...directoryGroupContributorIdentityWhere(),
-                                ...(accountWhere ? { boundAccountId: accountWhere } : {}),
-                            },
-                        },
-                        select: { identity: { select: { boundAccountId: true } } },
-                    }),
-                    // A Team lifetime removed above cascades contributions. The
-                    // outer capture still holds the access before-state.
-                    tx.teamGroupMembershipExternalContribution.findMany({
-                        where: {
-                            externalGroupBindingId: binding.id,
-                            ...(accountWhere ? { membership: { teamMembership: { accountId: accountWhere } } } : {}),
-                        },
-                        select: { membership: { select: { teamMembership: { select: { accountId: true } } } } },
-                    }),
-                ]);
-                for (const { identity } of projectedMembers) {
-                    if (identity.boundAccountId) desiredAccountIds.add(identity.boundAccountId);
-                }
-                for (const { membership } of currentContributions) existingAccountIds.add(membership.teamMembership.accountId);
-            }
+        const memberSets = await loadBindingMemberSetsInTx(activeBindings);
+        for (const binding of activeBindings) {
+            const { desiredAccountIds, existingAccountIds } = memberSets.get(binding.id)!;
             for (const accountId of desiredAccountIds) {
-                if (event && existingAccountIds.has(accountId)) continue;
+                if (existingAccountIds.has(accountId)) continue;
                 const contribution = await applyExternalGroupContributionInTx(tx, {
                     teamId: current.teamId,
                     groupId: binding.teamGroupId,

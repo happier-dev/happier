@@ -27,6 +27,46 @@ export type TeamSessionAccessImpacts = ReadonlyMap<string, Readonly<{
     machine: MachineAccessImpact;
 }>>;
 
+type AdmittedTeamSessionAccessScope = Readonly<{
+    tx: Tx;
+    teamId: string;
+    change: SessionAccessMembershipChange;
+}>;
+
+const admittedTeamSessionAccessScopes = new WeakMap<TeamSessionAccessImpacts, AdmittedTeamSessionAccessScope>();
+
+function sessionAccessChangeCovers(
+    enclosing: SessionAccessMembershipChange,
+    nested: SessionAccessMembershipChange,
+): boolean {
+    if (enclosing.teamId !== nested.teamId) return false;
+    if (enclosing.kind === "teamMembership") return true;
+    if (enclosing.kind === "teamRole") return nested.kind === "teamRole";
+    if (enclosing.kind !== "teamGroupMembership" || nested.kind !== "teamGroupMembership") return false;
+    const coveredGroupIds = new Set(enclosing.teamGroupIds);
+    return nested.teamGroupIds.every(groupId => coveredGroupIds.has(groupId));
+}
+
+/**
+ * True only when an enclosing `withTeamSessionAccessEffectsInTx` on this exact
+ * transaction has already admitted every Account and a covering change scope.
+ */
+export function hasAdmittedTeamSessionAccessScopeInTx(
+    tx: Tx,
+    impacts: TeamSessionAccessImpacts | undefined,
+    input: Readonly<{
+        teamId: string;
+        accountIds: readonly string[];
+        change: SessionAccessMembershipChange;
+    }>,
+): boolean {
+    if (!impacts) return false;
+    const scope = admittedTeamSessionAccessScopes.get(impacts);
+    if (!scope || scope.tx !== tx || scope.teamId !== input.teamId) return false;
+    if (!sessionAccessChangeCovers(scope.change, input.change)) return false;
+    return input.accountIds.every(accountId => impacts.has(accountId));
+}
+
 export type TeamMutationAdmissionScope = Readonly<{
     teamId: string;
     accountIds: readonly string[];
@@ -151,11 +191,18 @@ export async function withTeamSessionAccessEffectsInTx<T>(
         select: { accountId: true },
     })).map(member => member.accountId);
     const uniqueAccountIds = [...new Set(accountIds)];
-    const impacts = new Map(input.sessionAccessImpacts);
-    const ownedAccountIds = uniqueAccountIds.filter(accountId => !impacts.has(accountId));
     const change = input.change ?? (input.teamGroupId
         ? { kind: "teamGroupMembership" as const, teamId: input.teamId, teamGroupIds: [input.teamGroupId] }
         : { kind: "teamMembership" as const, teamId: input.teamId });
+    if (hasAdmittedTeamSessionAccessScopeInTx(tx, input.sessionAccessImpacts, {
+        teamId: input.teamId,
+        accountIds: uniqueAccountIds,
+        change,
+    })) {
+        return mutate(input.sessionAccessImpacts!);
+    }
+    const impacts = new Map(input.sessionAccessImpacts);
+    const ownedAccountIds = uniqueAccountIds.filter(accountId => !impacts.has(accountId));
     await acquireTeamMutationAccountAdmissionInTx(tx, {
         teamId: input.teamId,
         accountIds: uniqueAccountIds,
@@ -178,6 +225,7 @@ export async function withTeamSessionAccessEffectsInTx<T>(
         impacts.set(accountId, { session: impact, machine });
         owned.push(impact);
     }
+    admittedTeamSessionAccessScopes.set(impacts, { tx, teamId: input.teamId, change });
     const result = await mutate(impacts);
     await applySessionAccessMembershipImpactsInTx(tx, { impacts: owned });
     await applyMachineAccessImpactsInTx(tx, { impacts: machineImpacts.values() });
