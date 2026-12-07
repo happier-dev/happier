@@ -1,4 +1,5 @@
 import { isRecord, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import { projectProviderSessionFailureCause } from '@happier-dev/plugin-sdk/sessions';
 import type {
   AgentAcpModelControls,
   AgentAcpTerminalEvidence,
@@ -74,6 +75,18 @@ export function projectQwenProviderRefusal(evidence: AgentAcpTerminalEvidence): 
         code: 'native_model_not_selectable', phase: 'turn_start',
         failureReason: 'model_selection_required', providerErrorCode: evidence.code,
       } },
+    };
+  }
+  // Qwen Code 0.29.4 puts the upstream status at the start of ACP error.data.details.
+  // Keep the HTTP fact and leave the rest of the upstream message private.
+  if (evidence.code === -32603 && isRecord(evidence.data)
+    && typeof evidence.data.details === 'string' && /^401(?:\s|$)/u.test(evidence.data.details)) {
+    const failureCause = projectProviderSessionFailureCause(evidence, 'turn', { httpStatus: 401 });
+    if (failureCause) return {
+      code: 'acp_turn_failed',
+      severity: 'error',
+      message: 'Qwen Code could not authenticate with the selected Provider.',
+      details: { v: 1, source: 'auth_error', requestErrorCode: evidence.code, failureCause },
     };
   }
   // Qwen Code 0.29.4 reports missing OpenAI launch credentials via ACP authRequired.

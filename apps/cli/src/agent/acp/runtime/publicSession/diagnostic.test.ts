@@ -8,6 +8,8 @@ import { sanitizeNativeAgentSessionBoundaryError } from '@/agent/runtime/registr
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { createPublicAcpDiagnostic } from './diagnostic';
+import { projectQwenProviderRefusal } from '../../../../../../../packages/plugins/qwen/src/agent/providerBinding.js';
+import { QWEN_ACP_RUNTIME_DEFINITION } from '../../../../../../../packages/plugins/qwen/src/agent/acp/definition.js';
 
 it('retains a redacted ACP provider rejection through the published Session issue', () => {
   const error = Object.assign(new Error('Gateway rejected request Authorization: Bearer synthetic-private-token'), {
@@ -32,10 +34,12 @@ it('preserves a more specific native phase and reason instead of replacing them'
 });
 
 
-it.each([false, true, 'recorded' as const, 'invalid-key' as const, 'invalid-argument' as const])('carries a backend refusal through ACP and transcript publication, then recovers (request dump=%s)', async requestDump => {
+it.each([false, true, 'recorded' as const, 'invalid-key' as const, 'invalid-argument' as const, 'qwen-401' as const])('carries a backend refusal through ACP and transcript publication, then recovers (request dump=%s)', async requestDump => {
   // Native privacy projection retains the public first line, never request-dump contents.
   const invalidKey = requestDump === 'invalid-key';
   const googleError = invalidKey || requestDump === 'invalid-argument';
+  const qwenRefusal = requestDump === 'qwen-401';
+  const provider = qwenRefusal ? 'qwen' : 'gemini';
   const requestErrorCode = googleError ? 400 : -32603;
   const expectedMessage = googleError ? 'Bad Request' : requestDump === 'recorded' ? 'Cannot connect to API' : 'Error handling request {';
   const errorInfo = { '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
@@ -60,8 +64,8 @@ it.each([false, true, 'recorded' as const, 'invalid-key' as const, 'invalid-argu
             await new Promise(resolve => setTimeout(resolve, 50));
           }
           process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: r.id, error: { code: ${requestErrorCode},
-            message: ${googleError ? JSON.stringify(httpError) : requestDump === 'recorded' ? JSON.stringify('Internal error: Cannot connect to API: Unable to connect. Is the computer able to access the url?') : JSON.stringify('Error handling request {\n  "message": "Cannot connect to API",\n  "authorization": "Bearer synthetic-private-token"\n}')},
-            data: ${JSON.stringify(requestDump === 'recorded' ? { service: 'session', errorName: 'APIError' } : { limitCategory: 'validation_failed', body: 'PRIVATE_BODY' })},
+            message: ${qwenRefusal ? JSON.stringify('Internal error') : googleError ? JSON.stringify(httpError) : requestDump === 'recorded' ? JSON.stringify('Internal error: Cannot connect to API: Unable to connect. Is the computer able to access the url?') : JSON.stringify('Error handling request {\n  "message": "Cannot connect to API",\n  "authorization": "Bearer synthetic-private-token"\n}')},
+            data: ${JSON.stringify(qwenRefusal ? { details: '401 Controlled credential refusal Authorization: Bearer synthetic-private-token' } : requestDump === 'recorded' ? { service: 'session', errorName: 'APIError' } : { limitCategory: 'validation_failed', body: 'PRIVATE_BODY' })},
           } }) + '\\n');
           continue;
         }
@@ -76,14 +80,18 @@ it.each([false, true, 'recorded' as const, 'invalid-key' as const, 'invalid-argu
       }
     ` });
     const dependencies: PublicAcpComposerDependencies = {
-      pluginId: 'happier.agent.gemini', agentId: 'gemini', signal: new AbortController().signal, isCurrent: () => true,
+      pluginId: 'happier.agent.' + provider, agentId: provider, signal: new AbortController().signal, isCurrent: () => true,
       systemTools: { resolve: async () => ({ toolId: 'gemini-cli', launch: { kind: 'binary', executablePath: process.execPath, args: [script] } }) },
       interactions: { async request() { throw new Error('Unexpected interaction'); } },
       media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
       models: { bind: () => ({ dispose() {} }) }, modes: { bind: () => ({ dispose() {} }) },
     };
     const session = await createPublicAcpSession({ kind: 'create', sessionId: 'session', cwd: directory },
-      { transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'gemini-cli' } } }, dependencies);
+      { transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'gemini-cli' } },
+        ...(qwenRefusal ? { definition: { ...QWEN_ACP_RUNTIME_DEFINITION, sessionUpdates: {
+          ...QWEN_ACP_RUNTIME_DEFINITION.sessionUpdates, projectTerminalEvidence: projectQwenProviderRefusal,
+        } } } : {}),
+      }, dependencies);
     const events: AgentSessionRuntimeEvent[] = [];
     const watch = session.watch(event => { events.push(event); });
     try {
@@ -91,19 +99,21 @@ it.each([false, true, 'recorded' as const, 'invalid-key' as const, 'invalid-argu
       await expect.poll(() => events.some(event => event.kind === 'turn-failed')).toBe(true);
       const failure = events.find(event => event.kind === 'turn-failed');
       if (!failure || failure.kind !== 'turn-failed') throw new Error('Missing turn failure');
-      const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'gemini', error: failure.diagnostic });
-      const expectedCause = invalidKey
+      const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider, error: failure.diagnostic });
+      const expectedCause = qwenRefusal
+        ? { phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401 }
+        : invalidKey
         ? { phase: 'authentication', failureReason: 'authentication_required', providerErrorCode: 'API_KEY_INVALID', httpStatus: 400 }
         : { phase: 'turn', providerErrorCode: googleError ? 'INVALID_ARGUMENT' : requestErrorCode };
-      const source = invalidKey ? 'auth_error' : googleError ? 'agent_status_error' : 'agent_session_error';
+      const source = qwenRefusal || invalidKey ? 'auth_error' : googleError ? 'agent_status_error' : 'agent_session_error';
       expect(issue).toMatchObject({ source, failureCause: expectedCause });
-      if (!googleError) expect(issue.failureCause?.providerErrorMessage).toContain(expectedMessage);
+      if (!googleError && !qwenRefusal) expect(issue.failureCause?.providerErrorMessage).toContain(expectedMessage);
       if (requestDump === 'recorded') {
         expect(issue.failureCause?.providerErrorMessage).toContain('service=session');
         expect(issue.failureCause?.providerErrorMessage).toContain('errorName=APIError');
       }
       const writes: unknown[] = [];
-      const project = createRuntimeFailureTranscriptProjector({ provider: 'gemini', providerName: 'Gemini',
+      const project = createRuntimeFailureTranscriptProjector({ provider, providerName: qwenRefusal ? 'Qwen' : 'Gemini',
         session: { sessionId: 'session', enqueueAgentMessageCommitted: async (_provider, body, options) => {
           writes.push({ body, meta: options.meta });
           return { persisted: true, delivered: true, committedSequence: writes.length };
