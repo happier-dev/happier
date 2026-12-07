@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { useStorage, useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
+import { getStorage, useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readableSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
@@ -12,6 +12,8 @@ const RETIRED_LIST: DiscussionRepositoryListSnapshot = Object.freeze({
 });
 
 const EMPTY_SOURCE_DISPLAY = { labels: new Map<string, readonly string[]>(), unavailable: false };
+const EMPTY_DOC_TITLES: readonly (string | null)[] = [];
+const noSearchSubscription = () => () => {};
 
 export type DiscussionListSearchSnapshot = DiscussionRepositoryListSnapshot & Readonly<{
     /** Active-query availability only, not pending work or corpus incompleteness; false when not searching. */
@@ -26,18 +28,21 @@ export function useDiscussionListSearch(input: Readonly<{
     query: string;
     state: 'active' | 'archived';
     listScope?: DiscussionListScope;
+    list?: DiscussionRepositoryListSnapshot;
 }>): DiscussionListSearchSnapshot {
     const { repository, scope, accountLifetime, query, state, listScope } = input;
-    const readList = React.useCallback(() => repository.getListSnapshot(listScope).lists[state], [repository, listScope, state]);
-    const list = React.useSyncExternalStore(repository.subscribe, readList, readList);
+    const hasQuery = query.trim().length > 0;
+    const readList = React.useCallback(() => input.list ?? repository.getListSnapshot(listScope).lists[state],
+        [input.list, repository, listScope, state]);
+    const list = React.useSyncExternalStore(input.list ? noSearchSubscription : repository.subscribe, readList, readList);
     const subscribeLifetime = React.useCallback((notify: () => void) => {
         const retirement = accountLifetime.onRetire(notify);
         return () => retirement.dispose();
     }, [accountLifetime]);
     const readCurrent = React.useCallback(() => accountLifetime.isCurrent()
         && areServerAccountScopesEqual(accountLifetime.scope, scope), [accountLifetime, scope.serverId, scope.accountId]);
-    const current = React.useSyncExternalStore(subscribeLifetime, readCurrent, readCurrent);
-    const searching = current && query.trim().length > 0;
+    const current = React.useSyncExternalStore(hasQuery ? subscribeLifetime : noSearchSubscription, readCurrent, readCurrent);
+    const searching = current && hasQuery;
     const visible = current ? list : RETIRED_LIST;
     const abort = React.useMemo(() => searching ? new AbortController() : null, [searching, repository, listScope, state, accountLifetime]);
     React.useEffect(() => {
@@ -60,11 +65,17 @@ export function useDiscussionListSearch(input: Readonly<{
         row.anchor?.kind === 'doc' && areServerProfileIdentifiersEquivalent(row.anchor.doc.ref.serverId, scope.serverId)
             ? [row.anchor.doc.ref.artifactId] : []))] : [], [searching, visible.items, scope.serverId]);
     // Artifact headers already opened for this exact Account/Home are sufficient. No source body read.
-    const docTitles = useStorage(useShallow(storage => docIds.map(id => {
-        if (!areServerAccountScopesEqual(storage.profileScope, scope)) return null;
-        const artifact = storage.artifacts[id];
-        return artifact?.isDecrypted === true && !artifact.draft ? artifact.title : null;
-    })));
+    const storage = getStorage();
+    const readDocTitles = useShallow(() => {
+        if (docIds.length === 0) return EMPTY_DOC_TITLES;
+        const state = storage.getState();
+        const inScope = areServerAccountScopesEqual(state.profileScope, scope);
+        return docIds.map(id => {
+            const artifact = inScope ? state.artifacts[id] : undefined;
+            return artifact?.isDecrypted === true && !artifact.draft ? artifact.title : null;
+        });
+    });
+    const docTitles = React.useSyncExternalStore(docIds.length ? storage.subscribe : noSearchSubscription, readDocTitles, readDocTitles);
     // The native Task owner reads the authorized Task list once for all requested ids.
     const taskEntries = React.useMemo(() => searching ? visible.items.flatMap(row =>
         row.anchor?.kind === 'task' ? [row.anchor.entry] : [])
@@ -94,10 +105,10 @@ export function useDiscussionListSearch(input: Readonly<{
     }, [searching, visible.items, addresses, sessionTitles, docIds, docTitles, resolveTask, scope.serverId, tasksSettled]);
     const previous = React.useRef<DiscussionListSearchSnapshot | undefined>(undefined);
     return React.useMemo(() => {
-        const selected = selectDiscussionListSearch(visible, query, sourceDisplay.labels, previous.current);
+        const selected = hasQuery ? selectDiscussionListSearch(visible, query, sourceDisplay.labels, previous.current) : visible;
         const result = selected === previous.current && previous.current.sourceLabelsUnavailable === sourceDisplay.unavailable
             ? previous.current : { ...selected, sourceLabelsUnavailable: sourceDisplay.unavailable };
         previous.current = result;
         return result;
-    }, [visible, query, sourceDisplay]);
+    }, [visible, hasQuery, query, sourceDisplay]);
 }

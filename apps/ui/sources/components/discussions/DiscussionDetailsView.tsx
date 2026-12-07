@@ -105,7 +105,7 @@ import {
 } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { serverAccountScopeKeySuffix, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { type SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { isSessionSurfaceVisible, useSessionSurfaceVisibilitySnapshot } from '@/sync/domains/session/sessionSurfaceVisibility';
+import { useIsSessionSurfaceVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { createDiscussionVisibleReadController } from '@/sync/domains/discussions/discussionVisibleReadController';
 import { useDiscussionHumanPresence } from '@/sync/domains/session/humanPresence/useSessionHumanPresence';
 import { registerDiscussionHumanPresence } from '@/sync/domains/session/humanPresence/sessionHumanPresenceRuntime';
@@ -113,7 +113,8 @@ import { useSetting } from '@/sync/domains/state/storage';
 import { appendSessionDraftText } from '@/components/sessions/composer/sessionDraftAppendAction';
 import type { DiscussionRepository, DiscussionRepositoryMutation } from '@/sync/ops/discussions/discussionRepository';
 import { useDiscussionPost } from './useDiscussionPost';
-import { selectDiscussionThreadAccessState } from '@/sync/ops/discussions/discussionRepository';
+import { useDiscussionComposerSnapshot } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
+import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
@@ -450,9 +451,9 @@ function CreatingDiscussion(props: Omit<DiscussionSurfaceProps, 'draftPresentati
         accountLifetime: props.accountLifetime, create, standaloneSurface: props.standaloneSurface, onClose: props.onClose });
     const target: DiscussionDetailsTarget = props.target.kind === 'discussion' ? props.target
         : created ? { kind: 'discussion', address: props.draftTarget.address, discussionId: created.id } : props.draftTarget;
-    const [repository, snapshot, discussionClient] = useRepository(props.scope, target.address, props.accountLifetime,
+    const [repository, discussionClient] = useRepository(props.scope, target.address, props.accountLifetime,
         target.kind === 'discussion' ? target.discussionId : undefined, props.active);
-    return <DiscussionDetailsContentView {...props} target={target} repository={repository} snapshot={snapshot}
+    return <DiscussionDetailsContentView {...props} target={target} repository={repository}
         discussionClient={discussionClient} draftPresentation={target.kind === 'new' ? draftPresentation : undefined} />;
 }
 
@@ -658,28 +659,31 @@ const DiscussionSourceObserver = React.memo(function DiscussionSourceObserver(pr
 });
 
 function Discussion(props: Omit<DiscussionProps, 'accountLifetime'> & Readonly<{ accountLifetime: ServerCredentialAccountScopeBinding }>) {
-    const [repository, snapshot, discussionClient] = useRepository(props.scope, props.target.address, props.accountLifetime, props.target.discussionId, props.active);
-    return <DiscussionDetailsContentView {...props} repository={repository} snapshot={snapshot} discussionClient={discussionClient} />;
+    const [repository, discussionClient] = useRepository(props.scope, props.target.address, props.accountLifetime, props.target.discussionId, props.active);
+    return <DiscussionDetailsContentView {...props} repository={repository} discussionClient={discussionClient} />;
 }
+
+const selectDiscussionDetailsOpen = (scope: PaneScopeState | null) => scope?.details.isOpen === true
+    || (scope?.right.isOpen === true && scope.right.activeTabId === 'discussionDetails');
+const selectNoDetailsDemand = () => false;
 
 /** The admitted Discussion page shared by route hosts and local product previews. */
 export function DiscussionDetailsContentView(props: DiscussionSurfaceProps & Readonly<{
     repository: DiscussionRepository;
-    snapshot: ReturnType<DiscussionRepository['getSnapshot']>;
     discussionClient: ReturnType<typeof createDiscussionClient>;
 }>) {
-    const { repository, snapshot, discussionClient } = props;
+    const { repository, discussionClient } = props;
     const discussionId = props.target.kind === 'discussion' ? props.target.discussionId : null;
     const attachmentReader = React.useMemo<DiscussionAttachmentReader | null>(() => discussionId ? ({ repository, client: discussionClient,
         discussionId }) : null, [discussionClient, discussionId, repository]);
-    const thread = discussionId ? snapshot.threads[discussionId] : undefined;
+    const snapshot = useDiscussionComposerSnapshot(repository, discussionId, true);
+    const { thread } = snapshot;
+    const railHosted = useDiscussionRightSidebarHosted();
     const pane = useAppPaneScope(useDestinationPaneScopeId(props.hostSessionAddress
         ? createSessionPaneScopeId(props.hostSessionAddress.sessionId, props.hostSessionAddress.serverId)
-        : 'discussion'));
+        : 'discussion'), railHosted ? selectDiscussionDetailsOpen : selectNoDetailsDemand);
     const phoneDetailsPresented = React.useContext(DiscussionPhoneDetailsPresentedContext);
-    const railHosted = useDiscussionRightSidebarHosted();
-    const detailsOpen = railHosted && (pane.scopeState?.details.isOpen === true
-        || (pane.scopeState?.right.isOpen === true && pane.scopeState.right.activeTabId === 'discussionDetails'));
+    const detailsOpen = pane.scopeState === true;
     const summary = thread?.summary ?? (props.initialSummary?.id === discussionId ? props.initialSummary : undefined);
     const hasMessageRunReference = React.useMemo(() =>
         thread?.messages.some(discussionMessageReferencesRun) === true, [thread?.messages]);
@@ -706,10 +710,10 @@ export function DiscussionDetailsContentView(props: DiscussionSurfaceProps & Rea
 
 function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     repository: DiscussionRepository;
-    snapshot: ReturnType<DiscussionRepository['getSnapshot']>;
+    snapshot: ReturnType<typeof useDiscussionComposerSnapshot>;
     source: DiscussionSource | null;
     attachmentReader: DiscussionAttachmentReader | null;
-    pane: ReturnType<typeof useAppPaneScope>;
+    pane: Pick<ReturnType<typeof useAppPaneScope>, 'scopeId' | 'openDetailsTab' | 'closeDetails'>;
     railHosted: boolean;
     detailsPresented: boolean;
     runDataDemanded: boolean;
@@ -722,13 +726,11 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const device = useDeviceType();
     const { theme } = useUnistyles();
     const { repository, snapshot, attachmentReader } = props;
-    const thread = discussionId ? snapshot.threads[discussionId] : undefined;
+    const { thread, accessRevoked, sourceRefused } = snapshot;
     const discussion = thread?.summary ?? null;
-    const { accessRevoked, sourceRefused } = discussionId ? selectDiscussionThreadAccessState(snapshot, discussionId) : { accessRevoked: false, sourceRefused: false };
     const hostViewed = useHostActivelyViewed();
     const layoutPresented = useLayoutPresentationActive();
-    const visibility = useSessionSurfaceVisibilitySnapshot();
-    const surfaceVisible = React.useMemo(() => !props.hostSessionAddress || isSessionSurfaceVisible(props.hostSessionAddress.sessionId, props.hostSessionAddress.serverId), [props.hostSessionAddress, visibility]);
+    const surfaceVisible = useIsSessionSurfaceVisible(props.standaloneSurface ? null : props.hostSessionAddress);
     const { pane, railHosted } = props;
     const presenceTarget = React.useMemo(() => discussionId ? ({ serverId: props.target.address.serverId, discussionId }) : null, [props.target.address.serverId, discussionId]);
     // Data stays active for a covering phone panel. Seen/presentation work also

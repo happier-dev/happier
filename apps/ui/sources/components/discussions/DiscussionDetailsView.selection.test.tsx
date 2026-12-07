@@ -332,9 +332,6 @@ vi.mock('@/hooks/session/useSessionCollaborationAvailability', () => ({
 vi.mock('@/hooks/session/useSessionAgentActivity', () => ({
   useSessionAgentActivityRoster: () => activity,
 }));
-vi.mock('@/sync/ops/discussions/useDiscussionRepositorySnapshot', () => ({
-  useDiscussionRepositorySnapshot: () => snapshot,
-}));
 vi.mock('@/sync/ops/discussions/discussionRepositoryRegistry', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/sync/ops/discussions/discussionRepositoryRegistry')>(),
   getDiscussionRepository: (options: Parameters<typeof actualDiscussionRepositoryRegistry.getDiscussionRepository>[0]) => {

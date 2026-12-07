@@ -48,7 +48,6 @@ export function useDiscussionRepository(
   mount = true,
 ): readonly [
   DiscussionRepository,
-  ReturnType<DiscussionRepository['getSnapshot']>,
   ReturnType<typeof createDiscussionClient>,
 ] {
   const client = React.useMemo(
@@ -65,7 +64,6 @@ export function useDiscussionRepository(
       }),
     [accountLifetime, address, client, scope],
   );
-  const snapshot = useDiscussionRepositorySnapshot(repository);
   React.useEffect(
     () =>
       mount
@@ -77,7 +75,7 @@ export function useDiscussionRepository(
         : undefined,
     [active, discussionId, mount, repository],
   );
-  return [repository, snapshot, client];
+  return [repository, client];
 }
 
 /**
@@ -112,7 +110,7 @@ export function useNewDiscussionCreate(
   });
   // Anchored inline comments (e.g. a Task or Doc margin) never appear in the Home Discussions list,
   // so opening an inline composer must not eagerly mount Account-wide Discussions list syncing.
-  const [repository, snapshot] = useDiscussionRepository(
+  const [repository] = useDiscussionRepository(
     params.scope,
     params.address,
     params.accountLifetime,
@@ -120,6 +118,7 @@ export function useNewDiscussionCreate(
     true,
     params.anchor === undefined,
   );
+  const snapshot = useDiscussionRepositorySnapshot(repository);
   const restoredAttempt =
     draft.pendingMutationAttempt?.kind === 'create'
       ? draft.pendingMutationAttempt

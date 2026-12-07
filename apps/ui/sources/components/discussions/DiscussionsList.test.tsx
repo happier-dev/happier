@@ -683,19 +683,56 @@ describe('DiscussionsList and its Session anchor consumer', () => {
         await repository.refreshList('active');
         const retained = repository.getSnapshot().lists.active.items;
         const project = vi.spyOn(retained, 'map');
+        const getListSnapshot = vi.spyOn(repository, 'getListSnapshot');
+        const retirement = vi.fn(() => ({ dispose() {} }));
         const state = await renderHook(() => useDiscussionListSearch({ repository, scope, query, state: 'active',
-            accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+            list: repository.getSnapshot().lists.active,
+            accountLifetime: { scope, isCurrent: () => true, onRetire: retirement },
         }));
         try {
             expect(state.getCurrent().items).toBe(retained);
             expect(state.getCurrent().sourceLabelsUnavailable).toBe(false);
             expect(list).toHaveBeenCalledTimes(1);
             expect(project.mock.calls.length * retained.length).toBe(0);
+            const counts = { reads: getListSnapshot.mock.calls.length, retirementSubscriptions: retirement.mock.calls.length,
+                requests: list.mock.calls.length - 1 };
+            console.info('DISCUSSION_IDLE_SEARCH_COST', JSON.stringify(counts));
+            expect(counts).toEqual({ reads: 0, retirementSubscriptions: 0, requests: 0 });
         } finally {
             project.mockRestore();
+            getListSnapshot.mockRestore();
             await state.unmount();
             repository.clear();
         }
+    });
+
+    it('pages only on active search and restores the loaded list on clear', async () => {
+        const first = summary('search-first', { title: 'Planning', anchorSessionId: null });
+        const second = summary('search-match', { title: 'Release notes', anchorSessionId: null });
+        discussionApi.list.mockImplementation(async input => input.state === 'archived' ? succeededList([], null)
+            : input.cursor ? succeededList([second], null) : succeededList([first], 'search-page-2'));
+        const { profile, screen } = await renderConversations({ homeList: true, column: true });
+        const row = (id: string) => screen.findByTestId(`session-discussion-row-${id}`);
+        await vi.waitFor(() => expect(row(first.id)).not.toBeNull());
+        const pages = () => discussionApi.list.mock.calls.filter(([input]) => input.cursor === 'search-page-2').length;
+        const idle = pages();
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'agent' as const, serverId: profile.id, runtimeAccountId: credentials.accountId };
+        const search = (searchQuery: string) => act(async () => {
+            expect(await executor.execute('discussion.list.view.set', { serverId: profile.id, accountId: credentials.accountId,
+                filters: { state: 'active', attention: 'any', unreadOnly: false }, searchQuery }, context)).toMatchObject({ ok: true });
+        });
+        await search('release');
+        await vi.waitFor(() => expect(row(second.id)).not.toBeNull());
+        expect(row(first.id)).toBeNull();
+        const active = pages();
+        await search('');
+        await vi.waitFor(() => expect(row(first.id)).not.toBeNull());
+        expect(row(second.id)).not.toBeNull();
+        const cleared = pages();
+        console.info('DISCUSSION_SEARCH_PAGE_COST', JSON.stringify({ idle, active, cleared }));
+        expect({ idle, active, cleared }).toEqual({ idle: 0, active: 1, cleared: 1 });
     });
 
     it('changes real loaded membership through typed Discussion Actions without another list read', async () => {

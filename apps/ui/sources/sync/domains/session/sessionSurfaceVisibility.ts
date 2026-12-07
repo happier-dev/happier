@@ -316,6 +316,16 @@ export function useSessionSurfaceVisibilitySnapshot(): SessionSurfaceVisibilityS
     );
 }
 
+const subscribeWithoutSessionSurface = () => () => {};
+
+/** Observe visibility only for the Session that owns the mounted surface. */
+export function useIsSessionSurfaceVisible(address: SessionAddress | null | undefined): boolean {
+    const sessionId = address?.sessionId;
+    const serverId = address?.serverId;
+    const read = React.useCallback(() => sessionId === undefined || isSessionSurfaceVisible(sessionId, serverId), [sessionId, serverId]);
+    return React.useSyncExternalStore(sessionId === undefined ? subscribeWithoutSessionSurface : subscribeSessionSurfaceVisibility, read, read);
+}
+
 export function useFocusedSessionId(): string | null {
     return useSessionSurfaceVisibilitySnapshot().focusedSessionId;
 }

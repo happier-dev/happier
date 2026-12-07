@@ -3,6 +3,7 @@ import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/us
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { readRegisteredDiscussionRepository, subscribeRegisteredDiscussionRepository } from './discussionRepositoryRegistry';
+import { selectDiscussionThreadAccessState } from './discussionRepository';
 
 import type {
     DiscussionRepository,
@@ -25,17 +26,23 @@ type DiscussionDocSnapshot = Readonly<{
 type DiscussionComposerSnapshot = Readonly<{
     thread: DiscussionRepositoryThreadSnapshot | null;
     mutations: DiscussionRepositorySnapshot['mutations'];
+    accessRevoked: boolean;
+    sourceRefused: boolean;
 }>;
 
-/** A mounted inline composer reads only its thread and posts, never unrelated Home arrivals. */
-export function useDiscussionComposerSnapshot(repository: DiscussionRepository, discussionId: string): DiscussionComposerSnapshot {
+const NO_THREAD_ACCESS_REFUSAL = Object.freeze({ accessRevoked: false, sourceRefused: false });
+const EMPTY_COMPOSER_SNAPSHOT = Object.freeze({ thread: null, mutations: {}, ...NO_THREAD_ACCESS_REFUSAL });
+
+/** A mounted composer reads its thread and posts. Detail surfaces also need the collection refusal fallback. */
+export function useDiscussionComposerSnapshot(repository: DiscussionRepository, discussionId: string | null, includeAccessState = false): DiscussionComposerSnapshot {
     const source = React.useMemo(() => {
         let previous: DiscussionComposerSnapshot | null = null;
         let mutationSource: DiscussionRepositorySnapshot['mutations'] | null = null;
         const read = () => {
+            if (discussionId === null) return EMPTY_COMPOSER_SNAPSHOT;
             const snapshot = repository.getSnapshot();
             const thread = snapshot.threads[discussionId] ?? null;
-            let mutations = previous?.mutations ?? {};
+            let mutations = previous?.mutations ?? EMPTY_COMPOSER_SNAPSHOT.mutations;
             if (mutationSource !== snapshot.mutations) {
                 const next = Object.fromEntries(Object.entries(snapshot.mutations)
                     .filter(([, mutation]) => mutation.kind === 'post' && mutation.discussionId === discussionId));
@@ -43,11 +50,15 @@ export function useDiscussionComposerSnapshot(repository: DiscussionRepository, 
                     || Object.entries(next).some(([key, mutation]) => mutations[key] !== mutation)) mutations = next;
                 mutationSource = snapshot.mutations;
             }
-            if (!previous || previous.thread !== thread || previous.mutations !== mutations) previous = { thread, mutations };
+            const access = includeAccessState ? selectDiscussionThreadAccessState(snapshot, discussionId) : NO_THREAD_ACCESS_REFUSAL;
+            if (!previous || previous.thread !== thread || previous.mutations !== mutations
+                || previous.accessRevoked !== access.accessRevoked || previous.sourceRefused !== access.sourceRefused) {
+                previous = { thread, mutations, ...access };
+            }
             return previous;
         };
-        return { read, subscribe: repository.subscribe };
-    }, [discussionId, repository]);
+        return { read, subscribe: discussionId === null ? subscribeWithoutRepository : repository.subscribe };
+    }, [discussionId, includeAccessState, repository]);
     return React.useSyncExternalStore(source.subscribe, source.read, source.read);
 }
 

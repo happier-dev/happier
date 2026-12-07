@@ -325,7 +325,7 @@ function DiscussionsListReady(props: Readonly<{
     // in it, its source), across the whole list; the list pages to its end while a query is typed.
     const searching = column && query.trim().length > 0;
     const searched = useDiscussionListSearch({ repository, scope: props.scope, accountLifetime: props.accountLifetime,
-        query, state: filters.state, listScope });
+        query, state: filters.state, listScope, list: collection.lists[filters.state] });
     const active = React.useMemo(() => ({ ...collection.lists.active, items: selectDiscussionSummariesForAnchor(collection.lists.active.items, props.anchor) }), [props.anchor, collection.lists.active]);
     const archived = React.useMemo(() => ({ ...collection.lists.archived, items: selectDiscussionSummariesForAnchor(collection.lists.archived.items, props.anchor) }), [props.anchor, collection.lists.archived]);
     const viewerAccountId = props.scope.accountId;
@@ -465,8 +465,8 @@ function DiscussionsListReady(props: Readonly<{
 
     const selectableKeys = React.useMemo(() => items.flatMap(item => item.kind === 'human_discussion' || item.kind === 'archived_discussion'
         ? [item.discussion.id] : []), [items]);
-    const selectionRows = React.useMemo(() => new Map([...active.items, ...archived.items, ...searched.items].map(row => [row.id, row])),
-        [active.items, archived.items, searched.items]);
+    const selectionRows = React.useMemo(() => new Map([...active.items, ...archived.items].map(row => [row.id, row])),
+        [active.items, archived.items]);
     const eligibleKeys = React.useMemo(() => [...selectionRows.keys()], [selectionRows]);
     const selectionStore = useListMultiSelectionController({
         scopeKey: JSON.stringify([props.scope.serverId, props.scope.accountId, anchorSessionId ?? null, view.selectedSpaceId]),

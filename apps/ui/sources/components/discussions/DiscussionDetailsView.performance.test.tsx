@@ -42,7 +42,7 @@ vi.mock('react-native', async () => {
         const id = props.testID ?? '';
         const counter = React.useMemo(() => {
             const counter = createRenderCommitCounter();
-            if (id.startsWith('session-discussion-message-group-')) counters.set(id, counter);
+            if (id === 'session-discussion-details' || id.startsWith('session-discussion-message-group-')) counters.set(id, counter);
             return counter;
         }, [id]);
         useRenderCommitCounter(counter);
@@ -96,6 +96,39 @@ const { DiscussionPhoneSurfaceHost } = await import('./DiscussionRightSidebar');
 const { PresentedDetailNavigationProvider, usePresentedDetailNavigationChrome } = await import('@/components/appShell/rightSidebar/usePresentedDetailNavigation');
 const { TranscriptListShell } = await import('@/components/sessions/transcript/viewport/shell/TranscriptListShell');
 const { Modal } = await import('@/modal');
+
+it('keeps the mounted thread out of unrelated pane, Session visibility and Discussion list updates', async () => {
+    const { serverId, scope, client, accountLifetime } = await prepareLongDiscussion();
+    const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+    const { markSessionSurfaceVisible, markSessionSurfaceHidden } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+    let openBottom: () => void;
+    function PaneControls() {
+        openBottom = useAppPaneScope('discussion').openBottom;
+        return null;
+    }
+    const screen = await renderScreen(<AppPaneProvider><PaneControls /><DiscussionDetailsView active standaloneSurface
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} /></AppPaneProvider>);
+    await vi.waitFor(() => expect(screen.findByTestId('session-discussion-details')).not.toBeNull());
+    await flushHookEffects();
+    const counter = counters.get('session-discussion-details')!;
+    const before = homes.requestsFor('/v1/discussions/committed-thread').length;
+    counter.reset();
+    await act(async () => openBottom());
+    const pane = counter.read();
+    counter.reset();
+    await act(async () => markSessionSurfaceVisible('unrelated-session', serverId));
+    const visibility = counter.read();
+    await act(async () => markSessionSurfaceHidden('unrelated-session', serverId));
+    counter.reset();
+    const repository = getDiscussionRepository({ scope, address: { serverId }, client, accountLifetime });
+    await act(async () => { await repository.refreshList('archived'); });
+    const list = counter.read();
+    const requests = homes.requestsFor('/v1/discussions/committed-thread').length - before;
+    console.info('DISCUSSION_UNRELATED_SCOPE_COST', JSON.stringify({ pane, visibility, list, requests }));
+    const idle = { renders: 0, commits: 0 };
+    expect({ pane, visibility, list, requests }).toEqual({ pane: idle, visibility: idle, list: idle, requests: 0 });
+    await screen.unmount();
+});
 function discussionSuggestions(screen: Awaited<ReturnType<typeof renderScreen>>) {
     const props: React.ComponentProps<typeof AgentInput> = screen.root.findByType(AgentInput).props;
     const source = props.autocompleteSuggestions;
