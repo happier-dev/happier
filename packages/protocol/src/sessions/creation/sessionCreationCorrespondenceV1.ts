@@ -30,6 +30,7 @@ import { ResolvedSessionProjectFilesV1Schema } from '../../machines/machineIsola
 import { SessionProjectFilesSourceV1Schema } from './sessionProjectFilesSourceV1.js';
 import { WorkspaceManifestSchema } from '../../workspaces/manifestSchema.js';
 import { WorkspaceContentPolicyV1Schema } from '../control/handoff/workspaceSyncSchemas.js';
+import { ScmHostingRepositoryIdentityV1Schema } from '../../scm/hostingRepositoryIdentity.js';
 
 /** Exact materialized copy endpoints; Session metadata already owns this private origin. */
 export const SessionProjectFilesOriginV1Schema = lazyZodSchema(() => z.strictObject({
@@ -39,6 +40,14 @@ export const SessionProjectFilesOriginV1Schema = lazyZodSchema(() => z.strictObj
   contentPolicyDigest: z.optional(WorkspaceContentPolicyV1Schema.shape.policyDigest),
 }));
 export type SessionProjectFilesOriginV1 = z.infer<typeof SessionProjectFilesOriginV1Schema>;
+
+/** Private exact Git checkout identity retained for clean archive retirement. */
+export const SessionManagedGitCheckoutV1Schema = lazyZodSchema(() => z.strictObject({
+  repository: ScmHostingRepositoryIdentityV1Schema,
+  targetWorkspace: WorkspaceAddressV2Schema,
+  checkoutPath: z.string().check(z.trim(), z.minLength(1)),
+}));
+export type SessionManagedGitCheckoutV1 = z.infer<typeof SessionManagedGitCheckoutV1Schema>;
 
 /** Immutable birth provenance, validated against Home's admitted resource before Session creation. */
 export const SessionManagedCreationV1Schema = lazyZodSchema(() => z.strictObject({
@@ -128,6 +137,7 @@ const createSessionCreationImmutableRecipeSchema = () => z.strictObject({
   projectFiles: z.optional(ResolvedSessionProjectFilesV1Schema),
   projectFilesSource: z.optional(SessionProjectFilesSourceV1Schema),
   projectFilesOrigin: z.optional(SessionProjectFilesOriginV1Schema),
+  managedGitCheckout: z.optional(SessionManagedGitCheckoutV1Schema),
   /** Internal derivation only; public spawn input cannot author this provenance. */
   managedCreationOrigin: z.optional(z.enum(['machine_policy', 'session_defaults'])),
   nativeSandboxOrigin: z.optional(z.enum(['machine_policy', 'session_defaults'])),

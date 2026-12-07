@@ -34,6 +34,7 @@ const pendingExistingSessionAttachDetailReadSlots: Array<() => void> = [];
 
 export type ExistingSessionAttachContext = Readonly<{
   ok: true;
+  archivedAt?: number | null;
   attachPayload: SessionAttachFilePayload;
   metadata: Metadata | null;
   vendorResumeId: string | null;
@@ -246,6 +247,7 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
     encryptionMode?: unknown;
     metadataLayoutVersion?: unknown;
     ownerMetadata?: unknown;
+    archivedAt?: number | null;
     seq?: unknown;
     pendingExecutionRunIds?: unknown;
   }>;
@@ -344,6 +346,7 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
   if (mode === 'plain') {
     return {
       ok: true,
+      ...(params.rawSession.archivedAt !== undefined ? { archivedAt: params.rawSession.archivedAt } : {}),
       metadata: authorityMetadataRecord as Metadata | null,
       attachPayload: {
         v: 2,
@@ -369,6 +372,7 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
 
   return {
     ok: true,
+    ...(params.rawSession.archivedAt !== undefined ? { archivedAt: params.rawSession.archivedAt } : {}),
     metadata: authorityMetadataRecord as Metadata | null,
     attachPayload: {
       v: 2,

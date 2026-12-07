@@ -62,6 +62,11 @@ async function run(choice?: SessionProjectFilesV1, sourceRefusal?: string, facts
       expect(prepared).toMatchObject({ directory: choice?.kind === 'git_clone'
         ? `${targetWorkspace.rootPath}/repository` : targetWorkspace.rootPath, workspace: targetWorkspace });
       if (choice?.kind !== 'git_clone') expect(prepared.sourceWorkspace).toEqual(sourceWorkspace);
+      if (choice?.kind === 'git_clone') expect(prepared).toMatchObject({ managedGitCheckout: {
+        repository: { kind: 'github', repository: prepared.projectFiles?.kind === 'git_clone'
+          ? prepared.projectFiles.source.repository.nameWithOwner.toLowerCase() : undefined }, targetWorkspace,
+        checkoutPath: `${targetWorkspace.rootPath}/repository`,
+      } });
       return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
     },
   });

@@ -10,7 +10,8 @@ import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSess
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
-import { persistSessionProjectFilesOrigin, retainImplicitManagedProjectFilesOrigin, withSessionProjectFilesOrigin } from './sessionProjectFilesOrigin';
+import { persistSessionProjectFilesOrigin, retainImplicitManagedProjectFilesOrigin, withSessionProjectFilesOrigin,
+  retainManagedGitCheckoutWorkspace, persistSessionManagedGitCheckout } from './sessionProjectFilesOrigin';
 
 // Home HTTP is the boundary. The owner-envelope codec, metadata tuple mutation,
 // stored recipe and copied-base codec are real.
@@ -59,6 +60,26 @@ function createHome() {
 }
 
 describe('native copied Project files retained by the existing Session recipe owner', () => {
+  it('retains the exact native Git checkout path and target address in private Session metadata', async () => {
+    const serverId = 'srv_native_git';
+    await seedTestServerProfile({ id: serverId, homeId: serverId, serverUrl: 'https://native-git.invalid' });
+    const raw = createHome();
+    const rows: unknown[] = [];
+    vi.mocked(axios.post).mockImplementation(createProjectAccountRowsHttpBoundary(rows));
+    const creation = { homeId: serverId, managedId: 'native-resource',
+      controller: { machineId: 'controller', installationId: 'installation' } };
+    try {
+      const targetWorkspace = await retainManagedGitCheckoutWorkspace({ credentials, creation,
+        checkoutPath: '/guest/workspaces/session-1' });
+      const checkout = { repository: { kind: 'github' as const, deployment: 'https://github.com', repository: 'owner/project' },
+        targetWorkspace, checkoutPath: '/guest/workspaces/session-1' };
+      const retained = await persistSessionManagedGitCheckout({ credentials, sessionId: 'same-session', checkout });
+      expect(retained.checkout).toEqual(checkout);
+      expect(retained.snapshot.ownerMetadata).toMatchObject({ system: { sessionCreationCorrespondenceV1: {
+        recipe: { managedGitCheckout: checkout } } } });
+      expect(raw().ownerMetadata).toBeDefined();
+    } finally { withdrawActiveProjectAccountRowsSnapshot(); }
+  });
   it('retains the actual endpoints of an implicit managed Copy once in the owner recipe', async () => {
     const serverId = 'srv_implicit_copy';
     await seedTestServerProfile({ id: serverId, homeId: serverId, serverUrl: 'https://implicit-copy.invalid' });

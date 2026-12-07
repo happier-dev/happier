@@ -1,0 +1,62 @@
+import { describe, expect, it, vi } from 'vitest';
+
+import { createArchivedManagedCheckoutExitRetry, subscribeArchivedManagedCheckoutCleanup } from './subscribeArchivedManagedCheckoutCleanup';
+
+describe('archived managed checkout cleanup', () => {
+  it('uses the archive wake and reconciles missed archived Sessions from retained directory records', async () => {
+    let archived: ((change: { sessionId: string; archived: boolean }) => void | Promise<void>) | undefined;
+    const cleanup = vi.fn(async (_sessionId: string) => {});
+    const stop = subscribeArchivedManagedCheckoutCleanup({
+      onSessionArchivedStateChange: listener => { archived = listener; return () => { archived = undefined; }; },
+      listRetainedSessionIds: async () => ['clean', 'dirty'],
+      cleanup,
+    });
+    await archived?.({ sessionId: 'clean', archived: true });
+    await archived?.({ sessionId: 'unrelated', archived: false });
+    await stop.reconcile();
+    expect(cleanup.mock.calls.map(call => call[0])).toEqual(['clean', 'clean', 'dirty']);
+    stop.dispose();
+    expect(archived).toBeUndefined();
+  });
+
+  it('continues past an unavailable target so another archived checkout can retire', async () => {
+    const cleanup = vi.fn(async (sessionId: string) => {
+      if (sessionId === 'offline') throw new Error('target_offline');
+    });
+    const stop = subscribeArchivedManagedCheckoutCleanup({
+      onSessionArchivedStateChange: () => () => {},
+      listRetainedSessionIds: async () => ['offline', 'clean'],
+      cleanup,
+    });
+    expect(await stop.reconcile()).toEqual({ failedSessionIds: ['offline'] });
+    expect(cleanup.mock.calls.map(call => call[0])).toEqual(['offline', 'clean']);
+  });
+
+  it('does not delay the Account change cursor while a target is offline', async () => {
+    let archived: ((change: { sessionId: string; archived: boolean }) => void | Promise<void>) | undefined;
+    let release!: () => void;
+    const cleanupPending = new Promise<void>(resolve => { release = resolve; });
+    const stop = subscribeArchivedManagedCheckoutCleanup({
+      onSessionArchivedStateChange: listener => { archived = listener; return () => {}; },
+      listRetainedSessionIds: async () => [], cleanup: async () => { await cleanupPending; },
+    });
+    expect(archived?.({ sessionId: 'offline', archived: true })).toBeUndefined();
+    release();
+    stop.dispose();
+  });
+
+  it('retries an archived checkout when another Session on its sandbox exits', async () => {
+    let otherSessionActive = true;
+    const retired: string[] = [];
+    const retry = createArchivedManagedCheckoutExitRetry(async sessionId => {
+      if (otherSessionActive) retry.defer(sessionId);
+      else retired.push(sessionId);
+    });
+    retry.defer('archived');
+    await retry.onSessionExit();
+    expect(retired).toEqual([]);
+    otherSessionActive = false;
+    await retry.onSessionExit();
+    expect(retired).toEqual(['archived']);
+  });
+});

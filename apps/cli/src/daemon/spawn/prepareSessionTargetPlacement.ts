@@ -382,6 +382,7 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
         /** null is settled without a manifest; undefined permits retained-baseline recovery. */
         onWorkspaceSeed?(baseline: WorkspaceManifest | null | undefined, targetWorkspace?: WorkspaceAddressV2,
             contentPolicyDigest?: WorkspaceContentPolicyV1['policyDigest']): void;
+        onManagedGitCheckout?(checkoutPath: string): void;
         prepareSync?(input: Readonly<{ sourceRootPath: string; targetRootPath: string; contentPolicy?: WorkspaceContentPolicyV1;
             mode: Extract<SessionProjectFilesV1, { kind: 'sync' }>['mode']; signal: AbortSignal }>): Promise<Readonly<{
                 relationshipId: string; targetWorkspace?: WorkspaceAddressV2; contentPolicyDigest?: WorkspaceContentPolicyV1['policyDigest'] }>> }>;
@@ -568,6 +569,7 @@ async function prepareSessionTargetWorkspace(
                 acquireGitHubAppCloneToken: input.projectFiles.acquireGitHubAppCloneToken,
                 registry: await input.projectFiles.resolveScmRegistry?.(signal), signal });
             workspace = { hostRoot: input.workspace.hostRoot, targetRoot: materialized.targetRoot };
+            input.projectFiles.onManagedGitCheckout?.(materialized.targetRoot);
             if (materialized.baseline) input.projectFiles.onWorkspaceSeed?.(materialized.baseline);
         } else if (input.projectFiles.projectFilesSourceWorkspace) {
             const sourceWorkspace = input.projectFiles.projectFilesSourceWorkspace;

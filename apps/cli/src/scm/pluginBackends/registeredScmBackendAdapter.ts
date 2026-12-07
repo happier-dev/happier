@@ -549,6 +549,13 @@ export function createRegisteredScmBackendAdapter(input: Readonly<{
         async worktreeRetire({ context, request }) {
             return useWorktreeMutationHandler(runtimeServices, hostingProviderRuntimeServices, input.registration.handlers.worktree?.retire, { context, request });
         },
+        async worktreeRemoveArchivedClean({ context, request }) {
+            const handler = input.registration.handlers.worktree?.removeArchivedClean;
+            if (!handler) return { status: 'unavailable' as const };
+            const result = await useWorktreeMutationHandler(runtimeServices, hostingProviderRuntimeServices,
+                handler, { context, request });
+            return 'status' in result ? result : { status: 'unavailable' as const };
+        },
         async worktreeReinstate({ context, request }) {
             return useWorktreeMutationHandler(runtimeServices, hostingProviderRuntimeServices, input.registration.handlers.worktree?.reinstate, { context, request });
         },

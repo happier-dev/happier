@@ -1,0 +1,81 @@
+import type { ScmArchivedCleanWorktreeRequest, ScmArchivedCleanWorktreeResult } from '@happier-dev/plugin-sdk/scm';
+import { parseScmRemoteUrl } from '@happier-dev/plugin-sdk/scm';
+import { canonicalAbsolutePathsEqual, isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
+import type { ScmBackendContext } from '../types.js';
+import { inspectGitCheckoutIdentity, isGitLinkedWorktreeIdentity, resolveGitMainWorktreePath } from '../checkoutIdentity.js';
+import { canonicalizeRepositoryPath, readRepositoryFileSystem } from '../repositoryFileSystem.js';
+import { runScmCommand } from '../runtime.js';
+import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
+import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
+import { withGitWorktreeMutation } from './worktreeMutationQueue.js';
+
+const unavailable: ScmArchivedCleanWorktreeResult = { status: 'unavailable' };
+const retained = (reason: Extract<ScmArchivedCleanWorktreeResult, { status: 'retained' }>['reason']): ScmArchivedCleanWorktreeResult =>
+  ({ status: 'retained', reason });
+
+/** Git owns the final clean verdict and mutation, in one repository mutation queue. */
+export async function gitWorktreeRemoveArchivedClean(input: Readonly<{
+  context: ScmBackendContext;
+  request: ScmArchivedCleanWorktreeRequest;
+  signal?: AbortSignal;
+}>): Promise<ScmArchivedCleanWorktreeResult> {
+  const { context, request, signal } = input;
+  if (!context.beforeFilesystemMutation || !request.expectedBranchName || !request.expectedRemoteUrl
+      || !request.worktreePath || !parseScmRemoteUrl(request.expectedRemoteUrl)) return unavailable;
+  return withGitWorktreeMutation(context.cwd, async () => {
+    try {
+      signal?.throwIfAborted();
+      const files = readRepositoryFileSystem();
+      const path = await canonicalizeRepositoryPath(request.worktreePath);
+      context.assertFilesystemPathAuthorized?.(path);
+      const source = await files.lstat(path);
+      if (!source.isDirectory() || source.isSymbolicLink()) return retained('checkout_mismatch');
+      const checkout = await inspectGitCheckoutIdentity({ cwd: path });
+      if (!checkout || !isGitLinkedWorktreeIdentity(checkout)
+          || !canonicalAbsolutePathsEqual(checkout.worktreePath, path)) return retained('checkout_mismatch');
+      const command = (cwd: string, args: string[]) => runScmCommand({ bin: 'git', cwd, args,
+        env: buildScmNonInteractiveEnv(), signal });
+      const listed = await command(context.cwd, ['worktree', 'list', '--porcelain', '-z']);
+      if (!listed.success || listed.outputLimitExceeded) return unavailable;
+      const worktrees = parseGitWorktreeListPorcelain({ worktreesOutput: listed.stdout, currentWorktreePath: null });
+      const mainPath = await resolveGitMainWorktreePath({ worktreesOutput: listed.stdout,
+        currentWorktreePath: path, signal });
+      if (!mainPath || canonicalAbsolutePathsEqual(mainPath, path)) return retained('checkout_mismatch');
+      const repository = await inspectGitCheckoutIdentity({ cwd: mainPath });
+      if (!repository || !canonicalAbsolutePathsEqual(repository.commonDirPath, checkout.commonDirPath))
+        return retained('checkout_mismatch');
+      if (!worktrees.some(entry => canonicalAbsolutePathsEqual(entry.path, path))
+          || worktrees.some(entry => !canonicalAbsolutePathsEqual(entry.path, path)
+            && isCanonicalAbsolutePathInsideRoot(path, entry.path))) return retained('checkout_mismatch');
+      const [branch, origin] = await Promise.all([
+        command(path, ['symbolic-ref', '--quiet', '--short', 'HEAD']),
+        command(mainPath, ['remote', 'get-url', 'origin']),
+      ]);
+      if (!branch.success || !origin.success || branch.stdout.trim() !== request.expectedBranchName)
+        return retained('checkout_mismatch');
+      const actual = parseScmRemoteUrl(origin.stdout.trim());
+      const expected = parseScmRemoteUrl(request.expectedRemoteUrl);
+      if (!actual || !expected || JSON.stringify(actual) !== JSON.stringify(expected)) return retained('checkout_mismatch');
+      const clean = async (): Promise<ScmArchivedCleanWorktreeResult | null> => {
+        const status = await command(path, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching']);
+        if (!status.success || status.outputLimitExceeded) return unavailable;
+        if (status.stdout.length !== 0) return retained('changed_files');
+        const published = await command(path, ['for-each-ref', '--format=%(refname)', '--contains', 'HEAD', 'refs/remotes']);
+        if (!published.success || published.outputLimitExceeded) return unavailable;
+        if (!published.stdout.trim()) return retained('unpublished_commits');
+        return null;
+      };
+      const first = await clean();
+      if (first) return first;
+      try { await context.beforeFilesystemMutation(); }
+      catch { return retained('in_use'); }
+      const second = await clean();
+      if (second) return second;
+      const current = await files.lstat(path);
+      if (source.dev !== current.dev || source.ino !== current.ino) return retained('checkout_mismatch');
+      // Never force: Git also refuses a checkout that acquired edits after the last read.
+      const removed = await command(mainPath, ['worktree', 'remove', '--', path]);
+      return removed.success ? { status: 'removed' } : retained('changed_files');
+    } catch { return unavailable; }
+  });
+}

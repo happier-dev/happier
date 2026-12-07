@@ -91,6 +91,8 @@ import type {
     ScmWorktreePruneRequest,
     ScmWorktreePruneResponse,
     ScmWorktreeRemoveRequest,
+    ScmArchivedCleanWorktreeRequest,
+    ScmArchivedCleanWorktreeResult,
     ScmWorktreeRemoveResponse,
     ScmWorktreeRetireRequest,
     ScmWorktreeReinstateRequest,
@@ -700,6 +702,7 @@ export type BackendRuntimeHandlers = Readonly<{
     worktree?: Readonly<{
         create?: (input: BackendRuntimeHandlerInput<ScmWorktreeCreateRequest>) => Promise<ScmWorktreeCreateResponse> | ScmWorktreeCreateResponse;
         remove?: (input: BackendRuntimeHandlerInput<ScmWorktreeRemoveRequest>) => Promise<ScmWorktreeRemoveResponse> | ScmWorktreeRemoveResponse;
+        removeArchivedClean?: (input: BackendRuntimeHandlerInput<ScmArchivedCleanWorktreeRequest>) => Promise<ScmArchivedCleanWorktreeResult> | ScmArchivedCleanWorktreeResult;
         prune?: (input: BackendRuntimeHandlerInput<ScmWorktreePruneRequest>) => Promise<ScmWorktreePruneResponse> | ScmWorktreePruneResponse;
         retire?: (input: BackendRuntimeHandlerInput<ScmWorktreeRetireRequest>) => Promise<ScmWorktreeRemoveResponse> | ScmWorktreeRemoveResponse;
         reinstate?: (input: BackendRuntimeHandlerInput<ScmWorktreeReinstateRequest>) => Promise<ScmWorktreeRemoveResponse> | ScmWorktreeRemoveResponse;

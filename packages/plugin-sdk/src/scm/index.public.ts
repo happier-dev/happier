@@ -170,6 +170,7 @@ export type { ScmWorktreeEnrichmentEntry } from './projections.js';
 export type { ScmWorktreePruneRequest } from './projections.js';
 export type { ScmWorktreePruneResponse } from './projections.js';
 export type { ScmWorktreeRemoveRequest } from './projections.js';
+export type { ScmArchivedCleanWorktreeRequest, ScmArchivedCleanWorktreeResult } from './projections.js';
 export type { ScmWorktreeRemoveResponse } from './projections.js';
 export type { ScmWorktreesEnrichmentRequest } from './projections.js';
 export type { ScmWorktreesEnrichmentResponse } from './projections.js';

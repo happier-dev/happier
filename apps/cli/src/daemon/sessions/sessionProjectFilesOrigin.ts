@@ -3,6 +3,8 @@ import {
   SessionCreationCorrespondenceV1ReadSchema,
   type SessionCreationCorrespondenceV1,
   type SessionProjectFilesOriginV1,
+  type SessionManagedCreationV1,
+  type SessionManagedGitCheckoutV1,
 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { workspaceAddressFromRefV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
@@ -44,6 +46,33 @@ export async function retainImplicitManagedProjectFilesOrigin(input: Readonly<{
   return origin;
 }
 
+/** Register the actual guest checkout through the Account Workspace identity owner. */
+export async function retainManagedGitCheckoutWorkspace(input: Readonly<{
+  credentials: StoredCredentials;
+  creation: SessionManagedCreationV1;
+  checkoutPath: string;
+  sessionCustody?: ProjectAccountSessionCustody;
+  signal?: AbortSignal;
+}>) {
+  const { homeId: serverId, managedId, controller } = input.creation;
+  if (!controller) throw Object.assign(new Error('Managed Git checkout controller is unavailable'),
+    { code: 'project_files_origin_unavailable' });
+  const mutate = createProjectAccountSnapshotMutation({ credentials: input.credentials, serverId,
+    ...(input.sessionCustody ? { sessionCustody: input.sessionCustody } : {}) });
+  let workspace: SessionManagedGitCheckoutV1['targetWorkspace'] | undefined;
+  const result = await mutate(snapshot => {
+    const target = materializeWorkspaceRefForManagedRoot(snapshot.workspaceRefs, { serverId, managedId,
+      controller, rootPath: input.checkoutPath, nowMs: Date.now(), createId: randomUUID });
+    workspace = workspaceAddressFromRefV2(target.workspaceRef);
+    return { ...snapshot, workspaceRefs: target.workspaceRefs };
+  }, input.signal);
+  if (!workspace || (result.status !== 'applied' && result.status !== 'unchanged')) {
+    throw Object.assign(new Error('Managed Git checkout workspace could not be retained'),
+      { code: 'project_files_origin_unavailable' });
+  }
+  return workspace;
+}
+
 export function withSessionProjectFilesOrigin(correspondence: SessionCreationCorrespondenceV1,
   origin: SessionProjectFilesOriginV1): SessionCreationCorrespondenceV1 {
   if (correspondence.recipe.projectFilesOrigin) return correspondence;
@@ -54,8 +83,9 @@ export function withSessionProjectFilesOrigin(correspondence: SessionCreationCor
 }
 
 /** The private birth recipe retains endpoints; managed placement owns the copied base. */
-export async function persistSessionProjectFilesOrigin(input: Readonly<{
-  credentials: StoredCredentials; sessionId: string; origin: SessionProjectFilesOriginV1;
+async function persistSessionRecipe(input: Readonly<{
+  credentials: StoredCredentials; sessionId: string;
+  update(correspondence: SessionCreationCorrespondenceV1): SessionCreationCorrespondenceV1;
 }>) {
   const rawSession = await fetchSessionByIdCompat({ reason: 'session-control', token: input.credentials.token, sessionId: input.sessionId });
   if (!rawSession) throw Object.assign(new Error('Session origin is unavailable'), { code: 'project_files_origin_unavailable' });
@@ -68,15 +98,14 @@ export async function persistSessionProjectFilesOrigin(input: Readonly<{
   const snapshot = await updateSessionMetadataEnvelopeTupleWithRetry({ token: input.credentials.token, sessionId: input.sessionId,
     authority: { kind: 'owner', credentials: input.credentials, accountEncryptionCurrentness }, initialSnapshot, ...crypto,
     mutation: { kind: 'metadata', update: metadata => ({ ...metadata,
-      sessionCreationCorrespondenceV1: withSessionProjectFilesOrigin(
-        SessionCreationCorrespondenceV1ReadSchema.parse(metadata.sessionCreationCorrespondenceV1), input.origin) }) } });
+      sessionCreationCorrespondenceV1: input.update(
+        SessionCreationCorrespondenceV1ReadSchema.parse(metadata.sessionCreationCorrespondenceV1)) }) } });
   if (snapshot.mode !== 'owner') {
     throw Object.assign(new Error('Private Project files origin is unavailable'), { code: 'metadata_privacy_upgrade_required' });
   }
   const { sharedMetadata, ownerMetadata, agentState } = snapshot.value;
   const correspondence = SessionCreationCorrespondenceV1ReadSchema.parse(ownerMetadata.system?.sessionCreationCorrespondenceV1);
-  return {
-    origin: correspondence.recipe.projectFilesOrigin!,
+  return { correspondence,
     snapshot: {
       metadata: sharedMetadata,
       metadataVersion: snapshot.metadataVersion,
@@ -87,4 +116,21 @@ export async function persistSessionProjectFilesOrigin(input: Readonly<{
       ownerMetadataEnvelope: snapshot.ownerMetadataEnvelope,
     } satisfies NonNullable<SessionAttachFilePayload['snapshot']>,
   };
+}
+
+export async function persistSessionProjectFilesOrigin(input: Readonly<{
+  credentials: StoredCredentials; sessionId: string; origin: SessionProjectFilesOriginV1;
+}>) {
+  const retained = await persistSessionRecipe({ credentials: input.credentials, sessionId: input.sessionId,
+    update: correspondence => withSessionProjectFilesOrigin(correspondence, input.origin) });
+  return { origin: retained.correspondence.recipe.projectFilesOrigin!, snapshot: retained.snapshot };
+}
+
+export async function persistSessionManagedGitCheckout(input: Readonly<{
+  credentials: StoredCredentials; sessionId: string; checkout: SessionManagedGitCheckoutV1;
+}>) {
+  const retained = await persistSessionRecipe({ credentials: input.credentials, sessionId: input.sessionId,
+    update: correspondence => correspondence.recipe.managedGitCheckout ? correspondence
+      : { ...correspondence, recipe: { ...correspondence.recipe, managedGitCheckout: input.checkout } } });
+  return { checkout: retained.correspondence.recipe.managedGitCheckout!, snapshot: retained.snapshot };
 }

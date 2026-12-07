@@ -11,9 +11,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import { createScmBackendRegistry } from '@/scm/registry';
+import type { ScmBackend } from '@/scm/types';
+import { createBareRemoteRepository, makeRequest, runGit } from '../../../../../packages/plugins/scm-git/src/operations/repositoryCloneOperations.test-support';
+import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
+import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 import type { ManagedSessionTargetRequest } from '@/machines/managed/acquire';
 import { connectSessionTarget } from '@/subprocess/supervision/sessionTargetRelay';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol';
+import type { ScmRepositoryCloneOutput } from '@happier-dev/protocol/scm/repositoryClone';
 import { createDeferred } from '@/testkit/async/deferred';
 
 import { createSessionHolderSocketPath } from '@/subprocess/supervision/sessionHolder';
@@ -73,6 +78,97 @@ function sessionEnd() {
 }
 
 describe('Session placement on a managed target at spawn', () => {
+    const holderExecutable = resolveSessionHolderExecutablePath();
+    const helperExecutable = resolveProcessCustodySupportExecutable('linux');
+    it.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExecutable)('places two native managed Git Sessions in distinct fresh checkout directories', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'stp-native-clone-')); directories.push(root);
+        const home = join(root, 'guest'); await mkdir(home);
+        const source = join(root, 'controller-source'); await mkdir(source);
+        const remote = createBareRemoteRepository(); directories.push(dirname(remote));
+        const request = makeRequest(root, remote, 'repository');
+        const destinations: string[] = [];
+        const backend = {
+            id: 'example.scm/git', kind: 'git',
+            selection: { modeSelectionScores: { '.git': 100 }, preferenceAllowedModes: ['.git'] },
+            detectRepo: async () => ({ isRepo: false, rootPath: null, mode: null }),
+            repositoryClone: async ({ request: cloneRequest }: { request: { destinationParentPath: string; destinationDirectoryName: string } }) => {
+                const destinationPath = join(cloneRequest.destinationParentPath, cloneRequest.destinationDirectoryName);
+                runGit(cloneRequest.destinationParentPath, ['clone', remote, destinationPath]);
+                destinations.push(destinationPath);
+                // This boundary fixture returns the observed Git head; placement's real route verifies the requested branch.
+                const snapshot = { branch: { head: 'main', detached: false,
+                    headOid: runGit(destinationPath, ['rev-parse', 'HEAD']) } } as unknown as Extract<ScmRepositoryCloneOutput, { success: true }>['snapshot'];
+                return { success: true as const, destinationPath, cloneProtocol: 'https' as const, cloneUrl: remote, snapshot };
+            },
+        } as unknown as ScmBackend;
+        const registry = createScmBackendRegistry([backend]);
+        const execFile = promisify(execFileCallback);
+        const target = { ...(await fakeCustody().open({} as ManagedSessionTargetRequest)), home,
+            holderPath: holderExecutable!, helperPath: helperExecutable!,
+            exec: async (command: string, signal: AbortSignal) => {
+                try { return { status: 0, ...await execFile('sh', ['-c', command], { signal }) }; }
+                catch (error) { const result = error as { code?: number; stdout?: string; stderr?: string };
+                    return { status: result.code ?? 1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }; }
+            }, openChannel: openShellChannel };
+        const launch = (sessionKey: string) => deliverSessionTargetLaunch({ target, sessionKey, runnerEnvironment: {},
+            materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null, agent: null,
+            workspace: { hostRoot: source, targetRoot: source }, onSessionEnd() {},
+            projectFiles: { selection: { kind: 'git_clone', source: { provider: request.provider, repository: request.repository },
+                branch: 'main' }, activeServerDir: root, resolveScmRegistry: async () => registry } });
+        const first = await launch('first-session');
+        const second = await launch('second-session');
+        expect(first.workspace?.targetRoot).not.toBe(second.workspace?.targetRoot);
+        expect(destinations).toEqual([first.workspace?.targetRoot, second.workspace?.targetRoot]);
+    });
+    it.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExecutable)('reuses a requester-bound native repository with separate Session worktrees', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'stp-native-worktrees-')); directories.push(root);
+        const home = join(root, 'guest'); await mkdir(home);
+        const source = join(root, 'controller-source'); await mkdir(source);
+        const remote = createBareRemoteRepository(); directories.push(dirname(remote));
+        const request = makeRequest(root, remote, 'repository');
+        const backend = {
+            id: 'example.scm/git', kind: 'git',
+            selection: { modeSelectionScores: { '.git': 100 }, preferenceAllowedModes: ['.git'] },
+            detectRepo: async () => ({ isRepo: false, rootPath: null, mode: null }),
+            // Plugin callback is the external boundary here; the SCM Git owner's own reuse behavior is tested separately.
+            repositoryClone: async ({ request: cloneRequest }: { request: { destinationParentPath: string; destinationDirectoryName: string;
+                managedCheckout?: { targetPath: string; sessionBranchName: string; branch: string } } }) => {
+                const managed = cloneRequest.managedCheckout;
+                expect(managed).toBeDefined();
+                const repositoryRoot = join(cloneRequest.destinationParentPath, cloneRequest.destinationDirectoryName);
+                const reused = existsSync(repositoryRoot);
+                if (!reused) runGit(cloneRequest.destinationParentPath, ['clone', remote, repositoryRoot]);
+                await mkdir(dirname(managed!.targetPath), { recursive: true });
+                runGit(repositoryRoot, ['worktree', 'add', '-b', managed!.sessionBranchName, managed!.targetPath, managed!.branch]);
+                return { success: true as const, destinationPath: managed!.targetPath, cloneProtocol: 'https' as const,
+                    cloneUrl: remote, repositoryReused: reused, worktreeReused: false };
+            },
+        } as unknown as ScmBackend;
+        const registry = createScmBackendRegistry([backend]);
+        const execFile = promisify(execFileCallback);
+        const target = { ...(await fakeCustody().open({} as ManagedSessionTargetRequest)), home,
+            holderPath: holderExecutable!, helperPath: helperExecutable!,
+            repositoryCacheRoot: join(home, '.happier', 'repositories'),
+            exec: async (command: string, signal: AbortSignal) => {
+                try { return { status: 0, ...await execFile('sh', ['-c', command], { signal }) }; }
+                catch (error) { const result = error as { code?: number; stdout?: string; stderr?: string };
+                    return { status: result.code ?? 1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }; }
+            }, openChannel: openShellChannel };
+        const recordedCheckouts: string[] = [];
+        const launch = (sessionKey: string) => deliverSessionTargetLaunch({ target, sessionKey, runnerEnvironment: {},
+            materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null, agent: null,
+            workspace: { hostRoot: source, targetRoot: source }, onSessionEnd() {},
+            projectFiles: { selection: { kind: 'git_clone', source: { provider: request.provider, repository: request.repository },
+                branch: 'main' }, activeServerDir: root, resolveScmRegistry: async () => registry,
+                onManagedGitCheckout: path => recordedCheckouts.push(path) } });
+        const first = await launch('first-session');
+        const second = await launch('second-session');
+        expect(first.workspace?.targetRoot).not.toBe(second.workspace?.targetRoot);
+        expect(recordedCheckouts).toEqual([first.workspace?.targetRoot, second.workspace?.targetRoot]);
+        expect(runGit(first.workspace!.targetRoot, ['rev-parse', '--git-common-dir']))
+            .toBe(runGit(second.workspace!.targetRoot, ['rev-parse', '--git-common-dir']));
+        expect((await readdir(target.repositoryCacheRoot)).length).toBe(1);
+    });
     it('keeps No folder at the allocated guest directory without reading the controller folder', async () => {
         const target = await fakeCustody().open({} as ManagedSessionTargetRequest);
         const launch = await deliverSessionTargetLaunch({ target, sessionKey: 'empty', runnerEnvironment: {},

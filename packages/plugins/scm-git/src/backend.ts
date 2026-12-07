@@ -54,6 +54,7 @@ import { gitRepositoryInit } from './operations/repositoryInitOperations.js';
 import { gitStashApply, gitStashCreate, gitStashDrop, gitStashList, gitStashPop, gitStashShow } from './operations/stashOperations.js';
 import { gitWorktreeCreate, gitWorktreePrune, gitWorktreeRemove } from './operations/worktreeOperations.js';
 import { gitWorktreeRetire, gitWorktreeReinstate } from './operations/worktreeRetention.js';
+import { gitWorktreeRemoveArchivedClean } from './operations/archivedCleanWorktree.js';
 import { gitIgnoredPaths } from './operations/ignoredPaths.js';
 import { GIT_INSTALLABLE_DEP_ID } from './installables/gitInstallable.js';
 
@@ -154,6 +155,7 @@ export function createGitBackend(): ScmBackend {
         worktreeCreate: gitWorktreeCreate,
         worktreeRemove: gitWorktreeRemove,
         worktreeRetire: gitWorktreeRetire,
+        worktreeRemoveArchivedClean: gitWorktreeRemoveArchivedClean,
         worktreeReinstate: gitWorktreeReinstate,
         worktreePrune: gitWorktreePrune,
         remoteAdd: gitRemoteAdd,
@@ -274,6 +276,7 @@ export function createGitScmBackendRuntimeRegistration(): ScmBackendRuntimeRegis
                 create: backend.worktreeCreate,
                 remove: backend.worktreeRemove,
                 retire: backend.worktreeRetire,
+                removeArchivedClean: backend.worktreeRemoveArchivedClean,
                 reinstate: backend.worktreeReinstate,
                 prune: backend.worktreePrune,
             },

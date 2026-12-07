@@ -1335,6 +1335,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             directoryKind: projectFiles.directory === preparedTarget.directory ? preparedTarget.directoryKind : 'path' as const } : {}),
           sessionCreationCorrespondence: { ...correspondence, recipe: { ...correspondence.recipe,
             ...(projectFiles?.projectFilesOrigin ? { projectFilesOrigin: projectFiles.projectFilesOrigin } : {}),
+            ...(projectFiles?.managedGitCheckout ? { managedGitCheckout: projectFiles.managedGitCheckout } : {}),
             ...(acquired ? { managedCreation: acquired.managedCreation,
               managedCreationOrigin: presetAcquisition ? 'session_defaults' as const : 'machine_policy' as const } : {}),
             ...(concreteProjectFiles ? { projectFiles: concreteProjectFiles } : {}),

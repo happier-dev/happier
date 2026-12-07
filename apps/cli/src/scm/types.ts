@@ -92,6 +92,7 @@ import type {
     ScmWorktreeRemoveResponse,
     ScmBackendId,
 } from '@happier-dev/protocol';
+import type { ScmArchivedCleanWorktreeRequest, ScmArchivedCleanWorktreeResult } from '@happier-dev/plugin-sdk/scm';
 import type { ScmCommitUndoLastRequest, ScmCommitUndoLastResponse, ScmConflictAcceptSideRequest, ScmConflictMarkResolvedRequest } from '@happier-dev/protocol/scm';
 import type { ScmBlameFileRequest, ScmBlameFileResponse, ScmFileAtRevisionRequest, ScmFileAtRevisionResponse } from '@happier-dev/protocol/scm';
 
@@ -367,6 +368,7 @@ export interface ScmBackend {
         request: ScmWorktreeRemoveRequest;
     }): Promise<ScmWorktreeRemoveResponse>;
     worktreeRetire?(input: { context: ScmBackendContext; request: ScmWorktreeRetireRequest }): Promise<ScmWorktreeRemoveResponse>;
+    worktreeRemoveArchivedClean?(input: { context: ScmBackendContext; request: ScmArchivedCleanWorktreeRequest }): Promise<ScmArchivedCleanWorktreeResult>;
     worktreeReinstate?(input: { context: ScmBackendContext; request: ScmWorktreeReinstateRequest }): Promise<ScmWorktreeRemoveResponse>;
     worktreePrune(input: {
         context: ScmBackendContext;

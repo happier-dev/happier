@@ -9,7 +9,8 @@ import { readSessionPlacementProjectFilesV1, type SessionPlacementSelectionV1, t
 import { createDefaultWorkspaceContentPolicyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { buildWorkspaceSyncMaterializationOpenInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import type { ManagedWorkspaceRefV2, WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import type { SessionProjectFilesOriginV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import type { SessionProjectFilesOriginV1, SessionManagedGitCheckoutV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { readScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 
 import type { ScmRepositoryCloneSourceV1 } from '@happier-dev/protocol/scm/repositoryClone';
 import { isResolvedSessionProjectFilesV1, type ResolvedSessionProjectFilesV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
@@ -21,6 +22,7 @@ export type EnrolledSessionProjectFiles = Readonly<{
   workspace?: WorkspaceAddressV2;
   sourceWorkspace?: WorkspaceAddressV2;
   projectFilesOrigin?: SessionProjectFilesOriginV1;
+  managedGitCheckout?: SessionManagedGitCheckoutV1;
 }> | ActionExecuteFailure;
 
 export async function prepareSessionProjectFilesSource(input: Readonly<{
@@ -106,7 +108,12 @@ export async function prepareEnrolledSessionProjectFiles(input: Readonly<{
         ...(choice.gitAccount ? { gitAccount: choice.gitAccount } : {}),
         ...(choice.gitHubApp ? { gitHubApp: choice.gitHubApp } : {}) },
     }), SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.target.role);
-    return cloned.ok ? { ok: true, directory: cloned.opened.directory, workspace: cloned.opened.workspace, projectFiles: choice } : cloned;
+    if (!cloned.ok) return cloned;
+    const repository = readScmHostingRepositoryIdentity({ ...choice.source.provider,
+      nameWithOwner: choice.source.repository.nameWithOwner });
+    return { ok: true, directory: cloned.opened.directory, workspace: cloned.opened.workspace, projectFiles: choice,
+      ...(repository ? { managedGitCheckout: { repository, targetWorkspace: cloned.opened.workspace,
+        checkoutPath: cloned.opened.directory } } : {}) };
   }
   const sourceInput = input.placement ? buildSessionProjectFilesSourceOpenInputV1(input.placement) : null;
   if (!sourceInput) return { ok: false, errorCode: 'source_unavailable', error: 'source_unavailable' };

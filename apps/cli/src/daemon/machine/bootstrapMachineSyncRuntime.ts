@@ -88,6 +88,7 @@ import type { MemoryWorkerHandle } from '../memory/memoryWorker';
 import { createMachineRoleActivationRuntime, type MachineRoleActivationRuntime, type MachineRoleContexts } from '../roles/machineRoleActivation';
 import type { MachineRolesRuntime } from '../roles/machineRolesRuntime';
 import { subscribeManagedSessionDirectoryRemoval } from '../sessions/subscribeManagedSessionDirectoryRemoval';
+import { subscribeArchivedManagedCheckoutCleanup } from '../sessions/subscribeArchivedManagedCheckoutCleanup';
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
 import type { VoiceInferenceWorkerHandle } from '../voiceInference/voiceInferenceWorker';
 import type { DaemonServerWorkScheduler } from '../serverWork';
@@ -625,6 +626,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   requesterServerId?: string;
   resolveCurrentMachineExecutionOriginContext?: () => Promise<CurrentMachineExecutionOriginContext | null>;
   resolveRequesterSessionRuntimeContext?: ResolveRequesterSessionRuntimeContext;
+  cleanupArchivedManagedCheckout?: (sessionId: string) => Promise<void>;
   readRequesterSessionCredentialBindings?: () => Promise<RequesterSessionCredentialBindingsResult>;
   releaseRequesterSessionRuntimeContext?: (context: RequesterSessionRuntimeContext) => Promise<void>;
   dispatchSessionFollowOccurrence?: (request: import('@/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher').SessionFollowOccurrenceDispatch) => Promise<import('@/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher').SessionFollowReceiverRangeResult | import('@/daemon/sessions/sessionActivityChangedContract').SessionActivityChangedResult | void>;
@@ -790,6 +792,7 @@ export async function bootstrapMachineSyncRuntime(
   let voiceBinaryTerminalConsumer: PeerTcpTunnelVoiceBinaryTerminalConsumer | undefined;
   let daemonConnectivityCoordinator: ReturnType<typeof createDaemonConnectivityCoordinator> | null = null;
   let machineConnectionStateCleanup: (() => void) | null = null;
+  let archivedManagedCheckoutCleanup: ReturnType<typeof subscribeArchivedManagedCheckoutCleanup> | null = null;
   let providerAccountSettingsController: ReturnType<typeof createProviderAccountSettingsController> | null = null;
   const stopProviderAccountSettings = async () => {
     await providerAccountSettingsController?.stop();
@@ -1094,6 +1097,17 @@ export async function bootstrapMachineSyncRuntime(
           serverId: params.requesterServerId ?? configuration.activeServerId,
         },
       }));
+      if (params.cleanupArchivedManagedCheckout) {
+        const directories = createManagedSessionDirectories();
+        archivedManagedCheckoutCleanup = subscribeArchivedManagedCheckoutCleanup({
+          onSessionArchivedStateChange: listener => connectedApiMachine.onSessionArchivedStateChange(listener),
+          listRetainedSessionIds: async () => [...new Set((await directories.listRecords())
+            .map(record => record.sessionId).filter((id): id is string => !!id))],
+          cleanup: params.cleanupArchivedManagedCheckout,
+        });
+        const previousCleanup = machineConnectionStateCleanup;
+        machineConnectionStateCleanup = () => { archivedManagedCheckoutCleanup?.dispose(); previousCleanup?.(); };
+      }
     }
     automationWorker = await timeWebLatencyPhase('machine.bootstrap.automation',
       () => params.startAutomationWorkerForMachine(params.machineId));
@@ -2455,6 +2469,11 @@ export async function bootstrapMachineSyncRuntime(
             await usageLimitRecoveryMutationCustody?.bindRecoveredJournals([]);
             if (params.isShuttingDown()) return;
             await params.onMachineConnectionOnline?.();
+            void archivedManagedCheckoutCleanup?.reconcile().then(cleanup => {
+              if (cleanup.failedSessionIds.length) logger.warn('[DAEMON RUN] Archived managed checkout cleanup deferred', {
+                sessionIds: cleanup.failedSessionIds,
+              });
+            }).catch(error => logger.warn('[DAEMON RUN] Archived managed checkout reconciliation deferred', error));
           } finally {
             if (!params.isShuttingDown()) {
               await triggerProviderLegacyProfileMigration();

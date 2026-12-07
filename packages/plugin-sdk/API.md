@@ -3355,6 +3355,8 @@
 | `./scm` | `SCM_COMMIT_PATCH_MAX_LENGTH` | value | any |
 | `./scm` | `SCM_OPERATION_ERROR_CODES` | value | any |
 | `./scm` | `SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN` | value | any |
+| `./scm` | `ScmArchivedCleanWorktreeRequest` | type | any |
+| `./scm` | `ScmArchivedCleanWorktreeResult` | type | any |
 | `./scm` | `ScmBlameCommit` | type | any |
 | `./scm` | `ScmBlameFileRequest` | type | any |
 | `./scm` | `ScmBlameFileRequestSchema` | value | any |

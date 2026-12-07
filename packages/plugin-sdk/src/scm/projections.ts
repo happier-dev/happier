@@ -882,6 +882,15 @@ export type ScmWorktreeRemoveRequest = Pick<ScmStatusSnapshotRequest, 'cwd' | 'b
     confirmed: true;
     authorizationToken: 'remove-worktree';
 };
+/** Host-only archive effect; the backend must prove a clean exact linked checkout before removal. */
+export type ScmArchivedCleanWorktreeRequest = Readonly<{
+    worktreePath: string;
+    expectedBranchName: string;
+    expectedRemoteUrl: string;
+}>;
+export type ScmArchivedCleanWorktreeResult = Readonly<{ status: 'removed' }>
+    | Readonly<{ status: 'retained'; reason: 'checkout_mismatch' | 'changed_files' | 'unpublished_commits' | 'in_use' }>
+    | Readonly<{ status: 'unavailable' }>;
 export type ScmWorktreeRetireRequest = Pick<ScmStatusSnapshotRequest, 'cwd' | 'backendPreference' | 'outcomeVersion'> & {
     worktreePath: string;
     targetPath: string;

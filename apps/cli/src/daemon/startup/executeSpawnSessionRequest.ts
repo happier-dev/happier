@@ -24,7 +24,9 @@ import { deliverSessionTargetLaunch, observeSessionTargetRunnerExit, prepareSess
 import { invalidateVerifiedAgentIsolationMemberReadiness } from '@/daemon/agentIsolation/ensureAgentIsolationMember';
 import { SESSION_TARGET_PLACEMENT_ENV_KEY, type SessionTargetPlacement } from '@/subprocess/supervision/sessionTargetRelay';
 import { registerSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
-import { persistSessionProjectFilesOrigin, retainImplicitManagedProjectFilesOrigin } from '@/daemon/sessions/sessionProjectFilesOrigin';
+import { persistSessionProjectFilesOrigin, retainImplicitManagedProjectFilesOrigin,
+    retainManagedGitCheckoutWorkspace, persistSessionManagedGitCheckout } from '@/daemon/sessions/sessionProjectFilesOrigin';
+import { readScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import type { SessionProjectFilesOriginV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
 import type { SpawnFailureLimitsReader } from '@/processes/spawnFailure/classifySpawnFailure';
@@ -1103,6 +1105,7 @@ export async function executeSpawnSessionRequest(
             let sessionTargetWorkspace: Readonly<{ hostRoot: string; targetRoot: string }> | undefined;
             let sessionTargetBaseline: WorkspaceManifest | null | undefined;
             let sessionTargetOrigin: SessionProjectFilesOriginV1 | undefined;
+            let sessionTargetGitCheckoutPath: string | undefined;
             const sessionTargetKey = optionsWithProviderIsolation.spawnNonce ?? normalizedExistingSessionId ?? randomUUID();
 
 
@@ -1770,6 +1773,7 @@ export async function executeSpawnSessionRequest(
                                         ...(contentPolicyDigest ? { contentPolicyDigest } : {}) };
                                 }
                             },
+                            onManagedGitCheckout: checkoutPath => { sessionTargetGitCheckoutPath = checkoutPath; },
                             resolveScmRegistry: async signal => {
                                 signal.throwIfAborted();
                                 const registry = await resolveDefaultScmBackendRegistry({
@@ -1787,6 +1791,28 @@ export async function executeSpawnSessionRequest(
                         agentCliInstall: { env: params.processEnv ?? process.env },
                         signal: targetPreparationSignal });
                     sessionTargetWorkspace = launch.workspace;
+                    if (sessionTargetGitCheckoutPath && projectFiles?.kind === 'git_clone'
+                        && committedRecipe?.managedCreation && launchExistingSessionId && launchSessionAttachPayload) {
+                        const repository = readScmHostingRepositoryIdentity({ ...projectFiles.source.provider,
+                            nameWithOwner: projectFiles.source.repository.nameWithOwner });
+                        if (repository) {
+                            const bootstrap = requesterRuntime?.bootstrap;
+                            const targetWorkspace = await retainManagedGitCheckoutWorkspace({ credentials: params.credentials,
+                                creation: committedRecipe.managedCreation, checkoutPath: sessionTargetGitCheckoutPath,
+                                ...(bootstrap ? { sessionCustody: {
+                                    accountId: bootstrap.attribution.accountId,
+                                    serverId: bootstrap.homeServerIdentityId ?? bootstrap.attribution.serverId,
+                                    serverHttpBaseUrl: bootstrap.serverHttpBaseUrl,
+                                    isCurrent: () => bootstrap.isCurrent(targetPreparationSignal),
+                                } } : {}), signal: targetPreparationSignal });
+                            const retained = await persistSessionManagedGitCheckout({ credentials: params.credentials,
+                                sessionId: launchExistingSessionId, checkout: { repository, targetWorkspace,
+                                    checkoutPath: sessionTargetGitCheckoutPath } });
+                            launchSessionAttachPayload = { ...launchSessionAttachPayload, snapshot: {
+                                ...launchSessionAttachPayload.snapshot, ...retained.snapshot,
+                            } };
+                        }
+                    }
                     if (!sessionTargetOrigin && committedLaunchSession
                         && !managedPlacement.projectFilesSource && !managedPlacement.projectFilesSourceWorkspace
                         && (projectFiles === undefined || projectFiles?.kind === 'copy_once')) {

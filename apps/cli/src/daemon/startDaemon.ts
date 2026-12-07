@@ -3,6 +3,13 @@ import { rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/
 import { resolveConnectedAccountStatusConsentContext } from './connectedServices/consent/connectedAccountStatusConsent';
 import { createCliPrivateLabelActionOpener } from '@/api/privateLabels';
 import { readSessionTargetHolderArtifacts } from '@/subprocess/supervision/sessionHolderTargetArtifacts';
+import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { resolveExistingSessionAttachContext } from './sessionEncryption/resolveExistingSessionAttachContext';
+import { fetchSessionByIdCompat, fetchSessionListQueryPage } from '@/session/transport/http/sessionsHttp';
+import { readManagedCheckoutAccountUse } from './sessions/readManagedCheckoutAccountUse';
+import { readManagedTargetWorkspaceUse } from './sessions/sessionTargetWorkspaces';
+import { createArchivedManagedCheckoutExitRetry } from './sessions/subscribeArchivedManagedCheckoutCleanup';
+import { retireManagedSessionCheckout } from '@/scm/workspace/retireManagedSessionCheckout';
 import { publishDaemonHostEvent } from './events/publishDaemonHostEvent';
 import { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { readRequesterAccountActionContext } from './sessionEncryption/requesterAccountActionContext';
@@ -1419,6 +1426,7 @@ export async function startDaemon(
       },
       disposePluginRuntimeRegistry: async () => await disposePluginRuntimeRegistry(),
     });
+    let archivedManagedCheckoutExitRetry: ReturnType<typeof createArchivedManagedCheckoutExitRetry> | null = null;
     const {
       loadLocalSessionMetadataForHandoff,
       resolveHostedSessionWorkingDirectory,
@@ -2834,6 +2842,7 @@ export async function startDaemon(
       observeSessionScopeExit: async tracked => {
         const result = await sessionCeiling?.observeRunnerExit(tracked);
         if (result?.status === 'unavailable') logger.warn('[DAEMON RUN] Session scope exit memory evidence unavailable', { sessionId: tracked.happySessionId });
+        void archivedManagedCheckoutExitRetry?.onSessionExit();
       },
       readSpawnFailureLimits: () => machineVitals?.latest()?.limits,
       readMachineResourcesPolicy: () => machineResourcesPolicy?.read() ?? { status: 'unavailable' },
@@ -3886,6 +3895,86 @@ export async function startDaemon(
         ...request, lifetime: AbortSignal.any([request.lifetime, homeTransportCancellation.signal]),
         holder: { version: configuration.currentCliVersion, resolveArtifacts: readSessionTargetHolderArtifacts },
       });
+    const cleanupArchivedManagedCheckout = async (sessionId: string): Promise<void> => {
+      const requester = await resolveRequesterSessionRuntimeContext(sessionId);
+      if (!requester) return;
+      const lifetime = new AbortController();
+      try {
+        if (!await requester.isCurrent(lifetime.signal)) return;
+        const token = requester.bootstrap.credentials.token;
+        const attached = await runWithServerHttpBaseUrl(requester.bootstrap.serverHttpBaseUrl,
+          () => resolveExistingSessionAttachContext({ sessionId, token, credentials: requester.bootstrap.credentials }));
+        if (!attached.ok || typeof attached.archivedAt !== 'number') return;
+        const checkout = readSessionCreationCorrespondence(attached.metadata)?.recipe.managedGitCheckout;
+        const workspace = checkout?.targetWorkspace;
+        if (!checkout || !workspace || workspace.serverId !== requester.bootstrap.attribution.serverId) return;
+        if (workspace.kind !== 'managed') {
+          logger.warn('[DAEMON RUN] Archived managed checkout retained',
+            { sessionId, reason: 'local_project_occupancy_unavailable' });
+          return;
+        }
+        if (workspace.controller.machineId !== machineId
+          || workspace.controller.installationId !== requester.bootstrap.attribution.installationId) return;
+        if (await isSessionAlreadyRunning(sessionId)) {
+          archivedManagedCheckoutExitRetry?.defer(sessionId);
+          return;
+        }
+        const accountHasOtherControllerSession = await readManagedCheckoutAccountUse({
+          sessionId, machineId, managedId: workspace.managedId,
+          readManagedId: async otherSessionId => {
+            const other = await runWithServerHttpBaseUrl(requester.bootstrap.serverHttpBaseUrl,
+              () => resolveExistingSessionAttachContext({ sessionId: otherSessionId, token,
+                credentials: requester.bootstrap.credentials }));
+            if (!other.ok) return null;
+            const recipe = readSessionCreationCorrespondence(other.metadata)?.recipe;
+            const identities = [recipe?.managedCreation?.managedId, recipe?.inPlaceWorkspace?.managedId,
+              recipe?.managedGitCheckout?.targetWorkspace.kind === 'managed'
+                ? recipe.managedGitCheckout.targetWorkspace.managedId : undefined]
+              .filter((id): id is string => !!id);
+            return identities.length && identities.every(id => id === identities[0]) ? identities[0]! : null;
+          },
+          fetchPage: async cursor => await runWithServerHttpBaseUrl(requester.bootstrap.serverHttpBaseUrl,
+            () => fetchSessionListQueryPage({ token, signal: lifetime.signal, query: {
+              v: 1, storage: 'active', includeInactive: false, scope: 'all_accessible', attention: 'any',
+              audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
+              includeAttention: false, ...(cursor ? { cursor } : {}),
+            } })),
+        });
+        if (accountHasOtherControllerSession || isSessionRespawnPending(sessionId)
+          || sessionLaunchActivity.hasInFlightRequests()
+          || readManagedTargetWorkspaceUse({ managedId: workspace.managedId, exceptSessionId: sessionId })) {
+          archivedManagedCheckoutExitRetry?.defer(sessionId);
+          logger.warn('[DAEMON RUN] Archived managed checkout retained', { sessionId, reason: 'checkout_use_unproven' });
+          return;
+        }
+        const target = await managedMachinePolicyAdapter.openProjectWorkspaceTarget({
+          workspace, requesterAccountId: requester.bootstrap.attribution.accountId,
+          lifetime: AbortSignal.any([lifetime.signal, homeTransportCancellation.signal]),
+          holder: { version: configuration.currentCliVersion, resolveArtifacts: readSessionTargetHolderArtifacts },
+        });
+        const result = await retireManagedSessionCheckout({ target, checkoutPath: checkout.checkoutPath,
+          repository: checkout.repository, signal: lifetime.signal,
+          verifyArchivedAndCheckoutUnused: async () => {
+            if (lifetime.signal.aborted || !await requester.isCurrent(lifetime.signal)
+              || isSessionRespawnPending(sessionId) || sessionLaunchActivity.hasInFlightRequests()
+              || readManagedTargetWorkspaceUse({ managedId: workspace.managedId, exceptSessionId: sessionId })
+              || await isSessionAlreadyRunning(sessionId)) return false;
+            const current = await runWithServerHttpBaseUrl(requester.bootstrap.serverHttpBaseUrl,
+              () => fetchSessionByIdCompat({ token, sessionId, reason: 'manual-recovery' }));
+            return typeof current?.archivedAt === 'number';
+          },
+        });
+        if (result.status !== 'removed') logger.warn('[DAEMON RUN] Archived managed checkout retained',
+          { sessionId, ...result });
+      } catch (error) {
+        logger.warn('[DAEMON RUN] Archived managed checkout cleanup unavailable',
+          { sessionId, error: serializeAxiosErrorForLog(error) });
+      } finally {
+        lifetime.abort();
+        await releaseRequesterSessionRuntimeContext(requester);
+      }
+    };
+    archivedManagedCheckoutExitRetry = createArchivedManagedCheckoutExitRetry(cleanupArchivedManagedCheckout);
     const runtimeBootstrap = await startDaemonRuntimeBootstrap({
       quotaStartupSignal: homeTransportCancellation.signal,
       nativeAccountSettingsReady: accountCatalogWarmup.settingsReady,
@@ -4078,6 +4167,7 @@ export async function startDaemon(
       isShuttingDown: admissionDrain.isFinalShutdown,
       isQuiescing: admissionDrain.isPublicationQuiescing,
       bootstrapRuntime: machineBootstrapRuntime = createDaemonMachineBootstrapRuntime({
+        cleanupArchivedManagedCheckout,
         sessionLaunchActivity,
         organizationPolicySummaryV1: metadataForRegistration.organizationPolicySummaryV1,
         ...(machineRoles ? { machineRoles } : {}),

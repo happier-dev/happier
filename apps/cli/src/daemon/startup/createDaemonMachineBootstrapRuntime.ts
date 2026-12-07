@@ -242,6 +242,7 @@ export function createDaemonMachineBootstrapRuntime(
     cancelTemporaryThrottleRecovery?: BootstrapRuntime['cancelTemporaryThrottleRecovery'];
     setDaemonServerWorkOnline: BootstrapRuntime['setDaemonServerWorkOnline'];
     onMachineConnectionOnline: NonNullable<BootstrapRuntime['onMachineConnectionOnline']>;
+    cleanupArchivedManagedCheckout?: BootstrapRuntime['cleanupArchivedManagedCheckout'];
     orphanedDeadDaemonSessions?: BootstrapRuntime['orphanedDeadDaemonSessions'];
     reconcileConnectedServicesProjection: Parameters<ApiMachineClient['onConnectedServicesProjection']>[0];
     subscribeConnectedAccountInvalidations?: BootstrapRuntime['subscribeConnectedAccountInvalidations'];
@@ -447,6 +448,7 @@ export function createDaemonMachineBootstrapRuntime(
     ...(params.migrateLegacySessionState ? { migrateLegacySessionState: params.migrateLegacySessionState } : {}),
     setDaemonServerWorkOnline: params.setDaemonServerWorkOnline,
     onMachineConnectionOnline: params.onMachineConnectionOnline,
+    ...(params.cleanupArchivedManagedCheckout ? { cleanupArchivedManagedCheckout: params.cleanupArchivedManagedCheckout } : {}),
     orphanedDeadDaemonSessions: params.orphanedDeadDaemonSessions,
     isPublicationQuiescing: params.isPublicationQuiescing,
     reconcileConnectedServicesProjection: params.reconcileConnectedServicesProjection,

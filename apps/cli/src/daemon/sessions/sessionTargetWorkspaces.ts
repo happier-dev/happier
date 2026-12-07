@@ -42,7 +42,8 @@ type SessionEntry = {
 
 type ManagedWorkspace = NonNullable<WorkspaceSourcePlacement['workspace']>;
 type ManagedEntry = Readonly<{
-    kind: 'managed'; source: WorkspaceSource; hold(): () => void; openHolder(): SessionHolderChild;
+    kind: 'managed'; managedId: string; source: WorkspaceSource; hold(): () => void;
+    openHolder(): SessionHolderChild;
 }>;
 type WorkspaceEntry = SessionEntry | ManagedEntry;
 const entries = new Map<string, WorkspaceEntry>();
@@ -86,7 +87,8 @@ export function registerManagedWorkspaceTarget(input: Readonly<{
         }
         return active.holder;
     };
-    const entry: ManagedEntry = { kind: 'managed', hold, openHolder, source: createHolderWorkspaceSource({
+    const entry: ManagedEntry = { kind: 'managed', managedId: workspace.managedId, hold,
+        openHolder, source: createHolderWorkspaceSource({
         id: key, rootPath: workspace.rootPath, helperPath: target.helperPath, hold, holder: openHolder,
     }) };
     entries.set(key, entry);
@@ -133,6 +135,17 @@ function sessionWorkspaceEntry(sessionId: string): SessionEntry | undefined {
     if (!key) return undefined;
     const entry = entries.get(key);
     return entry?.kind === 'session' ? entry : undefined;
+}
+
+/** Live Session holders and Project workspace demand on this managed target. */
+export function readManagedTargetWorkspaceUse(input: Readonly<{ managedId: string; exceptSessionId?: string }>): boolean {
+    for (const entry of entries.values()) {
+        if (entry.kind === 'managed') {
+            if (entry.managedId === input.managedId) return true;
+        } else if (entry.target.id === `managed:${input.managedId}` && !entry.target.lifetime.aborted
+            && entry.sessionId !== input.exceptSessionId) return true;
+    }
+    return false;
 }
 
 export function registerSessionTargetWorkspace(input: Readonly<{
