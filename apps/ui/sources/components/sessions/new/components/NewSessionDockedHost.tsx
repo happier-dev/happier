@@ -220,7 +220,7 @@ function NewSessionDockedRuntime() {
                 importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}
                 style={[StyleSheet.absoluteFillObject, styles.layer, pointer.webStyle, shown ? null : styles.hidden]}>
                 {/* Closing retires document access; let that lifecycle update through even if folded. */}
-                <RetainedPanelSurface isActive={active || !shell.retained} presentationActive={active} suspendWhenHidden>
+                <RetainedPanelSurface testID="new-session-docked-surface" activePointerEvents="box-none" isActive={active || !shell.retained} presentationActive={active} suspendWhenHidden>
                     <React.Suspense fallback={null}>
                         <PopoverScope><DockedComposer shown={shown} /></PopoverScope>
                     </React.Suspense>

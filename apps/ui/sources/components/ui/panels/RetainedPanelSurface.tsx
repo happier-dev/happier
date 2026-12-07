@@ -105,6 +105,8 @@ export const RetainedPanelSurface = React.memo((props: Readonly<{
     isActive: boolean;
     /** The hidden body is still presented elsewhere (a hidden list whose open detail is on screen). Defaults to `isActive`. */
     presentationActive?: boolean;
+    /** Overlay hosts can leave space outside their children available to the page. */
+    activePointerEvents?: 'auto' | 'box-none';
     testID?: string;
     mode?: RetainedPanelSurfaceMode;
     /** Opt in only for bodies proven safe to suspend, including their layout-effect lifetimes. */
@@ -157,7 +159,7 @@ export const RetainedPanelSurface = React.memo((props: Readonly<{
             <WebInertView
                 ref={attachScrollRoot}
                 testID={props.testID}
-                pointerEvents={active ? 'auto' : 'none'}
+                pointerEvents={active ? props.activePointerEvents ?? 'auto' : 'none'}
                 inert={isWeb && !active ? true : undefined}
                 aria-hidden={isWeb && !active ? true : undefined}
                 accessibilityElementsHidden={isWeb ? undefined : !active}
@@ -179,7 +181,7 @@ export const RetainedPanelSurface = React.memo((props: Readonly<{
         <WebInertView
             ref={attachScrollRoot}
             testID={props.testID}
-            pointerEvents={active ? 'auto' : 'none'}
+            pointerEvents={active ? props.activePointerEvents ?? 'auto' : 'none'}
             inert={isWeb && !active ? true : undefined}
             aria-hidden={isWeb && !active ? true : undefined}
             accessibilityElementsHidden={isWeb ? undefined : !active}

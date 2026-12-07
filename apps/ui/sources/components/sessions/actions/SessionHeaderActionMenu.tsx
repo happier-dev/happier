@@ -27,7 +27,7 @@ import { writeSessionOrganizationAppearance } from '@/sync/ops/sessionOrganizati
 import { useDetailsTabHeaderActionsCompact } from '@/components/appShell/panes/details/header/DetailsTabHeader';
 import { useLayoutPresentationActive, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { Platform, View } from 'react-native';
-import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { listUiActionSpecsForPlacement } from '@happier-dev/protocol/actions/actionSpecs';
 import { useUnistyles } from 'react-native-unistyles';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useWorkspaceOpenActions } from '@/components/appShell/workspace/useWorkspaceOpenActions';
@@ -685,10 +685,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
   const taskLinks = tasksFolded ? headerTaskLinks : NO_SESSION_HEADER_TASK_LINKS;
   const actions = React.useMemo(() => {
     if (!actionsPresented) return NO_MENU_ROWS;
-    const actionItems: DropdownMenuItem[] = listActionSpecs()
-      // Placement first: only the few specs placed in this menu reach the enablement check.
-      .filter((spec) => Array.isArray(spec.placements) && spec.placements.includes('session_action_menu' as any))
-      .filter((spec) => spec.surfaces.ui === true)
+    const actionItems: DropdownMenuItem[] = listUiActionSpecsForPlacement('session_action_menu')
       .filter((spec) => isActionEnabledInState({ settings } as any, spec.id, { surface: 'ui', placement: 'session_action_menu' } as any))
       .filter((spec) => spec.id !== 'session.fork' || canForkConversation({
         session,

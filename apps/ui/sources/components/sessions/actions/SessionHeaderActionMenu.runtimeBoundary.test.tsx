@@ -1,4 +1,6 @@
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { Session as InspectorSession } from 'node:inspector/promises';
+import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { SelectionList } from '@/components/ui/selectionList';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -900,6 +902,35 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         }]); });
         expect(hasAction(SESSION_ACTION_STOP_ID)).toBe(false);
         await screen.unmount();
+    });
+
+    it('builds demanded menu rows without scanning the full Action catalog', async () => {
+        const inspector = new InspectorSession();
+        inspector.connect();
+        try {
+            await inspector.post('Profiler.enable');
+            await inspector.post('Profiler.startPreciseCoverage', { callCount: true, detailed: false });
+            const session = storage.getState().sessions.sess_1!;
+            const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
+            expect(screen.findByType(DropdownMenu).props.items.map((row: { id: string }) => row.id)).toContain('session.compact');
+            const coverage = await inspector.post('Profiler.takePreciseCoverage');
+            const scans = (result: typeof coverage) => result.result
+                .filter(script => script.url.includes('/actions/actionSpecs.'))
+                .flatMap(script => script.functions)
+                .filter(fn => fn.functionName === 'listActionSpecs')
+                .reduce((sum, fn) => sum + (fn.ranges[0]?.count ?? 0), 0);
+            const fullCatalogScans = scans(coverage);
+            // Prove the V8 detector observes a real catalog scan; no internal owner is mocked.
+            expect(listActionSpecs().length).toBeGreaterThan(0);
+            const control = await inspector.post('Profiler.takePreciseCoverage');
+            expect(scans(control)).toBeGreaterThan(0);
+            await screen.unmount();
+            console.info('SESSION_MENU_CATALOG_COST', { fullCatalogScans });
+            expect(fullCatalogScans).toBe(0);
+        } finally {
+            await inspector.post('Profiler.stopPreciseCoverage');
+            inspector.disconnect();
+        }
     });
 
     it('builds and follows no menu rows until the shut menu is first opened', async () => {

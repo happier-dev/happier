@@ -282,6 +282,18 @@ describe('web shell Docked composer', () => {
     }
   });
 
+  it('leaves the page outside the retained composer clickable and blocks the hidden panel', async () => {
+    const { screen, input } = await openDockedDraft('Interactive composer');
+    const wrapper = () => screen.findAllHostsByTestId('new-session-docked-surface')[0]!;
+    expect(wrapper().props.pointerEvents).toBe('box-none');
+    expect(input()?.props.editable).not.toBe(false);
+    await act(async () => input()!.props.onChangeText('Still interactive'));
+    expect(input()?.props.value).toBe('Still interactive');
+    await act(async () => iconButton(screen, 'new-session-docked-collapse')[0]!.props.onPress());
+    expect(wrapper().props.pointerEvents).toBe('none');
+    await screen.unmount();
+  });
+
   it('carries its draft actions and its way out as quiet icon buttons on the status row', async () => {
     const { screen } = await openDockedDraft('Refactor the billing retry loop');
     await vi.waitFor(async () => {
