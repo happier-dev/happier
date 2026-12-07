@@ -257,6 +257,22 @@ test('M01, M05, and M08 machine subpage and daemon-backed flows are registered w
   assert.equal(JSON.parse(await readFile(out, 'utf8')).flows.machineDoctor.requestDetails[0].endpoint, 'POST /v1/machines/m1/rpc');
 });
 
+test('Hosted read journeys accept the Home server id required for their browser route', async t => {
+  const { journeys, browserJourneyPath } = await import('./journeys/registry.mjs');
+  assert.equal(browserJourneyPath(journeys.homeEconomicsPeriod.browser, { 'server-id': 'srv 1' }),
+    '/settings/home/srv%201/economics');
+  const temp = await createTempFixture(t, { prefix: 'perf-hosted-read-' });
+  const observations = temp.path('capture.json');
+  const out = temp.path('report.json');
+  await writeFile(observations, JSON.stringify({ fixture: 'small', flows: { homeEconomicsPeriod: {
+    requests: [], frames: [], windowMs: 1, readyMs: 1,
+  } } }));
+  const result = await runNodeCapture([fileURLToPath(new URL('./perf.mjs', import.meta.url)), 'run',
+    '--suite', 'requests', '--flow', 'homeEconomicsPeriod', '--server-id', 'srv 1',
+    '--observations', observations, '--out', out]);
+  assert.equal(result.code, 0, result.stderr);
+});
+
 test('Machine page flows open their exact tab for --machine and project through perf run', async t => {
   const { browserJourneyPath, journeys } = await import('./journeys/registry.mjs');
   // The page otherwise reopens the tab this browser last remembered, so each flow names its tab.
