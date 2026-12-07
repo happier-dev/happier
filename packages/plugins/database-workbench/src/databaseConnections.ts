@@ -86,11 +86,19 @@ export async function connectDatabasePrivately(input: Readonly<{
     const { scope, savedSecretRef, label } = input;
     const ownerAccountId = context.requesterAccount?.accountId;
     const host = context.chosenMachine;
-    if (scope.kind !== 'worktree' || !ownerAccountId || scope.accountId !== ownerAccountId || !host || scope.installationId !== host.installationId) {
-        throw new PluginError({ code: 'database_target_unavailable' });
+    if (scope.kind !== 'worktree' || !ownerAccountId || scope.accountId !== ownerAccountId) {
+        throw new PluginError({
+            code: 'database_target_unavailable',
+            message: 'Happier couldn’t verify the Account for this checkout. Reopen it from its Account and try again.',
+        });
     }
     const machine = scope.workspace.kind === 'managed' ? scope.workspace.controller : scope.workspace;
-    if (machine.machineId !== host.machineId) throw new PluginError({ code: 'database_target_unavailable' });
+    if (!host || scope.installationId !== host.installationId || machine.machineId !== host.machineId) {
+        throw new PluginError({
+            code: 'database_target_unavailable',
+            message: 'Happier couldn’t verify the Machine for this checkout. Choose the checkout’s Machine, or reconnect it, then try again.',
+        });
+    }
     const collection = requireDatabaseConnectionCollection(context);
     const { signal, services } = context;
     const connectionId = databaseConnectionId(scope, savedSecretRef);

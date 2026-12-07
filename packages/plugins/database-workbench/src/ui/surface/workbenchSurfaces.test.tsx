@@ -39,7 +39,7 @@ import { decryptWithDataKeyResult, encryptWithDataKey } from '../../../../../../
 import { projectContributedActionFailure } from '../../../../../../apps/cli/src/plugins/runtime/invocation/actions/contributedActionFailure';
 import { settleTargetActionExecution } from '../../../../../../apps/cli/src/session/actions/approvals/targetActionSettlement';
 import type { JsonValue, PluginEphemeralSharedScope } from '@happier-dev/plugin-sdk';
-import { computeSha256HexDigest, createCanonicalJsonSigningInput, PluginError } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, createCanonicalJsonSigningInput, isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import {
   createPluginUiActionControlTestHost,
   createPluginClientTestkit,
@@ -3462,12 +3462,24 @@ describe('Database workbench surfaces', () => {
     const installed = { ...descriptor, target: { kind: 'connection' as const, ownerAccountId: scope.accountId, connectionId: 'saved-url' } };
     let targets: DatabaseDescriptorV1[] = [];
     let ready = false;
+    const daemon = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: plugin });
     const operate = vi.fn((request: PluginUiTestkitExecuteActionInput) => daemonAnswers(targets)(request));
     const write = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async request => {
       if (request.action === connect) {
         expect(request.input).toEqual({ scope, savedSecretRef: 'saved-url', label: 'Database with a Saved Secret' });
         targets = [installed];
-        if (!ready) return { ok: false, errorCode: 'database_target_unavailable', error: 'Database is offline.' };
+        if (!ready) {
+          try {
+            await daemon.invokeAction(connect, request.input ?? null, { requesterAccount: { accountId: scope.accountId },
+              authority: 'present_user', agentCaller: false });
+          } catch (error) {
+            if (!isPluginError(error)) throw error;
+            return PluginUiActionControlExecutionV1Schema.parse(projectNativeJsonValueForTransport(
+              projectContributedActionFailure({ errorCode: error.code, error: error.message, data: error.data }),
+            ));
+          }
+          throw new Error('Connect succeeded without an admitted Machine');
+        }
         return { ok: true, result: projectNativeJsonValueForTransport(installed) };
       }
       expect(request).toMatchObject({ action: forget, input: { target: installed.target } });
@@ -3535,6 +3547,14 @@ describe('Database workbench surfaces', () => {
       expect((await fixture.getByRole('radio', { name: 'Saved database URL' })).state?.checked).toBe(true);
       expect(name.value).toBe('Database with a Saved Secret');
       await act(async () => control.press('Connect privately'));
+      const failure = await write.mock.results[0]?.value;
+      expect(failure).toMatchObject({ ok: false, errorCode: 'database_target_unavailable' });
+      if (!failure || failure.ok) throw new Error('Expected the Connect Action to refuse the missing Machine');
+      expect(failure.error).not.toBe(failure.errorCode);
+      expect(await fixture.getByText(failure.error)).toBeTruthy();
+      expect(document.body.textContent).not.toContain('Something went wrong');
+      await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
+      expect(document.body.textContent).toContain('database_target_unavailable');
       expect(control.presentation('Try again')).toBeDefined();
       ready = true;
       await act(async () => control.press('Try again'));
@@ -3544,7 +3564,10 @@ describe('Database workbench surfaces', () => {
       // A connected database is forgotten from its Overview, never from its row or the rail at rest (DBW ORCH 11-28).
       expect(control.presentation('Forget database')).toBeUndefined();
       expect(operate.mock.calls.some(([request]) => request.action === connect || request.action === forget)).toBe(false);
-    } finally { await fixture.dispose(); }
+    } finally {
+      await fixture.dispose();
+      await daemon.dispose();
+    }
   });
 
   it.each(['servicesPanel', 'rightSidebarTab'] as const)('opens an existing SQLite file from %s', async container => {
