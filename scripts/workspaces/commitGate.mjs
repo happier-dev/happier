@@ -249,10 +249,6 @@ async function checkPreparedPacket({ repo, git, head, packet, exact, message, pr
   if (priority?.dependencyInputs && !await clearsWorkingDependencyInputDrift({ repoDir: repo, head, tree: exact.tree })) {
     return { priorityExpired: true };
   }
-  if (priority?.breaking && (priority.exactTrees || head !== priority.head)
-    && !priorityStillApplies({ repo, git, head, priority, tree: exact.tree })) {
-    return { priorityExpired: true, proofTreeChanged: head === priority.head };
-  }
   if (head !== packet.base && message !== undefined) {
     const started = performance.now();
     const removals = unnamedPostBaseRemovals(git, packet.base, head, exact.tree, message, exact.generated);
@@ -302,17 +298,9 @@ function frozenCandidate(git, candidate) {
   return { base, tree };
 }
 
-function isHeadRestoration(repo, breaking, head, tree) {
-  try { gitIn(repo)(['merge-base', '--is-ancestor', breaking, head]); }
-  catch (error) { if (error.status === 1) return false; throw error; }
-  return verifyHeadImportRepair({ repo, breaking, head, tree });
-}
-
-function priorityStillApplies({ repo, git, head, priority, tree }) {
-  if (!priority.exactTrees) return isHeadRestoration(repo, priority.breaking, head, tree);
-  // An exact proof survives metadata-only advances. Changed trees need a new verdict.
-  return tree === priority.exactTrees.repairedTree && (
-    head === priority.head || git(['rev-parse', `${head}^{tree}`]).trim() === priority.exactTrees.headTree);
+function proofMatches(git, { head, tree }, proof) {
+  return proof && proof.tree === tree && (proof.head === head
+    || proof.headTree === git(['rev-parse', `${head}^{tree}`]).trim());
 }
 
 async function verifyFreshnessRestoration({ repo, breaking, head, tree }) {
@@ -375,7 +363,41 @@ async function waitForLocalDisk(request, shortage, beforeAdmission) {
   }
 }
 
-async function identifyHeadRestoration({ repo, git, ref, packet, message, replayScratchRoot, generatedOutputs, holdCapacityTicket }) {
+async function proveExactHeadRestoration({ repo, git, breaking, head, tree, replayScratchRoot, generatedOutputs, writerPriority }) {
+  const proof = { head, tree, headTree: git(['rev-parse', `${head}^{tree}`]).trim(), matched: false };
+  try { git(['merge-base', '--is-ancestor', breaking, head]); }
+  catch (error) {
+    if (error.status === 1) return proof;
+    throw error;
+  }
+  if (!generatedOutputs.length && verifyHeadImportRepair({ repo, breaking, head, tree })) {
+    return { ...proof, matched: true };
+  }
+  const freshness = await prepareAdmittedPacket({ repo, replayScratchRoot, writerPriority,
+    freshnessRepair: { breaking, head, tree } });
+  if (freshness.diskLow) return { diskLow: freshness.diskLow };
+  if (freshness.freshnessProof) {
+    const { name, paths } = freshness.freshnessProof;
+    console.error(`commit gate: Restores-HEAD verified ${name} repair: ${paths.join(', ')}`);
+    return { ...proof, matched: true };
+  }
+  if (!generatedOutputs.length) {
+    const { verifyCommitTypeRestoration } = await import('./checkCommitTypeCoherence.mjs');
+    try {
+      const verified = await verifyCommitTypeRestoration({ repo, head, tree });
+      if (verified) {
+        console.error(`commit gate: Restores-HEAD verified compile repair: ${verified.map(row => `${row.file}:${row.line} TS${row.code}`).join(', ')}`);
+        return { ...proof, matched: true };
+      }
+    } catch (error) {
+      if (error.exitCode !== COMMIT_GATE_EXIT.unavailable) throw new CommitGateUnavailable('HEAD restoration proof', error);
+      return { unavailable: error.message };
+    }
+  }
+  return freshness.unavailable ? { unavailable: freshness.unavailable } : proof;
+}
+
+async function identifyHeadRestoration({ repo, git, ref, packet, message, replayScratchRoot, proveRestoration, holdCapacityTicket }) {
   const claimsRestoration = message && /^Restores-HEAD:/imu.test(message);
   const dependencyInputs = git(['diff', '--name-only', '--no-renames', '-z', packet.base, packet.tree,
     '--', ...RELOAD_DEPENDENCY_INPUTS]).length > 0;
@@ -409,48 +431,30 @@ async function identifyHeadRestoration({ repo, git, ref, packet, message, replay
     const head = git(['rev-parse', '--verify', ref]).trim();
     let exact;
     try {
-      git(['merge-base', '--is-ancestor', breaking, head]);
       exact = await composePacketAgainstHead({ git, head, packet, replayScratchRoot });
-      if (!generatedOutputs.length && verifyHeadImportRepair({ repo, breaking, head, tree: exact.tree })) return { breaking, head };
     } catch (error) {
+      if (head !== git(['rev-parse', '--verify', ref]).trim()) continue;
       console.error(`commit gate: Restores-HEAD claim uses ordinary publication (${error.message})`);
       return;
     }
-    const priority = { breaking, head, exactTrees: { headTree: git(['rev-parse', `${head}^{tree}`]).trim(), repairedTree: exact.tree } };
-    const exactStillCurrent = () => priorityStillApplies({ repo, git, head: git(['rev-parse', '--verify', ref]).trim(),
-      priority, tree: exact.tree });
-    const freshness = await prepareAdmittedPacket({ repo, replayScratchRoot, freshnessRepair: { breaking, head, tree: exact.tree } });
-    if (freshness.diskLow) {
-      await holdCapacityTicket(freshness.diskLow);
+    const proof = await proveRestoration(breaking, { head, tree: exact.tree });
+    if (proof.diskLow) {
+      await holdCapacityTicket(proof.diskLow);
       continue;
     }
-    if (freshness.unavailable) {
-      console.error(`commit gate: Restores-HEAD freshness proof could not judge (${freshness.unavailable})`);
-    } else if (freshness.freshnessProof) {
-      if (!exactStillCurrent()) continue;
-      const { name, paths } = freshness.freshnessProof;
-      console.error(`commit gate: Restores-HEAD verified ${name} repair: ${paths.join(', ')}`);
-      return priority;
-    }
-    if (generatedOutputs.length) return;
-    const { verifyCommitTypeRestoration } = await import('./checkCommitTypeCoherence.mjs');
-    let verified;
-    try {
-      verified = await verifyCommitTypeRestoration({ repo, head, tree: exact.tree });
-    } catch (error) {
-      if (error.exitCode !== COMMIT_GATE_EXIT.unavailable) throw new CommitGateUnavailable('HEAD restoration proof', error);
-      console.error(`commit gate: Restores-HEAD proof waiting for a worker (${error.message}); keeping earned arrival`);
+    if (proof.unavailable) {
+      console.error(`commit gate: Restores-HEAD proof waiting for a worker (${proof.unavailable}); keeping earned arrival`);
       await delay(CAPACITY_RETRY_MS);
       continue;
     }
-    if (!exactStillCurrent()) {
+    const current = git(['rev-parse', '--verify', ref]).trim();
+    if (!proofMatches(git, { head: current, tree: exact.tree }, proof)) {
       console.error('commit gate: HEAD advanced during the restoration proof; checking the current tree');
+      // Keep the priority earned on the proven parent while checking its successor.
+      if (proof.matched) return { breaking, proof };
       continue;
     }
-    if (verified) {
-      console.error(`commit gate: Restores-HEAD verified compile repair: ${verified.map(row => `${row.file}:${row.line} TS${row.code}`).join(', ')}`);
-      return priority;
-    }
+    if (proof.matched) return { breaking, proof };
     console.error('commit gate: Restores-HEAD claim did not match a current import, compile, or freshness fault');
     return;
   }
@@ -481,7 +485,6 @@ function reusableFreshness({ repo, head, tree, previous }) {
 async function refreshPreparedPacket({ repo, git, head, packet, message, priority, replayScratchRoot, previous: prepared, timing,
   fastOnly = false, allowFreshness = false, generatedOutputs = [] }) {
   // Only a passing preparation from this gate version can be reused.
-  if (priority?.exactTrees && !priorityStillApplies({ repo, git, head, priority, tree: prepared.tree })) return { head, priorityExpired: true };
   if (!prepared.inputs) return;
   try { git(['merge-base', '--is-ancestor', prepared.head, head]); }
   catch (error) { if (error.status === 1) return; throw error; }
@@ -704,18 +707,46 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
       Math.floor(readLinuxAdmissionMemory().availableMemoryKiB / preparationKiB) - 1))
     : undefined;
   const generatedOutputs = commitChangedPaths({ repo, ...packet }).map(({ path }) => path).filter(isCommitRegenerableOutput);
+  const proveRestoration = async (breaking, { head, tree }, { locked = false, writerPriority = false } = {}) => {
+    const started = performance.now();
+    try {
+      return await proveExactHeadRestoration({ repo, git, breaking, head, tree, replayScratchRoot, generatedOutputs, writerPriority });
+    } finally {
+      const durationMs = Math.round(performance.now() - started);
+      try {
+        const dir = dirname(defaultCommitTreeLedger(repo));
+        mkdirSync(dir, { recursive: true });
+        const record = { timestamp: new Date().toISOString(), ref: git(['rev-parse', '--symbolic-full-name', ref]).trim(),
+          pid: process.pid, arrival, head, locked, durationMs };
+        appendFileSync(join(dir, 'restoration-proofs.jsonl'), `${JSON.stringify(record)}\n`);
+      } catch (error) {
+        console.error(`commit gate: could not record Restores-HEAD proof timing (${error.message})`);
+      }
+    }
+  };
   const identifyPriority = () => candidate && !dry
-    && identifyHeadRestoration({ repo, git, ref, packet, message, replayScratchRoot, generatedOutputs, holdCapacityTicket });
+    && identifyHeadRestoration({ repo, git, ref, packet, message, replayScratchRoot, proveRestoration, holdCapacityTicket });
   const land = async priority => {
     const timing = { admissionWaitMs: 0, applyMs: 0, recheckMs: 0, refUpdateMs: 0, attempts: 0, reused: 0,
       publicationApplyMs: 0, publicationChecksMs: 0 };
     let published = 0;
+    let proof = priority?.proof;
+    let reprovedOutside = false;
     const request = { repo, ref, packet, message, priority, replayScratchRoot, generatedOutputs };
     const recordResult = prepared => {
       if (prepared?.reused) timing.reused++;
-      if (prepared?.tree && !prepared.unavailable && !prepared.gate && !prepared.priorityExpired) {
+      if (prepared?.tree && !prepared.unavailable && !prepared.gate && !prepared.priorityExpired && !prepared.priorityRetry) {
         prepared.commit = createCommit({ base: prepared.head, tree: prepared.tree, message: prepared.message });
       }
+      return prepared;
+    };
+    const reproveOutside = async (prepared, writerPriority) => {
+      if (!priority?.breaking || reprovedOutside || !prepared?.tree || prepared.gate || prepared.unavailable
+        || proofMatches(git, prepared, proof)) return prepared;
+      reprovedOutside = true;
+      const updated = await proveRestoration(priority.breaking, prepared, { writerPriority });
+      if (updated.diskLow || updated.unavailable) return { ...prepared, priorityRetry: updated };
+      proof = updated;
       return prepared;
     };
     const plan = async ({ writerPriority, previous, offQueue } = {}) => {
@@ -724,7 +755,7 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
       if (prepared.diskLow) return prepared;
       timing.attempts++;
       for (const [phase, elapsed] of Object.entries(prepared.timing)) timing[phase] += elapsed;
-      return recordResult(prepared);
+      return recordResult(await reproveOutside(prepared, writerPriority));
     };
     const refresh = async (previous, head, { lockHeld = true, beforeLock = false, fastOnly = false,
       confirmWorkingSources = false } = {}) => {
@@ -738,7 +769,8 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
       }
       const phase = { applyMs: 0, recheckMs: 0 };
       try {
-        return recordResult(await refreshPreparedPacket({ ...request, git, head, previous, timing: phase, fastOnly }));
+        const prepared = await refreshPreparedPacket({ ...request, git, head, previous, timing: phase, fastOnly });
+        return recordResult(beforeLock ? await reproveOutside(prepared, Boolean(priority?.breaking)) : prepared);
       } catch (error) {
         if (!beforeLock) throw error;
         return { head, unavailable: error.message };
@@ -751,9 +783,17 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
       if (prepared.unavailable) {
         throw Object.assign(new Error(prepared.unavailable), { unavailable: true, exitCode: COMMIT_GATE_EXIT.unavailable });
       }
-      if (prepared.priorityExpired || prepared.gate) return prepared;
+      if (prepared.priorityExpired || prepared.priorityRetry || prepared.gate) return prepared;
       const { head, tree, commit } = prepared;
       if (!dry) {
+        if (priority?.breaking) {
+          if (!proofMatches(git, prepared, proof)) {
+            console.error('commit gate: re-proving Restores-HEAD against the locked publication parent');
+            proof = await proveRestoration(priority.breaking, prepared, { locked: true, writerPriority: true });
+            if (proof.diskLow || proof.unavailable) return { priorityRetry: proof };
+          }
+          if (!proof.matched) return { priorityExpired: true };
+        }
         if (priority?.dependencyInputs && !await clearsWorkingDependencyInputDrift({ repoDir: repo, head, tree })) {
           return { priorityExpired: true };
         }
@@ -771,22 +811,27 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
       stopAfterOffQueueRetry: generatedOutputs.length > 0,
       lane, onQueueHead, waitForDisk, ...writerReload, initialDiskShortage: localDiskShortage(request),
       restoresHead: priority?.breaking ?? priority?.dependencyInputs,
+      keepRestorationPriority: Boolean(priority?.breaking),
       onPublishedHold: (elapsed, queue) => {
         timing.ticketElapsedMs = Date.now() - arrival;
         reportHold(repo, timing, elapsed, published, queue);
       } }, publish);
   };
+  const priority = await identifyPriority();
   let result;
   for (;;) {
-    const priority = await identifyPriority();
     result = await land(priority);
-    if (!result.priorityExpired) break;
-    if (!priority?.exactTrees || result.proofTreeChanged) {
-      console.error('commit gate: HEAD repair priority expired; resuming ordinary publication');
-      result = await land();
-      break;
+    if (!result.priorityRetry) break;
+    if (result.priorityRetry.diskLow) {
+      await holdCapacityTicket(result.priorityRetry.diskLow);
+    } else {
+      console.error(`commit gate: Restores-HEAD proof waiting for a worker (${result.priorityRetry.unavailable}); keeping earned arrival`);
+      await delay(CAPACITY_RETRY_MS);
     }
-    console.error('commit gate: HEAD advanced before publication; refreshing the proof with the earned arrival');
+  }
+  if (result.priorityExpired) {
+    console.error('commit gate: HEAD repair priority expired on the current publication parent; resuming ordinary publication');
+    result = await land();
   }
   if (!dry && result.commit && result.inheritedManifestDrift?.length) {
     const ledger = defaultCommitTreeLedger(repo);

@@ -888,10 +888,12 @@ each project's configured file membership.
 A manifest or generated-output repair must clear an active finding introduced by
 the named ancestor without adding a finding to either freshness check. The gate
 checks the exact HEAD and candidate before taking a priority ticket. If HEAD
-advances before publication, it checks the proof again and keeps the earned
-arrival. A compile claim waits outside the writer lock if the workers cannot
-return a verdict. A claim that fails verification uses ordinary publication.
-Generated outputs still run through the normal off-queue producer replay.
+advances, the writer keeps its verified priority and original arrival while it
+checks the new basis. If the basis changes again before publication, the writer
+proves the exact publication parent under the lock. A current proof that finds
+no matching fault sends the packet to ordinary publication. A worker refusal
+releases the publication lock before retrying at the same arrival. Generated
+outputs still run through the normal off-queue producer replay.
 
 An exact replay that clears working dependency-input drift blocking fleet reload preflight
 also gets priority. The gate verifies that agreement at publication. Expired

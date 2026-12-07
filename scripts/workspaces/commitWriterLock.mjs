@@ -107,7 +107,7 @@ export async function withCommitLock(options, run) {
 
 async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label = 'commit-gate', arrival, plan, initialPreparation,
   prepareOffQueue, waitForDisk, capacityOnly, initialDiskShortage, onPublishedHold, restoresHead, refresh, maxSpeculativePreparations,
-  stopAfterOffQueueRetry, lane, onQueueHead, beforeAdmission, onAttached, reexecute, headAlertMs = 5 * 60_000 }, run) {
+  stopAfterOffQueueRetry, keepRestorationPriority, lane, onQueueHead, beforeAdmission, onAttached, reexecute, headAlertMs = 5 * 60_000 }, run) {
   const currentHead = () => git(['rev-parse', '--verify', ref]).trim();
   const prepare = async (action, result) => {
     result ??= await action();
@@ -335,9 +335,9 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
             closeSync(lock);
             lock = undefined;
             lockedAt = undefined;
-            if (yielded) {
+            if (yielded || keepRestorationPriority) {
               await waitForPredecessors();
-              console.error('commit gate: prepared ref moved again; priority recheck before publication');
+              console.error('commit gate: prepared ref moved; keeping the priority turn during recheck');
               // Keep collecting reuse inputs during the priority preparation.
               prepared = await prepare(() => plan({ writerPriority: true, previous: prepared, offQueue: true }));
               continue;
@@ -374,10 +374,10 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
           console.error('commit gate: prepared ref moved again; priority recheck before publication');
         } else {
           yielded = true;
-          if (!restoresHead) {
+          if (!restoresHead || keepRestorationPriority) {
             // The ordinary head can recheck outside flock while keeping its FIFO turn.
             // A verified repair can still move ahead using its existing priority ticket.
-            console.error('commit gate: prepared ref moved; keeping the ordinary turn during recheck');
+            console.error(`commit gate: prepared ref moved; keeping the ${keepRestorationPriority ? 'restoration' : 'ordinary'} turn during recheck`);
             prepared = await prepare(() => plan({ writerPriority: true }));
             continue;
           }

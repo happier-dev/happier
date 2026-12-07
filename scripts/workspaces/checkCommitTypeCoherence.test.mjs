@@ -153,6 +153,88 @@ test('publication priority proves CLI caller diagnostics fixed by a backend chan
     assert.doesNotMatch(await run(testSource, [unrelated]), /verified compile repair/u);
   });
 
+test('a valid repair keeps its arrival and priority while proving a moved HEAD',
+  { skip: !hasFlock }, async t => {
+    const { repo, write, commitOnly, git } = await checkout(t);
+    const native = await installWorkspaceAdmissionProcessFixture(t, repo);
+    await write('consumer.ts', 'export const value = missing;\n');
+    const breaking = commitOnly('consumer.ts');
+    await write('unrelated.md', 'Independent first change.\n');
+    const advanced = commitOnly('unrelated.md');
+    await write('unrelated.md', 'Independent second change.\n');
+    const advancedAgain = commitOnly('unrelated.md');
+    const ref = 'refs/heads/repair';
+    const arrival = 18_123;
+    await write('consumer.ts', 'export const value = 1;\n');
+    // Freeze the repair against the failing commit, with neither unrelated change.
+    const scratchIndex = join(repo, 'repair-index');
+    const indexGit = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8',
+      env: { ...process.env, GIT_INDEX_FILE: scratchIndex } }).trim();
+    indexGit('read-tree', breaking);
+    indexGit('add', '--', 'consumer.ts');
+    const candidateTree = indexGit('write-tree');
+    const claim = `fix: repair compile error\n\nRestores-HEAD: ${breaking}\n`;
+    const candidate = git('commit-tree', candidateTree, '-p', breaking, '-m', claim).trim();
+    await write('message.txt', claim);
+    await write('packet.patch', git('diff', '--binary', breaking, candidateTree));
+    const gate = fileURLToPath(new URL('./commitGate.mjs', import.meta.url));
+    const lockOwner = new URL('./commitWriterLock.mjs', import.meta.url).href;
+    const boundary = join(repo, 'advance-proof-head.mjs');
+    await write('advance-proof-head.mjs', `
+      import childProcess from 'node:child_process';
+      import { appendFileSync, existsSync, readFileSync, readdirSync } from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { commitGateLockPath } from ${JSON.stringify(lockOwner)};
+      const { fork, execFileSync, spawnSync } = childProcess;
+      const repo = ${JSON.stringify(repo)};
+      const ref = ${JSON.stringify(ref)};
+      const lock = commitGateLockPath(repo);
+      const bases = ${JSON.stringify([breaking, advanced, advancedAgain])};
+      childProcess.fork = function(module, args, options) {
+        if (args?.[0] === '--happier-foreground-custody') {
+          const invocation = JSON.parse(args[1]);
+          const base = invocation.args.find(arg => arg.startsWith('--base='))?.slice(7);
+          const log = repo + '/proof-state.jsonl';
+          if (bases.includes(base) && invocation.args.some(arg => arg.startsWith('--diagnostic-roots='))
+            && !readFileSync(log, 'utf8').includes(base)) {
+            const queue = lock + '.writers';
+            const tickets = existsSync(queue) ? readdirSync(queue).filter(name => /^0{16}-/.test(name)) : [];
+            const locked = spawnSync('flock', ['-xn', lock, 'true']).status === 1;
+            appendFileSync(log, JSON.stringify({ base, tickets, locked }) + '\\n');
+            const next = bases[bases.indexOf(base) + 1];
+            if (next && (base === bases[0] || process.env.FIXTURE_MOVE_AGAIN === '1') && !locked) {
+              execFileSync('git', ['update-ref', ref, next, base], { cwd: repo });
+            }
+          }
+        }
+        return fork(module, args, options);
+      };
+      syncBuiltinESMExports();
+    `);
+    const run = async moveAgain => {
+      git('update-ref', ref, breaking);
+      await write('proof-state.jsonl', '');
+      const result = spawnSync(process.execPath, [gate, `--ref=${ref}`, `--candidate=${candidate}`,
+        `--packet=${join(repo, 'packet.patch')}`, `--message=${join(repo, 'message.txt')}`], {
+        cwd: repo, encoding: 'utf8',
+        env: { ...native.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrival),
+          NODE_OPTIONS: `${native.env.NODE_OPTIONS || ''} --import=${pathToFileURL(boundary).href}`,
+          FIXTURE_MOVE_AGAIN: moveAgain ? '1' : '0' },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(git('rev-parse', `${ref}^`).trim(), moveAgain ? advancedAgain : advanced);
+      assert.equal(git('show', `${ref}:consumer.ts`), 'export const value = 1;\n');
+      const proofs = (await readFile(join(repo, 'proof-state.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+      assert.equal(proofs[1].base, advanced);
+      assert.match(proofs[1].tickets[0] ?? '', new RegExp(`^0{16}-${String(arrival).padStart(16, '0')}`),
+        'proving the advanced HEAD retains the repair priority at the original arrival');
+      assert.deepEqual(proofs.map(({ locked }) => locked), moveAgain ? [false, false, true] : [false, false]);
+      if (moveAgain) assert.equal(proofs[2].tickets[0], proofs[1].tickets[0]);
+    };
+    await run(false);
+    await run(true);
+  });
+
 test('compile repair proof includes errors from a project declaration emit', async t => {
   const { repo, write, commitOnly, git } = await checkout(t);
   const native = await installWorkspaceAdmissionProcessFixture(t, repo);
