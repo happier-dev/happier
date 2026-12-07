@@ -12,6 +12,7 @@ import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creat
 
 import { AgentInputSelectionListPopover } from '@/components/sessions/agentInput/components/AgentInputSelectionListPopover';
 import { SessionPlacementChips, useSessionPlacementPopovers, type SessionPlacementChipsHandle, type SessionPlacementChipTrigger, type SessionPlacementChoiceProps } from '@/components/sessions/new/placement/SessionPlacementChips';
+import type { CloudCodePickerProps } from '@/components/sessions/new/components/CloudCodeSelectionContent';
 import type { ConfiguredSandboxSelection } from '@/components/sessions/new/placement/configuredSandboxMachineChoices';
 import type { AgentInputContentPopoverRenderArgs } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import { openMachinePathBrowserModal } from '@/components/ui/pathBrowser/openMachinePathBrowserModal';
@@ -36,6 +37,7 @@ import {
     selectWorkflowProjectMachine,
     setWorkflowProjectDirectory,
     setWorkflowProjectFiles,
+    setWorkflowProjectFilesSource,
     setWorkflowProjectSessionPlacement,
     isWorkflowProjectTarget,
     type WorkflowAuthoringTarget,
@@ -52,6 +54,7 @@ import { workflowEditorStyles } from './workflowEditorStyles';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useWorkflowEditorAccountMemory } from '../screens/useWorkflowEditorAccountMemory';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
+import { Modal } from '@/modal';
 
 /**
  * Where a workflow runs: one exact Machine, its project folder and the checkout
@@ -472,12 +475,29 @@ function useWorkflowWhereChoices(props: WorkflowWhereInput) {
             configuredSandbox,
         } : undefined, serverId));
     }, [onChange, sandboxPlacement, serverId, target]);
-    const selectManagedMachine = React.useCallback((draft: ManagedMachineSelectionDraft) => {
+    const selectManagedMachine = React.useCallback(async (draft: ManagedMachineSelectionDraft) => {
         // Only a saved preset is a placement a workflow can keep; a one-off machine belongs to one Session.
         if (!onChange || target === null || draft.selection.kind !== 'preset') return;
-        onChange(setWorkflowProjectSessionPlacement(target,
+        const controllerId = 'deferredAuthorPreset' in draft && draft.deferredAuthorPreset
+            ? draft.presetOrigin.controller?.machineId
+            : draft.receipt.controller?.machineId ?? draft.presetOrigin?.controller?.machineId;
+        let projectTarget = target;
+        if (controllerId) {
+            const controller = machines?.find(candidate => candidate.id === controllerId);
+            if (!controller || !serverId || serverId !== draft.selection.homeId) {
+                Modal.alert(t('common.error'), t('newSession.noMachineSelected'));
+                return;
+            }
+            const ownStatus = controller.isShared || hasUnresolvedRequesterDirectories({ machine: controller })
+                ? await readOwnStatus(controllerId) : null;
+            projectTarget = selectWorkflowProjectMachine({ current: target, machineId: controllerId,
+                defaultDirectory: resolveDefaultDirectoryForMachine({ machineId: controllerId,
+                    machines, recentPaths: resolveRecentPathsForMachine(controllerId), ownStatus }),
+                serverId, workspaceRefs });
+        }
+        onChange(setWorkflowProjectSessionPlacement(projectTarget,
             { kind: 'preset', homeId: draft.selection.homeId, presetId: draft.selection.id }, serverId));
-    }, [onChange, serverId, target]);
+    }, [machines, onChange, readOwnStatus, resolveRecentPathsForMachine, serverId, target, workspaceRefs]);
     const latest = React.useRef({ target, serverId, workspaceRefs, onChange });
     latest.current = { target, serverId, workspaceRefs, onChange };
     const moveToDirectory = React.useCallback((openedFor: WorkflowAuthoringTarget, directory: string) => {
@@ -504,15 +524,50 @@ function useWorkflowWhereChoices(props: WorkflowWhereInput) {
         onSelectPath: selectPath,
     };
     const filesPlacement = presetPlacement ?? sandboxPlacement;
+    const cloudCode: CloudCodePickerProps | undefined = filesPlacement && target && onChange ? {
+        scope: accountLifetime === undefined ? activeScope : accountLifetime?.scope ?? null,
+        projects: [],
+        selected: filesPlacement.projectFiles?.kind === 'git_clone' && filesPlacement.projectFiles.source
+            && filesPlacement.projectFiles.branch ? { source: filesPlacement.projectFiles.source,
+                branch: filesPlacement.projectFiles.branch,
+                ...(filesPlacement.projectFiles.gitAccount ? { gitAccount: filesPlacement.projectFiles.gitAccount } : {}),
+                ...(filesPlacement.projectFiles.gitHubApp ? { gitHubApp: filesPlacement.projectFiles.gitHubApp } : {}) } : null,
+        selectedFolder: filesPlacement.projectFiles?.kind === 'copy_once' ? filesPlacement.projectFilesSource ?? null : null,
+        noFolderSelected: filesPlacement.projectFiles?.kind === 'none',
+        onSelectRepository: selected => {
+            const current = latest.current.target;
+            if (current && selected.branch) latest.current.onChange?.(setWorkflowProjectFiles(current, {
+                kind: 'git_clone', source: selected.source, branch: selected.branch,
+                ...(selected.gitAccount ? { gitAccount: selected.gitAccount } : {}),
+                ...(selected.gitHubApp ? { gitHubApp: selected.gitHubApp } : {}),
+            }, latest.current.serverId));
+        },
+        onSelectFolder: selected => {
+            const current = latest.current.target;
+            if (current) latest.current.onChange?.(setWorkflowProjectFilesSource(current, selected.workspaceRef));
+        },
+        onChangeBranch: branch => {
+            const current = latest.current.target;
+            if (!current || !isWorkflowProjectTarget(current)) return;
+            const held = current.sessionPlacement?.kind === 'preset' || current.sessionPlacement?.kind === 'machine'
+                ? current.sessionPlacement.projectFiles : undefined;
+            if (held?.kind === 'git_clone' && held.source) latest.current.onChange?.(setWorkflowProjectFiles(current,
+                { ...held, branch }, latest.current.serverId));
+        },
+        onSelectNoFolder: () => {
+            const current = latest.current.target;
+            if (current) latest.current.onChange?.(setWorkflowProjectFiles(current, { kind: 'none' }, latest.current.serverId));
+        },
+    } : undefined;
     const projectFiles = filesPlacement && onChange ? {
         source: filesPlacement.projectFilesSource,
         override: filesPlacement.projectFiles,
         onChange: (value: SessionProjectFilesV1 | undefined) => {
             const current = latest.current.target;
-            if (current !== null) latest.current.onChange?.(setWorkflowProjectFiles(current, value));
+            if (current !== null) latest.current.onChange?.(setWorkflowProjectFiles(current, value, latest.current.serverId));
         },
     } : undefined;
-    return { choice, serverId, machineHomeDir, machinePlatform, moveToDirectory, latest, projectFiles };
+    return { choice: cloudCode ? { ...choice, cloudCode } : choice, serverId, machineHomeDir, machinePlatform, moveToDirectory, latest, projectFiles };
 }
 
 /** The Machine and folder (New Session's), then the checkout picker, with the workflow rules. */

@@ -73,7 +73,8 @@ describe('Project Account row sync owner', () => {
     it.each(['plain', 'e2ee'] as const)('reads and edits only demanded project defaults with revisioned clear and no census in %s', async mode => {
         const h = harness(mode);
         const project = { serverId: 'home', projectKey: 'anchor' };
-        const defaults = { placement: { kind: 'preset' as const, homeId: 'home', presetId: 'chosen-preset' } };
+        const defaults = { placement: { kind: 'preset' as const, homeId: 'home', presetId: 'chosen-preset' },
+            preferredLocalCheckout: 'own_worktree' as const };
         expect(await h.owner.readSessionDefaults(project)).toBeNull();
         const readsBeforeWrite = h.exactReads.length;
         expect(await h.owner.mutateSessionDefaults({ ...project, expectedRevision: 'absent', defaults }))

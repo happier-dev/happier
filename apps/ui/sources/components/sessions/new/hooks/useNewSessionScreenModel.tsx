@@ -59,6 +59,7 @@ import { useFeatureLocalPolicySettings } from '@/hooks/server/useFeatureLocalPol
 import { projectCurrentSecretBindingsByProfileId } from '@/sync/domains/settings/secretBindings';
 import { useCurrentRoutePathname } from '@/components/appShell/workspace/currentRouteLocation';
 import { useNewSessionPlacementSessions } from '@/components/sessions/new/hooks/screenModel/useNewSessionPlacementSessions';
+import { SameFolderWorktreeHint } from '@/components/sessions/new/components/SameFolderWorktreeHint';
 import { useNewSessionProjectFilesPlacement } from '@/components/sessions/new/hooks/screenModel/useNewSessionProjectFilesPlacement';
 import { useNewSessionPlacementMachines } from '@/components/sessions/new/hooks/screenModel/useNewSessionPlacementMachines';
 import { useRemoteWorkspacePlacementPresentation } from '@/components/sessions/new/placement/useRemoteWorkspacePlacementPresentation';
@@ -198,6 +199,7 @@ import { openProjectCloneDraft, useNavigateToProjectOpen } from '@/components/pr
 import { useNewSessionHappyRouteFlag } from '@/components/sessions/new/hooks/screenModel/useNewSessionHappyRouteFlag';
 import { useRouteBackendTargetSelectionSync } from '@/components/sessions/new/hooks/screenModel/useRouteBackendTargetSelectionSync';
 import { useNewSessionInputPopovers } from '@/components/sessions/new/hooks/screenModel/useNewSessionInputPopovers';
+import type { CloudCodePickerProps } from '@/components/sessions/new/components/CloudCodeSelectionContent';
 import { useNewSessionAgentSelectionModelModeReconciliation } from '@/components/sessions/new/hooks/screenModel/useNewSessionAgentSelectionModelModeReconciliation';
 import { applyNewSessionDraftAgentIntent, useNewSessionAgentPickerEngineSelectionState } from '@/components/sessions/new/hooks/screenModel/useNewSessionAgentPickerEngineSelectionState';
 import { useNewSessionProfileBackendReconciliation } from '@/components/sessions/new/hooks/screenModel/useNewSessionProfileBackendReconciliation';
@@ -3378,7 +3380,31 @@ export function useNewSessionScreenModel(input?: Readonly<{
         managedProjectPlacement,
         selectedMachineSentenceName,
     );
+    const cloudCode: CloudCodePickerProps | undefined = managedMachineSelection || managedPlacementPreset
+        || selectedMachine?.managedMachineRef || executionTarget?.kind === 'temporary_computer'
+        ? {
+            scope: targetAccountScopeResolution.kind === 'bound' ? targetAccountScopeResolution.scope : null,
+            projects: [],
+            selected: projectFilesPlacement.projectFilesOverride?.kind === 'git_clone'
+                && projectFilesPlacement.projectFilesOverride.source && projectFilesPlacement.projectFilesOverride.branch
+                ? { source: projectFilesPlacement.projectFilesOverride.source, branch: projectFilesPlacement.projectFilesOverride.branch,
+                    ...(projectFilesPlacement.projectFilesOverride.gitAccount ? { gitAccount: projectFilesPlacement.projectFilesOverride.gitAccount } : {}),
+                    ...(projectFilesPlacement.projectFilesOverride.gitHubApp ? { gitHubApp: projectFilesPlacement.projectFilesOverride.gitHubApp } : {}) } : null,
+            selectedFolder: projectFilesPlacement.projectFilesOverride?.kind === 'copy_once'
+                ? projectFilesPlacement.sessionPlacement?.kind !== 'in_place'
+                    ? projectFilesPlacement.sessionPlacement?.projectFilesSource ?? null : null : null,
+            noFolderSelected: projectFilesPlacement.projectFilesOverride?.kind === 'none',
+            onSelectRepository: choice => {
+                if (choice.branch) projectFilesPlacement.selectCloudRepository({ source: choice.source, branch: choice.branch,
+                    ...(choice.gitAccount ? { gitAccount: choice.gitAccount } : {}),
+                    ...(choice.gitHubApp ? { gitHubApp: choice.gitHubApp } : {}) });
+            },
+            onSelectFolder: choice => projectFilesPlacement.selectCloudFolder(choice.source),
+            onChangeBranch: projectFilesPlacement.selectCloudBranch,
+            onSelectNoFolder: () => { projectFilesPlacement.selectCloudNoFolder(); selectNoFolder(); },
+        } : undefined;
     const { pathPopover: composerPathPopover, machinePopover, resumePopover } = useNewSessionInputPopovers({
+        cloudCode,
         remoteWorkspaceWhere: remoteWorkspacePlacement.popover,
         isolationWorkKind,
         managedPlacementPreset,
@@ -4380,6 +4406,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         draftId,
         router,
         selectedMachineId,
+        onResolvedPoolMachine: selectMachinePoolTarget,
         selectedPath: rememberedPath,
         managedMachineSelection,
         managedMachineAcquisition,
@@ -4608,6 +4635,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         });
     }, [newSessionComposerDocument.isCurrent, setCheckoutCreationDraft, setDirectoryIntent, setSelectedMachineTarget, temporaryComputerTargetBinding]);
 
+    const quickCreateWorktreeRef = React.useRef<(() => void) | null>(null);
+    const sameFolderSelectedRef = React.useRef<(() => void) | null>(null);
     const {
         connectionStatus,
         agentInputExtraActionChips,
@@ -4636,6 +4665,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         selectedPath,
         setSelectedPath: setDraftPathWithAction,
         setCheckoutCreationDraft,
+        quickCreateWorktreeRef,
+        sameFolderSelectedRef,
         pendingGitWorktreeBaseRefRef,
         pendingGitWorktreeSourceKindRef,
         shouldReconcileInitialHydratedCheckoutCreationDraftRef,
@@ -4679,7 +4710,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
     // availability; a fixed intent (embed) renders no folder control at all.
     const pathPopover = directoryIntentFixed ? undefined : composerPathPopover;
     const machineUnavailableReason = connectionStatus?.recovery === 'machine' ? connectionStatus.text : null;
-    const folderChipState = React.useMemo(() => resolveNewSessionFolderChipState({
+    const folderChipState = React.useMemo(() => cloudCode ? { kind: 'code' as const,
+        repository: cloudCode.selected?.source.repository.nameWithOwner
+            ?? (cloudCode.selectedFolder && 'directory' in cloudCode.selectedFolder ? cloudCode.selectedFolder.directory : null) } : resolveNewSessionFolderChipState({
         directoryKind,
         selectedPath,
         lastKnownPath: rememberedPath || displayedMachineHomeDir,
@@ -4687,7 +4720,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         machineUnavailableReason,
         directoryReadFailure: !managedWake && ownIsolation.failed ? t('newSession.requesterFoldersFailed') : null,
         launchPreparable: ownIsolation.launchPreparable,
-    }), [directoryKind, displayedMachineHomeDir, machineUnavailableReason, managedWake, ownIsolation.failed, ownIsolation.launchPreparable, rememberedPath, selectedPath]);
+    }), [cloudCode, directoryKind, displayedMachineHomeDir, machineUnavailableReason, managedWake, ownIsolation.failed, ownIsolation.launchPreparable, rememberedPath, selectedPath]);
     const removeFolder = offersNoFolder ? selectNoFolder : undefined;
 
     // Auto-persist watches the composer text out of render: a keystroke re-arms the debounce
@@ -4802,11 +4835,20 @@ export function useNewSessionScreenModel(input?: Readonly<{
         () => [...agentInputExtraActionChips, ...(instructionsChip ? [instructionsChip] : []), approvalProfileChip],
         [agentInputExtraActionChips, instructionsChip, approvalProfileChip],
     );
-    const composerBottomContent = React.useMemo(() => draftScope && hasActionDefault ? <>
+    const composerBottomContent = React.useMemo(() => <>
         {input?.composerBottomContent}
-        <NewSessionActionDefaults key={draftId} scope={draftScope} draftId={draftId}
-            getCurrentDraft={buildCurrentPersistedDraft} execute={authoringExecution.executeValue} onProfileSaved={setSelectedProfileId} />
-    </> : input?.composerBottomContent, [authoringExecution.executeValue, buildCurrentPersistedDraft, draftId, draftScope, hasActionDefault, input?.composerBottomContent, setSelectedProfileId]);
+        {targetServerId && selectedMachineId && selectedPath && !managedMachineSelection && !managedPlacementPreset && !managedWake
+            ? <SameFolderWorktreeHint key={draftId} serverId={targetServerId} machineId={selectedMachineId}
+                path={selectedPath} machineHomeDir={selectedMachineHomeDir}
+                machinePlatform={selectedMachine?.metadata?.platform ?? null} snapshot={repoScmSnapshot}
+                checkoutCreationDraft={checkoutCreationDraft} quickCreateWorktreeRef={quickCreateWorktreeRef}
+                sameFolderSelectedRef={sameFolderSelectedRef} /> : null}
+        {draftScope && hasActionDefault ? <NewSessionActionDefaults key={draftId} scope={draftScope} draftId={draftId}
+            getCurrentDraft={buildCurrentPersistedDraft} execute={authoringExecution.executeValue} onProfileSaved={setSelectedProfileId} /> : null}
+    </>, [authoringExecution.executeValue, buildCurrentPersistedDraft, checkoutCreationDraft, draftId, draftScope,
+        hasActionDefault, input?.composerBottomContent, managedMachineSelection, managedPlacementPreset, managedWake,
+        repoScmSnapshot, selectedMachine?.metadata?.platform, selectedMachineHomeDir, selectedMachineId, selectedPath,
+        setSelectedProfileId, targetServerId]);
 
     const suppliedComposerTopContent = executionTarget?.kind === 'machine' ? <>
         {input?.composerTopContent}

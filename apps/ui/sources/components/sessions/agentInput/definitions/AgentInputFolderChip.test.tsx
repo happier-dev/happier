@@ -63,6 +63,15 @@ function textsOf(node: { findAll: (predicate: (node: { type?: unknown }) => bool
 }
 
 describe('AgentInputFolderChip', () => {
+    it('shows a cloud repository as Code and keeps the picker accessible', async () => {
+        const { screen, onPress } = await renderChip({ state: { kind: 'code', repository: 'acme/web' } });
+        expect(screen.getTextContent()).toContain('acme/web');
+        expect(screen.findByTestId('agent-input-path-chip')?.props.accessibilityLabel).toContain('acme/web');
+        expect(screen.findByTestId('agent-input-path-chip-remove')).toBeFalsy();
+        await screen.pressByTestIdAsync('agent-input-path-chip');
+        expect(onPress).toHaveBeenCalledOnce();
+        await screen.unmount();
+    });
     it.each([
         { kind: 'folder', path: '~' },
         { kind: 'resolving', lastKnownPath: '~' },

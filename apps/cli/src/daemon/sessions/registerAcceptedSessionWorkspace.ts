@@ -4,6 +4,8 @@ import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/session
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import { resolveSessionProjectKeyV1, resolveWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 
 import type { Metadata } from '@/api/types';
 import type { StoredCredentials } from '@/persistence';
@@ -11,7 +13,7 @@ import { inspectWorkspaceLocationWithScmWorkspace } from '@/scm/workspace/worksp
 import { materializeWorkspaceRefForMachineRoot } from '@/workspaces/workspaceRefsV1';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { publishAcceptedSessionProject, publishSessionWithoutProject } from '@/session/metadata/publishAcceptedSessionProject';
-import { createProjectAccountSnapshotMutation, type ProjectAccountRowsInput } from '@/workspaces/projectAccountRows';
+import { createProjectAccountSnapshotMutation, readProjectAccountRows, type ProjectAccountRowsInput } from '@/workspaces/projectAccountRows';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
@@ -49,7 +51,7 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
   }>;
 }>): (metadata: Metadata, sessionId: string) => Promise<void> {
   const register = async (metadata: Metadata, sessionId: string): Promise<void> => {
-    // Session-private managed folders never become Account Projects, even if an Agent initializes SCM there.
+    // Managed folders stay private unless reviewed Project Open retained an exact Git checkout.
     const managed = readSessionDirectoryKind(metadata) === 'managed';
     const observedPlacement = { ...metadata, machineId: input.machineId };
     const serverId = await resolveServerProfileHomeIdentityId(input.serverId);
@@ -83,6 +85,23 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
         runWithServerHttpBaseUrl(serverHttpBaseUrl, () => publishSessionWithoutProject({
           credentials, sessionId, rawSession: session, observedMetadata: observedPlacement, serverId, workspaceRefs, currentness,
         }));
+      const managedGitCheckout = managed ? readSessionCreationCorrespondence(metadata)?.recipe.managedGitCheckout : undefined;
+      if (managedGitCheckout) {
+        const snapshot = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readProjectAccountRows({
+          ...authority, selection: { kinds: ['workspace-ref'], serverId },
+        }));
+        const accepted = resolveWorkspaceRefV1(snapshot.workspaceRefs, managedGitCheckout.targetWorkspace);
+        if (accepted.kind !== 'resolved' || accepted.ref.rootPath !== managedGitCheckout.checkoutPath
+          || !accepted.ref.repositoryIdentity
+          || !sameScmHostingRepositoryIdentity(accepted.ref.repositoryIdentity, managedGitCheckout.repository)) {
+          throw Object.assign(new Error('workspace_registration_checkout_unavailable'), { code: 'workspace_registration_checkout_unavailable' });
+        }
+        await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => publishAcceptedSessionProject({
+          credentials, sessionId, rawSession: session, observedMetadata: observedPlacement,
+          serverId, workspaceRefs: snapshot.workspaceRefs, workspaceId: accepted.ref.id, currentness,
+        }));
+        return;
+      }
       if (managed) {
         await publishWithoutProject([]);
         return;

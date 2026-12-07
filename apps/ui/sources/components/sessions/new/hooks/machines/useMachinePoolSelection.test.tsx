@@ -5,6 +5,7 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { renderHook } from '@/dev/testkit';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
 import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -90,6 +91,9 @@ describe('useMachinePoolSelection', () => {
             if (String(url).endsWith('/v2/account/settings')) {
                 return Response.json({ content: null, version: 0 });
             }
+            if (String(url).endsWith('/v1/account/encryption/currentness')) {
+                return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            }
             boundary.requests.push({ url: String(url), body: String(init?.body ?? '') });
             const respond = boundary.responders.shift();
             if (!respond) throw new Error('missing machine-pool test response');
@@ -137,6 +141,48 @@ describe('useMachinePoolSelection', () => {
             machineId: 'machine-b',
         });
         expect(hook.getCurrent().status).toEqual({ kind: 'idle' });
+        await hook.unmount();
+    });
+
+    it('re-resolves a changed Code repository and commits only the latest Machine', async () => {
+        const selection = poolSelection();
+        const onResolved = vi.fn();
+        let finishFirst!: (response: Response) => void;
+        boundary.responders.push(async () => await new Promise<Response>((resolve) => { finishFirst = resolve; }));
+        boundary.responders.push(async () => Response.json({
+            kind: 'resolved', poolId: selection.pool.pool.id, machineId: 'machine-for-second',
+            priorityTier: 0, repositoryLocality: 'matched',
+        }));
+        const firstRepository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'acme/first' };
+        const secondRepository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'acme/second' };
+        const { useMachinePoolSelection } = await import('./useMachinePoolSelection');
+        const hook = await renderHook(
+            (repository: typeof firstRepository) => useMachinePoolSelection({
+                requestKey: 'draft-7', repository, onResolved,
+            }), { initialProps: firstRepository },
+        );
+        let firstPending!: Promise<boolean>;
+        await act(async () => {
+            firstPending = hook.getCurrent().selectPool(selection);
+            await Promise.resolve();
+        });
+        await vi.waitFor(() => expect(boundary.requests).toHaveLength(1));
+        await hook.rerender(secondRepository);
+        await act(async () => { await hook.getCurrent().selectPool(selection); });
+        await act(async () => {
+            finishFirst(Response.json({
+                kind: 'resolved', poolId: selection.pool.pool.id, machineId: 'machine-for-first',
+                priorityTier: 0, repositoryLocality: 'matched',
+            }));
+            await firstPending;
+        });
+        expect(boundary.requests.map(request => JSON.parse(request.body))).toEqual([
+            { poolId: selection.pool.pool.id, requestKey: JSON.stringify(['account-a', 'draft-7', firstRepository]), repository: firstRepository },
+            { poolId: selection.pool.pool.id, requestKey: JSON.stringify(['account-a', 'draft-7', secondRepository]), repository: secondRepository },
+        ]);
+        expect(onResolved).toHaveBeenCalledExactlyOnceWith({
+            serverId: boundary.serverId, poolId: selection.pool.pool.id, machineId: 'machine-for-second',
+        });
         await hook.unmount();
     });
 

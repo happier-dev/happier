@@ -53,7 +53,8 @@ export function buildSessionIsolationProgressBadge(
     failureTitle: t('machineDetailPage.isolation.progress.failed', { machine }),
     failureLabel: t('machineDetailPage.isolation.progress.failed', { machine }),
     tone: described.tone,
-    label: line ?? t('machineDetailPage.isolation.progress.title', { machine }),
+    label: described.operationStage?.id === 'project_files_copy' && described.operationStage.label
+      ? described.operationStage.label : line ?? t('machineDetailPage.isolation.progress.title', { machine }),
     message: described.failureMessage ?? (described.failed
       ? t('machineDetailPage.isolation.progress.failed', { machine })
       : t('machineDetailPage.isolation.progress.waiting')),

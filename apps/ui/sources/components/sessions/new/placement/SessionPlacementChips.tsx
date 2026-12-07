@@ -98,6 +98,8 @@ export type SessionPlacementChoiceProps = Readonly<{
     onSelectNoFolder?: () => void;
     /** Saved projects the folder picker lists first (New Session's "Suggested"); one may move the Machine. */
     placementCandidates?: SessionPathChoiceParams['placementCandidates'];
+    /** Supplied for cloud targets; the same Code picker is shared with New Session. */
+    cloudCode?: SessionPathChoiceParams['cloudCode'];
     /**
      * The host can place on a cloud preset too: the Machine picker then lists this Home's presets (New Session's
      * own offers and use callback). `managedPlacementPreset` marks the one the host holds.
@@ -178,6 +180,7 @@ export function useSessionPlacementPopovers(props: SessionPlacementChoiceProps):
     ...(props.currentUiContextCommandScope === undefined ? {} : { currentUiContextCommandScope: `${props.currentUiContextCommandScope}.machine` }),
   });
   const pathPopover = useSessionPathChoicePopover({
+    cloudCode: props.cloudCode,
     selectedMachine: props.machine,
     targetServerId: props.serverId,
     machineHomeDir: props.machineHomeDir,
@@ -260,13 +263,18 @@ export function SessionPlacementChips(
   const qualifiedLabel = usePlacementMachineLabel(props.serverId, props.machine, props.machines);
   const machineLabel = props.machine ? qualifiedLabel : (props.machineName ?? null);
   const machineKnown = props.machine !== null || Boolean(props.machineName);
+  const canChooseCode = machineKnown || props.cloudCode !== undefined;
+  const codeTitle = props.cloudCode ? t('projects.pages.code') : t('newSession.wizardSection.folder');
   // The folder reads home-relative, as New Session's own (whose paths already are).
   const folderHome = props.machineHomeDir ?? props.machine?.metadata?.homeDir ?? undefined;
   const path = props.path.trim();
   const folderState: AgentInputFolderChipState = !machineKnown
     ? { kind: 'machine_required' }
     : path ? { kind: 'folder', path: formatPathRelativeToHome(path, folderHome) } : { kind: 'none' };
-  const folderLabel = !machineKnown ? t('newSession.folder.chooseMachineFirst')
+  const folderLabel = props.cloudCode ? props.cloudCode.selected?.source.repository.nameWithOwner
+    ?? (props.cloudCode.selectedFolder && 'directory' in props.cloudCode.selectedFolder ? props.cloudCode.selectedFolder.directory : null)
+    ?? t('newSession.folder.noFolder')
+    : !machineKnown ? t('newSession.folder.chooseMachineFirst')
     : path ? formatPathRelativeToHome(path, folderHome, { homeLabel: t('workspacePresentation.homeFolder') })
       : t('newSession.folder.noFolder');
   const machineChoosable = props.onSelectMachine !== undefined;
@@ -290,8 +298,8 @@ export function SessionPlacementChips(
         {props.renderChip({ field: 'machine', title: t('newSession.wizardSection.machine'), value: machineLabel,
           placeholder: t('agentInput.runOn'), anchorRef: machineAnchor, open: open === 'machine', disabled: !machineChoosable,
           onPress: () => setOpen(open === 'machine' ? null : 'machine'), testID: 'agent-input-machine-chip' })}
-        {props.renderChip({ field: 'folder', title: t('newSession.wizardSection.folder'), value: machineKnown && path ? folderLabel : null,
-          placeholder: folderLabel, anchorRef: folderAnchor, open: open === 'folder', disabled: !machineKnown,
+        {props.renderChip({ field: 'folder', title: codeTitle, value: props.cloudCode ? folderLabel : machineKnown && path ? folderLabel : null,
+          placeholder: folderLabel, anchorRef: folderAnchor, open: open === 'folder', disabled: !canChooseCode,
           onPress: () => setOpen(open === 'folder' ? null : 'folder'), testID: 'agent-input-path-chip' })}
         {open === 'machine' ? <PlacementPopover config={machinePopover} anchorRef={machineAnchor} onClose={close} anchor="field" /> : null}
         {open === 'folder' ? <PlacementPopover config={pathPopover} anchorRef={folderAnchor} onClose={close} anchor="field" /> : null}
@@ -301,7 +309,7 @@ export function SessionPlacementChips(
 
   if (props.presentation === 'fields' && props.renderFieldRow !== undefined) {
     const machineTitle = t('newSession.wizardSection.machine');
-    const folderTitle = t('newSession.wizardSection.folder');
+    const folderTitle = codeTitle;
     return (
       <>
         {/* The outcome line says where the work runs under the Machine it depends on (lab J6), on the field's edge. */}
@@ -312,7 +320,7 @@ export function SessionPlacementChips(
         {props.renderFieldRow('folder', folderTitle,
           <PlacementField anchorRef={folderAnchor} testID="agent-input-path-chip" span="column"
             label={folderTitle} value={folderLabel} placeholder={folderLabel}
-            open={open === 'folder'} disabled={!machineKnown} onPress={() => setOpen('folder')} />)}
+            open={open === 'folder'} disabled={!canChooseCode} onPress={() => setOpen('folder')} />)}
         {props.trailing}
         {popovers}
       </>
@@ -335,8 +343,8 @@ export function SessionPlacementChips(
               label={t('newSession.wizardSection.machine')} value={machineLabel} placeholder={t('agentInput.runOn')}
               open={open === 'machine'} disabled={!machineChoosable} onPress={() => setOpen('machine')} />
             <PlacementField anchorRef={folderAnchor} testID="agent-input-path-chip"
-              label={t('newSession.wizardSection.folder')} value={folderLabel} placeholder={folderLabel}
-              open={open === 'folder'} disabled={!machineKnown} onPress={() => setOpen('folder')} />
+              label={codeTitle} value={folderLabel} placeholder={folderLabel}
+              open={open === 'folder'} disabled={!canChooseCode} onPress={() => setOpen('folder')} />
             {props.trailing}
             {popovers}
           </View>
@@ -362,11 +370,11 @@ export function SessionPlacementChips(
         }} />
         <SelectionListFilterChip filter={{
           id: 'session-placement-folder',
-          label: t('newSession.wizardSection.folder'),
+          label: codeTitle,
           valueLabel: folderLabel,
           icon: <PlacementIcon name="folder" />,
-          muted: !machineKnown || !path,
-          disabled: !machineKnown,
+          muted: props.cloudCode ? !props.cloudCode.selected : !machineKnown || !path,
+          disabled: !canChooseCode,
           open: open === 'folder',
           onOpenChange: (next) => setOpen(next ? 'folder' : null),
           renderPopoverContent: (context) => renderPlacementContent(pathPopover, context),

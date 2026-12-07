@@ -14,6 +14,9 @@ import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { presentMachineAgentStartRefusal, presentMachineAgentUpdateNotice } from '@/components/machines/agents/presentMachineAgentStartRefusal';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { resolveMachinePool } from '@/sync/ops/machinePools';
+import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { readSessionPlacementProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { confirmAgentInstallChange } from '@/components/settings/agents/install/agentInstallChangeConfirm';
 import { readMachineAgentsForScope, type MachineAgentsSnapshot } from '@/agents/machineAgents/useMachineAgents';
 import { resolveMachineAgentAcquireIntentV1, resolveMachineAgentExecutionStateV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
@@ -423,6 +426,7 @@ export function useCreateNewSession(params: Readonly<{
     directoryKind?: 'path' | 'managed';
     getRequestedPath?: () => string;
     selectedMachine: any;
+    onResolvedPoolMachine?: (target: Readonly<{ serverId: string; poolId: string; machineId: string }>) => void;
     managedMachineSelection?: ManagedMachineSelectionDraft | null;
     managedMachineAcquisition?: ManagedMachineAcquisitionDraft | null;
     managedMachinePrewarm?: Readonly<{ draft: ManagedMachineSelectionDraft; accountId: string }> | null;
@@ -1468,6 +1472,27 @@ export function useCreateNewSession(params: Readonly<{
                 resolvedExecutionAccountScope = capturedOrdinaryTargetAccount.accountLifetime.scope;
             }
             const executionAccountScope = resolvedExecutionAccountScope;
+            const poolOrigin = current.authoringDraft?.executionTarget?.kind === 'machine'
+                && current.authoringDraft.executionTarget.selectionOrigin?.kind === 'machine_pool'
+                ? current.authoringDraft.executionTarget.selectionOrigin : null;
+            const projectFiles = readSessionPlacementProjectFilesV1(current.authoringDraft?.sessionPlacement).projectFiles;
+            if (poolOrigin && projectFiles?.kind === 'git_clone' && projectFiles.source) {
+                const repository = normalizeScmHostingRepositoryIdentity({
+                    kind: projectFiles.source.provider.kind, deployment: projectFiles.source.provider.baseUrl,
+                    repository: projectFiles.source.repository.nameWithOwner,
+                });
+                if (!repository) throw Object.assign(new Error('invalid_repository_identity'), { code: 'invalid_repository_identity' });
+                const resolution = await resolveMachinePool(resolvedTargetServerId, {
+                    poolId: poolOrigin.poolId, purpose: 'session', repository,
+                    requestKey: JSON.stringify([executionAccountScope.accountId, current.draftId ?? '', repository]),
+                }, { expectedAccountId: executionAccountScope.accountId });
+                if (resolution.kind === 'unavailable') throw Object.assign(new Error(resolution.reason), { code: resolution.reason });
+                if (resolution.machineId !== selectedMachineId) {
+                    current.onResolvedPoolMachine?.({ serverId: resolvedTargetServerId,
+                        poolId: resolution.poolId, machineId: resolution.machineId });
+                    throw Object.assign(new Error('pool_target_changed_retry'), { code: 'pool_target_changed_retry' });
+                }
+            }
             const launchScopeKey = buildNewSessionLaunchScopeKey({
                 machineId: selectedMachineId,
                 serverId: resolvedTargetServerId,

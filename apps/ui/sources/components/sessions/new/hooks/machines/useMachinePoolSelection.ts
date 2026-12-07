@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import type { MachinePoolResolveInputV1, MachinePoolResolveResultV1 } from '@happier-dev/protocol/machines/pools/v1';
+import type { ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 
 import type { ServerScopedMachinePoolSelection } from '@/components/sessions/new/components/machineSelection/useMachineSelectionListModel';
 import { randomUUID } from '@/platform/randomUUID';
@@ -8,7 +9,8 @@ import { resolveMachinePool } from '@/sync/ops/machinePools';
 import { isActionAccountScopeChangedError } from '@/sync/domains/scope/actionAccountScopeError';
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 
-type UnavailableReason = Extract<MachinePoolResolveResultV1, { kind: 'unavailable' }>['reason'];
+/** `managed_preset_unavailable` answers only `purpose: 'managed-preset'`, which this picker never sends. */
+type UnavailableReason = Exclude<Extract<MachinePoolResolveResultV1, { kind: 'unavailable' }>['reason'], 'managed_preset_unavailable'>;
 
 export type MachinePoolSelectionStatus =
     | Readonly<{ kind: 'idle' }>
@@ -16,7 +18,7 @@ export type MachinePoolSelectionStatus =
     | Readonly<{ kind: 'unavailable'; serverId: string; accountId: string; poolId: string; reason: UnavailableReason }>
     | Readonly<{ kind: 'error'; serverId: string; accountId: string; poolId: string }>;
 
-type PoolSelectionPurpose = Readonly<{ purpose?: 'session' }> | Readonly<Pick<
+type PoolSelectionPurpose = Readonly<{ purpose?: 'session'; repository?: ScmHostingRepositoryIdentityV1 | null }> | Readonly<Pick<
     Extract<MachinePoolResolveInputV1, { purpose: 'finite' | 'service-start' }>, 'purpose' | 'workspace' | 'memoryDemand'
 >>;
 
@@ -34,7 +36,7 @@ export function useMachinePoolSelection(params: Readonly<{
     const onResolvedRef = React.useRef(params.onResolved);
     onResolvedRef.current = params.onResolved;
     const placementKey = JSON.stringify(params.purpose === 'finite' || params.purpose === 'service-start'
-        ? [params.purpose, params.workspace, params.memoryDemand ?? null] : ['session']);
+        ? [params.purpose, params.workspace, params.memoryDemand ?? null] : ['session', params.repository ?? null]);
     const requestContextKey = `${params.requestKey}\u0000${params.scopeKey ?? ''}\u0000${placementKey}`;
     const latestRequestContextKeyRef = React.useRef(requestContextKey);
     latestRequestContextKeyRef.current = requestContextKey;
@@ -91,7 +93,9 @@ export function useMachinePoolSelection(params: Readonly<{
         let activeAttempt = activeAttemptRef.current;
         if (activeAttempt?.selectionKey !== selectionKey) {
             const stableRequestKey = params.requestKey.trim();
-            const requestKey = stableRequestKey && !baseRequestConsumedRef.current
+            const requestKey = params.purpose !== 'finite' && params.purpose !== 'service-start' && params.repository
+                ? JSON.stringify([accountId, stableRequestKey, params.repository])
+                : stableRequestKey && !baseRequestConsumedRef.current
                 ? stableRequestKey
                 : randomUUID();
             baseRequestConsumedRef.current = true;
@@ -110,6 +114,7 @@ export function useMachinePoolSelection(params: Readonly<{
             } : {
                 poolId,
                 requestKey,
+                ...(params.repository ? { repository: params.repository } : {}),
             };
             await resolveMachinePool(serverId, input, {
                 expectedAccountId: accountId,
@@ -124,13 +129,10 @@ export function useMachinePoolSelection(params: Readonly<{
                         return;
                     }
                     if (settlement.result.kind === 'unavailable') {
-                        setStatus({
-                            kind: 'unavailable',
-                            serverId,
-                            accountId,
-                            poolId,
-                            reason: settlement.result.reason,
-                        });
+                        const { reason } = settlement.result;
+                        setStatus(reason === 'managed_preset_unavailable'
+                            ? { kind: 'error', serverId, accountId, poolId }
+                            : { kind: 'unavailable', serverId, accountId, poolId, reason });
                         return;
                     }
 

@@ -45,6 +45,7 @@ function verbPhrase(
         })
       : t('machineDetailPage.projectFiles.clonesFolder', { folder });
   }
+  if (value?.kind === 'none') return t('promptLibrary.surface.noFolder');
   if (value?.kind === 'sync') {
     return value.mode === 'keep_both_in_sync'
       ? t('machineDetailPage.projectFiles.syncsBothWays', { folder })
@@ -112,6 +113,7 @@ export function ProjectFilesOutcomeChoice(
   const description = t(projectFilesOption(props.presetDefault).forSessionKey, {
     preset: presetName,
   });
+  if (effective?.kind === 'none') return <Text>{t('promptLibrary.surface.noFolder')}</Text>;
   return (
     <DropdownMenu
       testID={props.testID}

@@ -18,4 +18,13 @@ describe('the composer line for a Session sandbox being created (machine-pick-12
     } as Parameters<typeof buildSessionIsolationProgressBadge>[0]);
     expect(badge?.label).toBe(t('managedMachines.creation.startingStep', { name: 'vercel-node22-7f3a', current: 2, total: 4 }));
   });
+  it('shows the measured Copy once size from the running Session operation', () => {
+    const measured = 'Copying project files · 42 KB';
+    const badge = buildSessionIsolationProgressBadge({ machineName: 'cloud', override: undefined,
+      projectFilesOutcome: { placementKind: 'preset', source: { target: { serverId: 'home', machineId: 'laptop' }, directory: '/Notes' }, origin: 'override', choice: { kind: 'copy_once' } },
+      progress: { kind: 'session_starting', operationAddress: { serverId: 'home', machineId: 'controller', operationId: 'spawn' },
+        operation: { ...operation, progress: { kind: 'phase', phase: 'project_files_copy', label: measured } } },
+    } as Parameters<typeof buildSessionIsolationProgressBadge>[0]);
+    expect(badge?.label).toBe(measured);
+  });
 });

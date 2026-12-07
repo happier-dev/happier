@@ -6,6 +6,7 @@ import { useConfiguredSandboxMachineChoices, type ConfiguredSandboxMachineChoice
 
 import type { AgentInputContentPopoverConfig } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import { NewSessionPathSelectionContent } from '@/components/sessions/new/components/NewSessionPathSelectionContent';
+import { CloudCodeSelectionContent, type CloudCodePickerProps } from '@/components/sessions/new/components/CloudCodeSelectionContent';
 import {
   NewSessionMachineSelectionContent,
   type MachineSelectionDefaultOption,
@@ -43,6 +44,7 @@ import type { SessionAuthoringExecutionTargetV2 } from '@happier-dev/protocol/se
 import type { RunnerArtifactTarget } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
 import type { ManagedSessionPlacementV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import type { MachineIsolationWorkKind } from '@/components/machines/security/isolation/machineIsolationChoices';
+import type { ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 
 /**
  * Where a Session runs, as New Session asks it: the Machine popover and the folder popover. They are
@@ -149,6 +151,7 @@ export type SessionMachineChoiceParams = Readonly<{
   toggleFavoriteMachine?: (machine: Machine) => void;
   useMachinePickerSearch?: boolean;
   executionTarget?: SessionAuthoringExecutionTargetV2 | null;
+  repository?: ScmHostingRepositoryIdentityV1 | null;
   /** Existing canonical Machine refresh, used when the Home Machine projection failed. */
   onRefreshMachines?: () => void;
   machinePoolGroups?: ReadonlyArray<ServerScopedMachinePoolGroup>;
@@ -466,7 +469,25 @@ export function useSessionMachineChoicePopover(
       executionTarget.selectionOrigin?.kind === 'machine_pool',
     scopeKey: `${params.targetServerId ?? ''}\u0000${executionTargetScopeKey}`,
     onResolved: params.selectMachinePoolTarget ?? IGNORE_POOL_TARGET,
+    repository: params.repository,
   });
+  const selectedPoolOrigin = executionTarget?.kind === 'machine'
+    && executionTarget.selectionOrigin?.kind === 'machine_pool' ? executionTarget.selectionOrigin : null;
+  const selectedPoolGroup = selectedPoolOrigin ? machinePoolGroups.find(group => group.serverId === executionTarget.target.serverId
+    && group.accountId && group.pools.some(pool => pool.pool.id === selectedPoolOrigin.poolId)) : undefined;
+  const selectedPool = selectedPoolGroup?.pools.find(pool => pool.pool.id === selectedPoolOrigin?.poolId);
+  const repositoryRequestKey = params.repository && selectedPoolOrigin
+    ? JSON.stringify([params.machinePoolRequestKey, selectedPoolOrigin.poolId, params.repository]) : null;
+  const lastRepositoryRequestRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (!repositoryRequestKey) { lastRepositoryRequestRef.current = null; return; }
+    if (!selectedPoolGroup?.accountId || !selectedPool) return;
+    if (lastRepositoryRequestRef.current === repositoryRequestKey) return;
+    lastRepositoryRequestRef.current = repositoryRequestKey;
+    void machinePoolSelection.selectPool({ serverId: selectedPoolGroup.serverId,
+      accountId: selectedPoolGroup.accountId, pool: selectedPool });
+  }, [repositoryRequestKey, selectedPoolGroup?.serverId, selectedPoolGroup?.accountId, selectedPool,
+    machinePoolSelection.selectPool]);
   const nextRenderParams: MachinePopoverRenderParams = {
     machineInventory: params.machineInventory,
     favoriteMachineItems,
@@ -545,6 +566,8 @@ export function useSessionMachineChoicePopover(
 }
 
 export type SessionPathChoiceParams = Readonly<{
+  /** Explicit cloud Code selection; absence retains the own-Machine folder picker. */
+  cloudCode?: CloudCodePickerProps;
   selectedMachine: Machine | null;
   /** The folder base when it is not the Machine's own home (a shared Machine's requester folder). */
   machineHomeDir?: string | null;
@@ -576,7 +599,9 @@ export function useSessionPathChoicePopover(
 ): AgentInputContentPopoverConfig {
   return React.useMemo<AgentInputContentPopoverConfig>(
     () => ({
-      renderContent: ({ maxHeight, requestClose }) => (
+      renderContent: ({ maxHeight, requestClose }) => params.cloudCode ? (
+        <CloudCodeSelectionContent {...params.cloudCode} maxHeight={maxHeight} onRequestClose={requestClose} />
+      ) : (
         <NewSessionPopoverPathSelectionContent
           machineHomeDir={params.machineHomeDir || params.selectedMachine?.metadata?.homeDir || '/home'}
           selectedPath={params.selectedPath}
@@ -645,6 +670,7 @@ export function useSessionPathChoicePopover(
       initialVisibility: undefined,
     }),
     [
+      params.cloudCode,
       params.favoriteDirectories,
       params.noFolderSelected,
       params.onSelectNoFolder,

@@ -71,6 +71,31 @@ it('announces a saved model once after Project defaults settle', async () => {
     expect(announce).toHaveBeenCalledExactlyOnceWith(expect.any(String));
 });
 
+it('saves the local checkout choice on the personal Project row', async () => {
+    const accountId = 'account-checkout';
+    const serverId = await homes.addHome({ name: 'Checkout Home', serverUrl: 'https://checkout-defaults.test',
+        accountId, currentAccount: true, accountEncryptionMode: 'plain' });
+    const projectRef = { serverId, projectKey: 'project-checkout' };
+    const next = { preferredLocalCheckout: 'own_worktree' as const };
+    const receipt = vi.fn();
+    const hook = await renderHook(() => useProjectSessionDefaultsEditor({ scope: 'personal-project', read: {
+        scope: { serverId, accountId }, input: { projectRef }, status: 'ready', error: null,
+        data: { context: {}, personalDefaultsRow: { revision: 1, defaults: {} }, sourceDefaultsRow: null,
+            source: null, canManageSource: false, repairRequired: false },
+        refresh: async () => {}, applyDefaultsReceipt: receipt,
+    } }));
+    const path = `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`;
+    homes.answer(serverId, `POST ${path}`, { select: input => {
+        const [mutation] = ProjectAccountRowMutationRequestV1Schema.parse(input).mutations;
+        expect(mutation).toMatchObject({ key: { kind: 'project-session-defaults', ...projectRef },
+            content: { t: 'plain', v: { value: next } } });
+        return { body: { status: 'updated', rows: [{ key: mutation!.key, content: mutation!.content, revision: 2 }], cursor: 2 } };
+    } });
+    await act(async () => { await hook.getCurrent().save(next); });
+    expect(receipt).toHaveBeenCalledExactlyOnceWith('personal-project', { revision: 2, defaults: next });
+    await hook.unmount();
+});
+
 it('skips target scanning on unrelated Home events via matchesWake while refreshing on matching project defaults row changes', async () => {
     const accountId = 'account-defaults-wake';
     const serverId = await homes.addHome({

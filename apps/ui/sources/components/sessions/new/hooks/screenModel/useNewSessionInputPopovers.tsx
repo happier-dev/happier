@@ -29,12 +29,14 @@ import { useSessionMachineChoicePopover, useSessionPathChoicePopover, type Sessi
 import { type ManagedMachineSelectionDraft, type ManagedMachineSelectionOffer, type ManagedMachineUse } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
 import type { SessionPlacementCandidateRow } from '@/components/sessions/new/serverStartDraftCandidateSelection';
 import type { PluginUiSessionPlacementCandidateV1 } from '@happier-dev/protocol/plugins/ui';
+import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import type { NewSessionMachinePickerInventory } from './useNewSessionMachinePickerInventory';
 import type { MachineIsolationWorkKind } from '@/components/machines/security/isolation/machineIsolationChoices';
 
 type ExternalSessionBrowseLockContext = Parameters<typeof resolveExternalSessionBrowseLockedSource>[0];
 
 export function useNewSessionInputPopovers(params: Readonly<{
+    cloudCode?: Parameters<typeof useSessionPathChoicePopover>[0]['cloudCode'];
     selectedMachine: Machine | null;
     selectedMachineId: string | null;
     selectedPath: string;
@@ -126,6 +128,7 @@ export function useNewSessionInputPopovers(params: Readonly<{
     const modalPortalTarget = useModalPortalTarget();
     const accountProfile = useAccountProfile();
     const pathPopover = useSessionPathChoicePopover({
+        cloudCode: params.cloudCode,
         selectedMachine: params.selectedMachine,
         targetServerId: params.targetServerId,
         selectedPath: params.selectedPath,
@@ -148,6 +151,11 @@ export function useNewSessionInputPopovers(params: Readonly<{
         select: params.selectTemporaryComputer,
     }), [params.selectTemporaryComputer, params.temporaryComputerAvailability, params.temporaryComputerLaunchBlock]);
     const standardMachinePopover = useSessionMachineChoicePopover({
+        repository: params.cloudCode?.selected ? normalizeScmHostingRepositoryIdentity({
+            kind: params.cloudCode.selected.source.provider.kind,
+            deployment: params.cloudCode.selected.source.provider.baseUrl,
+            repository: params.cloudCode.selected.source.repository.nameWithOwner,
+        }) : null,
         machineInventory: params.machineInventory,
         machineGroups: params.machineGroups,
         selectedMachine: params.selectedMachine,

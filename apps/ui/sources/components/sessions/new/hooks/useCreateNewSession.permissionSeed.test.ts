@@ -189,6 +189,8 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
     let scopeStorage: (typeof import('@/sync/domains/state/storageStore'))['storage'];
     const modalAlertSpy = vi.fn((..._args: unknown[]) => {});
     const modalConfirmSpy = vi.fn(async () => false);
+    let poolResolveMachineId: string | null = null;
+    const poolResolveRequests: unknown[] = [];
     const captureSessionSpawnNewRequest = (request: SessionSpawnNewRpcRequest): void => {
         sessionSpawnNewRpcRequest.value = request;
         captured.value = request.payload;
@@ -244,7 +246,8 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
         if (artifactResponse) return await artifactResponse;
         if (path === '/v1/features' || path === '/v1/features/authenticated') {
             const features = createRootLayoutFeaturesResponse();
-            return Response.json({ ...features, capabilities: { ...features.capabilities,
+            return Response.json({ ...features, features: { ...features.features,
+                machines: { ...features.features.machines, pools: { enabled: true } } }, capabilities: { ...features.capabilities,
                 serverIdentity: { serverIdentityId: null } } });
         }
         if (path === '/v1/account/profile') return Response.json({ id: accountId });
@@ -281,6 +284,13 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
         }
         if (path === '/v1/machines/read-batch' && method === 'POST') {
             return createMachineReadBatchResponseFixture(init?.body, id => id === 'm1' ? createPlainMachineRowFixture({ id, accountId }) : null);
+        }
+        if (path === '/v1/machines/pools/resolve' && method === 'POST' && poolResolveMachineId) {
+            const body = input instanceof Request ? await input.clone().text() : String(init?.body);
+            const request = JSON.parse(body) as Readonly<{ poolId: string }>;
+            poolResolveRequests.push(request);
+            return Response.json({ kind: 'resolved', poolId: request.poolId,
+                machineId: poolResolveMachineId, priorityTier: 0, repositoryLocality: 'matched' });
         }
         if (url.endsWith('/v1/machines/m1')) {
             return Response.json({ machine: createPlainMachineRowFixture({ id: 'm1', accountId }) });
@@ -527,6 +537,8 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
             captured.value = null;
             spawnActions.length = 0;
             sessionSpawnNewRpcRequest.value = null;
+            poolResolveMachineId = null;
+            poolResolveRequests.length = 0;
             lastCreatedAutomation = null;
             automationWriteRequests.length = 0;
             sessionSpawnNewRpcSpy.mockReset().mockImplementation(defaultSpawn);
@@ -596,6 +608,9 @@ async function createUseCreateNewSessionHarness(accountMode: 'plain' | 'e2ee' = 
             }),
         ),
         spawnActions,
+        fetchSpy,
+        poolResolveRequests,
+        setPoolResolveMachineId(machineId: string) { poolResolveMachineId = machineId; },
         storage: scopeStorage,
         setLocalSearchParams(nextParams: Record<string, string | string[] | undefined>) {
             routerSearchParamsState.value = { ...nextParams };
@@ -1160,6 +1175,65 @@ describe('useCreateNewSession permission seeding', () => {
             expect(captured.value?.placementOrigin).toEqual({ kind: 'machine_pool', poolId });
         } else {
             expect(captured.value).not.toHaveProperty('placementOrigin');
+        }
+    });
+
+    it.each(['m1', 'm2'] as const)('uses repository Pool resolution without mixing Machine facts (%s)', async resolvedMachineId => {
+        const { useCreateNewSession, captured, setPoolResolveMachineId, poolResolveRequests, sessionSpawnNewRpcSpy, modalAlertSpy, fetchSpy } = await setupUseCreateNewSessionHarness();
+        const poolId = '3a948f0c-bc30-491c-b764-37f0e6744d1f';
+        const selectedMachine = createMachineFixture({ id: 'm1' });
+        const onResolvedPoolMachine = vi.fn();
+        const source = { provider: { id: 'happier.scm.forge.github/github', kind: 'github' as const,
+            displayName: 'GitHub', baseUrl: 'https://github.com' },
+            repository: { nameWithOwner: 'acme/web', defaultBranch: 'main' }, protocol: 'https' as const };
+        const authoringDraft = buildNewSessionAuthoringDraft({
+            executionTarget: { kind: 'machine', target: { serverId: 'server-a', machineId: 'm1' },
+                selectionOrigin: { kind: 'machine_pool', poolId } },
+            sessionPlacement: { kind: 'machine', target: { serverId: 'server-a', machineId: 'm1' },
+                projectFiles: { kind: 'git_clone', source, branch: 'main' } },
+            directory: '/tmp', checkoutCreationDraft: null, organizationPlacement: { folderId: null, tagIds: [] },
+            prompt: 'hello', displayText: 'hello',
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            transcriptStorage: null, profileId: null, environmentVariables: null, resumeSessionId: null,
+            permissionMode: 'default', permissionModeUpdatedAt: null, capabilitySelection: null,
+            connectedServices: null, terminal: null, windowsRemoteSessionLaunchMode: null,
+            windowsRemoteSessionConsole: null, acpSessionModeId: null, sessionConfigOptionOverrides: null, automation: null,
+        });
+        setPoolResolveMachineId(resolvedMachineId);
+        let send: (() => Promise<void>) | null = null;
+        function Test() {
+            const hook = useCreateNewSession({
+                launchIntentSignature: 'pool-repository-change', router: { push: vi.fn(), replace: vi.fn() },
+                selectedMachineId: 'm1', selectedPath: '/tmp', selectedMachine,
+                setIsCreating: vi.fn(), setIsResumeSupportChecking: vi.fn(), useProfiles: false,
+                selectedProfileId: null, profileMap: new Map(), recentMachinePaths: [],
+                agentType: 'codex', permissionMode: 'default', modelMode: 'default',
+                promptStore: createNewSessionPromptStore('hello'), resumeSessionId: '', agentNewSessionOptions: null,
+                machineEnvPresence: { isPreviewEnvSupported: false, isLoading: false, meta: {}, refreshedAt: null, refresh: () => {} },
+                secrets: [], secretBindingsByProfileId: {}, selectedSecretIdByProfileIdByEnvVarName: {},
+                sessionOnlySecretValueByProfileIdByEnvVarName: {}, selectedMachineCapabilities: null,
+                targetServerId: 'server-a', allowedTargetServerIds: ['server-a'], authoringDraft,
+                draftId: 'draft-pool-repo', onResolvedPoolMachine,
+            });
+            send = hook.handleCreateSession as () => Promise<void>;
+            return React.createElement('View');
+        }
+        await renderScreen(React.createElement(Test));
+        await act(async () => { await send?.(); });
+        expect(poolResolveRequests, JSON.stringify({ alerts: modalAlertSpy.mock.calls,
+            paths: fetchSpy.mock.calls.map(([url]) => String(url instanceof Request ? url.url : url)) })).toEqual([expect.objectContaining({
+            poolId, repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/web' },
+        })]);
+        if (resolvedMachineId === 'm2') {
+            expect(onResolvedPoolMachine).toHaveBeenCalledExactlyOnceWith({ serverId: 'server-a', poolId, machineId: 'm2' });
+            expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+            expect(captured.value).toBeNull();
+        } else {
+            expect(onResolvedPoolMachine).not.toHaveBeenCalled();
+            expect(sessionSpawnNewRpcSpy).toHaveBeenCalledTimes(1);
+            expect(captured.value).toMatchObject({ executionTarget: { serverId: 'server-a', machineId: 'm1' },
+                sessionPlacement: { kind: 'machine', target: { serverId: 'server-a', machineId: 'm1' },
+                    projectFiles: { kind: 'git_clone', source, branch: 'main' } } });
         }
     });
 

@@ -163,14 +163,14 @@ async function resolveProjectRequester(runtime: ProjectOpenRuntime, context: Rpc
   return { rows: { credentials, serverId: runtime.serverId, signal: context.signal }, credentials };
 }
 
-function shouldListOpenedProject(requester: ProjectRequester): boolean {
-  // A reviewed child of another Action keeps its parent binding and stays a Session folder.
-  return !requester.sessionProjectFiles
+function shouldListOpenedProject(requester: ProjectRequester, input: OpenProjectInputV1): boolean {
+  // An explicitly selected managed Git clone is a Project even when Open is a Session child.
+  return (!requester.sessionProjectFiles || input.materialization.kind === 'clone' && input.materialization.managedSessionCheckout === true)
     && (!requester.rows.authorization || isProjectWorkspaceSyncOpenActionV1(requester.rows.authorization.binding.actionId));
 }
 
-async function listOpenedProject(requester: ProjectRequester, ref: WorkspaceRefV1, signal: AbortSignal): Promise<void> {
-  if (!shouldListOpenedProject(requester)) return;
+async function listOpenedProject(requester: ProjectRequester, ref: WorkspaceRefV1, signal: AbortSignal, listProject: boolean): Promise<void> {
+  if (!listProject) return;
   await mutateProjectAccountOrganization({ ...requester.rows, serverId: ref.serverId, projectKey: ref.projectKey ?? ref.id,
     mutate: value => value.hidden === false ? value : { ...value, hidden: false } }).catch(error => {
     signal.throwIfAborted();
@@ -240,6 +240,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
       return await runtime.materializeManagedProjectTarget({ ...input, serverId: homeId }, context);
     }
     const requester = await resolveProjectRequester(authorityRuntime, context);
+    const listProject = shouldListOpenedProject(requester, input);
     const sourceAddress = input.materialization.kind === 'attach' && input.source.kind === 'workspace'
       && input.source.checkout && isManagedWorkspaceRefV2(input.source.checkout)
       ? { ...input.source.checkout, serverId: homeId } : undefined;
@@ -282,7 +283,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
               managedTargetRetained = registerManagedWorkspaceTarget({ workspace: sourceAddress,
                 requesterAccountId: admission.actorAccountId, target, initialChannel: { channel, holder } });
               channelHandedOff = managedTargetRetained;
-              await listOpenedProject(requester, ref, signal);
+              await listOpenedProject(requester, ref, signal, listProject);
               return { kind: 'opened', workspace: sourceAddress, directory, setup: 'notRequired',
                 facts: { projectKey: ref.projectKey ?? ref.id,
                   ...(ref.repositoryIdentity ? { repositoryIdentity: ref.repositoryIdentity } : {}),
@@ -297,7 +298,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
               });
               acceptedRefId = materialized.workspaceRef.id;
               return { ...current, workspaceRefs: materialized.workspaceRefs };
-            }, signal, shouldListOpenedProject(requester) ? {
+            }, signal, listProject ? {
               ensureProjectListed: next => {
                 const row = next.workspaceRefs.find(item => item.id === acceptedRefId);
                 return row ? { serverId: row.serverId, projectKey: row.projectKey ?? row.id } : null;
@@ -311,7 +312,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
             managedTargetRetained = registerManagedWorkspaceTarget({ workspace, requesterAccountId: admission.actorAccountId,
               target, initialChannel: { channel, holder } });
             channelHandedOff = managedTargetRetained;
-            if (!accepted.projectListed) await listOpenedProject(requester, ref, signal);
+            if (!accepted.projectListed) await listOpenedProject(requester, ref, signal, listProject);
             return { kind: 'opened', workspace, directory, setup: 'notRequired', facts: { projectKey: ref.projectKey ?? ref.id } };
           });
         } finally {
@@ -716,11 +717,11 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         && (!checkout.repositoryIdentity || isDeepStrictEqual(publishedPreDispatch.repositoryIdentity, checkout.repositoryIdentity));
       const accepted = reusePublishedPreDispatch
         ? { kind: 'accepted' as const, ref: publishedPreDispatch, projectListed: false }
-        : await acceptDestination(checkout.rootPath, parentRootPath, shouldListOpenedProject(requester));
+        : await acceptDestination(checkout.rootPath, parentRootPath, listProject);
       if (accepted.kind === 'unconfirmed') return outcomeUnknown(accepted.reason);
       const acceptedRef = accepted.ref;
       const workspace = workspaceAddressFromRefV1(acceptedRef);
-      if (!accepted.projectListed) await listOpenedProject(requester, acceptedRef, context.signal);
+      if (!accepted.projectListed) await listOpenedProject(requester, acceptedRef, context.signal, listProject);
       let setup: Opened['setup'];
       try {
         const projected = projectWorkspaceRefV1(acceptedRef);

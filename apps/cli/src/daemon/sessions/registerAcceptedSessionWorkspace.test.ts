@@ -7,7 +7,8 @@ import { setImmediate } from 'node:timers/promises';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowReadRequestV1Schema, buildProjectAccountRowPhysicalKeyV1, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
-import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { projectWorkspaceRefV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { projectProjectListV1 } from '@happier-dev/protocol/workspaces';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -38,7 +39,8 @@ describe('accepted Session workspace registration', () => {
   it.each([
     { name: 'settles accepted-workspace status reads after in-flight registration', checkStatus: true },
     { name: 'registers true SCM roots and joins only a unique proven hosting anchor without resurrecting Hide', checkStatus: false },
-  ])('$name', async ({ checkStatus }) => {
+    { name: 'links an accepted managed Git clone to its Project', checkStatus: false, managedCase: true },
+  ])('$name', async ({ checkStatus, managedCase }) => {
     const scratch = await mkdtemp(join(tmpdir(), 'happier-accepted-workspace-'));
     const root = await realpath(scratch);
     const directory = join(root, 'packages', 'app');
@@ -185,6 +187,29 @@ describe('accepted Session workspace registration', () => {
     };
     const metadata = createTestMetadata({ path: directory });
     try {
+      if (managedCase) {
+        const managedCheckout = materializeWorkspaceRefForMachineRoot([], {
+          serverId: 'srv_rf10_home', machineId: 'machine-a', rootPath: '/managed/repository',
+          repositoryIdentity: { kind: 'github', deployment: 'https://github.com', repository: 'owner/repository' },
+          nowMs: 3, createId: () => 'managed-git-checkout',
+        }).workspaceRef;
+        const managedKey = { kind: 'workspace-ref' as const, serverId: managedCheckout.serverId, id: managedCheckout.id };
+        rows.push({ key: managedKey, revision: 0, content: { t: 'plain', v: { key: managedKey, value: managedCheckout } } });
+        const correspondence = buildSessionCreationCorrespondence({
+          identity: { callerCreationNamespace: 'owner', creationKey: 'managed-git' },
+          recipe: { execution: { machineId: 'machine-a', directory: { kind: 'path', path: '/managed/repository' } },
+            organization: { folderId: null, tagIds: [] },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            managedGitCheckout: { repository: managedCheckout.repositoryIdentity!,
+              targetWorkspace: workspaceAddressFromRefV2(managedCheckout), checkoutPath: '/managed/repository' } },
+        });
+        await register(createTestMetadata({ path: '/managed/repository', sessionDirectoryV1: { v: 1, kind: 'managed' },
+          sessionCreationCorrespondenceV1: correspondence }), 'accepted-session');
+        expect(metadataPatches.at(-1)).toMatchObject({ projectKey: managedCheckout.projectKey,
+          ownerMetadata: { t: 'plain', v: { workspace: { workspaceId: managedCheckout.id,
+            projectId: managedCheckout.projectKey } } } });
+        return;
+      }
       if (checkStatus) {
         const statusMetadata = { ...metadata, path: root, machineId: 'machine-a' };
         currentSessionMetadata = statusMetadata;
@@ -512,6 +537,7 @@ describe('accepted Session workspace registration', () => {
       };
       await expect(register(metadata, 'accepted-session')).rejects.toMatchObject({ code: 'session_publisher_authority_lost' });
       expect(publishedProjectKey).toBeNull();
+
     } finally {
       env.restore();
       reloadConfiguration();

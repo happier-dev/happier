@@ -218,6 +218,17 @@ describe('useNewSessionCheckoutActionChip', () => {
 
     it('reviews the exact pull request in the checkout chooser and prepares it only on confirmation', verifyPullRequestReview);
 
+    it('uses the checkout draft owner for the same-folder one-tap worktree action', async () => {
+        const quickCreateWorktreeRef: React.MutableRefObject<(() => void) | null> = { current: null };
+        const setCheckoutCreationDraft = vi.fn();
+        await renderCheckoutChip({ quickCreateWorktreeRef, setCheckoutCreationDraft, selectedPath: '/repo' });
+        expect(quickCreateWorktreeRef.current).toBeTypeOf('function');
+        await act(async () => quickCreateWorktreeRef.current?.());
+        expect(setCheckoutCreationDraft).toHaveBeenCalledOnce();
+        const update = setCheckoutCreationDraft.mock.calls[0]?.[0] as (current: null) => unknown;
+        expect(update(null)).toMatchObject({ kind: 'git_worktree', baseRef: 'main', branchMode: 'new' });
+    });
+
     it('emits a SelectionList collapsedOptionsPopover routing the worktree picker through presentation: list', async () => {
         const setSelectedPath = vi.fn();
         const setCheckoutCreationDraft = vi.fn();

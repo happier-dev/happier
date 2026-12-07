@@ -26,6 +26,9 @@ import { SelectionListSectionFailure } from '@/components/ui/selectionList/selec
 import { useCheckoutSelectionPicker } from './useCheckoutSelectionPicker';
 import { getNewSessionCheckoutActionChipPlacement } from '../../newSessionActionChipPlacements';
 import { AgentInputRailChip } from '@/components/sessions/agentInput/definitions/agentInputChipRowReach';
+import { isFirstPartyGitScmBackendId } from '@/scm/registry/firstPartyScmBackendIdentity';
+import { generateWorktreeName } from '@/utils/worktree/generateWorktreeName';
+import { pathsAreSameWorktree } from '@/components/sessions/new/modules/worktreePathComparison';
 
 const CHIP_KEY = 'new-session-checkout';
 
@@ -161,6 +164,8 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
     selectedPath: string;
     setSelectedPath: React.Dispatch<React.SetStateAction<string>>;
     setCheckoutCreationDraft: React.Dispatch<React.SetStateAction<NewSessionCheckoutCreationDraft | null>>;
+    quickCreateWorktreeRef?: React.MutableRefObject<(() => void) | null>;
+    sameFolderSelectedRef?: React.MutableRefObject<(() => void) | null>;
     pendingGitWorktreeBaseRefRef: React.MutableRefObject<string | null>;
     pendingGitWorktreeSourceKindRef: React.MutableRefObject<'current' | 'local' | 'remote'>;
     shouldReconcileInitialHydratedCheckoutCreationDraftRef: React.MutableRefObject<boolean>;
@@ -200,12 +205,16 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
     // the one a branch already has — is one effect here: it retires any pending
     // creation and moves the Session's path.
     const selectCheckoutPath = React.useCallback((path: string | null) => {
+        if (path === null || pathsAreSameWorktree(path, params.selectedPath, params.machineHomeDir, params.machinePlatform)) {
+            params.sameFolderSelectedRef?.current?.();
+        }
         shouldReconcileInitialHydratedCheckoutCreationDraftRef.current = false;
         setCheckoutCreationDraft(null);
         clearPending();
         if (path !== null) setSelectedPath(path);
         closePopover();
-    }, [clearPending, closePopover, setCheckoutCreationDraft, setSelectedPath, shouldReconcileInitialHydratedCheckoutCreationDraftRef]);
+    }, [clearPending, closePopover, params.machineHomeDir, params.machinePlatform, params.sameFolderSelectedRef,
+        params.selectedPath, setCheckoutCreationDraft, setSelectedPath, shouldReconcileInitialHydratedCheckoutCreationDraftRef]);
 
     const createWorktree = React.useCallback((selection: WorktreeCreateSelection) => {
         shouldReconcileInitialHydratedCheckoutCreationDraftRef.current = false;
@@ -231,6 +240,16 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
         setCheckoutCreationDraft,
         shouldReconcileInitialHydratedCheckoutCreationDraftRef,
     ]);
+    const quickBaseRef = params.repoScmSnapshot?.repo.isRepo === true
+        && isFirstPartyGitScmBackendId(params.repoScmSnapshot.repo.backendId)
+        ? params.repoScmSnapshot.branch.head : null;
+    React.useEffect(() => {
+        const quickCreate = quickBaseRef
+            ? () => createWorktree({ baseRef: quickBaseRef, sourceKind: 'local', name: generateWorktreeName() })
+            : null;
+        if (params.quickCreateWorktreeRef) params.quickCreateWorktreeRef.current = quickCreate;
+        return () => { if (params.quickCreateWorktreeRef?.current === quickCreate) params.quickCreateWorktreeRef.current = null; };
+    }, [createWorktree, params.quickCreateWorktreeRef, quickBaseRef]);
 
     // A pending git-worktree creation (chosen but not yet materialized) is
     // surfaced as a selected "New worktree: <name>" row so the choice is

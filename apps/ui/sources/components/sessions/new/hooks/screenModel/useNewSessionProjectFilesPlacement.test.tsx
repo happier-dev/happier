@@ -6,6 +6,71 @@ import { ManagedCreationSelectionV1Schema } from '@happier-dev/protocol/machines
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 
 describe('Project files authoring in the current placement', () => {
+    it('copies a chosen local non-repository folder to a cloud preset from its exact Machine', async () => {
+        const source = { target: { serverId: 'home', machineId: 'laptop' }, directory: '/notes' };
+        const hook = await renderHook(() => useNewSessionProjectFilesPlacement({
+            draftKey: 'cloud-folder', executionTarget: null, managedMachineSelection: { selection: ManagedCreationSelectionV1Schema.parse({
+                kind: 'preset', homeId: 'home', id: 'cloud', revision: 1,
+            }) },
+        }));
+        await act(async () => hook.getCurrent().selectCloudFolder(source));
+        expect(hook.getCurrent().sessionPlacement).toEqual({ kind: 'preset', homeId: 'home', presetId: 'cloud',
+            projectFiles: { kind: 'copy_once' }, projectFilesSource: source });
+        await hook.unmount();
+    });
+    it('sends an explicit cloud repository and branch without a source Machine folder', async () => {
+        const source = { provider: { id: 'happier.scm.forge.github/github', kind: 'github' as const,
+            displayName: 'GitHub', baseUrl: 'https://github.com' },
+            repository: { nameWithOwner: 'acme/web', defaultBranch: 'main' }, protocol: 'https' as const };
+        const gitAccount = { service: { pluginId: 'happier.scm.forge.github', localId: 'github-account' }, accountId: 'maya' };
+        const hook = await renderHook(() => useNewSessionProjectFilesPlacement({
+            draftKey: 'cloud-repo', executionTarget: null,
+            projectFilesSource: { target: { serverId: 'home', machineId: 'laptop' }, directory: '/old/repo' },
+            managedMachineSelection: { selection: ManagedCreationSelectionV1Schema.parse({
+                kind: 'preset', homeId: 'home', id: 'cloud', revision: 1,
+            }) },
+        }));
+        await act(async () => hook.getCurrent().selectCloudRepository({ source, branch: 'main', gitAccount }));
+        expect(hook.getCurrent().sessionPlacement).toEqual({ kind: 'preset', homeId: 'home', presetId: 'cloud',
+            projectFiles: { kind: 'git_clone', source, branch: 'main', gitAccount } });
+        expect(hook.getCurrent().projectFilesOutcome).toMatchObject({ origin: 'override', placementKind: 'preset' });
+        await act(async () => hook.getCurrent().selectCloudBranch('release'));
+        expect(hook.getCurrent().sessionPlacement).toMatchObject({ projectFiles: { source, branch: 'release' } });
+        await hook.unmount();
+    });
+    it('keeps the Code repository when a Pool rebinds its selected Machine', async () => {
+        const source = { provider: { id: 'happier.scm.forge.github/github', kind: 'github' as const,
+            displayName: 'GitHub', baseUrl: 'https://github.com' },
+            repository: { nameWithOwner: 'acme/web', defaultBranch: 'main' }, protocol: 'https' as const };
+        const poolId = '3a948f0c-bc30-491c-b764-37f0e6744d1f';
+        const hook = await renderHook((machineId: string) => useNewSessionProjectFilesPlacement({
+            draftKey: 'pool-repo', managedMachineSelection: null,
+            executionTarget: { kind: 'machine', target: { serverId: 'home', machineId },
+                selectionOrigin: { kind: 'machine_pool', poolId } },
+        }), { initialProps: 'first-machine' });
+        await act(async () => hook.getCurrent().selectCloudRepository({ source, branch: 'main' }));
+        await hook.rerender('second-machine');
+        expect(hook.getCurrent().sessionPlacement).toEqual({ kind: 'machine',
+            target: { serverId: 'home', machineId: 'second-machine' },
+            projectFiles: { kind: 'git_clone', source, branch: 'main' } });
+        await hook.unmount();
+    });
+    it('retains the selected Home or Team App repository ID for cloud clone', async () => {
+        const source = { provider: { id: 'happier.scm.forge.github/github', kind: 'github' as const,
+            displayName: 'GitHub', baseUrl: 'https://github.com' },
+            repository: { nameWithOwner: 'acme/private', defaultBranch: 'trunk' }, protocol: 'https' as const };
+        const gitHubApp = { installationId: 'installation-7', repositoryId: 42 };
+        const hook = await renderHook(() => useNewSessionProjectFilesPlacement({ draftKey: 'app-repo',
+            executionTarget: null, managedMachineSelection: { selection: ManagedCreationSelectionV1Schema.parse({
+                kind: 'preset', homeId: 'home', id: 'cloud', revision: 1,
+            }) },
+        }));
+        await act(async () => hook.getCurrent().selectCloudRepository({ source, branch: 'trunk', gitHubApp }));
+        expect(hook.getCurrent().sessionPlacement).toMatchObject({ projectFiles: {
+            kind: 'git_clone', source, branch: 'trunk', gitHubApp,
+        } });
+        await hook.unmount();
+    });
     it('keeps a hydrated guest checkout only while its Machine and folder are selected', async () => {
         const workspace = { v: 2 as const, kind: 'managed' as const, serverId: 'home', workspaceId: 'guest-ref',
             managedId: 'guest', rootPath: '/repo', controller: { machineId: 'controller', installationId: 'install' } };
@@ -183,6 +248,18 @@ describe('Project files authoring in the current placement', () => {
         projectFilesSource = { target, directory: '/replacement' };
         await hook.rerender();
         expect(hook.getCurrent().sessionPlacement).toEqual({ ...hydratedPlacement, projectFilesSource });
+        await hook.unmount();
+    });
+
+    it('lets a cloud draft choose No folder without retaining a source Machine', async () => {
+        const source = { target: { serverId: 'home', machineId: 'laptop' }, directory: '/edited' };
+        const hook = await renderHook(() => useNewSessionProjectFilesPlacement({ draftKey: 'draft', executionTarget: null,
+            managedMachineSelection: { selection: ManagedCreationSelectionV1Schema.parse({ kind: 'preset', homeId: 'home',
+                id: 'guest', revision: 1 }) }, projectFilesSource: source }));
+        expect(hook.getCurrent().sessionPlacement).toMatchObject({ projectFilesSource: source });
+        await act(async () => hook.getCurrent().selectCloudNoFolder());
+        expect(hook.getCurrent().sessionPlacement).toEqual({ kind: 'preset', homeId: 'home', presetId: 'guest',
+            projectFiles: { kind: 'none' } });
         await hook.unmount();
     });
 

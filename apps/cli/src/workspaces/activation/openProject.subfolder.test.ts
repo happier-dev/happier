@@ -294,7 +294,7 @@ describe('openProject with a subfolder the repository lacks', () => {
       executableDefinition: registration.runtime, registration,
       hostingProviderRuntimeServices: createScmHostingProviderRuntimeServicesForTest(makeProviderRegistry(makeCloneTargetDescription(directory))),
     })]);
-    const rows: unknown[] = [];
+    const rows: ProjectAccountRowV1[] = [];
     vi.spyOn(axios, 'get').mockImplementation(plainAccountRead);
     vi.spyOn(axios, 'post').mockImplementation(createProjectAccountRowsHttpBoundary(rows));
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
@@ -557,6 +557,51 @@ describe('openProject with a subfolder the repository lacks', () => {
     expect(await open({ ...(retryInput as OpenProjectInputV1), source: { kind: 'folder', path: checkout },
       materialization: { kind: 'attach' } } as OpenProjectInputV1)).toMatchObject({ kind: 'opened', directory: checkout });
     expect(rows.length).toBeGreaterThan(0);
+  });
+
+  it('lists an explicitly selected managed Git clone as a Project for the requester', async () => {
+    const parent = await mkdtemp(join(tmpdir(), 'happier-session-project-clone-'));
+    temporaryRoots.push(parent);
+    const remote = createBareRemoteRepository();
+    temporaryRoots.push(join(remote, '..'));
+    const registration = createGitScmBackendRuntimeRegistration();
+    if (!registration.runtime) throw new Error('Git SCM test runtime is unavailable');
+    const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({
+      definition: { id: 'git', kind: 'git' }, qualifiedId: 'happier.scm.git/git',
+      executableDefinition: registration.runtime, registration,
+      hostingProviderRuntimeServices: createScmHostingProviderRuntimeServicesForTest(
+        makeProviderRegistry(makeCloneTargetDescription(remote))),
+    })]);
+    const rows: unknown[] = [];
+    vi.spyOn(axios, 'get').mockImplementation(plainAccountRead);
+    vi.spyOn(axios, 'post').mockImplementation(createProjectAccountRowsHttpBoundary(rows));
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+    const request = makeRequest(parent, remote, 'checkout');
+    const result = await runWithRealGitScmRuntime(() => openProject({
+      serverId: 'srv_test_home', machineId: 'machine',
+      source: { kind: 'repository', selector: { provider: request.provider,
+        repository: request.repository, protocol: request.protocol } },
+      materialization: { kind: 'clone', destinationParentPath: parent,
+        destinationDirectoryName: 'checkout', managedSessionCheckout: true,
+        initialCheckout: { branch: 'main' } },
+    } as OpenProjectInputV1, { serverId: 'srv_test_home', serverHttpBaseUrl: 'https://home.example',
+      machineId: 'machine', accountId: 'account', registry,
+      readCredentials: async () => ({ token, encryption: null }) }, {
+      signal: new AbortController().signal, callerAuthority: 'present_user',
+      machineAdmission: { actorAccountId: 'account', custodianAccountId: 'account', machineId: 'machine',
+        installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
+      verifyMachineAdmissionCurrent: async () => true,
+      sessionProjectOpenRows: { credentials: { token, encryption: null }, serverId: 'srv_test_home',
+        sessionCustody: { serverId: 'srv_test_home', accountId: 'account', serverHttpBaseUrl: 'https://home.example',
+          isCurrent: async () => true } },
+    }));
+    expect(result).toMatchObject({ kind: 'opened', facts: { repositoryIdentity: {
+      kind: 'github', repository: request.repository.nameWithOwner } } });
+    if (result.kind !== 'opened') return;
+    expect(rows.find(row => row.key.kind === 'project-organization'
+      && row.key.projectKey === result.facts?.projectKey)).toMatchObject({
+        content: { t: 'plain', v: { value: { hidden: false } } },
+      });
   });
 
   it('batches workspace-ref and project-organization mutation, falls back on org conflict, deduplicates machine reads, and skips redundant accepted-workspace reads', async () => {

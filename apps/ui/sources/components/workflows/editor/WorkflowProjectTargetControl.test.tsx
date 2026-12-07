@@ -93,6 +93,7 @@ const MACHINES = [
 const HOME_ID = 'srv_workflow_where';
 const RECENT_MACHINE_PATHS = [{ machineId: 'machine-2', path: '/home/me/service' }];
 const browserReadRequests: Array<Readonly<{ actionId: string; requestId?: string; surface: string; authority: string }>> = [];
+const cloneSourceRequests: unknown[] = [];
 
 function repoSnapshot() {
     return ScmWorkingSnapshotSchema.parse({
@@ -124,6 +125,7 @@ function workspaceRef(id: string, rootPath: string, serverId = HOME_ID) {
 beforeEach(async () => {
     restorePopoverGlobals = withPopoverWebGlobals();
     browserReadRequests.length = 0;
+    cloneSourceRequests.length = 0;
     const { clearCachedMachineFileBrowserRoots, clearCachedMachineFileBrowserEntries } = await import('@/sync/domains/input/machineFileBrowser');
     for (const machine of MACHINES) {
         clearCachedMachineFileBrowserRoots({ machineId: machine.id });
@@ -183,6 +185,15 @@ beforeEach(async () => {
             { key: 'recentMachinePaths', revision: 0, content: { t: 'plain', v: RECENT_MACHINE_PATHS } },
         ] }));
         if (path === '/v1/machines') return Response.json(machineRows);
+        if (path === '/v1/identity/github-apps/clone-sources/list' && init?.method === 'POST') {
+            const body = JSON.parse(String(init.body)) as Readonly<{ kind: string; installationId?: string }>;
+            cloneSourceRequests.push(body);
+            return Response.json(body.kind === 'installations'
+                ? { kind: 'installations', installations: [{ id: 'installation-7', owner: { kind: 'home' },
+                    githubOrganizationLogin: 'acme', githubAppSlug: 'happier' }] }
+                : { kind: 'repositories', repositories: [{ id: 42, nameWithOwner: 'acme/private', defaultBranch: 'trunk', private: true }],
+                    nextPage: null });
+        }
         if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
             id => machineRows.find(row => row.id === id) ?? null);
         const machine = machineRows.find(row => path === `/v1/machines/${row.id}`);
@@ -503,6 +514,79 @@ describe('workflow project target control', () => {
         await act(async () => { menu()!.props.onSelect('keep_both_in_sync'); });
         expect(onChange).toHaveBeenLastCalledWith({ machineId: 'machine-1', directory: '/repo/payments', workspaceRefId: 'ref-main',
             sessionPlacement: { ...sessionPlacement, projectFiles: { kind: 'sync', mode: 'keep_both_in_sync' } } });
+    });
+
+    it('copies a local non-repository Project folder through the shared cloud Code picker', async () => {
+        const source = { ...workspaceRef('ref-notes', '/Users/me/Notes'), label: 'Notes' };
+        const rows = storage.getState().projectAccountRows;
+        if (!rows) throw new Error('Expected opened Project census');
+        storage.setState({ projectAccountRows: { ...rows, workspaceRefs: [...rows.workspaceRefs, source] } });
+        const onChange = vi.fn();
+        const screen = await renderControl({
+            target: { machineId: 'machine-2', directory: '/home/me/service', sessionPlacement: {
+                kind: 'preset', homeId: HOME_ID, presetId: 'boat-node-22', projectFiles: { kind: 'none' },
+            } },
+            onChange,
+        });
+        await screen.pressByTestIdAsync('agent-input-path-chip');
+        await vi.waitFor(() => expect(screen.findByTestId('cloud-code-picker')).not.toBeNull());
+        const { SelectionList } = await import('@/components/ui/selectionList');
+        const code = screen.findAllByType(SelectionList).find(node => node.props.testID === 'cloud-code-picker');
+        expect(code, 'Expected one shared Code picker').toBeDefined();
+        expect(stepOptions(code!.props.rootStep as SelectionListStep, 'projects').map(option => option.id))
+            .toContain('folder:ref-notes');
+        await screen.pressByTestIdAsync('cloud-code-picker:cloud-code:option:folder:ref-notes');
+        expect(onChange).toHaveBeenLastCalledWith({ machineId: 'machine-1', directory: '/Users/me/Notes', workspaceRefId: 'ref-notes',
+            sessionPlacement: { kind: 'preset', homeId: HOME_ID, presetId: 'boat-node-22',
+                projectFiles: { kind: 'copy_once' }, projectFilesSource: {
+                    target: { serverId: HOME_ID, machineId: 'machine-1' }, directory: '/Users/me/Notes',
+                } } });
+    });
+    it('saves the exact Home App installation and repository from the shared Code picker', async () => {
+        const onChange = vi.fn();
+        const screen = await renderControl({ target: { machineId: 'machine-2', directory: '/home/me/service',
+            sessionPlacement: { kind: 'preset', homeId: HOME_ID, presetId: 'boat-node-22', projectFiles: { kind: 'none' } } }, onChange });
+        await screen.pressByTestIdAsync('agent-input-path-chip');
+        const { SelectionList } = await import('@/components/ui/selectionList');
+        const code = await vi.waitFor(() => {
+            const picker = screen.findAllByType(SelectionList).find(node => node.props.testID === 'cloud-code-picker');
+            expect(picker).toBeDefined();
+            return picker!;
+        });
+        const app = (code.props.rootStep as SelectionListStep).sections.find(section => section.id === 'github-app-installations');
+        if (app?.kind !== 'dynamic') throw new Error('Expected requester App directory in Code picker');
+        const installations = await app.resolve('', new AbortController().signal);
+        const installation = installations.options[0]?.openStep;
+        if (!installation) throw new Error('Expected an authorized App installation');
+        const repositories = installation.sections[0];
+        if (repositories?.kind !== 'dynamic') throw new Error('Expected App repository directory');
+        const rows = await repositories.resolve('', new AbortController().signal);
+        await act(async () => { rows.options[0]?.onSelect?.(); });
+        expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ machineId: 'machine-2', directory: '/home/me/service',
+            sessionPlacement: { kind: 'preset', homeId: HOME_ID, presetId: 'boat-node-22', projectFiles: {
+                kind: 'git_clone', branch: 'trunk', source: expect.objectContaining({
+                    repository: { nameWithOwner: 'acme/private', defaultBranch: 'trunk' } }),
+                gitHubApp: { installationId: 'installation-7', repositoryId: 42 },
+            } } }));
+        expect(cloneSourceRequests).toEqual(expect.arrayContaining([
+            { kind: 'installations' }, { kind: 'repositories', installationId: 'installation-7' },
+        ]));
+    });
+    it('saves a fixed-controller preset on its controller Machine instead of the prior laptop', async () => {
+        const { SessionPlacementChips } = await import('@/components/sessions/new/placement/SessionPlacementChips');
+        const onChange = vi.fn();
+        const screen = await renderControl({ target: { machineId: 'machine-1', directory: '/repo/payments', workspaceRefId: 'ref-main' }, onChange });
+        const chips = screen.findAllByType(SessionPlacementChips)[0];
+        if (!chips?.props.onSelectManagedMachine) throw new Error('Expected shared preset picker');
+        await act(async () => { chips.props.onSelectManagedMachine({ deferredAuthorPreset: true,
+            selection: { kind: 'preset', homeId: HOME_ID, id: 'cloud', revision: 1 },
+            presetContentOverride: { content: { t: 'plain', v: { v: 1, name: 'Cloud' } } },
+            presetOrigin: { id: 'cloud', homeId: HOME_ID, revision: 1,
+                controller: { machineId: 'machine-2', installationId: 'installation-2' } }, archiveEffect: 'keep',
+        }); });
+        expect(onChange).toHaveBeenLastCalledWith({ machineId: 'machine-2', directory: '/home/me/service',
+            sessionPlacement: { kind: 'preset', homeId: HOME_ID, presetId: 'cloud',
+                projectFilesSource: { target: { serverId: HOME_ID, machineId: 'machine-2' }, directory: '/home/me/service' } } });
     });
 
     it('starts a newly selected Machine in its default folder without the previous binding', async () => {

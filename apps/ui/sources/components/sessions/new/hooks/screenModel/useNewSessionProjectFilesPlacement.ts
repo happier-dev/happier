@@ -9,6 +9,9 @@ import {
 } from '@/sync/domains/machines/projectFiles/projectFilesOptions';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import type { ScmCredentialFreeRepositorySelectorV1 } from '@happier-dev/protocol/scm/repositoryClone';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import type { GitHubAppCloneSelectionV1 } from '@happier-dev/protocol/identity/githubApps';
 
 export type NewSessionProjectFilesOutcome = Readonly<{
     placementKind: SessionPlacementSelectionV1['kind'] | null;
@@ -46,6 +49,10 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
     projectFilesOutcome: NewSessionProjectFilesOutcome;
     managedProjectPlacement?: ManagedProjectPlacementModel;
     onProjectFilesChange: (value: SessionProjectFilesV1 | undefined) => void;
+    selectCloudRepository: (selection: Readonly<{ source: ScmCredentialFreeRepositorySelectorV1; branch: string; gitAccount?: QualifiedConnectedAccountRef; gitHubApp?: GitHubAppCloneSelectionV1 }>) => void;
+    selectCloudFolder: (source: SessionProjectFilesSourceV1) => void;
+    selectCloudBranch: (branch: string) => void;
+    selectCloudNoFolder: () => void;
 }> {
     const selectedPreset = input.managedMachineSelection?.selection.kind === 'preset'
         ? input.managedMachineSelection.selection : null;
@@ -67,7 +74,9 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
     const placementKey = placement?.kind === 'preset'
         ? JSON.stringify([input.draftKey, placement.kind, placement.homeId, placement.presetId])
         : placement?.kind === 'machine' ? JSON.stringify([input.draftKey, placement.kind, placement.target.serverId,
-            placement.target.machineId, managedProject?.workspaceId, managedProject?.controller.installationId])
+            input.executionTarget?.kind === 'machine' && input.executionTarget.selectionOrigin?.kind === 'machine_pool'
+                ? `pool:${input.executionTarget.selectionOrigin.poolId}` : placement.target.machineId,
+            managedProject?.workspaceId, managedProject?.controller.installationId])
             : placement ? JSON.stringify([input.draftKey, placement.kind]) : null;
     const matchingHydrated = placement?.kind === 'preset' && hydrated?.kind === 'preset'
         ? placement.homeId === hydrated.homeId && placement.presetId === hydrated.presetId ? hydrated : undefined
@@ -78,6 +87,7 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
     const [edit, setEdit] = React.useState<Readonly<{
         key: string | null;
         value: SessionProjectFilesV1 | undefined;
+        sourceOverride?: SessionProjectFilesSourceV1;
         managedProjectMode?: ManagedProjectPlacementMode;
     }> | null>(null);
     const currentEdit = edit?.key === placementKey ? edit : undefined;
@@ -91,6 +101,19 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
         ?? (managedProjectMode === 'copy' ? MANAGED_PROJECT_COPY_DEFAULT : undefined);
     const onProjectFilesChange = React.useCallback((value: SessionProjectFilesV1 | undefined) => {
         setEdit({ key: placementKey, value, managedProjectMode });
+    }, [managedProjectMode, placementKey]);
+    const selectCloudRepository = React.useCallback((selection: Readonly<{ source: ScmCredentialFreeRepositorySelectorV1; branch: string; gitAccount?: QualifiedConnectedAccountRef; gitHubApp?: GitHubAppCloneSelectionV1 }>) => {
+        setEdit({ key: placementKey, value: { kind: 'git_clone', ...selection }, managedProjectMode });
+    }, [managedProjectMode, placementKey]);
+    const selectCloudFolder = React.useCallback((source: SessionProjectFilesSourceV1) => {
+        setEdit({ key: placementKey, value: { kind: 'copy_once' }, sourceOverride: source, managedProjectMode });
+    }, [managedProjectMode, placementKey]);
+    const selectCloudBranch = React.useCallback((branch: string) => {
+        if (projectFilesOverride?.kind !== 'git_clone' || !projectFilesOverride.source) return;
+        setEdit({ key: placementKey, value: { ...projectFilesOverride, branch }, managedProjectMode });
+    }, [managedProjectMode, placementKey, projectFilesOverride]);
+    const selectCloudNoFolder = React.useCallback(() => {
+        setEdit({ key: placementKey, value: { kind: 'none' }, managedProjectMode });
     }, [managedProjectMode, placementKey]);
     const selectManagedProjectPlacement = React.useCallback((mode: ManagedProjectPlacementMode) => {
         if (mode === managedProjectMode) return;
@@ -111,8 +134,9 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
     } : undefined, [managedCopyOptionId, managedProject, managedProjectMode, projectFilesOverride, selectManagedProjectCopyOption, selectManagedProjectPlacement]);
     const sessionPlacement = React.useMemo(() => {
         if (!placement || inPlace) return undefined;
-        const source = managedProject ? { kind: 'managed' as const, workspace: managedProject }
-            : input.projectFilesSource ?? (placement.kind === 'machine' ? undefined : matchingHydrated?.projectFilesSource);
+        const source = projectFilesOverride?.kind === 'none' || projectFilesOverride?.kind === 'git_clone' && projectFilesOverride.source && projectFilesOverride.branch
+            ? undefined : currentEdit?.sourceOverride ?? (managedProject ? { kind: 'managed' as const, workspace: managedProject }
+            : input.projectFilesSource ?? (placement.kind === 'machine' ? undefined : matchingHydrated?.projectFilesSource));
         if (!matchingHydrated && !source && projectFilesOverride === undefined) return undefined;
         const { projectFiles: _previousChoice, projectFilesSource: _previousSource, ...base } = matchingHydrated ?? placement;
         return {
@@ -120,7 +144,7 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
             ...(source ? { projectFilesSource: source } : {}),
             ...(projectFilesOverride ? { projectFiles: projectFilesOverride } : {}),
         };
-    }, [inPlace, input.projectFilesSource, managedProject, matchingHydrated, placement, projectFilesOverride]);
+    }, [currentEdit?.sourceOverride, inPlace, input.projectFilesSource, managedProject, matchingHydrated, placement, projectFilesOverride]);
     const projectFilesOutcome = React.useMemo<NewSessionProjectFilesOutcome>(() => ({
         placementKind: inPlace?.kind ?? placement?.kind ?? null,
         ...(sessionPlacement?.projectFilesSource ? { source: sessionPlacement.projectFilesSource } : {}),
@@ -129,6 +153,6 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
     }), [inPlace?.kind, placement?.kind, projectFilesOverride, sessionPlacement?.projectFilesSource]);
     return {
         sessionPlacement: inPlace ?? sessionPlacement, projectFilesOverride, projectFilesOutcome, onProjectFilesChange,
-        managedProjectPlacement,
+        managedProjectPlacement, selectCloudRepository, selectCloudFolder, selectCloudBranch, selectCloudNoFolder,
     };
 }
