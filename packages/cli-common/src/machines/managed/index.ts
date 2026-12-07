@@ -22,4 +22,5 @@ export * from './setupApply.js';
 export * from './setupSources.js';
 export * from './presetSavedSecretPromotion.js';
 export * from './enrollmentIsolation.js';
+export * from './enrollmentPolicy.js';
 export { waitForChangeOrDeadline, type WaitForChangeOutcome } from '../../lifecycle/waitForChangeOrDeadline.js';

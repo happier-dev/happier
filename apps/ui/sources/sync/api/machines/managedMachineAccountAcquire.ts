@@ -16,8 +16,7 @@ import { ManagedControllerContextOutputV1Schema, ManagedControllerIntentReportV1
     isManagedPresetAcquireInputV1, type ManagedAdmissionOutputV1,
     type ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedConfigurationFactsV1Schema, type ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
-import { isManagedOpaquePresetMachineV1, resolveManagedMachineEnrollmentAdminAccessV1,
-    resolveManagedMachineEnrollmentAgentIsolationV1, type ManagedMachineV1, type ManagedMachineFullV1,
+import { isManagedOpaquePresetMachineV1, type ManagedMachineV1, type ManagedMachineFullV1,
     type ManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedMachinePresetStoredContentV1Schema, projectManagedMachinePresetForRecipientV1,
     readManagedMachinePresetContentOverrideForModeV1, resolveManagedMachinePresetResizeOverrideV1,
@@ -429,12 +428,10 @@ normalizer?: UiManagedAccountMachineNormalizer) {
                     if (kind === 'native-token' || kind === 'ssh' && !resolveDefaultNativeSshSystemTaskCapability().available) {
                         throw new ManagedMachineControllerError('provider_unavailable');
                     }
-                    // These demanded guest effects need the ordinary retained
-                    // managedContinuation transport; never accept and omit them.
                     const creation = 'selection' in params.input && !isManagedPresetAcquireInputV1(params.input) ? params.input : machine;
+                    // Home's Account continuation derives policy from its readable enrollment identity.
                     if (creation.reviewedFacts?.setup !== undefined
-                        || resolveManagedMachineEnrollmentAdminAccessV1(creation.enrollmentIdentity)
-                        || resolveManagedMachineEnrollmentAgentIsolationV1(creation.enrollmentIdentity)) {
+                        || (normalizer && creation.enrollmentIdentity?.kind === 'dedicatedDaemonUser')) {
                         throw new ManagedMachineControllerError('admission_unavailable');
                     }
                 },
@@ -444,6 +441,7 @@ normalizer?: UiManagedAccountMachineNormalizer) {
                     if ('selection' in params.input || !machine.enrolledMachineId || resumeSetup) {
                         await completeUiManagedAccountGuest({ ...params,
                             input: 'selection' in params.input ? params.input : {}, machine: row,
+                            resumeCreation: action === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1,
                             ...(normalizer ? { normalizer } : {}) });
                     }
                 },

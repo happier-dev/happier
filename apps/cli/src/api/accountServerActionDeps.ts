@@ -1367,6 +1367,9 @@ export function createAccountServerActionDeps(input: Readonly<{
             body: ManagedMachineActionInputSchemasV1[MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1].parse(body),
             credentials: requester?.credentials ?? credentials, context: actionContext,
             serverUrl: requester?.serverHttpBaseUrl ?? serverHttpBaseUrl, signal, post,
+            ...(input.machineId && input.externalActionMachineInstallationId && input.externalActionMachineRequestPrivateKey
+              ? { enrollmentPolicyHost: { controller: { machineId: input.machineId, installationId: input.externalActionMachineInstallationId },
+                externalActionMachineRequestPrivateKey: input.externalActionMachineRequestPrivateKey } } : {}),
             ...(!requester || (requester.credentials.token === credentials.token
               && normalizeServerHttpBaseUrl(requester.serverHttpBaseUrl) === normalizeServerHttpBaseUrl(serverHttpBaseUrl))
               ? { resolveServerFeaturesSnapshot: input.resolveServerFeaturesSnapshot } : {}),

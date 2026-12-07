@@ -16,11 +16,13 @@ import { openCliManagedAccountControllerContext } from './accountInspect';
 import { createCliManagedAccountNativeInvocation, resolveCliManagedAccountProvisioner } from './accountNative';
 import { sshPublicKey } from './bootstrapSshPublicKey';
 import { runManagedMachineEnrollment } from './enrollment';
+import { initializeManagedMachineEnrollmentPolicies, type ManagedEnrollmentPolicyHost } from './enrollmentPolicy';
 import { materializeBootstrapCredential, readBootstrapCredentialValue } from './reconcile';
 
 export async function executeCliManagedAccountRetry(input: Parameters<typeof openCliManagedAccountControllerContext>[0]
     & Readonly<{
         body: ManagedMachineActionInputV1<typeof MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1>;
+        enrollmentPolicyHost?: Pick<ManagedEnrollmentPolicyHost, 'controller' | 'externalActionMachineRequestPrivateKey'>;
         resolveServerFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined | Promise<CliServerFeaturesSnapshot | undefined>;
     }>) {
     const { credentials, context, serverUrl, signal } = input;
@@ -70,9 +72,15 @@ export async function executeCliManagedAccountRetry(input: Parameters<typeof ope
                     ...(bootstrapCredentialKind === 'ssh' ? { publicKey: sshPublicKey(material.value) } : {}) };
             },
             enroll: async ({ machine: current, carrier, correlation, homeCorrelation, invoke, onInstalled, resumeSetup, guestHostPublicKey, credentialRevision }) => {
-                if (!current.enrolledMachineId && (current.reviewedFacts?.setup !== undefined
-                    || resolveManagedMachineEnrollmentAdminAccessV1(current.enrollmentIdentity)
-                    || resolveManagedMachineEnrollmentAgentIsolationV1(current.enrollmentIdentity))) {
+                const initializePolicy = (!current.enrolledMachineId || resumeSetup)
+                    && (resolveManagedMachineEnrollmentAdminAccessV1(current.enrollmentIdentity)
+                        || resolveManagedMachineEnrollmentAgentIsolationV1(current.enrollmentIdentity));
+                const authorization = context.externalActionExecutionAuthorization;
+                const policyHost = input.enrollmentPolicyHost;
+                if ((!current.enrolledMachineId && current.reviewedFacts?.setup !== undefined)
+                    || (initializePolicy && (!authorization || !policyHost?.externalActionMachineRequestPrivateKey || !policyHost.controller
+                        || policyHost.controller.machineId !== authorization.binding.machineId
+                        || policyHost.controller.installationId !== authorization.binding.installationId || homeId !== authorization.binding.serverIdentityId))) {
                     throw new ManagedMachineControllerError('admission_unavailable');
                 }
                 const held = await input.resolveServerFeaturesSnapshot?.();
@@ -102,6 +110,8 @@ export async function executeCliManagedAccountRetry(input: Parameters<typeof ope
                 });
                 const updated = await readCurrentManagedRow();
                 if (updated.enrolledMachineId !== enrolled.machineId) throw new ManagedMachineControllerError('enrollment_retired');
+                if (initializePolicy) await initializeManagedMachineEnrollmentPolicies({ ...policyHost, homeTarget: target, credentials, serverUrl },
+                    updated, { context, requestId, signal }, true);
                 return updated;
             },
         },
