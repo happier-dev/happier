@@ -34,6 +34,7 @@ import { getPreferredHostName } from '@/daemon/machine/metadata';
 import type { Credentials } from '@/persistence';
 import { buildAgentBackendItems } from './buildAgentBackendItems';
 import { readSettings } from '@/persistence';
+import { readExplicitSessionDirectory, readNonBlankDirectory } from '@/agent/runtime/resolveRequestedSessionDirectory';
 import { readNonBlankSessionControlIdentifier } from '@/agent/runtime/sessionControlIdentifiers';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import {
@@ -189,12 +190,8 @@ function notSupported(): never {
   throw new Error('action_not_supported_in_cli');
 }
 
-function readNonblankString(value: unknown): string | null {
-  return typeof value === 'string' && value.trim().length > 0 ? value : null;
-}
-
 function normalizeString(value: unknown): string | null {
-  return readNonblankString(value)?.trim() ?? null;
+  return typeof value === 'string' ? value.trim() || null : null;
 }
 
 function buildPermissionEscalationDeniedResult(decision: Extract<
@@ -745,7 +742,7 @@ export function createCliActionDeps(params: Readonly<{
   };
 
   const resolveCurrentSessionValue = async (key: 'path' | 'host' | 'machineId'): Promise<string | null> => {
-    const read = key === 'path' ? readNonblankString : normalizeString;
+    const read = key === 'path' ? readNonBlankDirectory : normalizeString;
     return read(params.rawSession?.[key]) ?? read((await readCurrentSessionMetadata())?.[key]);
   };
 
@@ -1649,7 +1646,8 @@ export function createCliActionDeps(params: Readonly<{
       }
       const currentMachine = await readCurrentMachineControlIdentity();
       const resolvedMachineId = normalizeString(machineId) ?? currentMachine.machineId;
-      const resolvedDirectory = readNonblankString(directory) ?? readNonblankString(path) ?? await resolveCurrentSessionValue('path') ?? process.cwd();
+      const explicitDirectory = readExplicitSessionDirectory({ directory, path });
+      const resolvedDirectory = explicitDirectory?.path ?? await resolveCurrentSessionValue('path') ?? process.cwd();
       if (!resolvedMachineId) {
         return { ok: false, errorCode: 'invalid_request', error: 'invalid_request' };
       }

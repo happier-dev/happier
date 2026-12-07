@@ -189,7 +189,7 @@ function parseConfigOptions(argv: readonly string[]): Record<string, SpawnConfig
 
 export function parseSessionCreateSpawnOptions(argv: readonly string[]): ParsedSessionCreateSpawnOptions {
   const path = resolveRequestedSessionDirectory({
-    requestedDirectory: readFlagValue(argv, '--path') ?? null,
+    requestedDirectory: readFlagValue(argv, '--path', { preserveWhitespace: true }) ?? null,
   });
   const tag = (readFlagValue(argv, '--tag') ?? '').trim();
   const title = (readFlagValue(argv, '--title') ?? '').trim();

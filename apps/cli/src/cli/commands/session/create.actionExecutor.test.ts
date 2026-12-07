@@ -58,7 +58,7 @@ describe('happier session create (action executor)', () => {
     const output = captureConsoleJsonOutput();
     try {
       await handleSessionCommand(
-        ['create', '--path', '/tmp', '--backend', 'agent:claude', '--title', 'My title', '--tag', 'tag-1', '--prompt', 'Hello', '--json'],
+        ['create', '--path', '/tmp/project ', '--backend', 'agent:claude', '--title', 'My title', '--tag', 'tag-1', '--prompt', 'Hello', '--json'],
         {
           readCredentialsFn: async () => ({
             token: 'token_test',
@@ -71,7 +71,7 @@ describe('happier session create (action executor)', () => {
       expect(execute).toHaveBeenCalledWith(
         'session.spawn_new',
         {
-          path: '/tmp',
+          path: '/tmp/project ',
           backendTargetKey: 'agent:claude',
           title: 'My title',
           tag: 'tag-1',

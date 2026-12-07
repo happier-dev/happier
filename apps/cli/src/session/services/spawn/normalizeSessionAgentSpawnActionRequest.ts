@@ -21,6 +21,7 @@ import {
   type AgentId,
 } from '@happier-dev/agents';
 
+import { readExplicitSessionDirectory, readNonBlankDirectory } from '@/agent/runtime/resolveRequestedSessionDirectory';
 import type { Credentials } from '@/persistence';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import {
@@ -452,9 +453,8 @@ export async function normalizeSessionAgentSpawnActionRequest(params: Readonly<{
     };
   }
 
-  const explicitDirectory = normalizeString(input.directory) ?? normalizeString(input.path);
-  const currentDirectory = normalizeString(params.currentSession.path);
-  const directory = explicitDirectory ?? currentDirectory;
+  const explicitDirectory = readExplicitSessionDirectory(input);
+  const directory = explicitDirectory?.path ?? readNonBlankDirectory(params.currentSession.path);
   if (!directory) {
     return {
       ok: false,
@@ -495,7 +495,7 @@ export async function normalizeSessionAgentSpawnActionRequest(params: Readonly<{
 
   const sources: SessionAgentSpawnActionSources = {
     directory: explicitDirectory
-      ? { kind: 'explicit', key: normalizeString(input.directory) ? 'directory' : 'path' }
+      ? { kind: 'explicit', key: explicitDirectory.key }
       : { kind: 'currentSession', key: 'path' },
     ...(currentMachineId
       ? { machineId: explicitMachineId ? { kind: 'explicit', key: 'machineId' } : { kind: 'currentSession', key: 'machineId' } }

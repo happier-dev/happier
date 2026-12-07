@@ -318,7 +318,7 @@ describe('createCliActionDeps session controls', () => {
       sessions: [
         { id: 'sess-a', path: '/repo/a', host: 'host-a', activeAt: 30 },
         { id: 'sess-a-older', path: '/repo/a', host: 'host-a', activeAt: 20 },
-        { id: 'sess-b', path: '/repo/b', host: 'host-b', activeAt: 10 },
+        { id: 'sess-a-literal', path: '/repo/a ', host: 'host-a', activeAt: 10 },
         { id: 'sess-missing-path', host: 'host-c', activeAt: 5 },
       ],
       nextCursor: null,
@@ -386,11 +386,11 @@ describe('createCliActionDeps session controls', () => {
         activeAt: 30,
       },
       {
-        value: '/repo/b',
-        label: '/repo/b',
-        path: '/repo/b',
-        host: 'host-b',
-        sessionId: 'sess-b',
+        value: '/repo/a ',
+        label: '/repo/a ',
+        path: '/repo/a ',
+        host: 'host-a',
+        sessionId: 'sess-a-literal',
         activeAt: 10,
       },
     ]);

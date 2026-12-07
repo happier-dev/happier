@@ -5,8 +5,17 @@ import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
 export const SESSION_REQUESTED_DIRECTORY_ENV = 'HAPPIER_SESSION_REQUESTED_DIRECTORY' as const;
 export const STACK_INVOKED_CWD_ENV = 'HAPPIER_STACK_INVOKED_CWD' as const;
 
-function readNonBlankDirectory(value: string | undefined | null): string | null {
+export function readNonBlankDirectory(value: unknown): string | null {
     return typeof value === 'string' && value.trim().length > 0 ? value : null;
+}
+
+export function readExplicitSessionDirectory(input: Readonly<{ directory?: unknown; path?: unknown }>):
+    Readonly<{ path: string; key: 'directory' | 'path' }> | null {
+    const directory = readNonBlankDirectory(input.directory);
+    if (directory !== null) return { path: directory, key: 'directory' };
+
+    const path = readNonBlankDirectory(input.path);
+    return path === null ? null : { path, key: 'path' };
 }
 
 function resolveLogicalPwd(params: Readonly<{
