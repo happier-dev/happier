@@ -14,7 +14,7 @@ import { withMcpTimeout } from '@/mcp/runtime/withMcpTimeout';
 import { MCP_REQUEST_AUTH_PURPOSE } from '@/mcp/runtime/mcpRequestAuth';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { readCredentialRedactionValues } from '@/plugins/runtime/invocation/services/credentialRedactionValues';
-import { RemoteMcpAuthenticationRequiredError } from './remoteMcpAuthenticationFailure';
+import { isRemoteMcpRequestAuthFailure, RemoteMcpAuthenticationRequiredError } from './remoteMcpAuthenticationFailure';
 
 const MCP_BRIDGE_STARTUP_STEP_TIMEOUT_MS = 60_000;
 
@@ -163,7 +163,10 @@ export async function connectRemoteMcpClient(
         }
         return lease;
       }
-      catch (error) { if (signal?.aborted) throw error; throw new Error('Sign in to this MCP server in Happier.'); }
+      catch (error) {
+        if (signal?.aborted || isRemoteMcpRequestAuthFailure(error)) throw error;
+        throw new Error('Sign in to this MCP server in Happier.');
+      }
     };
     const send = async (lease: Awaited<ReturnType<typeof lookup>>) => {
       const requestHeaders = new Headers(init?.headers);
@@ -199,7 +202,7 @@ export async function connectRemoteMcpClient(
   // EventSource converts fetch failures into SseError. Keep the closed refusal
   // at this transport boundary so startup cleanup preserves its public code.
   let redirectRefusal: CredentialRequestRedirectError | undefined;
-  let authenticationRequired: RemoteMcpAuthenticationRequiredError | undefined;
+  let authenticationFailure: Error | undefined;
   let connected = false;
   const fetchRemote: FetchLike = async (target, init) => {
     if (config.transport === 'sse' && redirectRefusal) throw redirectRefusal;
@@ -207,12 +210,13 @@ export async function connectRemoteMcpClient(
       const response = await fetchRemoteRequest(target, init);
       if (response.status === 401 && /^Bearer(?:\s|$)/iu.test(response.headers.get('WWW-Authenticate')?.trim() ?? '')) {
         await response.body?.cancel().catch(() => undefined);
-        authenticationRequired = new RemoteMcpAuthenticationRequiredError();
-        throw authenticationRequired;
+        authenticationFailure = new RemoteMcpAuthenticationRequiredError();
+        throw authenticationFailure;
       }
       return response;
     }
     catch (error) {
+      if (!connected && config.transport === 'sse' && isRemoteMcpRequestAuthFailure(error)) authenticationFailure = error;
       if (error instanceof CredentialRequestRedirectError) {
         redirectRefusal = error;
         // Startup's catch closes its failed transport. A later SSE reconnect
@@ -241,6 +245,6 @@ export async function connectRemoteMcpClient(
   } catch (error) {
     await client.close().catch(() => {});
     await transport.close().catch(() => {});
-    throw redirectRefusal ?? authenticationRequired ?? error;
+    throw redirectRefusal ?? authenticationFailure ?? error;
   }
 }

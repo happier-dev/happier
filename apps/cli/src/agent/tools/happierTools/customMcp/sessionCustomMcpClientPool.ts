@@ -4,7 +4,7 @@ import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarg
 
 import type { McpServerConfig } from '@/agent';
 import { MCP_APP_CLIENT_CAPABILITIES } from '@/mcp/mcpAppClientCapabilities';
-import { RemoteMcpAuthenticationRequiredError } from '@/mcp/bridges/remoteMcpAuthenticationFailure';
+import { isRemoteMcpRequestAuthFailure, RemoteMcpAuthenticationRequiredError } from '@/mcp/bridges/remoteMcpAuthenticationFailure';
 import { connectRemoteMcpClient, createRemoteMcpOutputRedaction, type RemoteBridgeConfig } from '@/mcp/bridges/connectRemoteMcpClient';
 import { McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 import type { PrepareMcpStdioTransport } from '@/mcp/runtime/supervisedStdioTransport';
@@ -30,7 +30,9 @@ type ClientEntry = Readonly<{
 }>;
 
 function projectRemoteError(error: unknown, redact: (value: string) => string): Error {
-  if (error instanceof RemoteMcpAuthenticationRequiredError || error instanceof CredentialRequestRedirectError) return error;
+  if (error instanceof RemoteMcpAuthenticationRequiredError || error instanceof CredentialRequestRedirectError || isRemoteMcpRequestAuthFailure(error)) {
+    return error;
+  }
   const message = redact(error instanceof Error ? error.message : String(error));
   const code = error instanceof Error && 'code' in error && error.code === 'mcp_resource_mismatch'
     ? 'mcp_resource_mismatch' : 'tool_call_failed';
@@ -94,7 +96,11 @@ export function createSessionCustomMcpClientPool(input: Readonly<{
         void closed.finally(() => retiring.delete(closed)).catch(() => undefined);
       };
       entry.client.onclose = evict;
-      entry.client.onerror = evict;
+      entry.client.onerror = error => {
+        // The MCP transport also reports a request refusal via onerror. A
+        // synchronous close would replace the pending call's typed result.
+        if (!isRemoteMcpRequestAuthFailure(error)) evict();
+      };
     }, () => {
       if (clients.get(serverId) === pending) clients.delete(serverId);
     });

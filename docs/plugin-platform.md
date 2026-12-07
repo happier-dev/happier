@@ -8799,6 +8799,12 @@ this host grant, even by claiming the same purpose address. The private subject
 uses the existing purpose, capability and refresh owners; it is not another
 public SDK target or an executable Plugin declaration.
 
+In 0.3 development, the Session MCP tool result carries the existing Request
+Auth refusal code when the selected capability cannot authorize a vendor
+request. The tool result uses the current error envelope and carries only the
+public code from the Request Auth transport. Only an admitted lookup sends
+its vendor request.
+
 In 0.3 development, a late 401 for a replaced credential remains a stale
 context. For the same admitted account and group generation, the request-auth
 owner may ask the existing refresh coordinator to check the replacement's

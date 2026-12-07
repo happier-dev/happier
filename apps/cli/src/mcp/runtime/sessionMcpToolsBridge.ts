@@ -12,7 +12,7 @@ import { McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSe
 import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { callMcpToolWithResolvedTimeout } from '@/mcp/mcpToolCallRequestOptions';
-import { RemoteMcpAuthenticationRequiredError } from '@/mcp/bridges/remoteMcpAuthenticationFailure';
+import { isRemoteMcpRequestAuthFailure, RemoteMcpAuthenticationRequiredError } from '@/mcp/bridges/remoteMcpAuthenticationFailure';
 import { createSessionCustomMcpClientPool, type SessionCustomMcpConnection } from '@/agent/tools/happierTools/customMcp/sessionCustomMcpClientPool';
 import { normalizeMcpServerWireKeyV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { readMcpToolVisibilityV1, type McpToolVisibilityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolVisibilityV1';
@@ -72,6 +72,7 @@ const permissionDenied = { ok: false, errorCode: 'permission_denied', error: 'To
 const unavailableApp = { ok: false, errorCode: MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1, error: 'The originating app connection is unavailable.' } as const;
 function projectToolCallFailure(error: unknown): Extract<CustomCallResult, { ok: false }> {
   if (error instanceof PluginError) throw error;
+  if (isRemoteMcpRequestAuthFailure(error)) return { ok: false, errorCode: error.code, error: error.code };
   const errorCode = error instanceof RemoteMcpAuthenticationRequiredError ? error.data.code
     : error instanceof CredentialRequestRedirectError ? error.code
     : error instanceof Error && 'code' in error && error.code === 'mcp_resource_mismatch' ? error.code

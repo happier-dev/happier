@@ -1,13 +1,58 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { createConnectedAccountRequestAuthClient } from '@happier-dev/plugin-sdk/connected-accounts/request-auth';
 import { expect, it } from 'vitest';
 
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { createSessionCustomMcpClientPool } from '@/agent/tools/happierTools/customMcp/sessionCustomMcpClientPool';
+import { startBridgeRequestAuth, startTestMcpHttpServer } from '@/mcp/bridges/remoteMcpBridge.testkit';
 import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
 import { listResolvedCustomHappierTools } from '@/agent/tools/happierTools/customMcp/listResolvedCustomHappierTools';
 import { callResolvedCustomHappierTool } from '@/agent/tools/happierTools/customMcp/callResolvedCustomHappierTool';
-import type { SessionMcpCustomToolsBridge } from './sessionMcpToolsBridge';
+import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
+import { MCP_REQUEST_AUTH_PURPOSE } from './mcpRequestAuth';
+import { createSessionMcpCustomToolsBridge, type SessionCustomMcpServer, type SessionMcpCustomToolsBridge } from './sessionMcpToolsBridge';
 import { createDeferred } from '@/testkit/async/deferred';
+
+it('preserves the revoked Request Auth refusal in the Session tool result without retrying the vendor', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-session-mcp-refusal-'));
+  const tls = await createEphemeralTlsServerFixture();
+  const defaultCAs = getCACertificates('default');
+  const pool = createSessionCustomMcpClientPool({ processEnv: process.env });
+  let upstreamRequests = 0;
+  const remote = await startTestMcpHttpServer(() => { upstreamRequests += 1; return true; }, tls);
+  const auth = await startBridgeRequestAuth(root, remote.url);
+  try {
+    setDefaultCACertificates([...defaultCAs, await readFile(tls.caCertificatePath, 'utf8')]);
+    const server: SessionCustomMcpServer = { id: 'fixture', source: 'fixture', connection: { kind: 'remote', config: {
+      transport: 'http', url: remote.url, headers: {}, redactionValues: [],
+      auth: { capabilityFile: auth.capabilityFile, resource: remote.url },
+    } } };
+    const bridge = createSessionMcpCustomToolsBridge({ pool, readServers: () => new Map([[server.id, server]]),
+      authorize: async () => ({ ok: true }), isConfined: () => false });
+    const call = { source: server.source, toolName: 'echo', args: { text: 'controlled' } };
+    expect(await bridge.call(call)).toMatchObject({ ok: true, result: { structuredContent: { echoed: 'controlled' } } });
+    const afterSuccessfulCall = upstreamRequests;
+
+    auth.revoke();
+    const issuer = await createConnectedAccountRequestAuthClient({ capabilityFile: auth.capabilityFile });
+    await expect(issuer.lookupConnectedAccountRequestAuth({ purpose: MCP_REQUEST_AUTH_PURPOSE }))
+      .rejects.toMatchObject({ code: 'request_auth_unavailable' });
+    expect(await bridge.call(call)).toEqual({ ok: false, errorCode: 'request_auth_unavailable', error: 'request_auth_unavailable' });
+    expect(upstreamRequests).toBe(afterSuccessfulCall);
+  } finally {
+    await pool.dispose();
+    await auth.stop();
+    remote.stop();
+    setDefaultCACertificates(defaultCAs);
+    await tls.cleanup();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 it('retains typed built-in validation and unknown-tool refusals at the real MCP owner', async () => {
   const { mcp } = createHappierMcpServer({ sessionId: 'owning-session',
