@@ -19,10 +19,10 @@ const ROLE_ROOTS = {
   daemon: ['src/daemon/startDaemon.ts', 'src/api/apiMachine.ts'],
 } as const;
 type Role = keyof typeof ROLE_ROOTS;
-const START_ROOTS = { ...ROLE_ROOTS, actions: [
+const START_ROOTS = { ...ROLE_ROOTS, voice: ['src/daemon/roles/voice/entry.ts'], actions: [
   'src/cli/commands/actions.ts', 'src/session/actions/createCliActionExecutorFromCredentials.ts',
 ] } as const;
-type StartRole = Role | 'actions';
+type StartRole = keyof typeof START_ROOTS;
 
 // Protocol barrels re-export whole families. A runtime import of one evaluates every module it
 // re-exports, including UI-only and generated tables no CLI process runs. Consumers import the
@@ -96,11 +96,24 @@ describe('daemon, session host, Session runner preload and finite Action start g
     const importerCounts = Object.fromEntries((Object.keys(START_ROOTS) as StartRole[]).map((role) => [role,
       roleGraph(role).filter((path) => (inputs[path]?.imports ?? []).some((dependency) =>
         dependency.kind !== 'dynamic-import' && !dependency.external && endsWithAny(dependency.path, PROTOCOL_BARRELS))).length]));
-    expect(importerCounts).toEqual({ preload: 0, host: 0, daemon: 0, actions: 0 });
+    expect(importerCounts).toEqual({ preload: 0, host: 0, daemon: 0, voice: 0, actions: 0 });
   });
 
   it('keep never-run daemon owners out of the session host', () => {
     expect(roleGraph('host').filter((path) => endsWithAny(path, HOST_NEVER_RUN_DAEMON_OWNERS)).map(normalize)).toEqual([]);
+  });
+
+  it('keep speech workers, pack installers, and native inference engines out of boot and Voice role registration', () => {
+    const inferenceModules = /(?:\/daemon\/inference\/worker\/|\/daemon\/voiceInference\/(?:voiceInferenceWorker\.ts|publicModelPacks\/runtime\.ts)|\/packages\/model-packs\/|\/node_modules\/(?:onnxruntime-node|@huggingface\/transformers|@xenova\/transformers|sharp|sherpa-onnx-node)\/)/;
+    const nativeInference = /^(?:onnxruntime-node|@huggingface\/transformers|@xenova\/transformers|sharp|sherpa-onnx-node)(?:\/|$)/;
+    const eagerInference = Object.fromEntries((['preload', 'host', 'daemon', 'voice'] as const).map(role => [
+      role, roleGraph(role).flatMap(path => [
+        ...(inferenceModules.test(`/${normalize(path)}`) ? [normalize(path)] : []),
+        ...(inputs[path]?.imports ?? []).filter(dependency => dependency.external
+          && dependency.kind !== 'dynamic-import' && nativeInference.test(dependency.path)).map(dependency => dependency.path),
+      ]),
+    ]));
+    expect(eagerInference).toEqual({ preload: [], host: [], daemon: [], voice: [] });
   });
 
   it('stay within each role start budget', () => {

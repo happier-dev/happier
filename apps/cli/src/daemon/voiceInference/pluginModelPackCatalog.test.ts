@@ -6,7 +6,7 @@ import {
   deriveVoiceModelPackLicenseTextDigestV1,
   deriveVoiceModelPackManifestDigestV1,
   type InstalledVoiceModelPackMetadataV1,
-} from '@happier-dev/voice-modelpacks';
+} from '@happier-dev/model-packs';
 import {
   createNpmPluginDistributionIdentity,
   createPluginTrustRecord,

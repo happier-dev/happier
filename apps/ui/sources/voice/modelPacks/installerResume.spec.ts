@@ -8,7 +8,7 @@ import {
   deriveModelPackStagingPlan,
   installModelPackWithHost,
   MODEL_PACK_PROMOTION_INTENT_MAX_BYTES,
-} from '@happier-dev/voice-modelpacks';
+} from '@happier-dev/model-packs';
 
 import { createExpoModelPackInstallerHost, reconcileExpoModelPackPromotion } from '@/voice/modelPacks/installer/host.native';
 import { createMemFs, createMemNativeDownload } from '@/voice/modelPacks/installerTestFs';

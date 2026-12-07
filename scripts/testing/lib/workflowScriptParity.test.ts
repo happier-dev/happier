@@ -192,7 +192,7 @@ test('wires shared SDK packages into the default root validation lanes', () => {
   };
   const unitTargets = resolveRootScriptWorkspaceTargets(packageJson.scripts, 'test:unit');
   const typecheckCommandText = ROOT_TYPECHECK_COMMANDS.map((command) => command.args.join(' ')).join('\n');
-  for (const name of ['voice-modelpacks', 'terminal-native', 'sherpa-native', 'support', 'peer-mediation', 'plugin-sdk', 'plugin-ui', 'channels-protocol']) {
+  for (const name of ['model-packs', 'terminal-native', 'sherpa-native', 'support', 'peer-mediation', 'plugin-sdk', 'plugin-ui', 'channels-protocol']) {
     assert.ok(unitTargets.some((target) => target.packageName === `@happier-dev/${name}` && target.scriptName === 'test'), `${name} must run through the root unit owner`);
   }
   assert.equal(packageJson.scripts['typecheck:inner'], 'node --experimental-strip-types scripts/testing/runTypecheck.ts');

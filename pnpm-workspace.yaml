@@ -37,7 +37,7 @@ packages:
   - packages/plugins/[a-z]*
   - packages/peer-mediation
   - packages/transfers
-  - packages/voice-modelpacks
+  - packages/model-packs
   - packages/voice-realtime-bridge
   - packages/audio-stream-native
   - packages/desktop-native

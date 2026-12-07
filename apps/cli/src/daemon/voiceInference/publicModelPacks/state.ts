@@ -10,12 +10,12 @@ import type {
   VoiceModelPackArtifactBindingV1,
   VoiceModelPackIdentityV1,
   VoiceModelPackLicenseAcceptanceV1,
-} from '@happier-dev/voice-modelpacks';
+} from '@happier-dev/model-packs';
 import {
   deriveVoiceModelPackDirectoryKeyV1,
   normalizeVoiceModelPackSha256DigestV1,
   parseVoiceModelPackArtifactBindingV1,
-} from '@happier-dev/voice-modelpacks';
+} from '@happier-dev/model-packs';
 
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 

@@ -10,7 +10,7 @@
  * subcommand — no raw `node` and no system runtime assumption.
  */
 
-import { loadDefaultVoiceInferenceRuntime } from '../loadDefaultVoiceInferenceRuntime';
+import { loadDefaultVoiceInferenceRuntime } from '@/daemon/voiceInference/loadDefaultVoiceInferenceRuntime';
 import {
   createVoiceInferenceWorkerRunner,
   type VoiceInferenceWorkerRunner,

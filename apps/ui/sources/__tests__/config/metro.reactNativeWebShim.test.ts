@@ -495,7 +495,7 @@ describe('metro.config.js (web)', () => {
         });
         const symlinkedSourcePath = resolve(
             repoRoot,
-            'node_modules/@happier-dev/voice-modelpacks/src/index.ts',
+            'node_modules/@happier-dev/model-packs/src/index.ts',
         );
 
         const resolved = config.resolver.resolveRequest(
@@ -503,13 +503,13 @@ describe('metro.config.js (web)', () => {
                 originModulePath: join(uiDir, 'index.ts'),
                 resolveRequest: () => ({ type: 'sourceFile', filePath: symlinkedSourcePath }),
             },
-            '@happier-dev/voice-modelpacks',
+            '@happier-dev/model-packs',
             'web',
         );
 
         expect(resolved).toEqual({
             type: 'sourceFile',
-            filePath: resolve(repoRoot, 'packages/voice-modelpacks/src/index.ts'),
+            filePath: resolve(repoRoot, 'packages/model-packs/src/index.ts'),
         });
     });
 

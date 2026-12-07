@@ -1,5 +1,5 @@
 /**
- * `@happier-dev/voice-modelpacks` — host-agnostic voice model-pack installer.
+ * `@happier-dev/model-packs` — host-agnostic voice model-pack installer.
  *
  * The installer ALGORITHM home. Protocol owns schema + catalog + path-safety;
  * this package owns the shared install/download/verify/atomic-swap core, the URL

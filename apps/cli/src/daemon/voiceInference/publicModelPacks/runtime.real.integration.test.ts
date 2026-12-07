@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   deriveVoiceModelPackLicenseTextDigestV1,
   deriveVoiceModelPackManifestDigestV1,
-} from '@happier-dev/voice-modelpacks';
+} from '@happier-dev/model-packs';
 import { DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT } from '@happier-dev/protocol';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -24,7 +24,7 @@ import {
   ZIPFORMER_VOICE_MODEL_PACK_FIXTURE_PLUGIN_ID,
 } from '@/plugins/testkit/voiceModelPackPackage';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
-import { createObservedForkedWorkerProcessTracker } from '../forkedWorker/processTracker.testkit';
+import { createObservedForkedWorkerProcessTracker } from '@/daemon/inference/worker/processTracker.testkit';
 import { createNodeModelPackInstallerHost } from '../nodeModelPackInstallerHost';
 import { resolveVoiceInferencePaths } from '../voiceInferencePaths';
 import type { VoiceInferenceWorkerHandle } from '../voiceInferenceWorker';

@@ -1,7 +1,7 @@
 import {
   createForkedVoiceInferenceRuntimeHandle,
   type ForkedVoiceInferenceWorkerProcessObservation,
-} from './forkedWorker/forkedRuntimeLoader';
+} from '@/daemon/inference/worker/forkedRuntimeLoader';
 import {
   createVoiceInferenceWorkerExecution,
   type VoiceInferenceWorkerExecutionHandle,
@@ -23,7 +23,10 @@ import type { HappierProcessRootSource } from '@/daemon/processes/roots/listHapp
 export type VoiceInferenceWorkerHandle = Readonly<
   VoiceInferenceWorkerLifecycleHandle
   & VoiceInferenceWorkerExecutionHandle
-  & { readProcessRoots(): readonly HappierProcessRootSource[] }
+  & {
+    readProcessRoots(): readonly HappierProcessRootSource[];
+    getPublicModelPacks(): Promise<DaemonPublicVoiceModelPackRuntime | null>;
+  }
 >;
 
 export async function startVoiceInferenceWorker(params?: Readonly<{
@@ -44,7 +47,7 @@ export async function startVoiceInferenceWorker(params?: Readonly<{
 }>): Promise<VoiceInferenceWorkerHandle> {
   let abortAllRequests = async () => {};
 
-  // Recovery is a startup gate: catalog/load observations must not race durable
+  // Recovery gates the first model operation: catalog/load observations must not race durable
   // metadata and filesystem convergence.
   if (params?.publicModelPacks) await params.publicModelPacks.ready();
   else await reconcileModelPackPromotions(resolveVoiceInferencePaths().packsRootDir);
@@ -93,6 +96,7 @@ export async function startVoiceInferenceWorker(params?: Readonly<{
   const worker: VoiceInferenceWorkerHandle = {
     ...publicLifecycle,
     ...executionHandle,
+    getPublicModelPacks: async () => params?.publicModelPacks ?? null,
     readProcessRoots: () => forkedHandle?.readProcessRoots(() => worker.stop()) ?? [],
     stop: async () => {
       try {

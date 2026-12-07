@@ -90,7 +90,7 @@ export const components = Object.freeze({
       'packages/ssh-native/',
       'packages/terminal-native/',
       'packages/transfers/',
-      'packages/voice-modelpacks/',
+      'packages/model-packs/',
     ],
   },
   plugin_sdk: {

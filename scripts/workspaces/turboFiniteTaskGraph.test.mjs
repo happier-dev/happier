@@ -137,7 +137,7 @@ test('the finite Turbo graph is activated through the current package manager wi
   assert.deepEqual(turbo.tasks['typecheck:source:finite'].inputs, [
     '$TURBO_DEFAULT$',
     '$TURBO_ROOT$/scripts/workspaces/**',
-    '$TURBO_ROOT$/packages/{privacy-kit,protocol,peer-mediation,transfers,voice-modelpacks,agents,cli-common,release-runtime,channels-protocol,support,connection-supervisor,session-core,triage-protocol,triage-sources,plugin-sdk}/dist/**/*.d.ts',
+    '$TURBO_ROOT$/packages/{privacy-kit,protocol,peer-mediation,transfers,model-packs,agents,cli-common,release-runtime,channels-protocol,support,connection-supervisor,session-core,triage-protocol,triage-sources,plugin-sdk}/dist/**/*.d.ts',
     '$TURBO_ROOT$/packages/{privacy-kit,cli-common}/*.{d.ts,d.mts,d.cts}',
     '$TURBO_ROOT$/packages/{audio-stream-native,sherpa-native,ssh-native,terminal-native}/src/**/*.ts',
   ]);

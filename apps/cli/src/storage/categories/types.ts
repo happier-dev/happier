@@ -87,7 +87,7 @@ export type StorageCategoryCatalogDeps = Readonly<{
     managedSessionDirectories?: Pick<ReturnType<typeof createManagedSessionDirectories>, 'listRecords'> & Partial<Pick<ReturnType<typeof createManagedSessionDirectories>, 'retireToTrash' | 'reinstateFromTrash' | 'discardFromTrash' | 'removeAllocation'>>;
     modelPackRuntime?: Pick<DaemonPublicVoiceModelPackRuntime, 'list' | 'resolve' | 'remove' | 'adopt'>;
     recordingRuntime?: Pick<BrowserRecordingDaemonService, 'discardStorageRecording'>;
-    readModelPackRuntime?: () => Pick<DaemonPublicVoiceModelPackRuntime, 'list' | 'resolve' | 'remove' | 'adopt'> | null;
+    readModelPackRuntime?: () => Promise<Pick<DaemonPublicVoiceModelPackRuntime, 'list' | 'resolve' | 'remove' | 'adopt'> | null>;
     readRecordingRuntime?: () => Pick<BrowserRecordingDaemonService, 'discardStorageRecording'> | null;
     readModelPacks?: () => Promise<readonly DaemonPublicVoiceModelPackEntry[]>;
     readRecordings?: () => Promise<readonly StorageRecording[]>;

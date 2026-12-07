@@ -17,11 +17,11 @@ import { randomUUID } from 'node:crypto';
 import type { DaemonVoiceInferenceModelRuntimeState } from '@happier-dev/protocol';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
-import { resolveVoiceInferenceWorkerMaxFrameBytes } from '../voiceInferenceWorkerConfig';
-import type { VoiceInferenceRuntime, VoiceInferenceStreamingTranscriptionSession } from '../voiceInferenceRuntimeTypes';
+import { resolveVoiceInferenceWorkerMaxFrameBytes } from '@/daemon/voiceInference/voiceInferenceWorkerConfig';
+import type { VoiceInferenceRuntime, VoiceInferenceStreamingTranscriptionSession } from '@/daemon/voiceInference/voiceInferenceRuntimeTypes';
 import {
   readVoiceInferenceErrorCode,
-} from '../voiceInferenceWorker.shared';
+} from '@/daemon/voiceInference/voiceInferenceWorker.shared';
 import {
   createVoiceInferenceWorkerFrameDecoder,
   encodeVoiceInferenceWorkerFrame,

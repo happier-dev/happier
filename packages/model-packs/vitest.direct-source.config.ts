@@ -14,5 +14,5 @@ export default mergeConfig(rootConfig, defineConfig({
       packageName: '@happier-dev/protocol',
       packageSourceRoot: resolve(packageRoot, '../protocol/src'),
     },
-  ], 'happier-voice-modelpacks-workspace-package-sources')],
+  ], 'happier-model-packs-workspace-package-sources')],
 }));

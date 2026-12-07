@@ -1,5 +1,5 @@
 import { parseModelPackManifest, type ModelPackManifest } from '@happier-dev/protocol/voice/modelPacks/manifest';
-import { assertManifestUrlsAllowed, assertModelPackUrlAllowed, type ModelPackUrlPolicy } from '@happier-dev/voice-modelpacks';
+import { assertManifestUrlsAllowed, assertModelPackUrlAllowed, type ModelPackUrlPolicy } from '@happier-dev/model-packs';
 import { ModelPackInstallCancelledError } from './errors';
 
 export function throwIfAborted(signal: AbortSignal): void {

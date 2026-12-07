@@ -31,7 +31,7 @@ import {
   ZIPFORMER_VOICE_MODEL_PACK_FIXTURE_PLUGIN_ID,
 } from '@/plugins/testkit/voiceModelPackPackage';
 import { startVoiceInferenceWorker } from '../voiceInferenceWorker';
-import { deriveVoiceModelPackLicenseTextDigestV1, deriveVoiceModelPackManifestDigestV1 } from '@happier-dev/voice-modelpacks';
+import { deriveVoiceModelPackLicenseTextDigestV1, deriveVoiceModelPackManifestDigestV1 } from '@happier-dev/model-packs';
 import { resolveVoiceInferencePaths } from '../voiceInferencePaths';
 import { createStorageCategoryCatalog } from '@/storage/categoryCatalog';
 import { readResidentVoiceModelPackPaths } from './storagePaths';

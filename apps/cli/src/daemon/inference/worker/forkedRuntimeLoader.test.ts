@@ -4,14 +4,16 @@ import * as fsPromises from 'node:fs/promises';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
 import { reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { createSpawnHappyCliEnvScope } from '@/testkit/process/spawnHappyCliHarness';
 
-import { createForkedVoiceInferenceRuntimeHandle } from './forkedRuntimeLoader';
+import { createForkedVoiceInferenceRuntimeHandle, type ForkedVoiceInferenceWorkerProcessObservation } from './forkedRuntimeLoader';
 import type { VoiceInferenceWorkerChannel } from './forkedRuntimeClient';
 import type { VoiceInferenceWorkerTransport } from './workerRunner';
 import { createVoiceInferenceWorkerRunner } from './workerRunner';
-import type { VoiceInferenceRuntime } from '../voiceInferenceRuntimeTypes';
+import type { VoiceInferenceRuntime } from '@/daemon/voiceInference/voiceInferenceRuntimeTypes';
 import type { TerminationEvent } from '@/subprocess/supervision/types';
 
 // Intercept only the immutable native ESM access leaf; actual component
@@ -86,44 +88,110 @@ function createInMemoryWorkerChannel(runtime: VoiceInferenceRuntime): VoiceInfer
 }
 
 describe('forked voice inference runtime loader', () => {
-  it('keeps live recognition usable when cancelling synchronous synthesis retires its worker', async () => {
-    let entered!: () => void;
-    const synthesizing = new Promise<void>(resolve => { entered = resolve; });
-    const runtime: VoiceInferenceRuntime = {
-      synthesizeTts: async () => { entered(); return await new Promise(() => {}); },
-      transcribeAudio: async () => ({ text: '', language: null }),
-      createStreamingTranscriptionSession: async () => ({
-        appendPcm16: async () => ({ events: [] }),
-        finish: async () => ({ text: 'brief me', language: 'en', events: [] }),
-        cancel: async () => {}, close: async () => {},
-      }),
-    };
+  it('self-spawns separate speech slots and preserves recognition through barge-in, crash, and release', async () => {
+    const home = homes.at(-1)!;
+    const runtimeFile = join(home, 'speech-engine.mjs');
+    const synthesisStarted = join(home, 'synthesis-started');
+    const recognitionStarted = join(home, 'recognition-started');
+    // Substitute the native inference engine only. The CLI entry, child processes,
+    // framing, request lifetimes, and supervised termination all run unmodified.
+    await fsPromises.writeFile(runtimeFile, `
+      import { writeFileSync } from 'node:fs';
+      function blockAt(marker) {
+        writeFileSync(marker, '');
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+      }
+      export default {
+        async warmModel() {},
+        async releaseModel() {},
+        async synthesizeTts({ text, output }) {
+          if (text === 'block') blockAt(${JSON.stringify(synthesisStarted)});
+          return { bytes: Buffer.from('spoken'), output, name: 'spoken.wav' };
+        },
+        async transcribeAudio({ requestId }) {
+          if (requestId === 'crash') blockAt(${JSON.stringify(recognitionStarted)});
+          return { text: 'brief me', language: 'en' };
+        },
+        async createStreamingTranscriptionSession() { return {
+          async appendPcm16({ pcm16Bytes }) {
+            if (Buffer.from(pcm16Bytes).readInt16LE(0) !== 1) throw new Error('wrong PCM payload');
+            return { events: [] };
+          },
+          async finish() { return { text: 'brief me', language: 'en', events: [] }; },
+          async cancel() {},
+          async close() {},
+        }; },
+      };
+    `);
+    const subprocessEnv = createSpawnHappyCliEnvScope();
+    subprocessEnv.patch({
+      HAPPIER_CLI_SUBPROCESS_RUNTIME: 'node',
+      HAPPIER_CLI_SUBPROCESS_ENTRYPOINT: undefined,
+      HAPPIER_CLI_SUBPROCESS_PREFER_TSX: 'true',
+      HAPPIER_CLI_SUBPROCESS_RUNTIME_BACKED: undefined,
+      HAPPIER_MANAGED_NODE_BIN: process.execPath,
+    });
+    envScope.patch({ HAPPIER_VOICE_INFERENCE_RUNTIME_MODULE: pathToFileURL(runtimeFile).href });
+    const children: ForkedVoiceInferenceWorkerProcessObservation[] = [];
     const handle = createForkedVoiceInferenceRuntimeHandle({
-      prepareRuntime: async () => {},
-      channelFactory: async () => createInMemoryWorkerChannel(runtime),
+      onWorkerProcess: child => children.push(child),
     });
-    handles.push(handle);
-    const engine = await handle.runtimeLoader();
-    if (!engine?.createStreamingTranscriptionSession) throw new Error('expected streaming engine');
-    const recognition = await engine.createStreamingTranscriptionSession({
-      requestId: 'listening', packId: 'stt', packDir: '/tmp/stt',
-      manifest: { ...manifest, packId: 'stt', kind: 'stt_sherpa' }, language: 'en',
-      format: { sampleRateHz: 16_000, channelCount: 1, bitsPerSample: 16, ffmpegCodec: 'pcm_s16le' },
-    });
-    const abort = new AbortController();
-    const speech = engine.synthesizeTts({ requestId: 'readout', text: 'question',
-      packId: manifest.packId, packDir: '/tmp/tts', manifest, voiceId: null, speed: null,
-      output: { codec: 'wav', mimeType: 'audio/wav' }, signal: abort.signal });
-    const cancelled = expect(speech).rejects.toMatchObject({ code: 'cancelled' });
-    await synthesizing;
-    expect(handle.readProcessRoots()).toHaveLength(2);
-    abort.abort();
-    await cancelled;
-    await expect(recognition.appendPcm16({ seq: 0, pcm16Bytes: new Uint8Array([1, 0]) })).resolves.toEqual({ events: [] });
-    await expect(recognition.finish({ finalSeq: 0 })).resolves.toMatchObject({ text: 'brief me' });
-    await handle.dispose();
-    expect(handle.readProcessRoots()).toEqual([]);
-  });
+    try {
+      const engine = await handle.runtimeLoader();
+      if (!engine?.createStreamingTranscriptionSession) throw new Error('expected streaming engine');
+      const stt = { packId: 'stt', packDir: home, manifest: { ...manifest, packId: 'stt', kind: 'stt_sherpa' } } as const;
+      const tts = { packId: manifest.packId, packDir: home, manifest } as const;
+      await engine.warmModel?.(stt);
+      const recognition = await engine.createStreamingTranscriptionSession({
+        ...stt, requestId: 'listening', language: 'en',
+        format: { sampleRateHz: 16_000, channelCount: 1, bitsPerSample: 16, ffmpegCodec: 'pcm_s16le' },
+      });
+      await engine.warmModel?.(tts);
+      const [recognizer, synthesizer] = children;
+      expect(recognizer?.pid).toBeGreaterThan(0);
+      expect(synthesizer?.pid).toBeGreaterThan(0);
+      expect(synthesizer?.pid).not.toBe(recognizer?.pid);
+      const abort = new AbortController();
+      const request = {
+        ...tts, requestId: 'readout', text: 'block', voiceId: null, speed: null,
+        output: { codec: 'wav', mimeType: 'audio/wav' },
+      } as const;
+      const speech = engine.synthesizeTts({ ...request, signal: abort.signal });
+      const cancelled = expect(speech).rejects.toMatchObject({ code: 'cancelled' });
+      await vi.waitFor(() => fsPromises.access(synthesisStarted));
+      abort.abort();
+      await cancelled;
+      await synthesizer!.waitForTermination();
+
+      await expect(recognition.appendPcm16({ seq: 0, pcm16Bytes: new Uint8Array([1, 0]) })).resolves.toEqual({ events: [] });
+      await expect(recognition.finish({ finalSeq: 0 })).resolves.toMatchObject({ text: 'brief me' });
+      await recognition.close();
+
+      if (!recognizer?.pid) throw new Error('expected recognizer pid');
+      const transcription = {
+        ...stt, requestId: 'crash', filePath: join(home, 'unused.wav'), inputMimeType: 'audio/wav',
+        language: 'en', normalization: { inputTransport: 'upload_transfer', strategy: 'daemon_decode', systemFfmpegAllowed: false },
+      } as const;
+      const crashed = expect(engine.transcribeAudio(transcription)).rejects.toMatchObject({ code: 'runtime_unavailable' });
+      await vi.waitFor(() => fsPromises.access(recognitionStarted));
+      process.kill(recognizer.pid, 'SIGKILL');
+      await crashed;
+      await recognizer.waitForTermination();
+      await engine.warmModel?.(stt);
+      await expect(engine.transcribeAudio({ ...transcription, requestId: 'after-crash' }))
+        .resolves.toEqual({ text: 'brief me', language: 'en' });
+      const replacement = children.at(-1)!;
+      expect(replacement.pid).toBeGreaterThan(0);
+      expect(replacement.pid).not.toBe(recognizer.pid);
+      await engine.releaseModel?.(stt);
+      await handle.retire('stt_sherpa');
+      await replacement.waitForTermination();
+      expect(handle.readProcessRoots()).toEqual([]);
+    } finally {
+      await handle.dispose();
+      subprocessEnv.restore();
+    }
+  }, 90_000);
 
   it('serves a request arriving while the previous child is still exiting', async () => {
     let endExit!: () => void;

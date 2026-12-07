@@ -16,9 +16,9 @@ import type { HappierProcessRootSource } from '@/daemon/processes/roots/listHapp
 
 import { ensureOptionalRuntime } from '@/packagedRuntime/installables/optionalRuntimes';
 
-import type { RuntimeLoader } from '../voiceInferenceWorker.shared';
-import type { VoiceInferenceRuntime } from '../voiceInferenceRuntimeTypes';
-import { readVoiceInferenceRuntimeModuleOverride } from '../voiceInferenceWorkerConfig';
+import type { RuntimeLoader } from '@/daemon/voiceInference/voiceInferenceWorker.shared';
+import type { VoiceInferenceRuntime } from '@/daemon/voiceInference/voiceInferenceRuntimeTypes';
+import { readVoiceInferenceRuntimeModuleOverride } from '@/daemon/voiceInference/voiceInferenceWorkerConfig';
 import {
   createForkedVoiceInferenceRuntimeClient,
   type ForkedVoiceInferenceRuntimeClient,

@@ -22,7 +22,7 @@ export const SHARED_PACKAGE_TEST_COMMANDS = [
   { id: 'peer-mediation', args: ['--filter', '@happier-dev/peer-mediation', '--silent', 'run', 'test'] },
   { id: 'peer-transport', args: ['--filter', '@happier-dev/peer-transport', '--silent', 'run', 'test'] },
   { id: 'transfers', args: ['--filter', '@happier-dev/transfers', '--silent', 'run', 'test'] },
-  { id: 'voice-modelpacks', args: ['--filter', '@happier-dev/voice-modelpacks', '--silent', 'run', 'test'] },
+  { id: 'model-packs', args: ['--filter', '@happier-dev/model-packs', '--silent', 'run', 'test'] },
   { id: 'terminal-native', args: ['--filter', '@happier-dev/terminal-native', '--silent', 'run', 'test'] },
   { id: 'sherpa-native', args: ['--filter', '@happier-dev/sherpa-native', '--silent', 'run', 'test'] },
   { id: 'agents', args: ['--filter', '@happier-dev/agents', '--silent', 'run', 'test'] },

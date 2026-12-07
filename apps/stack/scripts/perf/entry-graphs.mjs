@@ -31,7 +31,7 @@ export const ENTRY_GRAPHS = Object.freeze([
     cwd: 'packages/plugin-sdk', args: ['--check'] },
   { id: 'daemon', entry: 'apps/cli/src/daemon/startDaemon.ts', cwd: 'apps/cli', tsconfig: 'apps/cli/tsconfig.runtime.json' },
   { id: 'cli', entry: 'apps/cli/src/index.ts', cwd: 'apps/cli', tsconfig: 'apps/cli/tsconfig.runtime.json' },
-  { id: 'voice-inference-worker', entry: 'apps/cli/src/daemon/voiceInference/forkedWorker/workerEntry.ts', cwd: 'apps/cli', tsconfig: 'apps/cli/tsconfig.runtime.json' },
+  { id: 'voice-inference-worker', entry: 'apps/cli/src/daemon/inference/worker/workerEntry.ts', cwd: 'apps/cli', tsconfig: 'apps/cli/tsconfig.runtime.json' },
   { id: 'server', entry: 'apps/server/sources/flavors/light/main.ts', cwd: 'apps/server', tsconfig: 'apps/server/tsconfig.json' },
   { id: 'ui-catalog', entry: 'apps/ui/sources/agents/catalog/catalog.test.ts', cwd: 'apps/ui',
     testFiles: ['sources/agents/catalog/catalog.test.ts', 'sources/voice/registry/providerRegistry.test.ts'] },

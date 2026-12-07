@@ -1,6 +1,6 @@
 import { DaemonVoiceInferenceErrorSchema, type ModelPackManifest } from '@happier-dev/protocol';
 import { toVoiceInferenceError } from '@/api/machine/voiceInferenceRpcResponses';
-import { createRuntimeUnavailableError } from '../voiceInferenceWorker.shared';
+import { createRuntimeUnavailableError } from '@/daemon/voiceInference/voiceInferenceWorker.shared';
 import { createVoiceInferenceWorkerRunner } from './workerRunner';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { resolveVoiceInferenceRuntimeIsolationMode } from '../voiceInferenceWorkerConfig';
+import { resolveVoiceInferenceRuntimeIsolationMode } from '@/daemon/voiceInference/voiceInferenceWorkerConfig';
 
 describe('voice inference runtime isolation mode flag', () => {
   const previous = process.env.HAPPIER_VOICE_INFERENCE_ISOLATION;

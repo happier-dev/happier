@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { ModelPackManifest } from '@happier-dev/protocol';
-import { deriveModelPackStagingPlan, installModelPackWithHost, parseModelPackPromotionIntentV1 } from '@happier-dev/voice-modelpacks';
+import { deriveModelPackStagingPlan, installModelPackWithHost, parseModelPackPromotionIntentV1 } from '@happier-dev/model-packs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {

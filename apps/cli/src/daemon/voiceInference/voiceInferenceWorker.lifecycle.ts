@@ -12,7 +12,7 @@ import {
   deriveVoiceModelPackLicenseTextDigestV1,
   deriveVoiceModelPackManifestDigestV1,
   verifyInstalledModelPackWithHost,
-} from '@happier-dev/voice-modelpacks';
+} from '@happier-dev/model-packs';
 
 import { createInferenceConcurrencyCoordinator, type InferenceOperationRunner } from '@/daemon/inference/inferenceConcurrencyCoordinator';
 import {

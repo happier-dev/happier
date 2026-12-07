@@ -423,7 +423,7 @@ test('ordinary workspace-source Vitest configs use the canonical resolver instea
         'packages/plugins/pi/vitest.realOwners.config.ts',
         'packages/plugins/pi/vitest.spawnedRealOwners.config.ts',
         'packages/tests/vitest.qa-fixtures.config.ts',
-        'packages/voice-modelpacks/vitest.direct-source.config.ts',
+        'packages/model-packs/vitest.direct-source.config.ts',
         'apps/server/vitest.config.ts',
         'vitest.config.ts',
     ].map(async (configPath) => {
@@ -510,7 +510,7 @@ test('ordinary workspace-source Vitest configs use the canonical resolver instea
         },
         {
             config: voiceModelpacksDirectSourceConfig,
-            pluginName: 'happier-voice-modelpacks-workspace-package-sources',
+            pluginName: 'happier-model-packs-workspace-package-sources',
             importId: '@happier-dev/protocol',
             expectedSourcePath: '/packages/protocol/src/index.ts',
         },

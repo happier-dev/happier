@@ -78,6 +78,7 @@ import { dispatchActiveAccountMachineVitalsAlertNotificationAsync } from './vita
 import { createDaemonStorageRoutes, type DaemonStorageRoutes } from '@/rpc/handlers/storage';
 import { projectWorkspaceRefV1, workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { readMachineProjectWorkspaceRefs } from '@/workspaces/readMachineProjectWorkspaceRefs';
+import type { VoiceInferenceWorkerHandle } from './voiceInference/voiceInferenceWorker';
 import type { DaemonPublicVoiceModelPackRuntime } from './voiceInference/publicModelPacks/runtime';
 import type { BrowserRecordingDaemonRuntime } from './browser/recording/runtime';
 import { scmWorktreeMutationActivity } from '@/scm/worktreeMutationActivity';
@@ -1195,6 +1196,7 @@ export async function startDaemon(
       tracked.runnerAgentInvocationContext?.cwd ?? tracked.spawnOptions?.directory ?? tracked.happySessionMetadataFromLocalWebhook?.path;
     let releaseAcpCatalogHydrationObserver: (() => void) | undefined;
     let storageModelPacks: DaemonPublicVoiceModelPackRuntime | null = null;
+    let residentVoiceWorker: VoiceInferenceWorkerHandle | null = null;
     let storageRecordings: BrowserRecordingDaemonRuntime | null = null;
     let storageComputerRecordings: RecordingStorageOwner | null = null;
     const recordingStorage = combineRecordingStorageOwners(() => {
@@ -1220,7 +1222,8 @@ export async function startDaemon(
       if (storageOwnerListeners.size) unsubscribeStorageRecordings = recordingStorage.subscribeStorageChanges(notifyStorageOwnerChanged);
       notifyStorageOwnerChanged();
     };
-    const bindStorageModels = (runtime: DaemonPublicVoiceModelPackRuntime | null) => {
+    const bindStorageModels = (runtime: DaemonPublicVoiceModelPackRuntime | null, worker: VoiceInferenceWorkerHandle | null) => {
+      residentVoiceWorker = worker;
       unsubscribeStorageModels?.();
       unsubscribeStorageModels = undefined;
       storageModelPacks = runtime;
@@ -3699,9 +3702,8 @@ export async function startDaemon(
                 cwds: [...(facts.projects ?? []).map(project => project.repositoryRoot),
                   ...readTrackedSessions().map(session => session.cwd)] });
             },
-            readModelPacks: async () => storageModelPacks?.list() ?? [],
             readRecordings: async () => recordingStorage.listStorageRecordings(),
-            readModelPackRuntime: () => storageModelPacks,
+            readModelPackRuntime: async () => await roleActivations?.get('voice')?.worker.getPublicModelPacks().catch(() => null) ?? null,
             readRecordingRuntime: () => recordingStorage,
             readSessionDraftPresence: async sessionId => {
               const tracked = [...trackedSessionsByKey.values()].find(session => session.happySessionId === sessionId);
@@ -3724,7 +3726,7 @@ export async function startDaemon(
             readInUsePaths: async () => {
               const [owners, residentModels] = await Promise.all([
                 timeWebLatencyPhase('storage.facts.process-census', () => processOwnershipRuntime.readOwners({ freshness: 'shared' })),
-                timeWebLatencyPhase('storage.facts.resident-models', () => readResidentVoiceModelPackPaths({ worker: roleActivations?.get('voice')?.worker ?? null, modelPacks: storageModelPacks,
+                timeWebLatencyPhase('storage.facts.resident-models', () => readResidentVoiceModelPackPaths({ worker: residentVoiceWorker, modelPacks: storageModelPacks,
                   packsRootDir: join(activeServerDir, 'voiceInference', 'packs') })),
               ]);
               const paths = [projectPath(), process.execPath, ...residentModels.paths];

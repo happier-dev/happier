@@ -42,14 +42,14 @@ import type {
   ModelPackStagingPlan,
   ModelPackStagingHandle,
   ModelPackUrlPolicy,
-} from '@happier-dev/voice-modelpacks';
+} from '@happier-dev/model-packs';
 import {
   assertModelPackRedirectUrlAllowed,
   assertModelPackUrlAllowed,
   isLegacyModelPackPromotionIntent,
   MODEL_PACK_PROMOTION_INTENT_MAX_BYTES,
   parseStoredModelPackPromotionIntentV1,
-} from '@happier-dev/voice-modelpacks';
+} from '@happier-dev/model-packs';
 
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 

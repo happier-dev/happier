@@ -30,7 +30,7 @@ import {
   VOICE_INFERENCE_WORKER_IPC_DEFAULTS,
   resolveVoiceInferenceWorkerMaxFrameBytes,
   resolveVoiceInferenceWorkerRequestTimeoutMs,
-} from '../voiceInferenceWorkerConfig';
+} from '@/daemon/voiceInference/voiceInferenceWorkerConfig';
 import type {
   VoiceInferenceRuntime,
   VoiceInferenceRuntimeCreateStreamingTranscriptionSessionInput,
@@ -42,8 +42,8 @@ import type {
   VoiceInferenceRuntimeTranscribeInput,
   VoiceInferenceRuntimeTranscribeResult,
   VoiceInferenceRuntimeWarmModelInput,
-} from '../voiceInferenceRuntimeTypes';
-import { createVoiceInferenceError } from '../voiceInferenceWorker.shared';
+} from '@/daemon/voiceInference/voiceInferenceRuntimeTypes';
+import { createVoiceInferenceError } from '@/daemon/voiceInference/voiceInferenceWorker.shared';
 import {
   createVoiceInferenceWorkerFrameDecoder,
   encodeVoiceInferenceWorkerFrame,

@@ -1,6 +1,6 @@
 import { parseModelPackManifest, type ModelPackKind, type ModelPackManifest } from '@happier-dev/protocol/voice/modelPacks/manifest';
 import { getOptionalHappierSherpaNativeModule } from '@happier-dev/sherpa-native';
-import { hashModelPackManifest, installModelPackWithHost, ModelPackInstallError, type ModelPackCoreProgress, type ModelPackPromotionPriorInstallV1 } from '@happier-dev/voice-modelpacks';
+import { hashModelPackManifest, installModelPackWithHost, ModelPackInstallError, type ModelPackCoreProgress, type ModelPackPromotionPriorInstallV1 } from '@happier-dev/model-packs';
 
 import { uriToFilePath } from '@/platform/fileUri';
 import { forgetSpeakerCountForAssetsDir } from '@/voice/kokoro/runtime/kokoroSpeakerCountCache';

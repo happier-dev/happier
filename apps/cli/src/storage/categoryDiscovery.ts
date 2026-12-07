@@ -33,7 +33,7 @@ export function createStorageCategoryDiscovery(deps: StorageCategoryCatalogDeps,
         const now = deps.now?.() ?? Date.now();
         const readInventory = (needed: ReadonlySet<StorageCategoryDefinition['id']>) => Promise.all([
             timeWebLatencyPhase('storage.catalog.allocations', () => needed.has('sessionFolders') ? deps.managedSessionDirectories?.listRecords() ?? [] : []),
-            timeWebLatencyPhase('storage.catalog.model-packs', () => needed.has('modelPacks') ? (deps.readModelPackRuntime?.() ?? deps.modelPackRuntime)?.list() ?? deps.readModelPacks?.() ?? [] : []),
+            timeWebLatencyPhase('storage.catalog.model-packs', async () => needed.has('modelPacks') ? (await deps.readModelPackRuntime?.() ?? deps.modelPackRuntime)?.list() ?? deps.readModelPacks?.() ?? [] : []),
             timeWebLatencyPhase('storage.catalog.temporary', () => needed.has('temporary') ? deps.readTemporaryFacts?.() ?? [] : []),
             timeWebLatencyPhase('storage.catalog.isolation', () => needed.has('agentHomes') ? deps.readIsolationFacts?.() ?? [] : []),
             timeWebLatencyPhase('storage.catalog.worktrees', () => discoveryPaths ? [] : deps.readWorktrees?.() ?? []),

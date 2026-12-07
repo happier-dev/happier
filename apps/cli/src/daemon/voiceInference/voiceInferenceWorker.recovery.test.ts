@@ -29,7 +29,7 @@ describe('voice inference worker recovery ordering', () => {
     const entered = new Promise<void>((resolve) => { markEntered = resolve; });
     const { readdir: realReadDirectory } = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
     // Only the exact model root's filesystem read is held. Public promotion
-    // convergence and the worker's startup gate both remain canonical.
+    // convergence and the worker's initialization gate both remain canonical.
     vi.mocked(fsPromises.readdir).mockImplementation((async (...args: Parameters<typeof fsPromises.readdir>) => {
       if (String(args[0]) === paths.packsRootDir) {
         markEntered();

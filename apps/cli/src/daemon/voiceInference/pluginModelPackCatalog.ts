@@ -16,7 +16,7 @@ import {
   type VoiceModelPackLicenseAcceptanceV1,
   type VoiceModelPackLicenseScopeV1,
   type VoiceModelPackResourcePolicyV1,
-} from '@happier-dev/voice-modelpacks';
+} from '@happier-dev/model-packs';
 
 import type { PluginCatalogEntry } from '@/plugins/projection/catalog/installed';
 import {

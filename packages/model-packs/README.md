@@ -1,4 +1,4 @@
-# @happier-dev/voice-modelpacks
+# @happier-dev/model-packs
 
 Host-agnostic installation and lifecycle logic for Happier voice model packs.
 

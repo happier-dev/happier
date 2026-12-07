@@ -18,7 +18,7 @@ import {
   type ModelPackInstallerHost,
   type VoiceModelPackHostCapabilitiesV1,
   type VoiceModelPackArtifactBindingV1,
-} from '@happier-dev/voice-modelpacks';
+} from '@happier-dev/model-packs';
 
 import packageJson from '../../../../package.json' with { type: 'json' };
 import { readInstalledPluginCatalogSnapshot } from '@/plugins/projection/catalog/installed';

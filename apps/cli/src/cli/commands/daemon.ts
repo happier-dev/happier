@@ -15,7 +15,7 @@ export async function handleDaemonCliCommand(context: CommandContext): Promise<v
     // Hidden subcommand: this process IS the forked voice-inference worker child. The daemon
     // spawns it via spawnHappyCLI (binary-safe) and drives it over stdio. It must not print
     // help, attach to the relay, or run any daemon control logic — just host the engine.
-    const { runVoiceInferenceWorkerChild } = await import('@/daemon/voiceInference/forkedWorker/workerEntry');
+    const { runVoiceInferenceWorkerChild } = await import('@/daemon/inference/worker/workerEntry');
     await runVoiceInferenceWorkerChild();
     process.exit(0);
   }

@@ -11,7 +11,7 @@ import {
   type SherpaNativeModule,
 } from '@happier-dev/sherpa-native';
 import { ensureModelPackInstalled } from '@/voice/modelPacks/installer.native';
-import { ModelPackInstallError } from '@happier-dev/voice-modelpacks';
+import { ModelPackInstallError } from '@happier-dev/model-packs';
 import { resolveModelPackManifestUrl } from '@/voice/modelPacks/manifests';
 import {
   createTurnEndpointController,

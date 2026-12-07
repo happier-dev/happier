@@ -49,7 +49,7 @@ test('selected shared source configs need no emitted dependency producer', async
   for (const [component, config] of [
     ['packages/triage-protocol', 'vitest.source.config.ts'],
     ['packages/plugin-sdk', 'vitest.source.config.ts'],
-    ['packages/voice-modelpacks', 'vitest.direct-source.config.ts'],
+    ['packages/model-packs', 'vitest.direct-source.config.ts'],
     ['packages/plugins/pi', 'vitest.realOwners.config.ts'],
     ['packages/plugins/pi', 'vitest.spawnedRealOwners.config.ts'],
   ]) {

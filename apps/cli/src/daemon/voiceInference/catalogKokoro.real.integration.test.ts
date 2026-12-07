@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { resolveKokoroVoiceSid } from '@happier-dev/protocol/voice/modelPacks/kokoro';
 
 import { reloadConfiguration } from '@/configuration';
-import { createObservedForkedWorkerProcessTracker } from './forkedWorker/processTracker.testkit';
+import { createObservedForkedWorkerProcessTracker } from '@/daemon/inference/worker/processTracker.testkit';
 import { fetchVoiceModelPackManifest, hashVoiceModelPackManifest, readInstalledVoiceModelPackManifest } from './voiceModelPackInstaller';
 import { resolveVoiceInferencePaths } from './voiceInferencePaths';
 import { startVoiceInferenceWorker, type VoiceInferenceWorkerHandle } from './voiceInferenceWorker';

@@ -596,7 +596,7 @@
     "src/daemon/vitals/readers/native.testkit.ts",
     "src/daemon/vitals/readers/power.live.ts",
     "src/daemon/voiceDiagnostics/controller.testkit.ts",
-    "src/daemon/voiceInference/forkedWorker/processTracker.testkit.ts",
+    "src/daemon/inference/worker/processTracker.testkit.ts",
     "src/daemon/voiceInference/publicModelPacks/pluginArchiveFixture.ts",
     "src/daemon/voiceInference/runtime/decodeCompressedAudioToWav.ts",
     "src/daemon/voiceInference/runtime/packagedVoiceInferenceRuntime.ts",

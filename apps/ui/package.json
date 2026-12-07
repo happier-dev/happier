@@ -237,7 +237,7 @@
     "@happier-dev/sync-client": "0.0.0",
     "@happier-dev/terminal-native": "0.0.0",
     "@happier-dev/transfers": "0.0.0",
-    "@happier-dev/voice-modelpacks": "0.0.0",
+    "@happier-dev/model-packs": "0.0.0",
     "@hugeicons/core-free-icons": "4.2.3",
     "@hugeicons/react-native": "1.0.15",
     "@legendapp/list": "3.3.3",

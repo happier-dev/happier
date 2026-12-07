@@ -13,7 +13,7 @@ import {
   resolveModelPackManifestUrl,
   type ModelPackDownloadStream,
   type ModelPackUrlPolicy,
-} from '@happier-dev/voice-modelpacks';
+} from '@happier-dev/model-packs';
 
 import {
   createNodeModelPackDownloadOpener,

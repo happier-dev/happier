@@ -11,8 +11,8 @@ export type VoiceRoleContext = Readonly<{
   machineId: string;
   accountId: string | null;
   /**
-   * Machine core owns how the worker process starts, including the
-   * `voice.daemonInference` feature decision (null when the feature is off).
+   * Machine core owns the `voice.daemonInference` feature decision and gives
+   * registration a deferred worker handle when enabled.
    */
   startVoiceInferenceWorkerForMachine: (machineId: string, accountId: string | null) => Promise<VoiceInferenceWorkerHandle | null>;
 }>;

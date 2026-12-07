@@ -1,8 +1,8 @@
 import type { ModelPackManifest } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { VoiceInferenceRuntime } from '../voiceInferenceRuntimeTypes';
-import { createVoiceInferenceError } from '../voiceInferenceWorker.shared';
+import type { VoiceInferenceRuntime } from '@/daemon/voiceInference/voiceInferenceRuntimeTypes';
+import { createVoiceInferenceError } from '@/daemon/voiceInference/voiceInferenceWorker.shared';
 import {
   createVoiceInferenceWorkerFrameDecoder,
   encodeVoiceInferenceWorkerFrame,

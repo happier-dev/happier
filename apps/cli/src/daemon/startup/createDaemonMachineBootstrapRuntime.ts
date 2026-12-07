@@ -13,6 +13,7 @@ import { logger } from '@/ui/logger';
 import type { AutomationWorkerHandle, startAutomationWorker } from '../automation/automationWorker';
 import type { MemoryWorkerHandle } from '../memory/memoryWorker';
 import type { VoiceInferenceWorkerHandle } from '../voiceInference/voiceInferenceWorker';
+import { createDeferredVoiceInferenceWorker } from '../voiceInference/createDeferredVoiceInferenceWorker';
 import type { DaemonPublicVoiceModelPackRuntime } from '../voiceInference/publicModelPacks/runtime';
 import { configuration } from '@/configuration';
 import { watchLastCliUpdateResult } from '@happier-dev/cli-common/firstPartyRuntime';
@@ -284,7 +285,7 @@ export function createDaemonMachineBootstrapRuntime(
     connectedAccountProviderRequestAuth?: BootstrapRuntime['connectedAccountProviderRequestAuth'];
     listProviderConnectedAccountProfiles?: BootstrapRuntime['listProviderConnectedAccountProfiles'];
     onAutomationWorkerStarted?: (worker: AutomationWorkerHandle) => void;
-    onPublicVoiceModelPackRuntimeReady?: (runtime: DaemonPublicVoiceModelPackRuntime | null) => void;
+    onPublicVoiceModelPackRuntimeReady?: (runtime: DaemonPublicVoiceModelPackRuntime | null, worker: VoiceInferenceWorkerHandle | null) => void;
     /** The Machine's role set (P03-ROLES-POLICY). Missing = every core role (today). */
     machineRoles?: BootstrapRuntime['machineRoles'];
     /** Live canonical Workflow feature decision. Missing/unknown remains disabled. */
@@ -851,10 +852,10 @@ export function createDaemonMachineBootstrapRuntime(
         env: process.env,
         serverSnapshot: params.getServerFeaturesSnapshot?.(),
       }).state !== 'enabled') {
-        params.onPublicVoiceModelPackRuntimeReady?.(null);
+        params.onPublicVoiceModelPackRuntimeReady?.(null, null);
         return null;
       }
-      try {
+      return createDeferredVoiceInferenceWorker(async () => {
         const [{ startVoiceInferenceWorker }, { createDaemonPublicVoiceModelPackRuntime }, { resolveVoiceInferencePaths }] = await Promise.all([
           import('../voiceInference/voiceInferenceWorker'),
           import('../voiceInference/publicModelPacks/runtime'),
@@ -864,15 +865,9 @@ export function createDaemonMachineBootstrapRuntime(
           accountId, machineId: runtimeMachineId, happyHomeDir: configuration.happyHomeDir,
           paths: resolveVoiceInferencePaths(),
         }) : undefined;
-        params.onPublicVoiceModelPackRuntimeReady?.(publicModelPacks ?? null);
-        return await startVoiceInferenceWorker({
-          ...(publicModelPacks ? { publicModelPacks } : {}),
-        });
-      } catch (error) {
-        params.onPublicVoiceModelPackRuntimeReady?.(null);
-        logger.warn('[DAEMON RUN] Failed to start voice inference worker (best-effort)', error);
-        return null;
-      }
+        const worker = await startVoiceInferenceWorker({ publicModelPacks });
+        return { worker, publicModelPacks: publicModelPacks ?? null };
+      }, params.onPublicVoiceModelPackRuntimeReady);
     },
     spawnSession: params.spawnSession,
     spawnSessionForInternalResume: params.spawnSessionForInternalResume,
@@ -887,7 +882,7 @@ export function createDaemonMachineBootstrapRuntime(
     loadLocalSessionMetadataForHandoff: params.loadLocalSessionMetadataForHandoff,
     beforeShutdown: async () => {
       workflowRecoveryCancellation.abort();
-      params.onPublicVoiceModelPackRuntimeReady?.(null);
+      params.onPublicVoiceModelPackRuntimeReady?.(null, null);
       unsubscribeResourcePublication?.();
       unsubscribeResourcePublication = null;
       unsubscribeLocalServiceSummary?.();
