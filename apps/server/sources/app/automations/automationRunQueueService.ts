@@ -15,7 +15,7 @@ import { computeNextDueAtForAutomation } from "./automationSchedulingService";
 import type { AutomationListItem, AutomationRunItem, AutomationScheduleKind } from "./automationTypes";
 import { AUTOMATION_RUN_TERMINAL_STATES, isTerminalAutomationRunState } from "./automationTypes";
 import { emitAutomationScheduleWake } from "./automationScheduleWake";
-import { catchUpAutomationRunLifecycleSourcesTx } from "./automationRunLifecycleAdmission";
+import { catchUpAutomationRunLifecycleSourcesTx, type WorkflowLifecyclePoolSelections } from "./automationRunLifecycleAdmission";
 import { markSharedWorkflowTriggerSummaryChangedInTx } from "./automationSharedWorkflowSummaries";
 
 function isCanonicalScheduleKind(value: string | null): value is AutomationScheduleKind {
@@ -85,8 +85,9 @@ export async function ensureAutomationScheduleCursorsTx(params: Readonly<{
     tx: Tx;
     automationId: string;
     now: Date;
+    presetPoolSelections?: WorkflowLifecyclePoolSelections;
 }>): Promise<void> {
-    await catchUpAutomationRunLifecycleSourcesTx(params.tx, params.automationId);
+    await catchUpAutomationRunLifecycleSourcesTx(params.tx, params.automationId, params.presetPoolSelections);
     const automation = await params.tx.automation.findUnique({
         where: { id: params.automationId },
         select: {

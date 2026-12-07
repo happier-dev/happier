@@ -15,7 +15,7 @@ import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkf
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 
 import { claimAutomationRun } from "./automationClaimService";
-import { createAutomation, runAutomationNow, updateAutomationTrigger } from "./automationCrudService";
+import { createAutomation, runAutomationNow, setAutomationEnabled, updateAutomationTrigger } from "./automationCrudService";
 import { runAutomationScheduleWorkerPass, startAutomationScheduleWorker } from "./automationScheduleWorker";
 import { emitAutomationScheduleWake } from "./automationScheduleWake";
 import { ensureAutomationScheduleCursorsTx } from "./automationRunQueueService";
@@ -287,6 +287,23 @@ describe("Automation schedule trigger firing (integration)", () => {
             admittedPresetPlacement: { kind: 'controller', homeId, presetId: preset.id,
                 controllerMachineId: controller.id, controllerInstallationId: controller.installationId } });
         expect(await db.automationRun.count({ where: { automationId: denied.id, state: 'queued' } })).toBe(0);
+        const source = await db.automationRun.create({ data: { accountId: requester.id, originKind: 'direct',
+            causeKind: null, state: 'succeeded', scheduledAt: new Date(), dueAt: new Date(),
+            workflowCustodyState: 'settled', workflowAcceptedSnapshotEnvelope: '{}', revision: 1 } });
+        const watcher = await db.automationTrigger.create({ data: { automationId: allowed.id, kind: 'runLifecycle',
+            enabled: true, sourceRunId: source.id, remainingOccurrences: 1,
+            runLifecycleConfigurationJson: JSON.stringify({ kind: 'runLifecycle',
+                source: { kind: 'workflow_run', runId: source.id }, condition: 'terminal' }) } });
+        await setAutomationEnabled({ accountId: requester.id, automationId: allowed.id, enabled: false,
+            io, forwardRpcForUser });
+        await setAutomationEnabled({ accountId: requester.id, automationId: allowed.id, enabled: true,
+            io, forwardRpcForUser });
+        expect(await db.automationRun.findFirst({ where: { triggerId: watcher.id } })).toMatchObject({
+            accountId: requester.id, state: 'queued', admittedPresetPlacement: {
+                kind: 'controller', controllerMachineId: controller.id,
+                controllerInstallationId: controller.installationId,
+            },
+        });
         await db.machinePoolMember.updateMany({ where: { poolId }, data: { enabled: false } });
         await expect(runAutomationNow({ accountId: requester.id, automationId: allowed.id, io,
             forwardRpcForUser })).rejects.toMatchObject({ code: 'pool_no_available_machine' });

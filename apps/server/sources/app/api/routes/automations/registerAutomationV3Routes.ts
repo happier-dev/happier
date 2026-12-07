@@ -360,6 +360,7 @@ export function registerAutomationV3Routes(
             const publicBaseUrl = await admitManagedRepositoryWebhookSaves(request, body.triggers);
             const automation = await createAutomation({
                 accountId: request.userId,
+                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
                 input: {
                     automationId: body.automationId,
@@ -423,6 +424,7 @@ export function registerAutomationV3Routes(
                     : { ...commonInput, ...(body.templateCiphertext !== undefined ? { templateCiphertext: body.templateCiphertext } : {}) };
             const automation = await updateAutomation({
                 accountId: request.userId,
+                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
                 automationId: request.params.id,
                 input,
@@ -469,6 +471,7 @@ export function registerAutomationV3Routes(
             const hookRemoval = collectManagedWebhookRemovals(app, request.userId);
             const automation = await reconcileAutomationDefinition({
                 accountId: request.userId,
+                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
                 automationId: request.params.id,
                 input: body,
@@ -519,6 +522,7 @@ export function registerAutomationV3Routes(
             const publicBaseUrl = await admitManagedRepositoryWebhookSaves(request, [body]);
             const automation = await createAutomationTrigger({
                 accountId: request.userId,
+                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
                 automationId: request.params.id,
                 triggerId: body.triggerId,
@@ -563,6 +567,7 @@ export function registerAutomationV3Routes(
             const automation = await updateAutomationTrigger({
                 onDeletedWebhookConsumer: hookRemoval.onDeletedWebhookConsumer,
                 accountId: request.userId,
+                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
                 automationId: request.params.id,
                 triggerId: body.triggerId,
@@ -655,6 +660,7 @@ export function registerAutomationV3Routes(
         if (!accountCurrentness) return sendStoredContentFailure(reply);
         try {
             const automation = await setAutomationEnabled({ accountId: request.userId, automationId: request.params.id,
+                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
                 authentication: readTeamOperationAuthenticationFromRequest(request), enabled: false });
             if (!automation) return reply.code(404).send({ error: "automation_not_found" });
             return reply.send(await toAutomationDefinitionDetailWithCurrentEventStatus(automation, accountCurrentness));
@@ -672,6 +678,7 @@ export function registerAutomationV3Routes(
         if (!accountCurrentness) return sendStoredContentFailure(reply);
         try {
             const automation = await setAutomationEnabled({ accountId: request.userId, automationId: request.params.id,
+                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
                 authentication: readTeamOperationAuthenticationFromRequest(request), enabled: true });
             if (!automation) return reply.code(404).send({ error: "automation_not_found" });
             return reply.send(await toAutomationDefinitionDetailWithCurrentEventStatus(automation, accountCurrentness));
@@ -694,6 +701,7 @@ export function registerAutomationV3Routes(
             const body = request.body;
             const automation = await updateAutomation({
                 accountId: request.userId,
+                io: app.machineDaemonPresence, forwardRpcForUser: app.forwardRpcForUser,
                 automationId: request.params.id,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
                 input: { assignments: body.assignments },

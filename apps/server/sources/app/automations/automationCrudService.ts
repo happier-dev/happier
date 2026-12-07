@@ -88,6 +88,7 @@ import { resolveAutomationPresetPoolSelections } from "./automationPresetPoolSel
 import type { AutomationPresetPoolSelection } from "./automationPresetPoolSelection";
 import { ManagedRefusalCodeV1Schema } from "@happier-dev/protocol/machines/managed/managedRefusalCodeV1";
 import type { MachineDaemonPresenceSocketServer } from "@/app/machines/machineDaemonPresence";
+import type { WorkflowLifecyclePoolSelections } from "./automationRunLifecycleAdmission";
 import { isHomeMonitorTrigger, readStoredHomeMonitor } from '@/app/workers/homeMonitorStorage';
 import { isVerifiedCloudGrowthJobKind } from '@/app/growth/verifiedCloudGrowthJobs';
 import { readGrowthPlacementForAdmissionInTx } from '@/app/growth/growthStore';
@@ -5036,6 +5037,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
     input: AutomationUpsertInput;
     serverIdentityId?: string | null;
     newbornSession?: AutomationSessionBirthContext;
+    presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
 }>): Promise<AutomationListItem> {
     await lockAutomationDeploymentEnvironmentInTx(tx, {
         ...(isAutomationCurrentUpsertInput(params.input) ? { automationId: params.input.automationId,
@@ -5253,6 +5255,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
             tx,
             automationId: created.id,
             now,
+            ...(params.presetPoolSelections ? { presetPoolSelections: new Map([[params.accountId, params.presetPoolSelections]]) } : {}),
         });
     }
 
@@ -5282,7 +5285,25 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
     return automation;
 }
 
-export async function createAutomation(params: {
+type AutomationCrudPoolPreflight = Readonly<{
+    io?: MachineDaemonPresenceSocketServer;
+    forwardRpcForUser?: Parameters<typeof resolveAutomationPresetPoolSelections>[0]['forwardRpcForUser'];
+}>;
+
+async function prepareAutomationCrudPoolSelections(params: AutomationCrudPoolPreflight & Readonly<{
+    accountId: string;
+    automationId: string;
+    executionRecipe?: AutomationStoredWorkflowDefinitionRecipeV2;
+}>): Promise<WorkflowLifecyclePoolSelections | undefined> {
+    if (!params.io || !params.forwardRpcForUser) return undefined;
+    const selected = await resolveAutomationPresetPoolSelections({ accountId: params.accountId,
+        requests: [{ automationId: params.automationId, requestKey: params.automationId,
+            ...(params.executionRecipe ? { executionRecipe: params.executionRecipe } : {}) }],
+        io: params.io, forwardRpcForUser: params.forwardRpcForUser });
+    return new Map([[params.accountId, selected]]);
+}
+
+export async function createAutomation(params: AutomationCrudPoolPreflight & {
     accountId: string;
     authentication?: DeploymentAuthentication;
     input: AutomationUpsertInput;
@@ -5297,7 +5318,14 @@ export async function createAutomation(params: {
     const serverIdentityId = await resolveAutomationDurablePushServerIdentityId(
         durablePushEvent?.trigger.kind === "pluginEvent" ? durablePushEvent.trigger : null,
     );
-    const create = async () => await inTx((tx) => createAutomationInTx(tx, { ...params, serverIdentityId }), {
+    const currentInput = isAutomationCurrentUpsertInput(params.input) ? params.input : null;
+    const presetPoolSelections = currentInput ? await prepareAutomationCrudPoolSelections({ ...params,
+        automationId: currentInput.automationId,
+        ...(currentInput.executionRecipe?.v === 2 ? { executionRecipe: currentInput.executionRecipe } : {}),
+    }) : undefined;
+    const create = async () => await inTx((tx) => createAutomationInTx(tx, { ...params, serverIdentityId,
+        ...(presetPoolSelections ? { presetPoolSelections: presetPoolSelections.get(params.accountId) } : {}),
+    }), {
         // Ordered audience locks, mode fences and source Run CAS serialize
         // registration. A Serializable snapshot taken before those locks
         // instead conflicts with unrelated Account cursor publications.
@@ -5348,7 +5376,7 @@ function assertRetainedLegacyAutomationTemplateForAccountMode(
     );
 }
 
-export async function updateAutomation(params: {
+export async function updateAutomation(params: AutomationCrudPoolPreflight & {
     accountId: string;
     authentication?: DeploymentAuthentication;
     automationId: string;
@@ -5358,6 +5386,9 @@ export async function updateAutomation(params: {
     retainedLegacyTemplateRecovery?: boolean;
     sessionLifecycleMigrations?: AutomationDefinitionPatchRequest['sessionLifecycleMigrations'];
 }): Promise<AutomationListItem | null> {
+    const presetPoolSelections = await prepareAutomationCrudPoolSelections({ ...params,
+        ...(params.input.executionRecipe?.v === 2 ? { executionRecipe: params.input.executionRecipe } : {}),
+    });
     return await inTx(async (tx) => {
         await lockAutomationDeploymentEnvironmentInTx(tx, { automationId: params.automationId });
         const lockIntent = params.input.enabled !== false ? "exclusive" as const : "content" as const;
@@ -5749,6 +5780,7 @@ export async function updateAutomation(params: {
                 tx,
                 automationId: existing.id,
                 now,
+                ...(presetPoolSelections ? { presetPoolSelections } : {}),
             });
         }
 
@@ -5788,7 +5820,7 @@ export async function updateAutomation(params: {
  * assignments, and the complete trigger census commit together; a stale row
  * or membership witness rolls the entire save back.
  */
-export async function reconcileAutomationDefinition(params: Readonly<{
+export async function reconcileAutomationDefinition(params: AutomationCrudPoolPreflight & Readonly<{
     accountId: string;
     authentication?: DeploymentAuthentication;
     automationId: string;
@@ -5807,6 +5839,9 @@ export async function reconcileAutomationDefinition(params: Readonly<{
     const serverIdentityId = await resolveAutomationDurablePushServerIdentityId(
         durablePushTrigger?.kind === "pluginEvent" ? durablePushTrigger : null,
     );
+    const presetPoolSelections = await prepareAutomationCrudPoolSelections({ ...params,
+        ...(params.input.executionRecipe?.v === 2 ? { executionRecipe: params.input.executionRecipe } : {}),
+    });
 
     return await inTx(async (tx) => {
         await lockAutomationDeploymentEnvironmentInTx(tx, { automationId: params.automationId });
@@ -6219,7 +6254,8 @@ export async function reconcileAutomationDefinition(params: Readonly<{
             await deleteSupersededAutomationEventSourceStatusTx({ tx, triggerId });
         }
         if (params.input.enabled) {
-            await ensureAutomationScheduleCursorsTx({ tx, automationId: existing.id, now });
+            await ensureAutomationScheduleCursorsTx({ tx, automationId: existing.id, now,
+                ...(presetPoolSelections ? { presetPoolSelections } : {}) });
         }
         if (existing.cloudSiteId !== null) {
             await invalidateCloudAutomationRunsInTx(tx, {
@@ -6253,7 +6289,7 @@ export async function reconcileAutomationDefinition(params: Readonly<{
     });
 }
 
-export async function createAutomationTrigger(params: Readonly<{
+export async function createAutomationTrigger(params: AutomationCrudPoolPreflight & Readonly<{
     accountId: string;
     authentication?: DeploymentAuthentication;
     automationId: string;
@@ -6263,6 +6299,7 @@ export async function createAutomationTrigger(params: Readonly<{
     const serverIdentityId = await resolveAutomationDurablePushServerIdentityId(
         params.trigger.kind === "pluginEvent" ? params.trigger : null,
     );
+    const presetPoolSelections = await prepareAutomationCrudPoolSelections(params);
     const request = { triggerId: params.triggerId, trigger: params.trigger };
     const create = async () => await inTx(async (tx) => {
         const rejoined = await tryRejoinAutomationTriggerCreateTx({
@@ -6321,6 +6358,7 @@ export async function createAutomationTrigger(params: Readonly<{
                 tx,
                 automationId: automation.id,
                 now,
+                ...(presetPoolSelections ? { presetPoolSelections } : {}),
             });
         }
         const updated = await loadAutomationTx(tx, {
@@ -6369,7 +6407,7 @@ export async function createAutomationTrigger(params: Readonly<{
     }
 }
 
-export async function updateAutomationTrigger(params: Readonly<{
+export async function updateAutomationTrigger(params: AutomationCrudPoolPreflight & Readonly<{
     accountId: string;
     authentication?: DeploymentAuthentication;
     automationId: string;
@@ -6394,6 +6432,7 @@ export async function updateAutomationTrigger(params: Readonly<{
     const serverIdentityId = await resolveAutomationDurablePushServerIdentityId(
         params.trigger?.kind === "pluginEvent" ? params.trigger : null,
     );
+    const presetPoolSelections = await prepareAutomationCrudPoolSelections(params);
     return await inTx(async (tx) => {
         const onlyDisables = automationTriggerPatchOnlyDisables(params);
         await admitAutomationDeploymentMutationInTx(tx, { ...params,
@@ -6590,6 +6629,7 @@ export async function updateAutomationTrigger(params: Readonly<{
                 tx,
                 automationId: automation.id,
                 now,
+                ...(presetPoolSelections ? { presetPoolSelections } : {}),
             });
         }
         const updated = await loadAutomationTx(tx, {
@@ -6896,7 +6936,7 @@ export async function disableAutomationInTx(
     return disabled;
 }
 
-export async function setAutomationEnabled(params: {
+export async function setAutomationEnabled(params: AutomationCrudPoolPreflight & {
     accountId: string;
     authentication?: DeploymentAuthentication;
     automationId: string;
@@ -6905,6 +6945,8 @@ export async function setAutomationEnabled(params: {
 }): Promise<AutomationListItem | null> {
     return await updateAutomation({
         accountId: params.accountId,
+        ...(params.io ? { io: params.io } : {}),
+        ...(params.forwardRpcForUser ? { forwardRpcForUser: params.forwardRpcForUser } : {}),
         authentication: params.authentication,
         automationId: params.automationId,
         input: { enabled: params.enabled },
