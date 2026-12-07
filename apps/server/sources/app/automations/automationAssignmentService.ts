@@ -261,6 +261,7 @@ export function assertAutomationAssignmentLiveness(params: Readonly<{
     assignments: ReadonlyArray<Readonly<{ machineId: string; enabled?: boolean }>>;
     observationOnly?: boolean;
     consentOnly?: boolean;
+    hasPresetTarget?: boolean;
 }>): void {
     if (params.observationOnly) {
         if (params.assignments.length > 0) throw new AutomationValidationError("Observation-only Automations have no execution assignments");
@@ -270,7 +271,7 @@ export function assertAutomationAssignmentLiveness(params: Readonly<{
         if (params.assignments.length > 0) throw new AutomationValidationError("Consent definitions have no execution assignments");
         return;
     }
-    if (!params.enabled) return;
+    if (!params.enabled || params.hasPresetTarget) return;
     const normalized = normalizeAutomationAssignments(params.assignments) ?? [];
     const hasEnabledAssignment = normalized.some((assignment) => assignment.enabled ?? true);
     if (!hasEnabledAssignment) {

@@ -65,11 +65,13 @@ export async function resolveAutomationPresetPoolSelections(params: Readonly<{
             input: { purpose: 'managed-preset', poolId, requestKey: request.requestKey,
                 preset: { homeId, id: presetId, revision: found.preset.revision } },
             io: params.io, forwardRpcForUser: params.forwardRpcForUser });
-        selected.set(automationId, resolved.value.kind === 'resolved'
+        const value = resolved.value;
+        selected.set(automationId, value.kind === 'resolved' && value.managedPreset
             ? { kind: 'resolved', homeId, presetId, presetRevision: found.preset.revision,
-                poolId, controllerMachineId: resolved.value.machineId,
-                controllerInstallationId: resolved.value.managedPreset.controller.installationId }
-            : { kind: 'unavailable', homeId, presetId, code: resolved.value.code ?? 'controller_unavailable' });
+                poolId, controllerMachineId: value.machineId,
+                controllerInstallationId: value.managedPreset.controller.installationId }
+            : { kind: 'unavailable', homeId, presetId,
+                code: value.kind === 'unavailable' ? value.code ?? 'controller_unavailable' : 'controller_unavailable' });
     }
     return selected;
 }
