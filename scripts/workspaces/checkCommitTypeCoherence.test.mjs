@@ -64,6 +64,27 @@ test('publication priority requires an exact compile repair introduced by the na
     assert.doesNotMatch(await run(breaking, 'export const value: number = "invalid";\n'), /verified compile repair/u);
   });
 
+test('compile repair proof includes errors from a project declaration emit', async t => {
+  const { repo, write, commitOnly, git } = await checkout(t);
+  const native = await installWorkspaceAdmissionProcessFixture(t, repo);
+  const config = JSON.parse(await readFile(join(repo, 'tsconfig.json'), 'utf8'));
+  config.compilerOptions.declaration = true;
+  await write('tsconfig.json', JSON.stringify(config));
+  await write('consumer.ts', 'export const token = class { value = 1; };\n');
+  commitOnly('tsconfig.json', 'consumer.ts');
+  await write('consumer.ts', 'export const token = class { private value = 1; };\n');
+  const breaking = commitOnly('consumer.ts');
+  await write('consumer.ts', 'export class token { private value = 1; }\n');
+  git('add', '--', 'consumer.ts');
+  // Use the fixture worker's execution environment for both native comparisons.
+  const checker = new URL('./checkCommitTypeCoherence.mjs', import.meta.url).href;
+  const testScript = `import { verifyCommitTypeRestoration } from ${JSON.stringify(checker)};\n`
+    + `console.log(JSON.stringify(await verifyCommitTypeRestoration(${JSON.stringify({ repo, breaking, head: breaking, tree: git('write-tree').trim() })})));`;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', testScript], { cwd: repo, encoding: 'utf8', env: native.env });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /"code":4094/u);
+});
+
 async function checkout(t) {
   const repo = await mkdtemp(join(tmpdir(), 'happier-commit-coherence-'));
   t.after(() => rm(repo, { recursive: true, force: true }));

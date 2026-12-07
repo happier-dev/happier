@@ -394,7 +394,7 @@ await deriveRevisionGeneratedInputs({ captureDir: ${JSON.stringify(scratch)}, so
 
   // Slice diagnostics, but preserve the owning project's complete configured membership.
   // Adding excluded files as roots would also add all of their ambient declarations.
-  function virtualConfigs(membership, groups) {
+  function virtualConfigs(membership, groups, includeDeclarations) {
     const files = {};
     const configs = new Map();
     for (const [dir, roots] of groups) {
@@ -405,7 +405,7 @@ await deriveRevisionGeneratedInputs({ captureDir: ${JSON.stringify(scratch)}, so
         noEmit: true,
         incremental: false,
         composite: false,
-        declaration: false,
+        declaration: Boolean(includeDeclarations && (own.options.declaration || own.options.composite || own.options.emitDeclarationOnly)),
         declarationMap: false,
         emitDeclarationOnly: false,
         rootDir: repo,
@@ -438,6 +438,7 @@ await deriveRevisionGeneratedInputs({ captureDir: ${JSON.stringify(scratch)}, so
       for (const diagnostic of [
         ...project.program.getSyntacticDiagnostics(roots),
         ...project.program.getSemanticDiagnostics(roots),
+        ...(project.parsedCommandLine.options.declaration ? project.program.getDeclarationDiagnostics(roots) : []),
       ]) {
         if (diagnostic.category !== ERROR_CATEGORY) continue;
         rows.push({
@@ -521,7 +522,7 @@ export function checkCommitTypeCoherence({ repo, base, tree, onlyGroups, rootPat
     }
     roots = [...groups.values()].flat();
     result.roots = roots.length;
-    const head = git.virtualConfigs(membership, groups);
+    const head = git.virtualConfigs(membership, groups, rootPaths !== undefined);
     membership.dispose();
     Object.assign(layer.files, head.files);
     const headSnapshot = api.createSnapshot({
@@ -628,7 +629,7 @@ export function checkCommitTypeCoherence({ repo, base, tree, onlyGroups, rootPat
         openProjects: [...baseGroups.keys()].map(dir => git.abs(dir === '.' ? 'tsconfig.json' : `${dir}/tsconfig.json`)),
         fileSystem: { ...layer, files: { ...layer.files, ...revert.files }, removedPaths: [...layer.removedPaths, ...revert.removedPaths] },
       });
-      const prior = git.virtualConfigs(baseMembership, baseGroups);
+      const prior = git.virtualConfigs(baseMembership, baseGroups, rootPaths !== undefined);
       baseMembership.dispose();
       Object.assign(revert.files, prior.files);
       const baseSnapshot = headSnapshot.update({
