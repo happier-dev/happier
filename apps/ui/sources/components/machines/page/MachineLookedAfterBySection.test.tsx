@@ -24,6 +24,19 @@ const routerMock = await vi.hoisted(async () => {
   return createExpoRouterMock();
 });
 vi.mock('expo-router', () => routerMock.module);
+vi.mock('@/modal', async () => {
+  const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+  const boundary = createModalModuleMock();
+  const show = boundary.spies.show.getMockImplementation()!;
+  boundary.spies.show.mockImplementation(config => {
+    const id = show(config);
+    if ('props' in config && config.props && 'onDecision' in config.props) {
+      queueMicrotask(() => config.props.onDecision(false));
+    }
+    return id;
+  });
+  return boundary.module;
+});
 
 // The Home is the HTTP boundary (plan read, Always-On Actions); the hook, the sequence and the Action front door run for real.
 const homes = createHomeGovernanceHarness();
@@ -88,9 +101,10 @@ afterEach(() => {
 });
 
 let mounts = 0;
-async function mount(state: HomeState, provider: Readonly<{ name: string; canControlPower: boolean }> | null = null) {
+async function mount(state: HomeState, provider: Readonly<{ name: string; canControlPower: boolean }> | null = null,
+  cloud = false) {
   // One Home per mount: the request log spans the file, so each test reads only its own Home's requests.
-  const serverUrl = `https://always-on-${state.toLowerCase()}-${++mounts}.example`;
+  const serverUrl = cloud ? 'https://api.happier.dev' : `https://always-on-${state.toLowerCase()}-${++mounts}.example`;
   const serverId = await homes.addHome({
     name: `Always-On ${state}`, serverUrl, accountId: 'alice',
     serverIdentityId: `srv_${'a'.repeat(32)}`, currentAccount: true,
@@ -181,6 +195,18 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
       { path: ADD_ON_PATH, input: { addOn: 'managedServers', units: 1 } },
       { path: ENROLLMENT_PATH, input: { machineId: 'vps', enabled: true } },
     ]));
+  });
+
+  it('declining first-use Cloud Terms leaves the paid managed-server add-on untouched', async () => {
+    const view = await mount('proAtLimit', null, true);
+    homes.answer(view.serverId, 'GET /v1/account/legal/terms-acceptance?context=always_on',
+      { body: { accepted: false } });
+    homes.answer(view.serverId, ADD_ON_PATH, { body: { ok: true, kind: 'updated', units: 1 } });
+    await view.choose({ kind: 'home' });
+    await act(async () => view.apply().props.onPress());
+    await view.settle(() => expect(homes.requests.some(request => request.serverUrl === view.serverUrl
+      && (request.path === '/v1/account/legal/terms-acceptance?context=always_on' || request.path === ADD_ON_PATH))).toBe(true));
+    expect(view.actionRequests()).toEqual([]);
   });
 
   it.each(['ios', 'android'] as const)('Pro at its limit on %s: no priced press, a plain line instead, and nothing is bought (App Store 3.1.1(a))', async (os) => {

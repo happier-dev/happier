@@ -17,6 +17,7 @@ import { canPurchasePlanHere, openPlanCheckout, supportsHostedCheckout } from '@
 import { isTeamActionApprovalPendingError, runTeamAction, type HomeDomainFailure } from '@/sync/ops/teams/teamActionClient';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
+import { ensureHostedTermsOptIn } from '@/components/account/auth/ensureHostedTermsOptIn';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { tLoose } from '@/text';
 
@@ -126,6 +127,8 @@ export async function setMachineLookedAfterByHome(params: Readonly<{
             const billing = resolveManagedServerBilling({ offer, activeManagedServers: offer.kind === 'hosted' ? offer.activeManagedServers ?? 0 : 0 });
             if (billing.kind === 'requiresAlwaysOn') return await openAlwaysOnPlanCheckout(scope, offer);
             if (billing.kind === 'extraServer' && offer.kind === 'hosted') {
+                if (!await ensureHostedTermsOptIn(scope.serverId, 'always_on',
+                    tLoose('settingsAccount.nativePassword.cloudAlwaysOnTermsConsent'))) return refused(null);
                 const added = await addAlwaysOnUnit(scope, 'managedServers', offer.managedServerAddOnUnits + 1);
                 if (added.kind !== 'done') return added;
                 addedServer = true;
