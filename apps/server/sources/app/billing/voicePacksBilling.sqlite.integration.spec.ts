@@ -30,6 +30,9 @@ describe("Voice Pack verified Polar ingestion", () => {
         const fetchImpl = vi.fn<typeof fetch>(async (input) => {
             const url = new URL(String(input));
             if (url.pathname === `/v1/orders/${order.id}`) return Response.json(order);
+            if (url.pathname === '/v1/events/') return Response.json({ items: [{
+                name: 'order.paid', source: 'system', timestamp: new Date().toISOString(), metadata: { order_id: order.id },
+            }], pagination: { max_page: 1, total_count: 1 } });
             const items = url.pathname === "/v1/orders/" ? [order]
                 : url.pathname === "/v1/disputes/" ? [{ id: "dispute-1", order_id: order.id, status: disputeStatus }]
                 : [];

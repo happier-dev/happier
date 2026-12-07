@@ -2492,7 +2492,6 @@ describe('isApprovalRequiredByActionsSettings', () => {
       'session.draft.delete',
       'account.signOut',
       'account.credentials.forgetAll',
-      'account.delete',
       'bugreport.submit',
       'settings.get',
       'settings.set',
@@ -2566,6 +2565,17 @@ describe('isApprovalRequiredByActionsSettings', () => {
     }
   });
 
+  it('requires the own UI account erasure review even when the saved confirmation preference is waived', () => {
+    const actionId = 'account.delete';
+    const spec = getActionSpec(actionId);
+    const settings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['ui'] } });
+    const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    expect(resolveActionApprovalRouting({ actionId, spec, context, settings }))
+      .toMatchObject({ required: false, uiConfirmationRequired: true });
+    expect(resolveActionApprovalRouting({ actionId, spec, context, settings, reviewAdmitted: true }).uiConfirmationRequired)
+      .not.toBe(true);
+  });
+
   it.each([
     'account.delete',
     'launch_profiles.delete',
@@ -2604,7 +2614,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
           v: 1,
           approvalWaivedSurfaces: { [actionId]: ['ui'] },
         }),
-      }), false);
+      }), actionId === 'account.delete');
     },
   );
 

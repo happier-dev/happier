@@ -18823,6 +18823,9 @@ const enSettingsAccount = {
   deleteAccountConfirmBody:
     'This permanently deletes the account data stored on this Home. Type DELETE to continue.',
   deleteAccountConsequence: 'This permanently deletes the account data stored on this Home.',
+  storeCancellationBillingContinues: 'Your store subscription keeps billing until you cancel it in the store. Deleting your account does not cancel it.',
+  storeCancellationLink: ({ store }: { store: 'app_store' | 'play_store' | 'amazon' }) =>
+    `Cancel subscription in ${store === 'app_store' ? 'App Store' : store === 'play_store' ? 'Google Play' : 'Amazon Appstore'}`,
   deleteAccountTypeToContinue: 'Type DELETE to continue.',
   deleteAccountInvalidTitle: 'Confirmation did not match',
   deleteAccountInvalidBody: 'Type DELETE exactly to continue.',

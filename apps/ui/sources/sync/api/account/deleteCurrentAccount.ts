@@ -25,11 +25,13 @@ export class AccountErasureManagedResourcesReviewRequiredError extends HappyErro
 }
 export type DeleteCurrentAccountOptions = Readonly<{
     managedResourceDispositions?: AccountErasureRequestV1['managedResourceDispositions'];
+    storeCancellationAcknowledged?: true;
     signal?: AbortSignal;
     request?: ServerFetch;
 }>;
 export async function deleteCurrentAccount(credentials: Pick<AuthCredentials, 'token'>, options?: DeleteCurrentAccountOptions): Promise<AccountErasureResponseV1> {
     const input = AccountErasureRequestV1Schema.parse({ confirmation: ACCOUNT_ERASURE_CONFIRMATION_V1,
+        ...(options?.storeCancellationAcknowledged ? { storeCancellationAcknowledged: true } : {}),
         ...(options?.managedResourceDispositions ? { managedResourceDispositions: options.managedResourceDispositions } : {}) });
     const response = await (options?.request ?? serverFetch)(
         ACCOUNT_ERASURE_HTTP_PATH_V1,

@@ -18,6 +18,14 @@ describe("Voice Pack provider facts", () => {
         const fetchImpl = vi.fn<typeof fetch>(async (input) => {
             const url = new URL(String(input));
             const second = url.searchParams.get("page") === "2";
+            if (url.pathname === '/v1/events/') {
+                expect(url.searchParams.get('external_customer_id')).toBe(accountId);
+                expect(url.searchParams.get('name')).toBe('order.paid');
+                return Response.json({ items: ['order-1', 'partial', 'chargeback'].map(orderId => ({
+                    name: 'order.paid', source: 'system', timestamp: '2026-12-10T00:00:00Z',
+                    metadata: { order_id: orderId },
+                })), pagination: { max_page: 1, total_count: 3 } });
+            }
             if (url.pathname === "/v1/orders/") {
                 expect(url.searchParams.get("metadata[reference_id]")).toBe(accountId);
                 const items = second ? [
@@ -41,25 +49,41 @@ describe("Voice Pack provider facts", () => {
         const polar = createPolarClient({ accessToken: "fixture", webhookSecret: "fixture", baseUrl: "https://api.polar.sh" }, fetchImpl);
         const orders = await polar.listOrdersForRef(accountId);
         expect(await readPolarVoicePackOrders(polar, orders, env, ["old-sku"], accountId)).toEqual([
-            { id: "order-1", grantSeconds: 12000, refund: null },
-            { id: "partial", grantSeconds: 12000, refund: { refundedMinor: 300, orderNetMinor: 1400 } },
-            { id: "chargeback", grantSeconds: 12000, refund: "full" },
-            { id: "unpaid", grantSeconds: null, refund: null },
-            { id: "old-sku", grantSeconds: null, refund: null },
-            { id: "recurring", grantSeconds: null, refund: null },
+            { id: "order-1", grantSeconds: 12000, purchasedAt: new Date('2026-12-10T00:00:00Z'), refund: null },
+            { id: "partial", grantSeconds: 12000, purchasedAt: new Date('2026-12-10T00:00:00Z'), refund: { refundedMinor: 300, orderNetMinor: 1400 } },
+            { id: "chargeback", grantSeconds: 12000, purchasedAt: new Date('2026-12-10T00:00:00Z'), refund: "full" },
+            { id: "unpaid", grantSeconds: null, purchasedAt: undefined, refund: null },
+            { id: "old-sku", grantSeconds: null, purchasedAt: undefined, refund: null },
+            { id: "recurring", grantSeconds: null, purchasedAt: undefined, refund: null },
         ]);
-        expect(fetchImpl).toHaveBeenCalledTimes(4);
+        expect(fetchImpl).toHaveBeenCalledTimes(5);
     });
 
     it("re-reads reversals for a removed SKU and refuses malformed monetary facts", async () => {
-        const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } }));
+        const fetchImpl = vi.fn<typeof fetch>(async input => {
+            const items = new URL(String(input)).pathname === '/v1/events/' ? [{
+                name: 'order.paid', source: 'system', timestamp: '2026-12-10T00:00:00Z',
+                metadata: { order_id: paidOrder.id },
+            }] : [];
+            return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
+        });
         const polar = createPolarClient({ accessToken: "fixture", webhookSecret: null, baseUrl: "https://api.polar.sh" }, fetchImpl);
         const orders = [paidOrder, { ...paidOrder, id: "refunded", status: "refunded", refunded_amount: 1200 }];
         expect(await readPolarVoicePackOrders(polar, orders, {}, ["refunded"], accountId)).toEqual([
-            { id: "refunded", grantSeconds: null, refund: "full" },
+            { id: "refunded", grantSeconds: null, purchasedAt: undefined, refund: "full" },
         ]);
         await expect(readPolarVoicePackOrders(polar, [{ ...paidOrder, status: "partially_refunded", refunded_amount: 100, net_amount: undefined }], env, [], accountId))
             .rejects.toMatchObject({ name: "PolarRequestError" });
+    });
+
+    it('does not date a paid pack from order creation when the paid event is missing', async () => {
+        const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({
+            items: [], pagination: { max_page: 1, total_count: 0 },
+        }));
+        const polar = createPolarClient({ accessToken: 'fixture', webhookSecret: null,
+            baseUrl: 'https://api.polar.sh' }, fetchImpl);
+        await expect(readPolarVoicePackOrders(polar, [paidOrder], env, [], accountId))
+            .rejects.toThrow('Polar paid-order event is unavailable');
     });
 
     it("rejects ambiguous SKU catalogs and preserves an absent catalog as disabled checkout", () => {

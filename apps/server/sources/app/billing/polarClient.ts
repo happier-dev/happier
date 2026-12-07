@@ -94,6 +94,14 @@ const PolarOrderSchema = z.object({
 });
 export type PolarOrder = z.infer<typeof PolarOrderSchema>;
 
+const PolarOrderPaidEventSchema = z.object({
+    name: z.literal('order.paid'),
+    source: z.literal('system'),
+    timestamp: z.iso.datetime({ offset: true }),
+    metadata: z.object({ order_id: z.string() }),
+});
+export type PolarOrderPaidEvent = z.infer<typeof PolarOrderPaidEventSchema>;
+
 export const PolarRefundSchema = z.object({
     id: z.string(), order_id: z.string(),
     status: z.enum(['pending', 'succeeded', 'failed', 'canceled']),
@@ -127,6 +135,7 @@ function listPageSchema<T extends z.ZodMiniType>(item: T) {
 export type PolarClient = Readonly<{
     listSubscriptionsForRef(ref: string, version?: "units"): Promise<PolarSubscription[]>;
     listOrdersForRef(ref: string): Promise<PolarOrder[]>;
+    listOrderPaidEventsForRef?(ref: string): Promise<PolarOrderPaidEvent[]>;
     listDisputesForOrders?(orderIds: readonly string[]): Promise<PolarDispute[]>;
     revokeSubscription?(subscriptionId: string): Promise<void>;
 }>;
@@ -223,6 +232,9 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
         listSubscriptionsForRef: async (ref, version) => await listAll("/v1/subscriptions/", [["metadata[reference_id]", ref]], PolarSubscriptionSchema,
             version === "units" ? POLAR_API_VERSION : undefined),
         listOrdersForRef: async (ref) => await listAll("/v1/orders/", [["metadata[reference_id]", ref]], PolarOrderSchema),
+        listOrderPaidEventsForRef: async (ref) => await listAll('/v1/events/', [
+            ['external_customer_id', ref], ['name', 'order.paid'], ['source', 'system'],
+        ], PolarOrderPaidEventSchema, POLAR_API_VERSION),
         listOrdersForTeam: async (teamId) => await listAll("/v1/orders/", [["metadata[team_id]", teamId]], PolarOrderSchema, POLAR_API_VERSION),
         async getOrder(orderId: string): Promise<PolarOrder> {
             const parsed = PolarOrderSchema.safeParse(await request(`/v1/orders/${encodeURIComponent(orderId)}`, { version: POLAR_API_VERSION }));

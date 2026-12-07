@@ -21,6 +21,11 @@ export type VoicePacksConfig = z.infer<typeof VoicePacksConfigSchema>;
 export type VoicePacksConfigRead = Readonly<{ ok: true; config: VoicePacksConfig | null }>
     | Readonly<{ ok: false; error: string }>;
 
+function isPaidPackOrder(order: PolarOrder): boolean {
+    return order.paid === true && order.subscription_id == null && order.billing_reason === 'purchase'
+        && (order.status === 'paid' || order.status === 'partially_refunded' || order.status === 'refunded');
+}
+
 /** One operator catalog owns both checkout selection and seconds granted for each Polar SKU. */
 export function readVoicePacksConfig(env: NodeJS.ProcessEnv): VoicePacksConfigRead {
     const raw = readServerConfig(env, BILLING_SERVER_CONFIG.HAPPIER_VOICE_PACKS__CONFIG);
@@ -60,15 +65,32 @@ export async function readPolarVoicePackOrders(
         && (packs.has(order.product_id ?? "") || known.has(order.id)));
     if (relevant.length === 0) return [];
     if (!polar.listDisputesForOrders) throw new PolarRequestError("Polar dispute reader is unavailable", null);
-    const disputes = await polar.listDisputesForOrders(relevant.map(order => order.id));
+    const newPaidPackOrders = relevant.filter(order => packs.has(order.product_id ?? '')
+        && isPaidPackOrder(order) && !known.has(order.id));
+    if (newPaidPackOrders.length > 0 && !polar.listOrderPaidEventsForRef) {
+        throw new PolarRequestError('Polar paid-order event reader is unavailable', null);
+    }
+    const [disputes, paidEvents] = await Promise.all([
+        polar.listDisputesForOrders(relevant.map(order => order.id)),
+        newPaidPackOrders.length > 0 ? polar.listOrderPaidEventsForRef!(accountId) : [],
+    ]);
+    const paidAtByOrder = new Map<string, Date>();
+    for (const event of paidEvents) {
+        const timestamp = new Date(event.timestamp);
+        if (!Number.isFinite(timestamp.getTime())) throw new PolarRequestError('Invalid Polar paid-order event date', null);
+        const previous = paidAtByOrder.get(event.metadata.order_id);
+        if (!previous || timestamp < previous) paidAtByOrder.set(event.metadata.order_id, timestamp);
+    }
     // Polar revokes benefits on all terminal dispute outcomes, including won disputes.
     const reversed = new Set(disputes.filter(dispute => dispute.status === "prevented" || dispute.status === "won" || dispute.status === "lost")
         .map(dispute => dispute.order_id));
     return relevant.map(order => {
         const pack = packs.get(order.product_id ?? "");
-        const paid = order.paid === true && order.subscription_id == null && order.billing_reason === "purchase"
-            && (order.status === "paid" || order.status === "partially_refunded" || order.status === "refunded");
-        const grantSeconds = pack && paid ? pack.minutes * 60 : null;
+        const grantSeconds = pack && isPaidPackOrder(order) ? pack.minutes * 60 : null;
+        const purchasedAt = grantSeconds !== null && !known.has(order.id) ? paidAtByOrder.get(order.id) : undefined;
+        if (grantSeconds !== null && !known.has(order.id) && !purchasedAt) {
+            throw new PolarRequestError('Polar paid-order event is unavailable', null);
+        }
         let refund: PolarVoicePackOrder["refund"] = null;
         if (order.status === "refunded" || reversed.has(order.id)) refund = "full";
         else if (order.status === "partially_refunded") {
@@ -81,6 +103,6 @@ export async function readPolarVoicePackOrders(
             }
             refund = { refundedMinor, orderNetMinor };
         }
-        return { id: order.id, grantSeconds, refund };
+        return { id: order.id, grantSeconds, refund, purchasedAt };
     });
 }

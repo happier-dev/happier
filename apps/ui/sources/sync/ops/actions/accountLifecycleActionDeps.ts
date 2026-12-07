@@ -154,7 +154,12 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
             });
         };
         let run = () => completeAccountDeletion({ target: account.accountLifetime, confirmManagedResourceRemoval,
-            deleteCurrentAccount: options => deleteCurrentAccount(account.credentials, { ...options, request: account.request }),
+            deleteCurrentAccount: options => deleteCurrentAccount(account.credentials, {
+                ...options,
+                ...(context.presentUserConfirmation?.accountErasureStoreCancellationReviewed
+                    ? { storeCancellationAcknowledged: true } : {}),
+                request: account.request,
+            }),
             detachAbsentDeploymentTargets,
             logout: options => auth.logout({ ...options, target, expectedCredentials: account.credentials }),
             replace: () => leave(),

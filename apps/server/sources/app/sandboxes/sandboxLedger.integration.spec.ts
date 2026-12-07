@@ -7,6 +7,7 @@ import {
     beginHostedSandboxLeaseInTx,
     recordSandboxCreditEntryInTx,
     recordHostedSandboxResourceInTx,
+    readSandboxWalletInTx,
     reserveHostedSandboxLease,
     settleHostedSandboxLeaseInTx,
 } from './sandboxLedger';
@@ -53,6 +54,33 @@ it('refuses insufficient balance before creating a lease or debiting credit', as
     expect(await db.hostedSandboxLease.count({ where: { accountId: account.id } })).toBe(0);
     expect(await db.sandboxCreditEntry.aggregate({ where: { accountId: account.id }, _sum: { credits: true } }))
         .toMatchObject({ _sum: { credits: 999 } });
+});
+
+it('does not reserve a sandbox against an expired purchased lot', async () => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    await db.sandboxCreditEntry.create({ data: { key: randomUUID(), accountId: account.id,
+        kind: 'purchased', bucket: 'purchased', credits: 1000, createdAt: new Date('2027-01-01T00:00:00Z') } });
+    const reserve = (now: Date) => reserveHostedSandboxLease({ funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
+        accountId: account.id, managedMachineId: randomUUID(), provider: 'fly',
+        resourceTier: 'standard_2vcpu_4gb', now, maxLeaseSeconds: 3600, globalLimitCredits: 1_000_000 });
+    await expect(reserve(new Date('2028-01-01T00:00:00Z')))
+        .rejects.toMatchObject({ code: 'insufficient_credits' });
+    expect(await db.hostedSandboxLease.count({ where: { accountId: account.id } })).toBe(0);
+});
+
+it('keeps an older active reservation from consuming a newer purchased lot', async () => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    await db.sandboxCreditEntry.create({ data: { key: randomUUID(), accountId: account.id,
+        kind: 'purchased', bucket: 'purchased', credits: 1000, createdAt: new Date('2027-01-01T00:00:00Z') } });
+    await reserveHostedSandboxLease({ funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
+        accountId: account.id, managedMachineId: randomUUID(), provider: 'fly',
+        resourceTier: 'standard_2vcpu_4gb', now: new Date('2027-01-02T00:00:00Z'),
+        maxLeaseSeconds: 3600, globalLimitCredits: 1_000_000 });
+    await db.sandboxCreditEntry.create({ data: { key: randomUUID(), accountId: account.id,
+        kind: 'purchased', bucket: 'purchased', credits: 1000, createdAt: new Date('2028-01-02T00:00:00Z') } });
+    expect(await inTx(tx => readSandboxWalletInTx(tx, account.id, new Date('2028-01-02T00:00:00Z'))))
+        .toMatchObject({ availablePurchased: 1000 });
+    await db.hostedSandboxLease.updateMany({ where: { accountId: account.id }, data: { status: 'hibernated' } });
 });
 
 it('gives one worker exclusive reservation ownership and releases failed-start credit', async () => {

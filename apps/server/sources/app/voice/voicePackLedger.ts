@@ -1,10 +1,12 @@
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
+import { prepaidLotBalance } from '@/app/plans/prepaidLotBalance';
 
 export type PolarVoicePackOrder = Readonly<{
     id: string;
     grantSeconds: number | null;
     refund: "full" | Readonly<{ refundedMinor: number; orderNetMinor: number }> | null;
+    purchasedAt?: Date;
 }>;
 
 export async function readKnownVoicePackOrderIds(accountId: string): Promise<readonly string[]> {
@@ -14,14 +16,23 @@ export async function readKnownVoicePackOrderIds(accountId: string): Promise<rea
     return orders.flatMap(({ polarOrderId }) => polarOrderId === null ? [] : [polarOrderId]);
 }
 
-export async function readVoicePackCreditSecondsInTx(tx: Tx, accountId: string): Promise<number> {
-    const credit = await tx.voicePackCreditEntry.aggregate({ where: { accountId }, _sum: { seconds: true } });
-    return credit._sum.seconds ?? 0;
+export async function readVoicePackCreditSecondsInTx(tx: Tx, accountId: string, now: Date = new Date(),
+    reservations: readonly Readonly<{ seconds: number; admittedAt: Date }>[] = []): Promise<number> {
+    const entries = await tx.voicePackCreditEntry.findMany({ where: { accountId },
+        select: { seconds: true, createdAt: true, polarOrderId: true } });
+    return prepaidLotBalance([
+        ...entries.map(entry => ({ amount: entry.seconds, createdAt: entry.createdAt,
+            orderId: entry.polarOrderId })),
+        ...reservations.map(reservation => ({ amount: -reservation.seconds, createdAt: reservation.admittedAt,
+            orderId: null })),
+    ], now);
 }
 
-export async function recordVoicePackDebitInTx(tx: Tx, accountId: string, leaseId: string, seconds: number): Promise<void> {
+export async function recordVoicePackDebitInTx(tx: Tx, accountId: string, leaseId: string, seconds: number,
+    admittedAt: Date): Promise<void> {
     if (seconds === 0) return;
-    await tx.voicePackCreditEntry.create({ data: { key: `voice:lease:${leaseId}`, accountId, seconds: -seconds } });
+    await tx.voicePackCreditEntry.create({ data: { key: `voice:lease:${leaseId}`, accountId, seconds: -seconds,
+        createdAt: admittedAt } });
 }
 
 function readRevokedSeconds(grant: number, refund: NonNullable<PolarVoicePackOrder["refund"]>): number {
@@ -54,7 +65,8 @@ export async function reconcileVoicePackOrdersInTx(tx: Tx, accountId: string, or
 
         if (!priorGrant) {
             // A full reversal before the first grant seals the order against stale paid reads.
-            entriesToWrite.push({ key, accountId, polarOrderId: order.id, seconds: order.refund === "full" ? 0 : grant });
+            entriesToWrite.push({ key, accountId, polarOrderId: order.id, seconds: order.refund === "full" ? 0 : grant,
+                ...(order.purchasedAt ? { createdAt: order.purchasedAt } : {}) });
         }
         if (order.refund !== null && (priorGrant || order.refund !== "full")) {
             const alreadyRevoked = entries.reduce((sum, entry) => sum + Math.max(0, -entry.seconds), 0);

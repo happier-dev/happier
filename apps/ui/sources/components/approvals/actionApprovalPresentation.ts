@@ -340,6 +340,8 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
                 : english ? summarySource : resolveActionSummary(spec.id, summarySource), subject, role: roleIdentity });
     const erasure = AccountErasureReviewV1Schema.safeParse(readRecord(input.preview).accountErasure);
     const shareLoss = erasure.success ? erasure.data.sharedEnvironments.map(row => t('homeGovernance.erasureSharedEnvironment', row)) : [];
+    const storeBilling = erasure.success && erasure.data.storeCancellations?.length
+        ? t('settingsAccount.storeCancellationBillingContinues') : null;
     const visibleSummary = spec.id === MACHINE_REMOVE_ACTION_ID_V1 ? t('machine.actions.removeMachineConfirmBody')
         : spec.id === ACCOUNT_SIGN_OUT_ACTION_ID_V1 ? t('settingsAccount.deviceSignIns.logoutConsequence')
         : spec.id === ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 ? t('settingsAccount.deviceSignIns.consequence')
@@ -368,7 +370,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     return {
         confirmLabel,
         title,
-        summary: [confirmationDraftSubject, governanceSummary ?? acquireLine ?? visibleSummary, disclosure, ...shareLoss].filter(Boolean).join('\n\n') || null,
+        summary: [confirmationDraftSubject, governanceSummary ?? acquireLine ?? visibleSummary, disclosure, storeBilling, ...shareLoss].filter(Boolean).join('\n\n') || null,
         ...(governanceSummary !== null ? { governance: true } : {}),
         // Archiving a Team ends members' access, so its verb is destructive; a manager restores it, so it is not
         // irreversible and never says it can't be undone.

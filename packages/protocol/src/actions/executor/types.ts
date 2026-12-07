@@ -968,6 +968,8 @@ export type ActionExecutorContext = Readonly<{
    */
   presentUserConfirmation?: Readonly<{
     actionId: ActionId;
+    /** The admitted self-erasure review showed store cancellation links before this confirmation. */
+    accountErasureStoreCancellationReviewed?: true;
     /** Host confirmation binds normalized input; Plugin Account action.invoke binds
      * the exact wrapper once when the approval is consumed. */
     inputDigest?: string;

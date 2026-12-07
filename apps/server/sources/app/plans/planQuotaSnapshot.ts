@@ -78,7 +78,7 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
             state: { in: ['queued', 'claimed', 'running'] } } }),
         tx.voiceSessionLease.count({ where: { accountId: input.accountId, expiresAt: { gt: now },
             conversation: null } }),
-        readSandboxWalletInTx(tx, input.accountId),
+        readSandboxWalletInTx(tx, input.accountId, now),
         tx.accountDailyCostRollup.findFirst({ where: { accountId: input.accountId }, orderBy: { dayKey: 'desc' },
             select: { dayKey: true, vaultBytes: true, measuredMask: true } }),
         tx.usageGrant.findMany({ where: { ownerKind: 'account', ownerId: input.accountId,

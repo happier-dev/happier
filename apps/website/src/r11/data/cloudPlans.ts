@@ -280,7 +280,7 @@ export const planFacts = (analytics: CloudAnalyticsAllowances): readonly PlanFac
       c.voiceIncluded
         ? {
             value: 'Included',
-            sub: c.perMember ? 'For each member' : 'Then voice packs',
+            sub: c.perMember ? 'For each member' : 'Then voice packs (valid 12 months)',
           }
         : { value: 'Local or own key' },
   },

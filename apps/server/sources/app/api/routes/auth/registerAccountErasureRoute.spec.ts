@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { ACCOUNT_ERASURE_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/accountErasure";
+import { ACCOUNT_ERASURE_HTTP_PATH_V1, ACCOUNT_ERASURE_STORE_CANCELLATION_WARNING_V1, AccountErasureErrorV1Schema } from "@happier-dev/protocol/auth/accountErasure";
 import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, AccountErasurePreviewResponseV1Schema } from "@happier-dev/protocol/auth/accountErasureReview";
 
 import { auth } from "@/app/auth/auth";
@@ -23,6 +23,7 @@ describe("registerAccountErasureRoute", () => {
     afterAll(async () => await harness.close());
     afterEach(async () => {
         vi.restoreAllMocks();
+        vi.unstubAllEnvs();
         await db.uploadedFile.deleteMany();
         await db.deployment.deleteMany();
         await db.deploymentTargetLink.deleteMany();
@@ -31,6 +32,142 @@ describe("registerAccountErasureRoute", () => {
         await db.artifact.deleteMany();
         await db.machine.deleteMany();
         await db.account.deleteMany();
+    });
+
+    it("includes each renewing store's cancellation link in the erasure preview", async () => {
+        await createAccount("store-subscriber");
+        vi.stubEnv("REVENUECAT_SECRET_KEY", "rc-test-secret");
+        const fetchImpl = vi.fn(async () => Response.json({ subscriber: {
+            management_url: "https://apps.apple.com/account/subscriptions",
+            entitlements: {}, non_subscriptions: {}, subscriptions: {
+                monthly: { purchase_date: "2026-12-01T00:00:00Z", store: "app_store", is_sandbox: false,
+                    refunded_at: null, expires_date: "2099-01-01T00:00:00Z", grace_period_expires_date: null,
+                    unsubscribe_detected_at: null },
+                monthlyGoogle: { purchase_date: "2026-12-01T00:00:00Z", store: "play_store", is_sandbox: false,
+                    refunded_at: null, expires_date: "2099-01-01T00:00:00Z", grace_period_expires_date: null,
+                    unsubscribe_detected_at: null },
+                monthlyAmazon: { purchase_date: "2026-12-01T00:00:00Z", store: "amazon", is_sandbox: false,
+                    refunded_at: null, expires_date: "2099-01-01T00:00:00Z", grace_period_expires_date: null,
+                    unsubscribe_detected_at: null },
+            },
+        } }));
+        await withAuthenticatedTestApp(app => {
+            app.decorate("disconnectAccountSockets", () => undefined);
+            registerAccountErasureRoute(app, { fetchImpl });
+        }, async app => {
+            const response = await app.inject({ method: "GET", url: ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1,
+                headers: { "x-test-user-id": "store-subscriber" } });
+            expect(response.statusCode).toBe(200);
+            expect(AccountErasurePreviewResponseV1Schema.parse(response.json()).storeCancellations).toEqual([
+                { store: "amazon", url: "https://www.amazon.com/gp/mas/your-account/myapps/yoursubscriptions" },
+                { store: "app_store", url: "https://apps.apple.com/account/subscriptions" },
+                { store: "play_store", url: "https://play.google.com/store/account/subscriptions" },
+            ]);
+        });
+        expect(fetchImpl).toHaveBeenCalledOnce();
+    });
+
+    it("still offers store cancellation when RevenueCat omits its subscriber-wide management URL", async () => {
+        await createAccount("store-subscriber");
+        vi.stubEnv("REVENUECAT_SECRET_KEY", "rc-test-secret");
+        const fetchImpl: typeof fetch = async () => Response.json({ subscriber: {
+            management_url: null, entitlements: {}, non_subscriptions: {}, subscriptions: {
+                monthly: { purchase_date: "2026-12-01T00:00:00Z", store: "play_store", is_sandbox: false,
+                    refunded_at: null, expires_date: "2099-01-01T00:00:00Z", grace_period_expires_date: null,
+                    unsubscribe_detected_at: null },
+            },
+        } });
+        await withAuthenticatedTestApp(app => {
+            app.decorate("disconnectAccountSockets", () => undefined);
+            registerAccountErasureRoute(app, { fetchImpl });
+        }, async app => {
+            const response = await app.inject({ method: "GET", url: ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1,
+                headers: { "x-test-user-id": "store-subscriber" } });
+            expect(response.statusCode).toBe(200);
+            expect(AccountErasurePreviewResponseV1Schema.parse(response.json()).storeCancellations).toEqual([
+                { store: "play_store", url: "https://play.google.com/store/account/subscriptions" },
+            ]);
+        });
+    });
+
+    it("returns store cancellation links before a direct API erasure and deletes after explicit acknowledgment", async () => {
+        await createAccount("store-subscriber");
+        vi.stubEnv("REVENUECAT_SECRET_KEY", "rc-test-secret");
+        const fetchImpl = vi.fn(async () => Response.json({ subscriber: {
+            entitlements: {}, non_subscriptions: {}, subscriptions: {
+                monthly: { purchase_date: "2026-12-01T00:00:00Z", store: "app_store", is_sandbox: false,
+                    refunded_at: null, expires_date: "2099-01-01T00:00:00Z", grace_period_expires_date: null,
+                    unsubscribe_detected_at: null },
+            },
+        } }));
+        await withAuthenticatedTestApp(app => {
+            app.decorate("disconnectAccountSockets", () => undefined);
+            registerAccountErasureRoute(app, { fetchImpl });
+        }, async app => {
+            const request = (payload: unknown) => app.inject({ method: "POST", url: ACCOUNT_ERASURE_HTTP_PATH_V1,
+                headers: { "x-test-user-id": "store-subscriber" }, payload });
+            const first = await request({ confirmation: "DELETE" });
+            expect(first.statusCode).toBe(409);
+            expect(AccountErasureErrorV1Schema.parse(first.json())).toMatchObject({ error: "account_erasure_store_cancellation_review_required",
+                warning: ACCOUNT_ERASURE_STORE_CANCELLATION_WARNING_V1,
+                storeCancellations: [{ store: "app_store", url: "https://apps.apple.com/account/subscriptions" }] });
+            expect(await db.account.findUnique({ where: { id: "store-subscriber" } })).not.toBeNull();
+            const confirmed = await request({ confirmation: "DELETE", storeCancellationAcknowledged: true });
+            expect(confirmed.statusCode).toBe(200);
+            expect(await db.account.findUnique({ where: { id: "store-subscriber" } })).toBeNull();
+        });
+        expect(fetchImpl).toHaveBeenCalledOnce();
+    });
+
+    it("keeps store cancellation links available when RevenueCat cannot answer", async () => {
+        await createAccount("store-subscriber");
+        vi.stubEnv("REVENUECAT_SECRET_KEY", "rc-test-secret");
+        const fetchImpl = vi.fn(async () => { throw new Error("RevenueCat offline"); });
+        await withAuthenticatedTestApp(app => {
+            app.decorate("disconnectAccountSockets", () => undefined);
+            registerAccountErasureRoute(app, { fetchImpl });
+        }, async app => {
+            const headers = { "x-test-user-id": "store-subscriber" };
+            const preview = await app.inject({ method: "GET", url: ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, headers });
+            expect(preview.statusCode).toBe(200);
+            expect(AccountErasurePreviewResponseV1Schema.parse(preview.json()).storeCancellations).toEqual([
+                { store: "amazon", url: "https://www.amazon.com/gp/mas/your-account/myapps/yoursubscriptions" },
+                { store: "app_store", url: "https://apps.apple.com/account/subscriptions" },
+                { store: "play_store", url: "https://play.google.com/store/account/subscriptions" },
+            ]);
+            const first = await app.inject({ method: "POST", url: ACCOUNT_ERASURE_HTTP_PATH_V1,
+                headers, payload: { confirmation: "DELETE" } });
+            expect(first.statusCode).toBe(409);
+            expect(AccountErasureErrorV1Schema.parse(first.json())).toMatchObject({
+                error: "account_erasure_store_cancellation_review_required",
+                warning: ACCOUNT_ERASURE_STORE_CANCELLATION_WARNING_V1,
+                storeCancellations: AccountErasurePreviewResponseV1Schema.parse(preview.json()).storeCancellations,
+            });
+            expect(await db.account.findUnique({ where: { id: "store-subscriber" } })).not.toBeNull();
+            const confirmed = await app.inject({ method: "POST", url: ACCOUNT_ERASURE_HTTP_PATH_V1,
+                headers, payload: { confirmation: "DELETE", storeCancellationAcknowledged: true } });
+            expect(confirmed.statusCode).toBe(200);
+            expect(await db.account.findUnique({ where: { id: "store-subscriber" } })).toBeNull();
+        });
+        expect(fetchImpl).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not show generic store links when RevenueCat reports no subscriber", async () => {
+        await createAccount("no-store-subscriber");
+        vi.stubEnv("REVENUECAT_SECRET_KEY", "rc-test-secret");
+        const fetchImpl = vi.fn(async () => new Response(null, { status: 404 }));
+        await withAuthenticatedTestApp(app => {
+            app.decorate("disconnectAccountSockets", () => undefined);
+            registerAccountErasureRoute(app, { fetchImpl });
+        }, async app => {
+            const headers = { "x-test-user-id": "no-store-subscriber" };
+            const preview = await app.inject({ method: "GET", url: ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, headers });
+            expect(preview.statusCode).toBe(200);
+            expect(AccountErasurePreviewResponseV1Schema.parse(preview.json()).storeCancellations).toBeUndefined();
+            const deleted = await app.inject({ method: "POST", url: ACCOUNT_ERASURE_HTTP_PATH_V1,
+                headers, payload: { confirmation: "DELETE" } });
+            expect(deleted.statusCode).toBe(200);
+        });
     });
 
     async function createAccount(id: string, homeRole: "member" | "owner" = "member") {

@@ -1,4 +1,5 @@
 import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1 } from './actionIds.js';
+import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID } from '../usage/usageSourcesActionIdsV1.js';
 import { isModelRefGrantedByConstraintsV1 } from '../auth/apiTokenGrant.js';
 import { MCP_APP_RESOURCE_READ_ACTION_ID_V1, MCP_APP_TOOL_CALL_ACTION_ID_V1 } from './actionIds.js';
@@ -4809,7 +4810,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             // Review projections omit live-only operands. Keep execution on
             // the admitted invocation, just as blocking approvals do.
             const executionInput = spec.approvalInputCustody === 'live_only' ? admittedInput : confirmationInput;
+            const erasureReview = actionId === ACCOUNT_DELETE_ACTION_ID_V1
+              ? AccountErasureReviewV1Schema.safeParse(readRecord(policyReview.preview).accountErasure) : null;
             const executionContext = { ...confirmedContext,
+              ...(erasureReview?.success && erasureReview.data.storeCancellations?.length ? {
+                presentUserConfirmation: { actionId, accountErasureStoreCancellationReviewed: true as const },
+              } : {}),
               ...(serviceStartReview?.ok ? { nativeServiceStartApproval: serviceStartReview.review } : {}),
               ...(pluginInstallReview ? { approvedActionReplay: { pluginInstallReview } } : {}),
               ...(requiredHandoffTargetApproval ? { handoffTargetReplacementApproval: requiredHandoffTargetApproval } : {}),

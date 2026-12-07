@@ -1,4 +1,5 @@
 import { ACTION_IDS } from './actionIds.js';
+import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { WORKFLOW_TRIGGER_REMOVE_ACTION_ID } from './workflowTriggerActionIds.js';
 import { resolveProfiledActionsSettingsV1, type ApprovalProfileResolutionV1, type ActionTargetApprovalV1 } from './approvalProfiles.js';
 import { isAutomationApprovalRequestSurface, canRequestPresentUserApprovalForActionInputV1 } from './decisionAuthority.js';
@@ -471,7 +472,9 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
       args.context, undefined, undefined, args.input, undefined, undefined, undefined, args.approvalScope);
   // The person's profile-control Ask joins the carrier's native confirmation;
   // a carrier waiver cannot waive that consequence or create self-approval.
-  const preparedReviewRequired = args.reviewRequired === true && !args.reviewAdmitted;
+  // Erasing an Account must present its store cancellation disclosure even if ordinary UI confirmations were waived.
+  const preparedReviewRequired = !args.reviewAdmitted && (args.reviewRequired === true
+    || args.actionId === ACCOUNT_DELETE_ACTION_ID_V1 && args.context?.surface === 'ui');
   const uiConfirmationRequired = !deciderRequirement && !args.inputRequired && directReviewInvocation && (preparedReviewRequired
     || !args.reviewAdmitted && !args.context?.bypassApprovals
     && (args.requiredByPolicy === true || args.childReviewRequired || profileControlRequired || explicitPreference === true

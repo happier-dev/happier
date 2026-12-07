@@ -3,6 +3,7 @@ import type { Prisma } from '@prisma/client';
 import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { SANDBOX_MILLICREDITS_PER_STANDARD_HOUR } from '@happier-dev/protocol/plans/accountPlanV1';
 import { inTx, type Tx } from '@/storage/inTx';
+import { prepaidLotBalance } from '@/app/plans/prepaidLotBalance';
 
 export type SandboxProvider = 'fly' | 'vercel' | 'e2b';
 export type SandboxResourceTier = 'standard_2vcpu_4gb' | 'large_4vcpu_8gb';
@@ -26,16 +27,21 @@ const activeStatuses = ['reserved', 'running'] as const;
 const tierMultiplier = (tier: SandboxResourceTier) => tier === 'large_4vcpu_8gb' ? 2 : 1;
 
 /** Available balance is the ledger total less credits held by active leases. */
-export async function readSandboxWalletInTx(tx: Tx, accountId: string) {
+export async function readSandboxWalletInTx(tx: Tx, accountId: string, now: Date = new Date()) {
     const [entries, active] = await Promise.all([
-        tx.sandboxCreditEntry.groupBy({ by: ['bucket'], where: { accountId }, _sum: { credits: true } }),
+        tx.sandboxCreditEntry.findMany({ where: { accountId }, select: { bucket: true, credits: true, createdAt: true } }),
         tx.hostedSandboxLease.findMany({ where: { accountId, status: { in: [...activeStatuses] } },
-            select: { reservedCredits: true, includedReservedCredits: true } }),
+            select: { reservedCredits: true, includedReservedCredits: true, createdAt: true } }),
     ]);
-    const included = entries.find(entry => entry.bucket === 'included')?._sum.credits ?? 0;
-    const purchased = entries.find(entry => entry.bucket === 'purchased')?._sum.credits ?? 0;
+    const included = entries.filter(entry => entry.bucket === 'included').reduce((sum, entry) => sum + entry.credits, 0);
+    const purchased = prepaidLotBalance([
+        ...entries.filter(entry => entry.bucket === 'purchased')
+            .map(entry => ({ amount: entry.credits, createdAt: entry.createdAt })),
+        ...active.map(lease => ({ amount: -(lease.reservedCredits - lease.includedReservedCredits),
+            createdAt: lease.createdAt })),
+    ], now);
     const availableIncluded = included - active.reduce((sum, lease) => sum + lease.includedReservedCredits, 0);
-    const availablePurchased = purchased - active.reduce((sum, lease) => sum + lease.reservedCredits - lease.includedReservedCredits, 0);
+    const availablePurchased = purchased;
     return { availableIncluded, availablePurchased };
 }
 
@@ -51,6 +57,7 @@ export async function recordSandboxCreditEntryInTx(tx: Tx, input: Readonly<{
     kind: 'included' | 'purchased' | 'refund' | 'chargeback' | 'adjustment';
     credits: number;
     bucket?: 'included' | 'purchased';
+    createdAt?: Date;
 }>) {
     if (!Number.isSafeInteger(input.credits) || input.credits === 0) throw new RangeError('Invalid credit entry');
     if ((input.kind === 'included' || input.kind === 'purchased') && input.credits < 0)
@@ -79,7 +86,7 @@ export async function reserveHostedSandboxLease(input: Readonly<{
     return await inTx(async tx => {
         const existing = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.managedMachineId } });
         if (existing) throw new SandboxCreditError('lease_unavailable');
-        const { availableIncluded, availablePurchased } = await readSandboxWalletInTx(tx, input.accountId);
+        const { availableIncluded, availablePurchased } = await readSandboxWalletInTx(tx, input.accountId, input.now);
         if (availableIncluded + availablePurchased < reservedCredits) throw new SandboxCreditError('insufficient_credits');
         const globallyActive = await tx.hostedSandboxLease.aggregate({ where: { status: { in: [...activeStatuses] } },
             _sum: { reservedCredits: true } });
@@ -95,6 +102,7 @@ export async function reserveHostedSandboxLease(input: Readonly<{
             provider: input.provider, resourceTier: input.resourceTier,
             reservedCredits, includedReservedCredits, settledCredits: 0,
             fenceToken: randomUUID(), status: 'reserved',
+            createdAt: input.now,
             expiresAt: new Date(input.now.getTime() + input.maxLeaseSeconds * 1000),
         } });
     }, { isolationLevel: 'Serializable', transactionClass: 'sandbox-credit-reserve' });
@@ -151,8 +159,10 @@ export async function settleHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
         ...(input.status === 'hibernated' ? { hibernatedAt: input.endedAt } : {}) } });
     if (changed.count !== 1) throw new SandboxCreditError('lease_unavailable');
     if (includedDebit > 0) await recordSandboxCreditEntryInTx(tx, { key: `sandbox:lease:${lease.id}:included`,
-        accountId: lease.accountId, kind: 'adjustment', bucket: 'included', credits: -includedDebit });
+        accountId: lease.accountId, kind: 'adjustment', bucket: 'included', credits: -includedDebit,
+        createdAt: lease.createdAt });
     if (purchasedDebit > 0) await recordSandboxCreditEntryInTx(tx, { key: `sandbox:lease:${lease.id}:purchased`,
-        accountId: lease.accountId, kind: 'adjustment', bucket: 'purchased', credits: -purchasedDebit });
+        accountId: lease.accountId, kind: 'adjustment', bucket: 'purchased', credits: -purchasedDebit,
+        createdAt: lease.createdAt });
     return await tx.hostedSandboxLease.findUniqueOrThrow({ where: { id: lease.id } });
 }

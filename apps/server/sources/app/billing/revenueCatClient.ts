@@ -25,6 +25,31 @@ const responseSchema = z.object({
 
 export type RevenueCatSubscriber = z.infer<typeof responseSchema>["subscriber"];
 
+const STORE_CANCELLATION_URLS = {
+    app_store: "https://apps.apple.com/account/subscriptions",
+    play_store: "https://play.google.com/store/account/subscriptions",
+    amazon: "https://www.amazon.com/gp/mas/your-account/myapps/yoursubscriptions",
+} as const;
+
+/** RevenueCat v1 has one subscriber-wide management_url; mixed-store purchases need each store's destination. */
+export function readRevenueCatErasureStoreCancellations(subscriber: RevenueCatSubscriber | null | undefined, now = new Date()) {
+    const stores = new Set<keyof typeof STORE_CANCELLATION_URLS>();
+    // Unknown provider state still lets the person review every possible store destination before erasure.
+    if (subscriber === undefined) {
+        for (const store of Object.keys(STORE_CANCELLATION_URLS) as Array<keyof typeof STORE_CANCELLATION_URLS>) stores.add(store);
+    }
+    for (const entry of Object.values(subscriber?.subscriptions ?? {})) {
+        const store = entry.store;
+        if (!(store === "app_store" || store === "play_store" || store === "amazon")
+            || entry.is_sandbox || entry.refunded_at || entry.unsubscribe_detected_at) continue;
+        if (!(entry.expires_date !== null && new Date(entry.expires_date) > now
+            || entry.grace_period_expires_date !== null && entry.grace_period_expires_date !== undefined
+                && new Date(entry.grace_period_expires_date) > now)) continue;
+        stores.add(store);
+    }
+    return [...stores].sort().map(store => ({ store, url: STORE_CANCELLATION_URLS[store] }));
+}
+
 /** Authenticated webhook facts retained for provider-identified money movements. */
 export const RevenueCatWebhookEventSchema = z.object({
     id: z.optional(z.string()),

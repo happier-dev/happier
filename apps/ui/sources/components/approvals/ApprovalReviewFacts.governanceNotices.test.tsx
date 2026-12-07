@@ -6,6 +6,7 @@ import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/ac
 import { HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { AccountErasureReviewV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { installApprovalCommonModuleMocks } from './approvalsTestHelpers';
 
@@ -73,4 +74,29 @@ it('keeps delete-account consequence alongside named shared environments on acco
     });
     expect(presentation.summary).toContain(t('settingsAccount.deleteAccountConsequence'));
     expect(presentation.summary).toContain(t('homeGovernance.erasureSharedEnvironment', accountErasure.sharedEnvironments[0]!));
+});
+
+it('shows store billing warning and cancellation destination in the erasure review', async () => {
+    setPreferredLanguageFromSettings('en');
+    const actionId = 'account.delete';
+    const spec = getActionSpec(actionId);
+    const actionArgs = spec.inputSchema.parse({ serverId: 'home-1', accountId: 'account-1' });
+    const accountErasure = AccountErasureReviewV1Schema.parse({ sharedEnvironments: [], storeCancellations: [
+        { store: 'app_store', url: 'https://apps.apple.com/account/subscriptions' },
+        { store: 'play_store', url: 'https://play.google.com/store/account/subscriptions' },
+    ] });
+    const preview = { summary: buildApprovalPreviewSummary(spec, actionArgs), accountErasure };
+    expect(presentActionApproval({ kind: 'confirmation', actionId, actionArgs, preview }).summary)
+        .toContain(t('settingsAccount.storeCancellationBillingContinues'));
+    const screen = await renderScreen(<ApprovalReviewFacts actionId={actionId} actionArgs={actionArgs}
+        preview={preview} serverId={null} testID="governance-review" />);
+    try {
+        expect(screen.getTextContent()).toContain('App Store');
+        expect(screen.getTextContent()).toContain('Google Play');
+        expect(screen.getTextContent()).toContain('Cancel');
+        expect(collectRenderedTestIds(screen.tree.toJSON())).toEqual(expect.arrayContaining([
+            'governance-review.store-cancellation-warning',
+            'governance-review.store-cancellation.app_store', 'governance-review.store-cancellation.play_store',
+        ]));
+    } finally { await screen.unmount(); }
 });

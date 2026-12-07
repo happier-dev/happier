@@ -53,23 +53,20 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
             ? included + monthlyGrantSeconds : 0;
     const grantedBy = entitlement.plan && !entitlement.inGrace && !entitlement.voiceBillingBlocked ? "subscription" : "free";
     const freeSessionsPerMonth = grantedBy === "free" ? Math.max(0, parseIntEnv(env.VOICE_FREE_SESSIONS_PER_MONTH, 0)) : 0;
-    const [conversation, unsettled, packCreditSeconds] = await Promise.all([
+    const [conversation, unsettled] = await Promise.all([
         monthlyIncludedSeconds > 0 && !selfHostedDefault
             ? readVoiceMonthlyConversationTotalsInTx(tx, accountId, periodKey)
             : { used: 0, free: 0, legacyUnknown: 0, linkedFree: 0 },
         // Include pack exposure from prior months and active leases straddling a UTC boundary.
         readVoiceUnsettledRowsInTx(tx, accountId, periodKey, now),
-        readVoicePackCreditSecondsInTx(tx, accountId),
     ]);
     let activeSessions = 0;
-    let outstandingPackSeconds = 0;
     let monthlyUsedSeconds = conversation.used;
     let freeSessions = conversation.free;
 
     for (const lease of unsettled) {
         const active = lease.expiresAt > now.getTime();
         if (active) activeSessions++;
-        outstandingPackSeconds += lease.packSeconds;
         if (lease.periodKey === periodKey) {
             monthlyUsedSeconds += lease.monthlySeconds;
             if (lease.grantedBy === "free") freeSessions++;
@@ -81,7 +78,8 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
     const monthlySessionLimitReached = freeSessionsPerMonth > 0 && freeSessions >= freeSessionsPerMonth;
     const monthlyRemainingSeconds = selfHostedDefault ? maxSessionSeconds
         : monthlySessionLimitReached ? 0 : Math.max(0, monthlyIncludedSeconds - monthlyUsedSeconds);
-    const packRemainingSeconds = Math.max(0, packCreditSeconds - outstandingPackSeconds);
+    const packRemainingSeconds = await readVoicePackCreditSecondsInTx(tx, accountId, now,
+        unsettled.map(lease => ({ seconds: lease.packSeconds, admittedAt: lease.createdAt })));
     const maxConcurrentSessions = Math.max(
         entitlement.limits.voiceConcurrentSessions ?? Math.max(1, parseIntEnv(env.VOICE_MAX_CONCURRENT_SESSIONS, 1)),
         packRemainingSeconds > 0 ? 1 : 0,

@@ -2,6 +2,7 @@ import type { Tx } from '@/storage/inTx';
 import { readKnownVoicePackOrderIds, readVoicePackCreditSecondsInTx, reconcileVoicePackOrdersInTx,
     type PolarVoicePackOrder } from '@/app/voice/voicePackLedger';
 import { recordSandboxCreditEntryInTx } from '@/app/sandboxes/sandboxLedger';
+import { prepaidLotBalance } from './prepaidLotBalance';
 
 export type PrepaidCreditMeter = 'voice_seconds' | 'sandbox_credits';
 
@@ -22,12 +23,13 @@ function assertCreditInput(input: PrepaidCreditInput): void {
 }
 
 /** Billing-facing paid balance. Free period allowances are owned by the quota window. */
-export async function readPrepaidBalanceInTx(tx: Tx, input: Pick<PrepaidCreditInput, 'meter' | 'accountId'>): Promise<number> {
-    if (input.meter === 'voice_seconds') return readVoicePackCreditSecondsInTx(tx, input.accountId);
-    const balance = await tx.sandboxCreditEntry.aggregate({
-        where: { accountId: input.accountId, bucket: 'purchased' }, _sum: { credits: true },
+export async function readPrepaidBalanceInTx(tx: Tx, input: Pick<PrepaidCreditInput, 'meter' | 'accountId'>,
+    now: Date = new Date()): Promise<number> {
+    if (input.meter === 'voice_seconds') return readVoicePackCreditSecondsInTx(tx, input.accountId, now);
+    const entries = await tx.sandboxCreditEntry.findMany({
+        where: { accountId: input.accountId, bucket: 'purchased' }, select: { credits: true, createdAt: true },
     });
-    return balance._sum.credits ?? 0;
+    return prepaidLotBalance(entries.map(entry => ({ amount: entry.credits, createdAt: entry.createdAt })), now);
 }
 
 async function writePaidMovementInTx(tx: Tx, input: PrepaidCreditInput, amount: number): Promise<Readonly<{ created: boolean }>> {

@@ -56,3 +56,16 @@ export async function cancelPolarAccountPlanSubscription(
     await polar.revokeSubscription(found.subscription.id);
     return { status: 'revoked', subscriptionId: found.subscription.id };
 }
+
+/** Erasure retires every subscription purchased for this Account, including add-ons and Vault. */
+export async function cancelPolarAccountSubscriptionsForErasure(
+    polar: Pick<PolarClient, 'listSubscriptionsForRef'> & Readonly<{ revokeSubscription(subscriptionId: string): Promise<void> }>,
+    accountId: string,
+): Promise<void> {
+    const subscriptions = await polar.listSubscriptionsForRef(accountId);
+    for (const subscription of subscriptions) {
+        if (LIVE_SUBSCRIPTION_STATUSES.has(subscription.status)) {
+            await polar.revokeSubscription(subscription.id);
+        }
+    }
+}

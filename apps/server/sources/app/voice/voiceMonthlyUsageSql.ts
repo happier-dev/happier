@@ -102,14 +102,17 @@ export async function readVoiceUnsettledRowsInTx(tx: Tx, accountId: string, peri
     const { sql, identifier: id } = storageSql();
     const charge = unsettledChargeSql(now);
     const rows = await tx.$queryRaw<Array<{
-        id: string; expiresAt: Date | bigint | number | string; grantedBy: string; periodKey: string;
+        id: string; expiresAt: Date | bigint | number | string; createdAt: Date | bigint | number | string;
+        grantedBy: string; periodKey: string;
         monthlySeconds: Numeric; packSeconds: Numeric;
     }>>(sql.sql`
-        SELECT lease.${id('id')}, lease.${id('expiresAt')}, lease.${id('grantedBy')}, lease.${id('periodKey')},
+        SELECT lease.${id('id')}, lease.${id('expiresAt')}, lease.${id('createdAt')},
+            lease.${id('grantedBy')}, lease.${id('periodKey')},
             ${charge.monthly} AS ${id('monthlySeconds')}, ${charge.pack} AS ${id('packSeconds')}
         ${unsettledScopeSql(sql.sql`${accountId}`, period, now, false)}
     `);
-    return rows.map(row => ({ id: row.id, expiresAt: storedDateTimestamp(row.expiresAt), grantedBy: row.grantedBy,
+    return rows.map(row => ({ id: row.id, expiresAt: storedDateTimestamp(row.expiresAt),
+        createdAt: new Date(storedDateTimestamp(row.createdAt)), grantedBy: row.grantedBy,
         periodKey: row.periodKey, monthlySeconds: Number(row.monthlySeconds ?? 0),
         packSeconds: Number(row.packSeconds ?? 0) }));
 }

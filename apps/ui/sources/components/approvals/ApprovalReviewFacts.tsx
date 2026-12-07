@@ -1,4 +1,7 @@
 import * as React from 'react';
+import { ACCOUNT_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
+import { AccountErasureReviewV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
+import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { DeploymentRailpackReviewFacts } from '@/components/projects/deployments/DeploymentRailpackReviewFacts';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { MachineDeploymentReferencesResultV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
@@ -149,6 +152,9 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
     ? describeApprovalRequestFields(request).rows.flatMap(row => row.kind === 'value' ? [{ ...row, technical: true as const }] : [])
     : undefined, [deployment, environmentUpdate, previewCreate, request]);
   const reboot = readRecord(readRecord(preview).machineRebootReview);
+  const accountErasure = actionId === ACCOUNT_DELETE_ACTION_ID_V1
+    ? AccountErasureReviewV1Schema.safeParse(readRecord(preview).accountErasure) : null;
+  const storeCancellations = accountErasure?.success ? accountErasure.data.storeCancellations : undefined;
   return <>
     {botRelease ? <BotTemplatePreview content={botRelease.content} /> : null}
     {repositoryReview ? <ItemGroup title={t('workflows.destination.repository.title')}>
@@ -161,6 +167,14 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
       </React.Fragment>)}
     </ItemGroup> : null}
     <ApprovalPreviewFacts request={request} preview={preview} serverId={serverId} />
+    {storeCancellations?.length ? <AttentionBanner testID={`${testID}.store-cancellation-warning`}
+      title={t('settingsAccount.storeCancellationBillingContinues')} /> : null}
+    {storeCancellations?.length ? <ItemGroup>{storeCancellations.map(cancellation => <Item
+      key={cancellation.store}
+      testID={`${testID}.store-cancellation.${cancellation.store}`}
+      title={t('settingsAccount.storeCancellationLink', { store: cancellation.store })}
+      onPress={() => { void requestOpenExternalUrl(cancellation.url, { serverId: serverId ?? undefined }); }}
+    />)}</ItemGroup> : null}
     {sessionHookInstallReview ? <ItemGroup><SectionContentRow testID={`${testID}.session-hook-install`}>
       <CodeBlockView code={formatSessionHookInstallPreview(sessionHookInstallReview)} wrap />
     </SectionContentRow></ItemGroup> : null}

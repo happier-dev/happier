@@ -259,6 +259,35 @@ describe("plugin Account data erasure", () => {
         ]);
     });
 
+    it('cancels every live Account Polar subscription before erasure and retries a provider failure', async () => {
+        const accountId = 'polar-erasure-owner';
+        await createPlainAccount(accountId);
+        process.env.POLAR_ACCESS_TOKEN = 'polar_oat_erasure_test';
+        const subscriptions = [
+            { id: 'plan-monthly', status: 'active', product_id: 'plan-product', recurring_interval: 'month', metadata: { reference_id: accountId } },
+            { id: 'vault-monthly', status: 'active', product_id: 'vault-product', recurring_interval: 'month', metadata: { reference_id: accountId } },
+        ];
+        const revoked: string[] = [];
+        let failFirstRevoke = true;
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/subscriptions/') return Response.json({ items: subscriptions,
+                pagination: { total_count: subscriptions.length, max_page: 1 } });
+            if (init?.method === 'DELETE' && url.pathname.startsWith('/v1/subscriptions/')) {
+                if (failFirstRevoke) { failFirstRevoke = false; return new Response('{}', { status: 503 }); }
+                const id = url.pathname.split('/').at(-1)!;
+                revoked.push(id);
+                subscriptions.find(subscription => subscription.id === id)!.status = 'canceled';
+                return new Response(null, { status: 204 });
+            }
+            throw new Error(`unexpected Polar request: ${url.pathname}`);
+        });
+        expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'disabled_pending_completion' });
+        expect(await db.account.findUnique({ where: { id: accountId } })).not.toBeNull();
+        expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'deleted' });
+        expect(revoked.sort()).toEqual(['plan-monthly', 'vault-monthly']);
+    });
+
     it.each([
         ['custodian', 'prepared'], ['custodian', 'confirmed'], ['custodian', 'unknown'],
         ['custodian', 'submitted'], ['custodian', 'corrupt'],

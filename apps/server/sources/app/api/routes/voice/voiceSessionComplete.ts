@@ -315,7 +315,8 @@ export async function completeVoiceSession(input: Readonly<{
                 }
             } else if (!existingForConversation) {
                 const { monthlySeconds, packSeconds } = splitHostedVoiceCharge(currentLease, durationSeconds);
-                await recordVoicePackDebitInTx(tx, currentLease.accountId, currentLease.id, packSeconds);
+                await recordVoicePackDebitInTx(tx, currentLease.accountId, currentLease.id, packSeconds,
+                    currentLease.createdAt);
                 await tx.voiceConversation.create({
                     data: {
                         accountId: lease.accountId,

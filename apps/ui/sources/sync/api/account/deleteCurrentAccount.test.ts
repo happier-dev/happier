@@ -10,6 +10,7 @@ import { createManagedResourceDependencyFixture } from '@/dev/testkit/fixtures/m
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { resolveActionExecutionFailureMessage, resolveActionExecutionFailureTitle } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
+import { ACCOUNT_ERASURE_STORE_CANCELLATION_WARNING_V1 } from '@happier-dev/protocol/auth/accountErasure';
 describe('deleteCurrentAccount', () => {
   beforeEach(async () => {
     await homes.reset();
@@ -24,6 +25,21 @@ describe('deleteCurrentAccount', () => {
     await expect(deleteCurrentAccount({ token: 'signed' })).resolves.toEqual({ status: 'deleted' });
     expect(serverFetch).toHaveBeenCalledWith('https://delete-account.test/v1/auth/account/delete', expect.objectContaining({ body: JSON.stringify({ confirmation: 'DELETE' }) }));
     expect(new Headers(serverFetch.mock.calls[0]?.[1]?.headers).get('Authorization')).toBe('Bearer signed');
+  });
+  it('sends store cancellation acknowledgment only when explicitly supplied', async () => {
+    serverFetch.mockResolvedValue(Response.json({ status: 'deleted' }));
+    await deleteCurrentAccount({ token: 'signed' }, { storeCancellationAcknowledged: true });
+    expect(serverFetch.mock.calls[0]?.[1]?.body).toBe(JSON.stringify({ confirmation: 'DELETE', storeCancellationAcknowledged: true }));
+  });
+  it('preserves direct API store review links on refusal', async () => {
+    const storeCancellations = [{ store: 'play_store', url: 'https://play.google.com/store/account/subscriptions' }];
+    serverFetch.mockResolvedValue(Response.json({ error: 'account_erasure_store_cancellation_review_required',
+      warning: ACCOUNT_ERASURE_STORE_CANCELLATION_WARNING_V1,
+      storeCancellations }, { status: 409 }));
+    await expect(deleteCurrentAccount({ token: 'signed' })).rejects.toMatchObject({
+      code: 'account_erasure_store_cancellation_review_required', status: 409,
+      details: { storeCancellations },
+    });
   });
   it('rejects PAT and malformed success responses', async () => {
     serverFetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'present_user_required' }), { status: 403 }));
