@@ -16,6 +16,11 @@ export type LazyFoldedOfflineSection = Readonly<{
   resolveOptions: () => readonly SelectionListOption[];
 }>;
 
+/** The fold over a search's offline matches: open, and counting the rows under it, as its section's title does. */
+function searchFold(fold: SelectionListOption, copy: OfflineFoldCopy, openCopy: OfflineFoldCopy, shown: number): SelectionListOption {
+  return { ...fold, label: copy.label(shown), rightAccessory: openCopy.accessory };
+}
+
 /** Fold several offline-only Machines in place; a lone one and other refusals stay named. */
 export function foldOfflineWorkers(
   sections: ReadonlyArray<SelectionListSectionDescriptor>,
@@ -63,7 +68,7 @@ export function foldOfflineWorkers(
           return [
             ...matches.filter((option: SelectionListOption) => !foldedIds.has(option.id)),
             ...(offlineMatches.length > 0 ? [
-              { ...fold, rightAccessory: copyForSection(section.id, true).accessory },
+              searchFold(fold, copy, copyForSection(section.id, true), offlineMatches.length),
               ...offlineMatches,
             ] : []),
           ];
@@ -99,7 +104,7 @@ export function foldOfflineWorkers(
         return [
           ...matches.filter((option: SelectionListOption) => !foldedIds.has(option.id)),
           ...(offlineMatches.length > 0 ? [
-            { ...fold, rightAccessory: copyForSection(section.id, true).accessory },
+            searchFold(fold, copy, copyForSection(section.id, true), offlineMatches.length),
             ...offlineMatches,
           ] : []),
         ];

@@ -10,7 +10,7 @@ import { surfaceUsesRim } from '@/components/ui/surfaces/surfaceEdgeTreatment';
 import { RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { GlassLivePictureBackdropContext } from '@/components/ui/glass/livePictureBackdrop';
-import { ContainedPageScopeProvider } from '@/components/ui/lists/listPresentation';
+import { ContainedPageScopeProvider, SCROLL_CONTENT_EDGE_CLIP } from '@/components/ui/lists/listPresentation';
 import { SurfaceFreshnessOnSheetProvider } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { ModalCardBody } from './ModalCardBody';
 import { PopoverScrollSourceProvider, usePopoverScrollSourceRef } from '@/components/ui/popover/PopoverScrollSource';
@@ -206,6 +206,18 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
 }));
 
+const ModalCardShownHeightContext = React.createContext<(() => void) | null>(null);
+
+/**
+ * For a placeholder that stands in for content still being read (a step's skeleton): when it leaves, a fitted card
+ * keeps the height it stood at, so a shorter answer never shrinks the step under the eye. The card still grows for a
+ * taller answer, and a new step fits its own content.
+ */
+export function useKeepModalCardHeightOnLeave(): void {
+    const keep = React.useContext(ModalCardShownHeightContext);
+    React.useLayoutEffect(() => (keep ? () => keep() : undefined), [keep]);
+}
+
 export function ModalCardFrame(props: ModalCardFrameProps) {
     const { theme } = useUnistyles();
     const overLivePicture = React.useContext(GlassLivePictureBackdropContext);
@@ -249,8 +261,9 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     const dismiss = sheet ? sheetDismiss : null;
     const drag = useSheetDrag(dismiss);
     // A bounded card keeps the tallest height the person has acted on while it is presented, so a pushed child (a
-    // folder browser) or a narrowed list never shrinks the container under them; it still grows. Layouts before
-    // they act (tiles measuring their width, reads settling) are not kept: a screen first fits its settled content.
+    // folder browser) or a narrowed list never shrinks the container under them; it still grows. Other layouts before
+    // they act (tiles measuring their width) are not kept: a screen first fits its settled content. A placeholder the
+    // person watched (`useKeepModalCardHeightOnLeave`) is kept too, when its answer replaces it.
     const [shownHeight, setShownHeight] = React.useState(0);
     const latestHeight = React.useRef(0);
     const keepActedHeight = React.useCallback(() => {
@@ -297,6 +310,14 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
         setShownScreen(props.screenKey);
         setShownHeight(0);
     }
+    // A placeholder keeps its height for its own screen only: one that leaves because the step changed keeps nothing,
+    // so the new step fits its own content.
+    const presentedScreen = React.useRef(props.screenKey);
+    presentedScreen.current = props.screenKey;
+    const screenKey = props.screenKey;
+    const keepPlaceholderHeight = React.useMemo(() => () => {
+        if (presentedScreen.current === screenKey) keepActedHeight();
+    }, [keepActedHeight, screenKey]);
     // A new screen opens at the top of its body: the previous step's scroll would hide the new step's summary, which
     // sits first (PAGE-ACCEPT-176 R7-D2: Vercel's details opened past its Source / Runs on rows).
     // Only a change of screen resets it: a body that has just mounted is already at its top, so nothing scrolls then.
@@ -350,7 +371,9 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                     props.bodyStyle]}>
                 <PopoverBoundaryProvider boundaryRef={ownsPopoverBoundary ? frameRef : inheritedPopoverBoundary?.ref ?? NO_POPOVER_BOUNDARY}
                     axis={ownsPopoverBoundary ? 'horizontal' : inheritedPopoverBoundary?.axis ?? 'horizontal'}>
-                    <SurfaceFreshnessOnSheetProvider onSheet={framed && !fullscreen}>{props.children}</SurfaceFreshnessOnSheetProvider>
+                    <ModalCardShownHeightContext.Provider value={bounded ? keepPlaceholderHeight : null}>
+                        <SurfaceFreshnessOnSheetProvider onSheet={framed && !fullscreen}>{props.children}</SurfaceFreshnessOnSheetProvider>
+                    </ModalCardShownHeightContext.Provider>
                 </PopoverBoundaryProvider>
             </ModalCardBody>
         </PopoverScrollSourceProvider>
@@ -456,7 +479,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                         // Raw/overlay bodies keep their parent while publishing scrolling chrome, retaining pending input custody.
                         style={bodyScroll === 'auto' ? styles.bodyScrollView : boundsContent ? styles.bodyBounded : styles.bodyUnscrolled}
                         onLayout={boundsContent ? onBodyLayout : undefined}
-                        contentContainerStyle={bodyScroll === 'auto' ? styles.bodyScrollContent
+                        contentContainerStyle={bodyScroll === 'auto' ? [styles.bodyScrollContent, SCROLL_CONTENT_EDGE_CLIP]
                             : boundsContent ? [styles.bodyBounded, bodyHeight > 0 ? (fixedHeight ? { height: bodyHeight } : { maxHeight: bodyCap }) : null] : undefined}
                         scrollEnabled={bodyScroll === 'auto'}
                         keyboardShouldPersistTaps="handled"

@@ -3,7 +3,7 @@ import { ScrollView, View, StyleProp, ViewStyle, Platform, ScrollViewProps, Styl
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { BASE_CONTENT_PADDING_BOTTOM } from '@/components/ui/lists/pageListBottomPadding';
 import { KeyboardAwareScrollView } from '@/components/ui/keyboardAvoidance/KeyboardAwareScrollView';
-import { ListPresentationProvider, useContainedPageGutterPx, type ListPresentation } from './listPresentation';
+import { ListPresentationProvider, SCROLL_CONTENT_EDGE_CLIP, useContainedPageGutterPx, type ListPresentation } from './listPresentation';
 import type { PageColumn } from '@/components/ui/layout/contentWidthMode';
 import { usePageContentBackgroundColor } from './usePageContentBackgroundColor';
 import { RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
@@ -133,6 +133,8 @@ export const ItemList = React.memo(React.forwardRef<ScrollView, ItemListProps>((
             presentation === 'page' ? { paddingBottom: 0 } : null,
             page.contained ? (containedGutterPx === null ? styles.containedGutter : { paddingHorizontal: containedGutterPx }) : null,
             fill ? styles.fill : null,
+            // A flow sheet's list ends at its last row (`flowBottom`): that row's decoration is not something to scroll to.
+            page.contained && containedGutterPx !== null ? SCROLL_CONTENT_EDGE_CLIP : null,
             containerStyle,
             page.bottomChromeHeight > 0 ? { paddingBottom: (presentation === 'page' ? 0 : BASE_CONTENT_PADDING_BOTTOM) + page.bottomChromeHeight } : null,
         ],

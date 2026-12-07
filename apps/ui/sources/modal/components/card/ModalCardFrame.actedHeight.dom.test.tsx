@@ -132,3 +132,45 @@ it('opens each new screen at the top of its body, not at the previous screen’s
     container.remove();
   }
 });
+
+async function renderCard(element: (extra: Readonly<{ loading: boolean }>) => React.ReactElement) {
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const render = async (loading: boolean) => act(async () => root.render(element({ loading })));
+  const deliverLayout = async () => {
+    const entries = [...observed].map((target) => ({ target }) as unknown as ResizeObserverEntry);
+    await act(async () => {
+      for (const callback of observerCallbacks) callback(entries, {} as ResizeObserver);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  };
+  const card = () => [...document.querySelectorAll<HTMLElement>('[data-happy-modal-card-boundary="true"]')].pop()!;
+  return { render, deliverLayout, card, close: async () => { await act(async () => root.unmount()); container.remove(); } };
+}
+
+it('keeps the height a loading placeholder stood at when its answer is shorter, and still grows for a taller one', async () => {
+  const { useKeepModalCardHeightOnLeave } = await import('./ModalCardFrame');
+  function Placeholder() {
+    useKeepModalCardHeightOnLeave();
+    return <View testID="placeholder" />;
+  }
+  const sheet = await renderCard(({ loading }) => (
+    <ModalCardFrame scrollHost="bounded" screenKey="kind" dimensions={{ maxHeightRatio: 0.9 }} title="Where should this Session run?">
+      {loading ? <Placeholder /> : <View testID="answer" />}
+    </ModalCardFrame>
+  ));
+  try {
+    layout.cardHeight = 549;
+    await sheet.render(true);
+    await sheet.deliverLayout();
+    expect(sheet.card().style.minHeight).not.toBe('549px');
+    // The read answers with fewer kinds than the placeholder drew.
+    layout.cardHeight = 533;
+    await sheet.render(false);
+    await sheet.deliverLayout();
+    expect(sheet.card().style.minHeight).toBe('549px');
+  } finally {
+    await sheet.close();
+  }
+});

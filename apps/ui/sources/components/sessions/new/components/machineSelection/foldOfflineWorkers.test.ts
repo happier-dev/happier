@@ -36,6 +36,20 @@ describe('foldOfflineWorkers', () => {
       .toEqual(['free', 'offline:workers', 'a', 'b', 'c']);
   });
 
+  it('labels the fold with the offline machines the search shows, for held and lazily resolved rows', () => {
+    const search = (sections: SelectionListSectionDescriptor[], query: string) => synthesizeSelectionListRenderPlan({ sections,
+      inputValue: query, filterQuery: query, dynamicSectionStates: new Map() })[0]!.options.find(row => row.id === 'offline:workers');
+    const held = foldOfflineWorkers([section([option('free'), option('studio', true), option('server', true), option('studio two', true)])],
+      offline('studio', 'server', 'studio two'), copy());
+    expect(search(held, 'studio')!.label).toBe('2 offline');
+    expect(search(held, '')!.label).toBe('3 offline');
+    const lazyRows = [option('studio', true), option('server', true), option('studio two', true)];
+    const lazy = foldOfflineWorkers([section([option('free')])], () => false, copy(),
+      new Map([['workers', { count: 3, resolveOptions: () => lazyRows }]]));
+    expect(search(lazy, 'server')!.label).toBe('1 offline');
+    expect(search(lazy, '')!.label).toBe('3 offline');
+  });
+
   it('leaves a lone offline worker as its own named row', () => {
     const input = [section([option('free'), option('studio', true)])];
     expect(optionsOf(foldOfflineWorkers(input, offline('studio'), copy())).map((row) => row.id)).toEqual(['free', 'studio']);

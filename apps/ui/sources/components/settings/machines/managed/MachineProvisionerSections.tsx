@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierSkeletonBlock, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { HappierBodyEdgeContext, HappierSkeletonBlock, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SelectionTiles, type SelectionTile } from '@/components/ui/forms/SelectionTiles';
@@ -27,6 +27,7 @@ import { joinList } from '@/utils/text/joinList';
 import { HappierField } from '@happier-dev/plugin-ui/presentation';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { useKeepModalCardHeightOnLeave } from '@/modal/components/card/ModalCardFrame';
 
 /** Where the "Managed from" chip sits: a page section's header, or its own row where headers carry no actions. */
 export type ManagedProvisionerScope = Readonly<{ chip: React.ReactNode; placement: 'header' | 'row' }>;
@@ -249,7 +250,8 @@ export const MachineProvisionerFlowTiles = React.memo(
             {props.managedFrom}
           </HappierField>
         ) : null}
-        {props.lead ? <View style={styles.flowLead}>{props.lead}</View> : null}
+        {/* The flow's body draws its own content edge: a state line stands on it, with the field and the groups. */}
+        {props.lead ? <View style={styles.flowLead}><HappierBodyEdgeContext.Provider value>{props.lead}</HappierBodyEdgeContext.Provider></View> : null}
         {group(cloud, 'cloud', t('managedOneOff.cloudTitle'), t('managedOneOff.cloudAside'))}
         {group(own, 'own', t('managedOneOff.ownTitle'), t('managedOneOff.ownAside'))}
         {local.length > 0 ? (
@@ -327,6 +329,11 @@ function FlowStepLine(props: Readonly<{ card: ManagedProvisionerCard; testID: st
 const SKELETON_OFFERS = Array.from({ length: 6 }, (_, index) => `offer-${index}`);
 /** The flow's local group before the read answers: one row of the kinds a Machine runs (lab o-1). */
 const SKELETON_LOCAL_OFFERS = SKELETON_OFFERS.slice(0, 3);
+/**
+ * A flow tile's description lines, blank, while its kind is still being read. A zero-width space holds each line: the
+ * tile owner drops a description that is only white space.
+ */
+const SKELETON_DESCRIPTION = Array.from({ length: FLOW_TILE_DESCRIPTION_LINES }, () => '\u200b').join('\n');
 
 /**
  * The catalog's first read, drawn in the catalog's own layout: offer cards' skeletons through the same
@@ -346,13 +353,16 @@ export const MachineProvisionerSectionsSkeleton = React.memo(function MachinePro
   const pluginTheme = usePluginUiTheme(theme);
   const reducedMotion = useReducedMotionPreference();
   const label = t('managedMachines.providers.loading');
+  // In a flow sheet the answer never shrinks the step the person is looking at.
+  useKeepModalCardHeightOnLeave();
   if (props.flow) {
     const block = (width: `${number}%` | number, role: 'meta' | 'rowTitle' | 'sectionTitle' = 'meta') => (
       <HappierSkeletonBlock width={width} height={happierPageTextMetrics(role).lineHeight - 4}
         color={theme.colors.surface.skeleton} reducedMotion={reducedMotion} />
     );
     // The loaded step's structure (lab o-1): the field, the cloud group up to its fold, then the local group, so the
-    // sheet keeps its place when the catalog answers. Each tile's name bar sits inside the tile, after its glyph.
+    // sheet keeps its place when the catalog answers. Each tile's name bar sits inside the tile, after its glyph, and
+    // the tile keeps its description's own lines, blank: the tile owner lays it out as it lays out a loaded kind.
     const group = (ids: readonly string[]) => (
       <View style={styles.skeletonField}>
         {block(160, 'sectionTitle')}
@@ -360,6 +370,7 @@ export const MachineProvisionerSectionsSkeleton = React.memo(function MachinePro
           options={ids.map((id) => ({
             id,
             title: '\u00a0',
+            subtitle: SKELETON_DESCRIPTION,
             mark: (
               <View style={styles.skeletonMark}>
                 <HappierSkeletonBlock width={FLOW_TILE_GLYPH_SIZE} height={FLOW_TILE_GLYPH_SIZE}
@@ -371,13 +382,6 @@ export const MachineProvisionerSectionsSkeleton = React.memo(function MachinePro
           value={null}
           onChange={() => {}}
           {...flowTileGrid(props.compact)}
-          renderOptionFooter={() => (
-            <View style={styles.skeletonFooter}>
-              {block('92%')}
-              {block('64%')}
-              {block('48%')}
-            </View>
-          )}
         />
       </View>
     );

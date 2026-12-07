@@ -108,18 +108,21 @@ const selectedMarkStyles = StyleSheet.create(() => ({
 }));
 
 /**
- * A roster row's check slot: its own mark once the person reaches the row, else the check (or nothing). A pointer's
- * reach is passing, so the mark stands in for the chosen row's check while it lasts; a finger reaches only the row the
- * list opens on, the chosen one, which keeps its check beside the mark.
+ * A roster row's check slot. The chosen row keeps its check there in every state: under the keyboard's cursor or the
+ * pointer it is still the chosen one. Any other row shows its own mark there once the person reaches it. The chosen
+ * row's mark stands beside its check where it can be pressed: under the pointer, or on the row a finger's list opens on.
  */
 function SelectionListRosterSlot(props: Readonly<{ mark: React.ReactNode; check: React.ReactNode }>) {
   const hoverPointer = useHoverCapablePrimaryPointer();
-  const reached = isSelectionListRowReached(React.useContext(SelectionListOptionStateContext),
-    React.useContext(SelectionListExplicitRowFocusContext), hoverPointer);
-  if (reached && props.check != null && !hoverPointer) {
+  const state = React.useContext(SelectionListOptionStateContext);
+  const reached = isSelectionListRowReached(state, React.useContext(SelectionListExplicitRowFocusContext), hoverPointer);
+  if (props.check == null) {
+    return <View style={selectedMarkStyles.rosterSlot}>{reached ? props.mark : null}</View>;
+  }
+  if (hoverPointer ? state?.hovered === true : reached) {
     return <View style={selectedMarkStyles.accessoryWithMark}>{props.mark}{props.check}</View>;
   }
-  return <View style={selectedMarkStyles.rosterSlot}>{reached ? props.mark : props.check}</View>;
+  return <View style={selectedMarkStyles.rosterSlot}>{props.check}</View>;
 }
 
 /**

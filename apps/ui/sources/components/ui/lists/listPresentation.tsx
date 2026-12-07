@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View, type ViewStyle } from 'react-native';
 import { HAPPIER_COLLECTION_LIST_METRICS, HappierBodyEdgeContext, HappierPageSectionContext } from '@happier-dev/plugin-ui/presentation';
 
 import type { PageColumn } from '@/components/ui/layout/contentWidthMode';
@@ -231,6 +231,14 @@ export function ContainedPageScopeProvider(props: Readonly<{ contained?: boolean
 export function useContainedPageScope(): boolean {
     return React.useContext(ContainedPageScopeContext);
 }
+
+/**
+ * A scroller whose content ends at its own last row (a card's scrolling body, a flow sheet's list). What a control
+ * draws past that row (a link's hover plate, a focus ring, a raised edge) is decoration, not content: clipped at the
+ * content's edge on the scroll axis, it no longer gives a body that fits its content a few pixels to scroll. `clip`
+ * keeps sticky children and the cross axis as they are. Web only; native scrollers measure their content's own box.
+ */
+export const SCROLL_CONTENT_EDGE_CLIP = Platform.OS === 'web' ? ({ overflowY: 'clip' } as unknown as ViewStyle) : null;
 
 /** The gutter a contained list stands its content on; null keeps the sheet inset. */
 export function useContainedPageGutterPx(): number | null {
