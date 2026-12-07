@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -368,6 +368,94 @@ test('v0.3 publication requires the exact candidate to carry its Lane trailer', 
   assert.equal(valid.status, 0, valid.stderr);
   assert.equal(git('show', '-s', '--format=%(trailers:key=Lane,valueonly)', ref), 'Fixture Lane');
 });
+
+test('a queued writer uses the current gate admission at its publication turn',
+  { skip: !hasFlock, timeout: 35_000 }, async t => {
+    const { repo, git, start } = await writerFixture(t);
+    const tools = join(repo, 'tooling');
+    const checkout = dirname(dirname(dirname(gate)));
+    await mkdir(join(tools, 'scripts'), { recursive: true });
+    await cp(dirname(gate), join(tools, 'scripts/workspaces'), { recursive: true });
+    for (const path of ['scripts/board', 'apps', 'packages', 'node_modules']) await symlink(join(checkout, path), join(tools, path));
+    const gateCopy = join(tools, 'scripts/workspaces/commitGate.mjs');
+    const floor = join(tools, 'scripts/workspaces/commitGateDiskFloor.mjs');
+    const preload = join(repo, 'disk-observation-fixture.mjs');
+    const ready = join(repo, 'disk-recovered');
+    await writeFile(preload, `
+      import childProcess from 'node:child_process';
+      import { existsSync } from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const original = childProcess.spawnSync;
+      childProcess.spawnSync = function(command, args, options) {
+        if (command !== 'df' || args[0] !== '-Pk') return original(command, args, options);
+        const available = existsSync(${JSON.stringify(ready)}) ? 100_000_000 : 25_000_000;
+        return { status: 0, stdout: 'Fixture 134217728 0 ' + available + ' 0% original\\n' };
+      };
+      syncBuiltinESMExports();
+    `);
+    const blockerStarted = Promise.withResolvers();
+    const releaseBlocker = Promise.withResolvers();
+    const first = start(1, () => {
+      blockerStarted.resolve();
+      return releaseBlocker.promise;
+    });
+    t.after(() => { releaseBlocker.resolve(); return first; });
+    await blockerStarted.promise;
+
+    const base = git('rev-parse', 'HEAD');
+    const ref = 'HEAD';
+    const arrival = 2;
+    const patch = join(repo, 'packet.patch');
+    const message = join(repo, 'message.txt');
+    const subject = 'fix(tooling): publish frozen packet on the new gate';
+    await writeFile(join(repo, 'notes.txt'), 'exact queued bytes\n');
+    git('add', '--', 'notes.txt');
+    const tree = git('write-tree');
+    const candidate = git('commit-tree', tree, '-p', base, '-m', subject);
+    await writeFile(patch, git('diff', '--binary', base, tree) + '\n');
+    await writeFile(message, subject + '\n');
+
+    const writer = spawn(process.execPath, ['--import', preload, gateCopy, `--candidate=${candidate}`,
+      `--ref=${ref}`, `--packet=${patch}`, `--message=${message}`], {
+      cwd: repo, env: { ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrival), P03_CP_PREPARE_OFF_QUEUE: 'false' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const closed = once(writer, 'close');
+    t.after(async () => {
+      if (writer.exitCode === null && writer.signalCode === null) writer.kill();
+      await closed;
+    });
+    const waiting = Promise.withResolvers();
+    let output = '';
+    for (const out of [writer.stdout, writer.stderr]) out.setEncoding('utf8').on('data', chunk => {
+      output += chunk;
+      if (output.includes('requires 32000000000')) waiting.resolve(true);
+    });
+    const tickets = commitGateLockPath(repo) + '.writers';
+    const writerStamp = String(arrival).padStart(16, '0') + '-';
+    const t0 = Date.now();
+    while (!(await readdir(tickets)).some(name => name.startsWith(writerStamp))) {
+      assert.ok(Date.now() - t0 < 5_000 && writer.exitCode === null, output);
+      await delay(20);
+    }
+    const third = start(3);
+    t.after(() => third);
+    await writeFile(floor, 'export const CONTROLLER_DISK_FLOOR_BYTES = 32_000_000_000;\n');
+    releaseBlocker.resolve();
+    await first;
+
+    assert.equal(await Promise.race([waiting.promise, closed.then(() => false)]), true, output);
+    assert.ok((await readdir(tickets)).some(name => name.startsWith(writerStamp)));
+    assert.equal(git('log', '-1', '--format=%s'), 'writer 1');
+    await writeFile(ready, '');
+    assert.equal((await closed)[0], 0, output);
+    await third;
+    assert.equal(git('show', 'HEAD^:notes.txt'), 'exact queued bytes');
+    assert.equal(git('log', '-3', '--reverse', '--format=%s'), 'writer 1\n' + subject + '\nwriter 3');
+    const ledger = await readFile(join(repo, '.project/tmp/commit-tree-gate/queue-head.jsonl'), 'utf8');
+    const upgrades = ledger.trim().split('\n').map(line => JSON.parse(line)).filter(entry => entry.event === 'gate-reexec');
+    assert.deepEqual(upgrades.map(entry => ({ candidate: entry.candidate, arrival: entry.arrival })), [{ candidate, arrival }]);
+  });
 
 test('a writer keeps its ticket below the disk floor and publishes below the old floor',
   { skip: !hasFlock, timeout: 35_000 }, async t => {

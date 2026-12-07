@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // The exact-tree safety checks and ref lock shared by every commit writer.
 import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -17,7 +18,7 @@ import { commitPrismaRuntimeImports } from './commitPrismaRuntimeImports.mjs';
 import { commitExtensionBoundaries } from './commitExtensionBoundaries.mjs';
 import { commitImportCycles, RESOLUTION_INPUT } from './commitImportCycles.mjs';
 import { checkCommitBundledPluginManifestFreshness, checkCommitGeneratedOutputFreshness, defaultCommitTreeLedger, isCommitRegenerableOutput, readBundledManifestDrift, regenerateCommitOutputs, sameBundledManifestDrift } from './commitTreeEntryLoads.mjs';
-import { withCommitLock } from './commitWriterLock.mjs';
+import { COMMIT_GATE_REEXEC, withCommitLock } from './commitWriterLock.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { getForegroundCommandResult, spawnForegroundCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { readLinuxAdmissionMemory } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
@@ -358,12 +359,13 @@ function localDiskShortage({ repo, replayScratchRoot }) {
   }
 }
 
-async function waitForLocalDisk(request, shortage) {
+async function waitForLocalDisk(request, shortage, beforeAdmission) {
   // A broker can observe pressure on an additional write filesystem. Allow
   // time for it to recover before retrying admission even if our paths are ready.
   console.error(`commit gate: waiting for disk capacity (${shortage}); keeping writer ticket`);
   for (;;) {
     await delay(CAPACITY_RETRY_MS);
+    beforeAdmission?.();
     const current = localDiskShortage(request);
     if (!current) return;
     if (current !== shortage) {
@@ -668,7 +670,7 @@ function generatedReplayMessage(git, message, frozenTree, replayedTree, outputs)
 
 /** Prepare concurrently, then serialize replay decisions and publication. */
 export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, createCommit, replayScratchRoot, message,
-  candidate, dry = false }) {
+  candidate, dry = false, writerReload }) {
   const git = gitIn(repo);
   const lane = commitMessageLane(git, message ?? '');
   if (git(['rev-parse', '--symbolic-full-name', ref]).trim() === 'refs/heads/v0.3') {
@@ -677,9 +679,9 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
         findings: ['Add one Lane: <board name> trailer to the commit message and freeze the candidate with that message.'] } };
     }
   }
-  const arrival = Number(process.env.HAPPIER_COMMIT_GATE_ARRIVED_AT) || Date.now();
+  const arrival = writerReload?.arrival ?? (Number(process.env.HAPPIER_COMMIT_GATE_ARRIVED_AT) || Date.now());
   if (dry) assertCommitGateDisk(process.env, repo, replayScratchRoot, process.env.P03_GATE_CACHE);
-  const waitForDisk = shortage => waitForLocalDisk({ repo, replayScratchRoot }, shortage);
+  const waitForDisk = shortage => waitForLocalDisk({ repo, replayScratchRoot }, shortage, writerReload?.beforeAdmission);
   const onQueueHead = event => recordQueueHead(repo, event);
   const holdCapacityTicket = capacityOnly => withCommitLock({ repo, ref, label, arrival, lane, onQueueHead, waitForDisk, capacityOnly });
   const gateClass = 'gate-entry-loads';
@@ -708,6 +710,7 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
       return prepared;
     };
     const plan = async ({ writerPriority, previous, offQueue } = {}) => {
+      writerReload?.beforeAdmission();
       const prepared = await prepareAdmittedPacket({ ...request, writerPriority, previous, offQueue, submitted: Date.now() });
       if (prepared.diskLow) return prepared;
       timing.attempts++;
@@ -746,7 +749,7 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
     return await withCommitLock({ repo, ref, label, arrival, plan, refresh, maxSpeculativePreparations,
       prepareBeforeQueue: generatedOutputs.length > 0 || (!priority && process.env.P03_CP_PREPARE_OFF_QUEUE === 'true'),
       stopAfterOffQueueRetry: generatedOutputs.length > 0,
-      lane, onQueueHead, waitForDisk, initialDiskShortage: localDiskShortage(request),
+      lane, onQueueHead, waitForDisk, ...writerReload, initialDiskShortage: localDiskShortage(request),
       restoresHead: priority?.breaking ?? priority?.dependencyInputs,
       onPublishedHold: (elapsed, queue) => {
         timing.ticketElapsedMs = Date.now() - arrival;
@@ -778,15 +781,87 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
   return result;
 }
 
+// These files own frozen-writer admission, replay, and publication. The CLI
+// reads a fresh copy at startup and compares it before using the queued proof.
+const frozenWriterOwners = [
+  'commitGate.mjs', 'commitWriterLock.mjs', 'commitSharedIndex.mjs', 'commitGateScratch.mjs',
+  'commitGateDiskFloor.mjs', 'commitGateStatus.mjs', 'commitSourceSyntax.mjs', 'commitPluginManifests.mjs',
+  'commitLockfile.mjs', 'commitProducerClosure.mjs', 'commitPrismaRuntimeImports.mjs',
+  'commitExtensionBoundaries.mjs', 'commitImportCycles.mjs', 'commitTreeEntryLoads.mjs',
+  '../../apps/stack/scripts/utils/proc/admission_client.mjs',
+  '../../apps/stack/scripts/utils/proc/admission_memory.mjs',
+  '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs',
+  '../../apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs',
+  '../../apps/stack/scripts/runtime/launch/reloadDependencyInputs.mjs',
+];
+
+function watchFrozenWriter({ repo, candidate, ref, arrival }) {
+  const sources = frozenWriterOwners.map(name => {
+    const url = new URL(name, import.meta.url);
+    return { name, url, loaded: readFileSync(url) };
+  });
+  const attached = 'commit-gate-writer-attached';
+  let announced = false;
+  const onAttached = () => {
+    if (announced || !process.connected) return;
+    announced = true;
+    process.send(attached, () => { if (process.connected) process.disconnect(); });
+  };
+  return {
+    arrival,
+    onAttached,
+    beforeAdmission() {
+      const changed = sources.filter(({ url, loaded }) => !loaded.equals(readFileSync(url))).map(({ name }) => name);
+      if (changed.length) throw Object.assign(new Error('frozen writer loaded older gate code'), {
+        code: COMMIT_GATE_REEXEC, changed,
+      });
+    },
+    async reexecute(error, releaseTicket = () => {}) {
+      console.error(`commit gate: re-executing frozen writer ${candidate} at arrival ${arrival} (${error.changed.join(', ')})`);
+      const replacement = spawn(process.execPath, [...process.execArgv, ...process.argv.slice(1)], {
+        cwd: repo,
+        env: { ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrival) },
+        stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
+      });
+      replacement.once('message', event => {
+        if (event !== attached) return;
+        releaseTicket();
+        onAttached();
+        recordQueueHead(repo, { event: 'gate-reexec', timestamp: new Date().toISOString(), candidate, ref, arrival,
+          pid: process.pid, replacementPid: replacement.pid, changed: error.changed });
+      });
+      const forwardSignal = signal => replacement.kill(signal);
+      process.on('SIGTERM', forwardSignal);
+      process.on('SIGINT', forwardSignal);
+      try {
+        const [status, signal] = await once(replacement, 'close');
+        if (signal) throw new Error(`replacement commit gate exited on ${signal}`);
+        return { reexecutedStatus: status };
+      } finally {
+        process.off('SIGTERM', forwardSignal);
+        process.off('SIGINT', forwardSignal);
+      }
+    },
+  };
+}
+
 async function finalizeFrozenPacket({ repo, candidate, message, patch, ref, dry }) {
   const git = gitIn(repo);
   const packet = frozenCandidate(git, candidate);
-  return await finalizeGatedCommit({
-    repo, ref, label: 'commit-partial', packet, candidate, dry,
-    replayScratchRoot: dirname(resolve(patch)), message: readFileSync(message, 'utf8'),
-    createCommit: exact => exact.base === packet.base && exact.tree === packet.tree ? candidate
-      : git(['commit-tree', exact.tree, '-p', exact.base, '-F', '-'], { input: exact.message ?? readFileSync(message) }).trim(),
-  });
+  const arrival = Number(process.env.HAPPIER_COMMIT_GATE_ARRIVED_AT) || Date.now();
+  const writerReload = !dry && watchFrozenWriter({ repo, candidate, ref, arrival });
+  try {
+    return await finalizeGatedCommit({
+      repo, ref, label: 'commit-partial', packet, candidate, dry, writerReload,
+      replayScratchRoot: dirname(resolve(patch)), message: readFileSync(message, 'utf8'),
+      createCommit: exact => exact.base === packet.base && exact.tree === packet.tree ? candidate
+        : git(['commit-tree', exact.tree, '-p', exact.base, '-F', '-'], { input: exact.message ?? readFileSync(message) }).trim(),
+    });
+  } catch (error) {
+    // Off-queue preparation can notice the update before it owns a ticket.
+    if (!writerReload || error.code !== COMMIT_GATE_REEXEC) throw error;
+    return await writerReload.reexecute(error);
+  }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -816,7 +891,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       if (!patch || !message || !ref) throw new Error('a frozen candidate needs a packet, message, and ref');
       const dry = args.includes('--dry');
       const result = await finalizeFrozenPacket({ repo, candidate: option('candidate'), message, patch, ref, dry });
-      if (result.gate) process.exitCode = format(result.gate);
+      if (result.reexecutedStatus !== undefined) process.exitCode = result.reexecutedStatus;
+      else if (result.gate) process.exitCode = format(result.gate);
       else console.log(`${dry ? 'DRY candidate' : 'COMMITTED'} ${result.commit} parent ${result.head}`);
     } else {
       const base = option('base');
