@@ -367,7 +367,7 @@ it('drains past an older non-hosted window and a full page of failed hosted jobs
     }
 });
 
-it.each(['consented', 'unreported', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'pool-disabled', 'pool-enabled-without-lease'] as const)(
+it.each(['consented', 'unreported', 'unresolved', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'pool-disabled', 'pool-enabled-without-lease'] as const)(
     'uses the bundled E2B provider with a %s Saved Secret binding', async scenario => {
         delete process.env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL;
         if (scenario === 'pool-enabled-without-lease') process.env.HAPPIER_CLOUD_SANDBOX_POOL_ENABLED = 'true';
@@ -423,7 +423,7 @@ it.each(['consented', 'unreported', 'edited-after-admission', 'interrupted', 'co
             recipeFeaturePolicy: { workflowsEnabled: true } }));
         expect(admitted.kind).toBe('admitted');
         if (admitted.kind !== 'admitted') throw new Error('Run admission failed');
-        if (scenario === 'unreported') {
+        if (scenario === 'unreported' || scenario === 'unresolved') {
             const job = await transactions.inReadSnapshot(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
                 homeId, requesterAccountId: account.id, requestId: admitted.run.id, presetId,
             }));
@@ -462,8 +462,9 @@ it.each(['consented', 'unreported', 'edited-after-admission', 'interrupted', 'co
         const fakeE2bFetch = vi.fn<typeof fetch>(async (url, init) => {
             const location = new URL(String(url));
             calls.push(location.href);
-            if (scenario === 'unreported' && location.origin === 'https://api.e2b.app'
+            if ((scenario === 'unreported' || scenario === 'unresolved') && location.origin === 'https://api.e2b.app'
                 && location.pathname === '/v2/sandboxes' && init?.method === 'GET') {
+                if (scenario === 'unresolved') return Response.json([]);
                 const row = await db.managedMachine.findFirstOrThrow({ where: { presetId }, select: { id: true } });
                 return Response.json([{ sandboxID: 'sandbox-1', metadata: { 'happier-managed-id': row.id } }]);
             }
@@ -540,6 +541,18 @@ it.each(['consented', 'unreported', 'edited-after-admission', 'interrupted', 'co
                 return;
             }
             await worker.settled();
+            if (scenario === 'unresolved') {
+                const row = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+                expect(row.allocation).toBe('may-exist');
+                expect(readStoredOpaquePresetLaunch(row.launch).content).toMatchObject({
+                    t: 'plain', v: { nativeResult: { kind: 'unknown' } },
+                });
+                worker.wake();
+                await worker.settled();
+                expect(calls.filter(url => new URL(url).pathname === '/v2/sandboxes')).toHaveLength(1);
+                expect(await db.automationRunAssignment.count({ where: { runId: admitted.run.id } })).toBe(0);
+                return;
+            }
             if (scenario === 'unreported') {
                 expect(calls.filter(url => new URL(url).pathname === '/v2/sandboxes')).toHaveLength(1);
                 expect(calls.filter(url => new URL(url).pathname === '/v2/sandboxes' &&
