@@ -241,7 +241,8 @@ import {
 } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { accountSettingsKeysChanged, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { refreshActivePromptLibraryCatalogAfterChange } from '@/settings/prompts/hydratePromptLibraryCatalog';
+import { refreshDemandedSessionPromptLibraryCatalogAfterChange } from '@/settings/prompts/hydratePromptLibraryCatalog';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import { refreshDemandedActiveMcpServerCatalog } from '@/settings/mcp/hydrateMcpServerCatalog';
 import { refreshDemandedActiveProfileCatalog, refreshDemandedActiveApprovalProfileCatalog } from '@/settings/profiles/hydrateProfileCatalog';
 import { refreshDemandedSessionApprovalConsents } from '@/settings/profiles/sessionApprovalConsentsCatalog';
@@ -751,6 +752,7 @@ export class ApiSessionClient extends EventEmitter {
     private readonly semanticSessionEndMutationId = `session-end:${randomUUID()}`;
     private endSessionAndClosePromise: Promise<void> | null = null;
     private readonly sessionRuntimeControls: Partial<SessionRuntimeControls> = {};
+    private readPromptLibraryAccountOperation?: () => SavedSecretOperationContextV1 | undefined;
     private sessionRuntimeControlsSettled = false;
     private readonly usageLimitRecoveryRuntime: ReturnType<typeof createSessionUsageLimitRecoveryRuntime>;
     private nativeUsageLimitReadiness: SessionRuntimeControls['checkUsageLimitRecoveryNow'] | null = null;
@@ -2452,6 +2454,13 @@ export class ApiSessionClient extends EventEmitter {
         });
     }
 
+    bindPromptLibraryAccountOperation(read: () => SavedSecretOperationContextV1 | undefined): () => void {
+        this.readPromptLibraryAccountOperation = read;
+        return () => {
+            if (this.readPromptLibraryAccountOperation === read) this.readPromptLibraryAccountOperation = undefined;
+        };
+    }
+
     private async refreshDemandedAccountCatalogs(catalogs: readonly AccountCatalog[]): Promise<void> {
         if (this.closed || !this.hasOwnerMetadataAuthority()) return;
         // Both socket invalidation and recovery re-observe the admitted Home's
@@ -2467,11 +2476,10 @@ export class ApiSessionClient extends EventEmitter {
                     const credentials = await this.readCurrentOwnerCredentials();
                     if (!scopeKey || credentials?.token !== this.token
                         || resolveAccountSettingsScopeKey(credentials) !== scopeKey) return;
-                    // Runner admission may have hydrated only its private
-                    // operation. A missing global catalog is not absent demand.
-                    const refreshers: Record<AccountCatalog, () => Promise<unknown>> = {
-                        promptLibrary: () => refreshActivePromptLibraryCatalogAfterChange({ credentials,
-                            scopeKey, lifetimeToken }),
+                    const refreshers: Record<AccountCatalog, () => Promise<unknown> | undefined> = {
+                        promptLibrary: () => refreshDemandedSessionPromptLibraryCatalogAfterChange({ credentials,
+                            scopeKey, lifetimeToken,
+                            readOperationContext: this.readPromptLibraryAccountOperation }),
                         mcpServers: () => refreshDemandedActiveMcpServerCatalog({ token: this.token }),
                         notificationChannels: () => refreshDemandedActiveNotificationChannelCatalog({ token: this.token }),
                         profiles: () => refreshDemandedActiveProfileCatalog({ token: this.token }),

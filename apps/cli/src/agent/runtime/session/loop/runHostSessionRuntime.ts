@@ -1430,7 +1430,7 @@ async function runHostedSessionRuntime(
       ? applySessionProviderBindingMetadataV1(augmented, providerBindingMetadataUpdate) as Metadata
       : augmented;
   };
-  let bindProviderInputReadiness: ((client: ApiSessionClient) => void) | null = null;
+  let bindSessionClientObservers: ((client: ApiSessionClient) => void) | null = null;
   const makeSessionTaskPublisher = (target: ApiSessionClient) => bindHappierSessionTasks({
     session: target, agentId: policyAgentId, occurrenceId: sessionTag,
     isCurrent: () => session === target && !startupRegistrationLifetime.signal.aborted,
@@ -1538,7 +1538,7 @@ async function runHostedSessionRuntime(
       modelMutationScope = { ...modelMutationScope, sessionId: newSession.sessionId };
     }
     currentControlRpcRegistrar?.rebindTo(newSession.rpcHandlerManager);
-    bindProviderInputReadiness?.(newSession);
+    bindSessionClientObservers?.(newSession);
     permissionHandler?.updateSession(newSession);
     if (rebindPermissionModeQueueSession) {
       rebindPermissionModeQueueSession(newSession);
@@ -2746,9 +2746,12 @@ async function runHostedSessionRuntime(
   });
   // A restarted daemon holds no earlier push; its host answers one read with the same facts.
   const unbindLiveWork = bindHostedSessionLiveWork(() => inputConsumer.readLiveWork());
-  let unsubscribeProviderInputReadiness: (() => void) | undefined;
-  bindProviderInputReadiness = client => {
-    unsubscribeProviderInputReadiness?.();
+  let unsubscribeSessionClientObservers: (() => void) | undefined;
+  bindSessionClientObservers = client => {
+    unsubscribeSessionClientObservers?.();
+    const unbindPromptOperation = client.bindPromptLibraryAccountOperation?.(
+      () => isSessionOpenAccountCurrent() ? capturedOpenAccountOperation : undefined,
+    );
     const publish = () => {
       const ready = client.readRpcHandlerAvailability?.(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION);
       if (ready === undefined) return;
@@ -2756,18 +2759,22 @@ async function runHostedSessionRuntime(
         logger.debug('[HOST RUNTIME] Provider input availability could not reach daemon');
       });
     };
-    unsubscribeProviderInputReadiness = client.subscribeToRpcHandlerAvailability?.(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION, publish);
+    const unsubscribeProviderInput = client.subscribeToRpcHandlerAvailability?.(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION, publish);
+    unsubscribeSessionClientObservers = () => {
+      unbindPromptOperation?.();
+      unsubscribeProviderInput?.();
+    };
     // The subscription catches up ready; the owner also publishes actual pending.
     if (client.readRpcHandlerAvailability?.(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION) === false) publish();
   };
   const unsubscribeSessionLiveWork = () => {
     unbindLiveWork();
     unsubscribeLiveWork();
-    unsubscribeProviderInputReadiness?.();
-    bindProviderInputReadiness = null;
+    unsubscribeSessionClientObservers?.();
+    bindSessionClientObservers = null;
   };
   unsubscribeSessionLiveWorkForConstructionCleanup = unsubscribeSessionLiveWork;
-  bindProviderInputReadiness(session);
+  bindSessionClientObservers(session);
   const guardNotice: SessionGuardNoticeOwner = {
     get session() { return currentLifecycleSession; },
     machineId,

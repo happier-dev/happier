@@ -38,6 +38,7 @@ export type DeferredApiSessionTarget = Readonly<{
   subscribeToSessionConnectionState?: ApiSessionClient['subscribeToSessionConnectionState'];
   readRpcHandlerAvailability?: ApiSessionClient['readRpcHandlerAvailability'];
   subscribeToRpcHandlerAvailability?: ApiSessionClient['subscribeToRpcHandlerAvailability'];
+  bindPromptLibraryAccountOperation?: ApiSessionClient['bindPromptLibraryAccountOperation'];
   enqueueRegisteredSessionStateFieldMutation?: (
     mutation: RegisteredSessionStateFieldMutationV1,
   ) => void | Promise<void>;
@@ -333,6 +334,10 @@ export class DeferredApiSessionClient {
 
   subscribeToRpcHandlerAvailability(method: string, listener: () => void): () => void {
     return this.subscribeToTransport(target => target.subscribeToRpcHandlerAvailability?.(method, listener) ?? null);
+  }
+
+  bindPromptLibraryAccountOperation(read: Parameters<ApiSessionClient['bindPromptLibraryAccountOperation']>[0]): () => void {
+    return this.subscribeToTransport(target => target.bindPromptLibraryAccountOperation?.(read) ?? null);
   }
 
   private subscribeToTransport(bind: (target: DeferredApiSessionTarget) => (() => void) | null): () => void {

@@ -2461,6 +2461,9 @@ describe('runHostSessionRuntime', () => {
           createSessionSocketTransport: binding => createSessionScopedSocketConnection({ token: credentials.token, serverUrl: url, ...binding }),
         },
       });
+      // The split test fixture routes the runner's real Account consumer
+      // binding to the same Session client's network side.
+      harness.session.bindPromptLibraryAccountOperation = networkClient.bindPromptLibraryAccountOperation.bind(networkClient);
       // Observe completion of the real socket-invoked owner, without replacing
       // its logic or issuing a test-owned catalog read that could hide mis-wiring.
       const refreshAccount = vi.spyOn(networkClient as unknown as { refreshDemandedAccountCatalogs(): Promise<void> }, 'refreshDemandedAccountCatalogs');

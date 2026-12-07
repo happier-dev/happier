@@ -229,6 +229,22 @@ export function refreshActivePromptLibraryCatalog(input: RefreshInput): Promise<
 export function refreshActivePromptLibraryCatalogAfterChange(input: RefreshInput & CapturedPromptAccount): Promise<PromptLibraryCatalogSnapshotV1> {
   return refresh({ credentials: input.credentials, maintainSource: false }, input, true);
 }
+
+/** Convergence follows the current global or host-private Prompt Library consumer. */
+export function refreshDemandedSessionPromptLibraryCatalogAfterChange(input: RefreshInput & CapturedPromptAccount & Readonly<{
+  readOperationContext?: () => SavedSecretOperationContextV1 | null | undefined;
+}>): Promise<PromptLibraryCatalogSnapshotV1> | undefined {
+  const active = getActiveAccountSettingsSnapshot();
+  if (active?.scopeKey !== input.scopeKey
+    || getActiveAccountSettingsSnapshotLifetimeToken() !== input.lifetimeToken) return;
+  if (active.promptLibraryCatalog === undefined && !pending.has(`${input.scopeKey}:${input.lifetimeToken}`)) {
+    const operation = input.readOperationContext?.();
+    const snapshot = operation?.readSnapshot();
+    if (!operation || operation.credentials.token !== input.credentials.token || snapshot?.scopeKey !== input.scopeKey
+      || (snapshot.promptLibraryCatalog === undefined && !operationReads.get(operation)?.size)) return;
+  }
+  return refreshActivePromptLibraryCatalogAfterChange(input);
+}
 export type MachineSkillInstallCatalogDemand = Readonly<{
   target: MachineAdministrationTargetV1; libraryServerIdentityId: string;
 }>;

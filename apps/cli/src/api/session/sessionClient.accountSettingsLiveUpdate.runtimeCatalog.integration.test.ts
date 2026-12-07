@@ -5,7 +5,10 @@ import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot, commitActiveAccountSettingsSnapshot,
-    clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, readAccountRoleOverridesFromSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+    clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken,
+    readAccountRoleOverridesFromSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { prepareActivePromptLibraryRecord } from '@/settings/prompts/hydratePromptLibraryCatalog';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
@@ -152,6 +155,49 @@ describe('ApiSessionClient live account settings convergence', () => {
             expect(snapshot && readAccountRoleOverridesFromSnapshot(snapshot))
                 .toMatchObject({ status: 'ready', overrides: { builder: { workspaceWrites: 'deny' } } });
         });
+    });
+
+    it('does not hydrate cold MCP or Prompt Library from a recovery wake alone', async () => {
+        const credentials = { token: 'fake-token', encryption: null } as const;
+        readStoredCredentialsMock.mockResolvedValue(credentials);
+        setActiveAccountSettingsSnapshot({ source: 'network', rawSettings: {}, settings: accountSettingsParse({}),
+            settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+        const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+                mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+            if (path === '/v1/account/entity-rows/prompt-library') return { status: 200, data: {
+                status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
+                    content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) } })),
+            } };
+            return { status: 404, data: {} };
+        });
+        const { client } = createClient();
+        const recovery = client as unknown as {
+            refreshDemandedAccountCatalogs(catalogs: readonly ('mcpServers' | 'promptLibrary')[]): Promise<void>;
+        };
+        const snapshot = getActiveAccountSettingsSnapshot()!;
+        const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot,
+            serverHttpBaseUrl: client.getServerBinding().serverUrl, readSourceSnapshot: getActiveAccountSettingsSnapshot,
+            isCurrent: async () => true });
+        const unbind = client.bindPromptLibraryAccountOperation(() => operationContext);
+        const catalogReads = () => get.mock.calls.map(([url]) => new URL(String(url)).pathname)
+            .filter(path => path.includes('/entity-rows/'));
+
+        await recovery.refreshDemandedAccountCatalogs(['mcpServers', 'promptLibrary']);
+        expect(catalogReads()).toEqual([]);
+        expect(getActiveAccountSettingsSnapshot()?.promptLibraryCatalog).toBeUndefined();
+
+        await expect(prepareActivePromptLibraryRecord({ credentials, scopeKey: resolveAccountSettingsScopeKey(credentials),
+            lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(), operationContext, key: 'skill-rules' }))
+            .resolves.toMatchObject({ status: 'ready' });
+        expect(catalogReads()).toEqual(['/v1/account/entity-rows/prompt-library']);
+        expect(getActiveAccountSettingsSnapshot()?.promptLibraryCatalog).toBeUndefined();
+
+        get.mockClear();
+        await recovery.refreshDemandedAccountCatalogs(['mcpServers', 'promptLibrary']);
+        expect(catalogReads()).toEqual(['/v1/account/entity-rows/prompt-library']);
+        unbind();
     });
 
     afterEach(async () => {
