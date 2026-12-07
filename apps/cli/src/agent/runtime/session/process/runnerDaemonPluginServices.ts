@@ -2261,15 +2261,15 @@ export async function prepareRunnerDaemonPluginServices(
                                     ),
                         }
                         : {}),
-                    },
-                }, options?.signal ? { signal: options.signal } : undefined);
-            },
                         ...(attachments === undefined ? {} : { attachments: attachments.map(attachment => ({
                             ...(attachment.cid === undefined ? {} : { cid: attachment.cid }),
                             filename: attachment.filename,
                             mime: attachment.mime,
                             bytesBase64: Buffer.from(attachment.bytes).toString('base64'),
                         })) }),
+                    },
+                }, options?.signal ? { signal: options.signal } : undefined);
+            },
             async listChannels(options) {
                 assertAvailable('notifications');
                 return await dispatch<Awaited<ReturnType<
