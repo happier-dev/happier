@@ -21,6 +21,7 @@ import { BotTemplatePageLayout, BotTemplateWhatItDoes } from './BotTemplatePageL
 import { useBotTemplateRecipient } from './useBotTemplateRecipient';
 import { describeBotTemplateOpenRefusal } from './botTemplateOpenRefusal';
 import { Modal } from '@/modal';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
@@ -79,7 +80,11 @@ export function BotTemplateRecipientBody({ reader, source, serverId }: Readonly<
             const file = BotTemplateExportFileResultV1Schema.parse(await execution.executeValue('template.export_file', { source, skillKey, path }));
             await saveFileBytes({ fileName: file.fileName, mimeType: file.contentKind === 'utf8' ? 'text/plain' : 'application/octet-stream',
                 bytes: decodeBase64(file.contentBase64), isCurrent: execution.isCurrent });
-        } catch { if (execution.isCurrent()) await Modal.alert(t('common.error'), t('botTemplates.unavailable')); }
+        } catch (error) {
+            if (execution.isCurrent()) {
+                Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(error, t('botTemplates.unavailable'), { closedCodesOnly: true }));
+            }
+        }
     }, [source, execution.executeValue, execution.isCurrent]);
     const makeOwn = React.useCallback(async () => {
         if (!preview || !execution.binding) return;

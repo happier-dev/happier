@@ -14,6 +14,7 @@ import {
 } from '@/components/work/workTheme';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { Modal } from '@/modal';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { readBotTemplateDraftResult } from './readBotTemplateDraftResult';
 import { usePresentBotTemplate } from './openBotTemplate';
@@ -48,8 +49,9 @@ function DraftOutcome({
       sourceSessionRef: result.sourceSessionRef,
       presentation: 'pane',
     });
-    if (!opened.ok)
-      Modal.alert(t('common.error'), t('botTemplates.unavailable'));
+    if (!opened.ok) {
+      Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(opened, t('botTemplates.unavailable'), { closedCodesOnly: true }));
+    }
   };
   const { identity, includes, leftOut } = result.summary;
   const needs =

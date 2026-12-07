@@ -25,6 +25,10 @@ import type { CurrentUiContextHostCommand } from '@/components/appShell/currentU
 import { t } from '@/text';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { useOpenBotTemplate } from './openBotTemplate';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import type { ToolCall } from '@happier-dev/session-core/messages';
+import { BotTemplateEditor } from './BotTemplateEditor';
+import { BotTemplateDraftCard } from './BotTemplateDraftCard';
 
 const viewport = vi.hoisted(() => ({ width: 1440, height: 1000, scale: 1, fontScale: 1 }));
 const route = vi.hoisted(() => ({ pathname: '/session/source', listeners: new Set<() => void>() }));
@@ -95,6 +99,55 @@ function TemplateCommandProbe(props: React.ComponentProps<typeof SessionTemplate
 }
 
 describe('Template opening from Info', () => {
+    it.each(['giveCopy', 'recreate', 'review'])('shows the Action refusal from the %s control', async control => {
+        const actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+            'template.open': { disabledSurfaces: ['ui'] }, 'template.draft': { disabledSurfaces: ['ui'] },
+        } });
+        const home = await createPlainArtifactHomeFixture('https://template-refusal.test', { currentAccount: true,
+            handleRequest: async path => path === '/v2/account/settings'
+                ? Response.json({ version: 1, content: { t: 'plain', v: { actionsSettingsV1 } } }) : null,
+        });
+        try {
+            await home.hydrateAccountSettings();
+            const serverId = home.home.id;
+            const sourceSessionRef = { serverId, sessionId: 'source' };
+            const artifactId = '20fe6b6d-2a3e-4fdb-ae3d-00c0e7cd664d';
+            const session = createSessionFixture({ id: sourceSessionRef.sessionId, serverId, metadata: {
+                path: '/garden', host: 'author', bot: { kind: 'bot' }, work: { templateDraftRef: { serverId, artifactId } },
+            } });
+            storage.getState().applySessions([session]);
+            const tool: ToolCall = { id: 'template-draft', name: 'happier_action_execute', state: 'completed',
+                input: { actionId: 'template.draft', input: {} }, result: { ok: true, result: {
+                    draftArtifactId: artifactId, revision: { headerVersion: 1, bodyVersion: 1 }, sourceSessionRef,
+                    summary: { identity: { name: 'Garden', description: '' },
+                        includes: { memoryRules: 0, skills: 0, software: 0, connectedAccounts: 0, mcpServers: 0 },
+                        leftOut: { memoryRules: 0, skills: 0 } },
+                } }, createdAt: 0, startedAt: 0, completedAt: 0, description: null };
+            const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
+            const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><ModalProvider>
+                <AppPaneProvider>{control === 'recreate'
+                    ? <BotTemplateEditor artifactId={artifactId} sourceSessionId={session.id} serverId={serverId} />
+                    : control === 'review' ? <BotTemplateDraftCard tool={tool} /> : <SessionTemplateSection session={session} serverId={serverId} />}
+                </AppPaneProvider>
+            </ModalProvider></InjectedAuthProvider>);
+            if (control === 'recreate') {
+                const button = await waitForHomeGovernance(() => {
+                    const button = screen.find(node => node.props.accessibilityLabel === t('botTemplates.createTemplate')
+                        && typeof node.props.onPress === 'function');
+                    expect(button).not.toBeNull();
+                    return button!;
+                });
+                await act(async () => { await button.props.onPress(); });
+            } else {
+                await screen.pressByTestIdAsync(control === 'review' ? 'bot-template-draft-review' : 'bot-template-author-row');
+            }
+            await waitForHomeGovernance(() => expect(Modal.alert).toHaveBeenCalledWith(
+                'common.error', 'actionConfirmations.turnedOffUnnamedMessage',
+            ));
+            await screen.unmount();
+        } finally { await home.dispose(); }
+    });
+
     it.each([
         { phone: false, pane: false }, { phone: true, pane: false }, { phone: false, pane: true },
     ])('opens the private editor and reveals Publish after navigation (phone=$phone, pane=$pane)', async ({ phone, pane }) => {

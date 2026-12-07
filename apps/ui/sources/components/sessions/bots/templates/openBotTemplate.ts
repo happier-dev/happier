@@ -14,6 +14,7 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import { Modal } from '@/modal';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { buildBotTemplateEditorRoute, BOT_TEMPLATE_EDITOR_DESTINATION, createBotTemplateEditorDetailsTab } from './botTemplateEditorDestination';
 import { useOptionalDetailsRegionTabOpener } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
@@ -85,7 +86,7 @@ export function useOpenBotTemplate(session: SessionBotTemplateSource | null, ser
             : await requestBotTemplateDraft(execute, source, serverId);
         // Taking Info's pane retires its mounted command. That cancellation says
         // nothing about the template now presented by the successor view.
-        if (!result.ok && actions.isCurrent()) await Modal.alert(t('common.error'), t('botTemplates.unavailable'));
+        if (!result.ok && actions.isCurrent()) Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(result, t('botTemplates.unavailable'), { closedCodesOnly: true }));
         return result;
     }, [actions.execute, actions.executeForCaller, actions.binding, actions.isCurrent, serverId, sessionId]);
     const commands = React.useMemo<readonly CurrentUiContextLocalCommand[]>(() => registerCommand && available ? [{ key: BOT_TEMPLATE_EDITOR_DESTINATION,

@@ -10,6 +10,8 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { BotTemplateReleaseV1Schema, projectBotTemplateArtifactHeaderV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { MachineSetupObservationV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupObservationV1';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { Modal } from '@/modal';
 import { BotTemplateRecipientScreen } from './BotTemplateRecipientScreen';
 import BotTemplateCopyForm from './BotTemplateCopyForm';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
@@ -79,6 +81,34 @@ function PublishRecipientCommands() {
 }
 
 describe('recipient template page', () => {
+    it('shows the Action refusal when a recipient tries to download a skill file', async () => {
+        const actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'template.export_file': { disabledSurfaces: ['ui'] } } });
+        home = await createPlainArtifactHomeFixture('https://template-download-refusal.test', { currentAccount: true,
+            handleRequest: async path => path === '/v2/account/settings'
+                ? Response.json({ version: 1, content: { t: 'plain', v: { actionsSettingsV1 } } }) : null });
+        await home.hydrateAccountSettings();
+        const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '',
+            content: { v: 1, identity: { name: 'Garden', description: '' }, instructions: { markdown: '' },
+                skills: [{ key: 'garden', title: 'Garden', bundleSchemaId: 'skills.skill_md_v1', entries: [
+                    { path: 'SKILL.md', contentKind: 'utf8', contentBase64: encodeBase64(new TextEncoder().encode('---\nname: garden\ndescription: Grow plants\n---\nWater the plants.')) },
+                    { path: 'reference.bin', contentKind: 'binary', contentBase64: 'AP+A' },
+                ] }], memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
+        const artifact = { v: 1 as const, state: 'released' as const, release };
+        home.boundary.replaceStoredRow({ id: 'released-template', ownerAccountId: 'artifact-account', access: 'owner',
+            publicAudience: 'none', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            header: encodePlainArtifactStoredContent(projectBotTemplateArtifactHeaderV1(artifact)), headerVersion: 1,
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(artifact) }), bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+        const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><BotTemplateRecipientScreen source={{ kind: 'artifact',
+            serverId: home.home.id, artifactId: 'released-template' }} serverId={home.home.id} /></InjectedAuthProvider>);
+        await vi.waitFor(() => expect(screen.findByTestId('bot-template-skill:garden')).not.toBeNull());
+        await screen.pressByTestIdAsync('bot-template-skill:garden');
+        await screen.pressByTestIdAsync('bot-template:file:garden:reference.bin');
+        await screen.pressByTestIdAsync('bot-template:file:garden:reference.bin:download');
+        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('common.error', 'actionConfirmations.turnedOffUnnamedMessage'));
+        await screen.unmount();
+    });
+
     it('reopens one template draft with the edited identity and creation choices intact', async () => {
         const recipe = { pluginId: 'com.example.tools', recipeId: 'git', revision: '1' };
         const hydratedMachine = createMachineFixture({ id: 'garden-machine', activeAt: Date.now(), daemonState: {

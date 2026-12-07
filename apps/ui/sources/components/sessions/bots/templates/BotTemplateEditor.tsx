@@ -32,6 +32,7 @@ import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfil
 import { presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { Modal } from '@/modal';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
 import { promptUnsavedChangesAlert } from '@/utils/ui/promptUnsavedChangesAlert';
@@ -67,7 +68,7 @@ export function BotTemplateEditor(props: Readonly<{ artifactId: string; serverId
             // Read at the press: the editor holds only the source Session's id, never a live subscription to it.
             const session = selectHomeQualifiedSession(storage.getState(), props.sourceSessionId!, props.serverId, getActiveServerSnapshot().serverId);
             const result = session ? await requestBotTemplateDraft(editor.execute, session, props.serverId) : null;
-            if (!result?.ok) await Modal.alert(t('common.error'), t('botTemplates.unavailable'));
+            if (!result?.ok) Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(result, t('botTemplates.unavailable'), { closedCodesOnly: true }));
         } } : null;
     if (!editor.buffer || !editor.scope) return <SurfaceStateCard testID="bot-template-load" kind={editor.failed ? 'error' : 'loading'}
         title={editor.errorCode === 'update_required' ? t('connect.updateRequiredTitle')
