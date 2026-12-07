@@ -14,16 +14,44 @@ const BADGE_REFRESH_COALESCE_MS = 25;
 /**
  * Home owns remote badge updates. Remember the last count Expo accepted per
  * registration so unchanged attention doesn't resend it. Failed sends remain
- * eligible on the next refresh. This memory belongs to this Home process.
+ * eligible on the next refresh. This memory belongs to this Home process and
+ * is bounded strictly by active device liveness: each account refresh prunes
+ * any device token no longer present in `AccountPushToken`.
  */
-const badgeDeliveryByDevice = new Map<string, {
+type BadgeDeliveryRegistration = {
     acceptedBadge?: number;
     inFlight: number;
     overlapped: boolean;
-}>();
+    pruned?: boolean;
+};
 
-function badgeDeviceKey(accountId: string, token: string): string {
-    return `${accountId}\u0000${token}`;
+const badgeDeliveryByAccount = new Map<string, Map<string, BadgeDeliveryRegistration>>();
+
+function deleteTrackedBadgeDevice(accountId: string, token: string): void {
+    const accountDevices = badgeDeliveryByAccount.get(accountId);
+    if (!accountDevices) return;
+    accountDevices.delete(token);
+    if (accountDevices.size === 0) badgeDeliveryByAccount.delete(accountId);
+}
+
+function pruneInactiveBadgeDevices(
+    accountIds: ReadonlyArray<string>,
+    activeTokensByAccount: ReadonlyMap<string, ReadonlySet<string>>,
+): void {
+    for (const accountId of accountIds) {
+        const accountDevices = badgeDeliveryByAccount.get(accountId);
+        if (!accountDevices) continue;
+        const activeTokens = activeTokensByAccount.get(accountId);
+        for (const [token, registration] of accountDevices) {
+            if (activeTokens?.has(token)) continue;
+            if (registration.inFlight > 0) {
+                registration.pruned = true;
+            } else {
+                accountDevices.delete(token);
+            }
+        }
+        if (accountDevices.size === 0) badgeDeliveryByAccount.delete(accountId);
+    }
 }
 const pendingBadgeRefreshAccountIds = new Set<string>();
 const pendingBadgeRefreshSessionIds = new Set<string>();
@@ -68,20 +96,38 @@ export async function refreshAccountActivityBadgePushes(params: Readonly<{ accou
         where: { accountId: { in: accountIds } },
         select: { accountId: true, token: true },
     });
+    const activeTokensByAccount = new Map<string, Set<string>>();
+    for (const pushToken of pushTokens) {
+        let tokens = activeTokensByAccount.get(pushToken.accountId);
+        if (!tokens) {
+            tokens = new Set<string>();
+            activeTokensByAccount.set(pushToken.accountId, tokens);
+        }
+        tokens.add(pushToken.token);
+    }
+    // Bound in-memory tracking strictly to live AccountPushToken registrations:
+    // any token absent from this authoritative read (including accounts now at 0 tokens)
+    // is evicted immediately.
+    pruneInactiveBadgeDevices(accountIds, activeTokensByAccount);
     if (pushTokens.length === 0) return;
 
-    const tokenAccountIds = [...new Set(pushTokens.map((pushToken) => pushToken.accountId))];
+    const tokenAccountIds = [...activeTokensByAccount.keys()];
     const badgeCounts = await computeAccountActivityBadgeCounts(tokenAccountIds);
 
     const attempts = pushTokens.flatMap((pushToken) => {
         const badge = badgeCounts.get(pushToken.accountId) ?? 0;
-        const key = badgeDeviceKey(pushToken.accountId, pushToken.token);
-        const registration = badgeDeliveryByDevice.get(key) ?? { inFlight: 0, overlapped: false };
+        let accountDevices = badgeDeliveryByAccount.get(pushToken.accountId);
+        if (!accountDevices) {
+            accountDevices = new Map<string, BadgeDeliveryRegistration>();
+            badgeDeliveryByAccount.set(pushToken.accountId, accountDevices);
+        }
+        const registration = accountDevices.get(pushToken.token) ?? { inFlight: 0, overlapped: false };
         if (registration.acceptedBadge === badge) return [];
         delete registration.acceptedBadge;
+        delete registration.pruned;
         if (registration.inFlight > 0) registration.overlapped = true;
         registration.inFlight += 1;
-        badgeDeliveryByDevice.set(key, registration);
+        accountDevices.set(pushToken.token, registration);
         const delivery: AccountPushDelivery = {
             accountId: pushToken.accountId,
             token: pushToken.token,
@@ -91,7 +137,7 @@ export async function refreshAccountActivityBadgePushes(params: Readonly<{ accou
                 data: { type: "badge_refresh" },
             },
         };
-        return [{ delivery, key, registration, badge }];
+        return [{ delivery, accountId: pushToken.accountId, token: pushToken.token, registration, badge }];
     });
     if (attempts.length === 0) return;
 
@@ -99,24 +145,32 @@ export async function refreshAccountActivityBadgePushes(params: Readonly<{ accou
     try {
         ({ accepted } = await sendAccountExpoPushMessages(attempts.map(({ delivery }) => delivery), "activity-badges"));
     } finally {
-        for (const { delivery, key, registration, badge } of attempts) {
-            if (badgeDeliveryByDevice.get(key) !== registration) continue;
+        for (const { delivery, accountId, token, registration, badge } of attempts) {
+            if (badgeDeliveryByAccount.get(accountId)?.get(token) !== registration) continue;
             registration.inFlight -= 1;
             if (registration.inFlight > 0) continue;
             // Overlapping sends can be accepted out of order. Let the next refresh send again.
-            if (!registration.overlapped && accepted?.has(delivery)) registration.acceptedBadge = badge;
-            else badgeDeliveryByDevice.delete(key);
+            if (!registration.pruned && !registration.overlapped && accepted?.has(delivery)) registration.acceptedBadge = badge;
+            else deleteTrackedBadgeDevice(accountId, token);
         }
     }
 }
 
 export function resetAccountActivityBadgeDeliveryMemoryForTests(): void {
-    badgeDeliveryByDevice.clear();
+    badgeDeliveryByAccount.clear();
+}
+
+export function getTrackedAccountActivityBadgeDeviceCountForTests(): number {
+    let total = 0;
+    for (const accountDevices of badgeDeliveryByAccount.values()) {
+        total += accountDevices.size;
+    }
+    return total;
 }
 
 /** A (re-)registered device starts from an unknown badge, so its next refresh always sends. */
 export function forgetAccountActivityBadgeDevice(accountId: string, token: string): void {
-    badgeDeliveryByDevice.delete(badgeDeviceKey(accountId, token));
+    deleteTrackedBadgeDevice(accountId, token);
 }
 
 /**

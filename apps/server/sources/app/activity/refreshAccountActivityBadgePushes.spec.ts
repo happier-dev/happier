@@ -558,4 +558,84 @@ describe("refreshAccountActivityBadgePushes", () => {
         expect(dbSessionFindMany).not.toHaveBeenCalled();
         expect(sendPushNotificationsAsyncSpy).not.toHaveBeenCalled();
     });
+
+    it("evicts removed and revoked device tokens from badge delivery memory on refresh so churned devices never leak", async () => {
+        const unreadSession = {
+            accountId: "a1",
+            id: "s-a1",
+            currentStorageState: "hosted",
+            acceptedThroughServerSeq: null,
+            materializationPublicationId: null,
+            materializedThroughSourceAt: null,
+            publishedThroughServerSeq: null,
+            seq: 5,
+            pendingCount: 0,
+            lastViewedSessionSeq: 1,
+            pendingPermissionRequestCount: 0,
+            pendingUserActionRequestCount: 0,
+            active: true,
+            archivedAt: null,
+        };
+        dbSessionFindMany.mockResolvedValue([unreadSession]);
+
+        const mod = await import("./refreshAccountActivityBadgePushes");
+        const { refreshAccountActivityBadgePushes } = mod;
+
+        // 1. Account a1 registers device token-1 and receives badge=1.
+        dbAccountPushTokenFindMany.mockResolvedValue([
+            { accountId: "a1", token: "ExponentPushToken[churn-1]" },
+        ]);
+        await refreshAccountActivityBadgePushes({ accountIds: ["a1"] });
+        expect(sendPushNotificationsAsyncSpy).toHaveBeenCalledTimes(1);
+
+        // 2. Device token-1 is replaced by token-2 (e.g., deleted/rotated on another path).
+        // Refreshing a1 must prune token-1 from in-memory badge tracking.
+        dbAccountPushTokenFindMany.mockResolvedValue([
+            { accountId: "a1", token: "ExponentPushToken[churn-2]" },
+        ]);
+        await refreshAccountActivityBadgePushes({ accountIds: ["a1"] });
+        expect(sendPushNotificationsAsyncSpy).toHaveBeenCalledTimes(2);
+
+        // 3. If token-1 is later re-registered with the same badge=1, it must NOT be suppressed
+        // by a stale leaked entry from step 1.
+        sendPushNotificationsAsyncSpy.mockClear();
+        dbAccountPushTokenFindMany.mockResolvedValue([
+            { accountId: "a1", token: "ExponentPushToken[churn-1]" },
+            { accountId: "a1", token: "ExponentPushToken[churn-2]" },
+        ]);
+        await refreshAccountActivityBadgePushes({ accountIds: ["a1"] });
+        expect(sendPushNotificationsAsyncSpy).toHaveBeenCalledTimes(1);
+        expect(sendPushNotificationsAsyncSpy.mock.calls[0]?.[0]).toEqual([
+            expect.objectContaining({ to: "ExponentPushToken[churn-1]", badge: 1 }),
+        ]);
+
+        // 4. When account a1 has 0 active push tokens, refresh must evict ALL tracked devices for a1.
+        sendPushNotificationsAsyncSpy.mockClear();
+        dbAccountPushTokenFindMany.mockResolvedValue([]);
+        await refreshAccountActivityBadgePushes({ accountIds: ["a1"] });
+        expect(sendPushNotificationsAsyncSpy).not.toHaveBeenCalled();
+
+        // Re-registering token-2 later must send badge=1 again (proving full eviction on 0 tokens).
+        dbAccountPushTokenFindMany.mockResolvedValue([
+            { accountId: "a1", token: "ExponentPushToken[churn-2]" },
+        ]);
+        await refreshAccountActivityBadgePushes({ accountIds: ["a1"] });
+        expect(sendPushNotificationsAsyncSpy).toHaveBeenCalledTimes(1);
+        expect(sendPushNotificationsAsyncSpy.mock.calls[0]?.[0]).toEqual([
+            expect.objectContaining({ to: "ExponentPushToken[churn-2]", badge: 1 }),
+        ]);
+
+        // 5. Bounded by active device liveness: cycling 200 distinct tokens retains only the 1 live token.
+        for (let i = 0; i < 200; i += 1) {
+            dbAccountPushTokenFindMany.mockResolvedValue([
+                { accountId: "a1", token: `ExponentPushToken[ephemeral-${i}]` },
+            ]);
+            await refreshAccountActivityBadgePushes({ accountIds: ["a1"] });
+        }
+        const getTrackedCount = (mod as Record<string, unknown>).getTrackedAccountActivityBadgeDeviceCountForTests as
+            | (() => number)
+            | undefined;
+        expect(getTrackedCount).toBeTypeOf("function");
+        expect(getTrackedCount!()).toBe(1);
+    });
 });
