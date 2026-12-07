@@ -289,47 +289,77 @@ export function createSidecarCdpDiagnosticsEventSource(
         start(subscriber: SidecarDiagnosticsEventSourceSubscriber): SidecarDiagnosticsEventSourceSubscription {
             let stopped = false;
             let storageEnabled = false;
+            let storageInFlight = false;
+            let storageDirty = false;
+            let titleInFlight = false;
+            let titleDirty = false;
             const active = () => !stopped && (!input.isEnabled || input.isEnabled());
             const publishStorage = async () => {
                 if (!active() || !storageEnabled) return;
+                if (storageInFlight) {
+                    storageDirty = true;
+                    return;
+                }
+                storageInFlight = true;
                 try {
-                    // Read names only. Values and cookies never enter this metadata collector.
-                    const result = record(await input.transport.dispatchPageCommand({ ...pageTarget(), method: 'Runtime.evaluate',
-                        params: { expression: `['localStorage','sessionStorage'].map(storageType => {
-                            try { const storage = window[storageType];
-                                return { storageType, keys: Array.from({ length: storage.length }, (_, i) => storage.key(i)) }; }
-                            catch { return { storageType, unavailable: true }; }
-                        })`, returnByValue: true } }));
-                    if (!active()) return;
-                    const inventories = record(result?.result)?.value;
-                    let reported = false;
-                    if (Array.isArray(inventories)) for (const raw of inventories) {
-                        const inventory = record(raw);
-                        if (!inventory || (inventory.storageType !== 'localStorage' && inventory.storageType !== 'sessionStorage')
-                            || !Array.isArray(inventory.keys)) continue;
-                        const keys = inventory.keys.filter((key): key is string => typeof key === 'string');
-                        subscriber.onCdpEvent({ capturedAtMs: now(), event: {
-                            kind: 'storage.keyInventory', storageType: inventory.storageType, keys,
-                        } });
-                        reported = true;
-                    }
-                    if (!reported) subscriber.onUnavailable({ capturedAtMs: now(), family: 'storage', reason: 'collector_unavailable' });
-                } catch (error) {
-                    if (active()) {
-                        input.onError?.(error);
-                        subscriber.onUnavailable({ capturedAtMs: now(), family: 'storage', reason: 'collector_unavailable' });
-                    }
+                    do {
+                        storageDirty = false;
+                        if (!active() || !storageEnabled) return;
+                        try {
+                            // Read names only. Values and cookies never enter this metadata collector.
+                            const result = record(await input.transport.dispatchPageCommand({ ...pageTarget(), method: 'Runtime.evaluate',
+                                params: { expression: `['localStorage','sessionStorage'].map(storageType => {
+                                    try { const storage = window[storageType];
+                                        return { storageType, keys: Array.from({ length: storage.length }, (_, i) => storage.key(i)) }; }
+                                    catch { return { storageType, unavailable: true }; }
+                                })`, returnByValue: true } }));
+                            if (!active()) return;
+                            const inventories = record(result?.result)?.value;
+                            let reported = false;
+                            if (Array.isArray(inventories)) for (const raw of inventories) {
+                                const inventory = record(raw);
+                                if (!inventory || (inventory.storageType !== 'localStorage' && inventory.storageType !== 'sessionStorage')
+                                    || !Array.isArray(inventory.keys)) continue;
+                                const keys = inventory.keys.filter((key): key is string => typeof key === 'string');
+                                subscriber.onCdpEvent({ capturedAtMs: now(), event: {
+                                    kind: 'storage.keyInventory', storageType: inventory.storageType, keys,
+                                } });
+                                reported = true;
+                            }
+                            if (!reported) subscriber.onUnavailable({ capturedAtMs: now(), family: 'storage', reason: 'collector_unavailable' });
+                        } catch (error) {
+                            if (active()) {
+                                input.onError?.(error);
+                                subscriber.onUnavailable({ capturedAtMs: now(), family: 'storage', reason: 'collector_unavailable' });
+                            }
+                        }
+                    } while (storageDirty && active() && storageEnabled);
+                } finally {
+                    storageInFlight = false;
                 }
             };
             const publishTitle = async () => {
                 if (!active()) return;
+                if (titleInFlight) {
+                    titleDirty = true;
+                    return;
+                }
+                titleInFlight = true;
                 try {
-                    const result = record(await input.transport.dispatchPageCommand({ ...pageTarget(),
-                        method: 'Runtime.evaluate', params: { expression: 'document.title', returnByValue: true } }));
-                    const title = record(result?.result)?.value;
-                    if (active() && typeof title === 'string') subscriber.onCdpEvent({ capturedAtMs: now(), event: { kind: 'page.info', title } });
-                } catch (error) {
-                    if (active()) input.onError?.(error);
+                    do {
+                        titleDirty = false;
+                        if (!active()) return;
+                        try {
+                            const result = record(await input.transport.dispatchPageCommand({ ...pageTarget(),
+                                method: 'Runtime.evaluate', params: { expression: 'document.title', returnByValue: true } }));
+                            const title = record(result?.result)?.value;
+                            if (active() && typeof title === 'string') subscriber.onCdpEvent({ capturedAtMs: now(), event: { kind: 'page.info', title } });
+                        } catch (error) {
+                            if (active()) input.onError?.(error);
+                        }
+                    } while (titleDirty && active());
+                } finally {
+                    titleInFlight = false;
                 }
             };
 

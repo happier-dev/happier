@@ -922,4 +922,91 @@ describe('browser diagnostics UI store', () => {
         // event data, so a secret stuffed into an untrusted event's data never reaches the projection.
         expect(JSON.stringify(projection)).not.toContain('secret');
     });
+
+    it('reconciles monotonic batches without full re-sorts and projects all families in a single pass', async () => {
+        const mod = await loadStoreModule();
+        if (!mod?.createBrowserDiagnosticsUiStore || !mod.applyBrowserDiagnosticEvents || !mod.selectBrowserDiagnosticsForView) return;
+
+        let state = mod.createBrowserDiagnosticsUiStore();
+        const initialEvents = Array.from({ length: 500 }, (_, i) => ({
+            v: 1,
+            eventId: `evt_${i}`,
+            browserSessionId: 'browser_session_1',
+            viewId: 'view_1',
+            navigationGeneration: 1,
+            capturedAtMs: 1_000 + i,
+            family: i % 2 === 0 ? 'network' : 'console',
+            kind: i % 2 === 0 ? 'network.finished' : 'console.entry',
+            fidelity: 'cdp',
+            trusted: true,
+            data: i % 2 === 0 ? { requestId: `req_${i}`, statusCode: 200 } : { level: 'log', text: `msg ${i}` },
+            redaction: { level: 'metadataOnly' },
+        }));
+        state = mod.applyBrowserDiagnosticEvents(state, { events: initialEvents });
+
+        const sortDescriptor = Object.getOwnPropertyDescriptor(Array.prototype, 'sort')!;
+        const filterDescriptor = Object.getOwnPropertyDescriptor(Array.prototype, 'filter')!;
+        const someDescriptor = Object.getOwnPropertyDescriptor(Array.prototype, 'some')!;
+        const origSort = Array.prototype.sort;
+        const origFilter = Array.prototype.filter;
+        const origSome = Array.prototype.some;
+        let largeSorts = 0;
+        let largeLinearPasses = 0;
+
+        Object.defineProperty(Array.prototype, 'sort', {
+            ...sortDescriptor,
+            value(this: unknown[], compareFn?: (a: unknown, b: unknown) => number) {
+                if (this.length >= 100) largeSorts++;
+                return origSort.call(this, compareFn);
+            },
+        });
+        Object.defineProperty(Array.prototype, 'filter', {
+            ...filterDescriptor,
+            value(this: unknown[], predicate: (value: unknown, index: number, array: unknown[]) => unknown, thisArg?: unknown) {
+                if (this.length >= 100) largeLinearPasses++;
+                return origFilter.call(this, predicate, thisArg);
+            },
+        });
+        Object.defineProperty(Array.prototype, 'some', {
+            ...someDescriptor,
+            value(this: unknown[], predicate: (value: unknown, index: number, array: unknown[]) => unknown, thisArg?: unknown) {
+                if (this.length >= 100) largeLinearPasses++;
+                return origSome.call(this, predicate, thisArg);
+            },
+        });
+
+        try {
+            state = mod.applyBrowserDiagnosticEvents(state, {
+                events: [{
+                    v: 1,
+                    eventId: 'evt_500',
+                    browserSessionId: 'browser_session_1',
+                    viewId: 'view_1',
+                    navigationGeneration: 1,
+                    capturedAtMs: 1_500,
+                    family: 'console',
+                    kind: 'console.entry',
+                    fidelity: 'cdp',
+                    trusted: true,
+                    data: { level: 'log', text: 'msg 500' },
+                    redaction: { level: 'metadataOnly' },
+                }],
+            });
+            const projection = mod.selectBrowserDiagnosticsForView(state, {
+                browserSessionId: 'browser_session_1',
+                viewId: 'view_1',
+            }) as { eventCount: number; families: readonly { family: string; status: string }[] };
+            expect(projection.eventCount).toBe(501);
+            expect(projection.families.find(f => f.family === 'console')?.status).toBe('available');
+            expect(projection.families.find(f => f.family === 'network')?.status).toBe('available');
+        } finally {
+            Object.defineProperty(Array.prototype, 'sort', sortDescriptor);
+            Object.defineProperty(Array.prototype, 'filter', filterDescriptor);
+            Object.defineProperty(Array.prototype, 'some', someDescriptor);
+        }
+
+        // Incremental monotonic append requires 0 full sorts; single-pass projection does <= 2 linear scans (vs 18+ before).
+        expect(largeSorts).toBe(0);
+        expect(largeLinearPasses).toBeLessThanOrEqual(2);
+    });
 });

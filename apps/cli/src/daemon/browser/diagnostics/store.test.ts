@@ -286,4 +286,69 @@ describe('daemon browser diagnostics store', () => {
         store.clearSession({ browserSessionId: 'browser_session_1' });
         expect(store.getSnapshot().events.map((event) => event.eventId)).toEqual(['other_session_event']);
     });
+
+    it('appends events and correlates network requests in O(1) amortized work without re-sorting retained history', async () => {
+        const { createBrowserDiagnosticsDaemonStore } = await import('./store');
+        const store = createBrowserDiagnosticsDaemonStore({ machineId: 'machine_1', maxEventsPerView: 1_000 });
+        const view = { browserSessionId: 'browser_session_1', viewId: 'view_1', navigationGeneration: 1 };
+        for (let i = 0; i < 500; i++) {
+            store.publishEvent(createEvent({
+                ...view,
+                eventId: `net_${i}`,
+                capturedAtMs: 1_000 + i,
+                data: { requestId: `req_${i}`, method: 'GET', url: `https://example.test/${i}` },
+            }));
+        }
+
+        const sortDescriptor = Object.getOwnPropertyDescriptor(Array.prototype, 'sort')!;
+        const filterDescriptor = Object.getOwnPropertyDescriptor(Array.prototype, 'filter')!;
+        const findDescriptor = Object.getOwnPropertyDescriptor(Array.prototype, 'find')!;
+        const origSort = Array.prototype.sort;
+        const origFilter = Array.prototype.filter;
+        const origFind = Array.prototype.find;
+        let sortCalls = 0;
+        let filterCalls = 0;
+        let findCalls = 0;
+
+        Object.defineProperty(Array.prototype, 'sort', {
+            ...sortDescriptor,
+            value(this: unknown[], compareFn?: (a: unknown, b: unknown) => number) {
+                if (this.length >= 100) sortCalls++;
+                return origSort.call(this, compareFn);
+            },
+        });
+        Object.defineProperty(Array.prototype, 'filter', {
+            ...filterDescriptor,
+            value(this: unknown[], predicate: (value: unknown, index: number, array: unknown[]) => unknown, thisArg?: unknown) {
+                if (this.length >= 100) filterCalls++;
+                return origFilter.call(this, predicate, thisArg);
+            },
+        });
+        Object.defineProperty(Array.prototype, 'find', {
+            ...findDescriptor,
+            value(this: unknown[], predicate: (value: unknown, index: number, array: unknown[]) => unknown, thisArg?: unknown) {
+                if (this.length >= 100) findCalls++;
+                return origFind.call(this, predicate, thisArg);
+            },
+        });
+
+        try {
+            store.publishEvent(createEvent({
+                ...view,
+                eventId: 'net_500',
+                capturedAtMs: 1_500,
+                data: { requestId: 'req_500', method: 'GET', url: 'https://example.test/500' },
+            }));
+            const found = store.getNetworkRequest({ ...view, requestId: 'req_250' });
+            expect(found?.eventId).toBe('net_250');
+        } finally {
+            Object.defineProperty(Array.prototype, 'sort', sortDescriptor);
+            Object.defineProperty(Array.prototype, 'filter', filterDescriptor);
+            Object.defineProperty(Array.prototype, 'find', findDescriptor);
+        }
+
+        expect(sortCalls).toBe(0);
+        expect(filterCalls).toBe(0);
+        expect(findCalls).toBe(0);
+    });
 });

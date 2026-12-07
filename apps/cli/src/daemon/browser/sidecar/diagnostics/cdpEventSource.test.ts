@@ -264,4 +264,55 @@ describe('createSidecarCdpDiagnosticsEventSource', () => {
         });
         expect(events).toHaveLength(1);
     });
+
+    it('coalesces concurrent DOMStorage bursts into single-flight Runtime.evaluate reads instead of N concurrent commands', async () => {
+        const transport = fakeEventTransport();
+        let storageEvalCount = 0;
+        let pendingResolvers: Array<() => void> = [];
+        let currentKeys = ['k0'];
+        transport.dispatchPageCommand.mockImplementation(async (input) => {
+            if (input.method !== 'Runtime.evaluate') return {};
+            if (input.params?.expression === 'document.title') return { result: { value: 'Burst' } };
+            storageEvalCount += 1;
+            const snapshot = [...currentKeys];
+            await new Promise<void>((resolve) => { pendingResolvers.push(resolve); });
+            return {
+                result: {
+                    value: [
+                        { storageType: 'localStorage', keys: snapshot },
+                        { storageType: 'sessionStorage', keys: [] },
+                    ],
+                },
+            };
+        });
+        const { events, subscriber } = captureSubscriber();
+        const subscription = createSidecarCdpDiagnosticsEventSource({ sourceId: 'burst', pageHandle, transport }).start(subscriber);
+
+        // Wait for initial startup storage Runtime.evaluate to start and settle it.
+        await vi.waitFor(() => expect(storageEvalCount).toBe(1));
+        pendingResolvers.shift()?.();
+        await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+            event: { kind: 'storage.keyInventory', storageType: 'localStorage', keys: ['k0'] },
+        })));
+
+        // Emit a burst of 20 DOMStorage notifications while the first burst read is in flight.
+        storageEvalCount = 0;
+        currentKeys = ['k0', 'k1'];
+        for (let i = 1; i <= 20; i++) {
+            currentKeys = ['k0', `k${i}`];
+            transport.emit({ method: 'DOMStorage.domStorageItemUpdated', sessionId: pageHandle.sessionId, params: {} });
+        }
+
+        // Only 1 Runtime.evaluate should be in flight during the burst (not 20).
+        expect(storageEvalCount).toBe(1);
+        // Settle the in-flight read -> triggers at most 1 trailing read with the latest keys ['k0', 'k20'].
+        pendingResolvers.shift()?.();
+        await vi.waitFor(() => expect(storageEvalCount).toBe(2));
+        pendingResolvers.shift()?.();
+        await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+            event: { kind: 'storage.keyInventory', storageType: 'localStorage', keys: ['k0', 'k20'] },
+        })));
+        expect(storageEvalCount).toBe(2);
+        subscription.stop();
+    });
 });

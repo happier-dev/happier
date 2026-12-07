@@ -390,4 +390,53 @@ describe('createSimulatorFrameProducerCaptureAdapter', () => {
         })]);
         expect(JSON.stringify(receipts)).not.toContain('payload');
     });
+
+    it('encodes Uint8Array subarrays zero-copy and reuses known byteLength without regex-scanning freshly encoded base64', async () => {
+        const offeredFrames: MachineLiveStreamFrameV1[] = [];
+        const backing = new Uint8Array(32 * 1024);
+        backing.fill(0xee);
+        const slice = backing.subarray(16, 16 + 4096);
+        slice[0] = 0x01;
+        slice[1] = 0x02;
+        slice[2] = 0x03;
+
+        const execDescriptor = Object.getOwnPropertyDescriptor(RegExp.prototype, 'exec')!;
+        const origExec = RegExp.prototype.exec;
+        let regexExecs = 0;
+        Object.defineProperty(RegExp.prototype, 'exec', {
+            ...execDescriptor,
+            value(this: RegExp, str: string) {
+                regexExecs += 1;
+                return origExec.call(this, str);
+            },
+        });
+
+        try {
+            const adapter = createSimulatorFrameProducerCaptureAdapter({
+                sourceId: 'ios-simulator:A1B2:screen',
+                sourceCodecs: ['image.mjpeg'],
+                producer: {
+                    start: async ({ emitFrame }) => {
+                        emitFrame({ codecId: 'image.mjpeg', payload: slice, keyframe: true });
+                        return { stop: () => undefined };
+                    },
+                },
+            });
+            const result = await adapter.start(startInput({
+                offerFrame: (frame) => {
+                    offeredFrames.push(frame);
+                    return { ok: true };
+                },
+            }));
+            expect(result).toMatchObject({ ok: true });
+        } finally {
+            Object.defineProperty(RegExp.prototype, 'exec', execDescriptor);
+        }
+
+        expect(offeredFrames).toHaveLength(1);
+        expect(offeredFrames[0]?.payloadSizeBytes).toBe(4096);
+        expect(Buffer.from(offeredFrames[0]!.payloadBase64, 'base64').subarray(0, 3)).toEqual(Buffer.from([0x01, 0x02, 0x03]));
+        // Encoding a binary Uint8Array already produces canonical base64 of known byteLength; 0 regex scans needed.
+        expect(regexExecs).toBe(0);
+    });
 });

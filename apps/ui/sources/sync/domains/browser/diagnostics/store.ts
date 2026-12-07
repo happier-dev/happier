@@ -385,8 +385,32 @@ function projectFamily(
     };
 }
 
+function compareEvents(a: BrowserDiagnosticEventV1, b: BrowserDiagnosticEventV1): number {
+    return a.capturedAtMs - b.capturedAtMs || a.eventId.localeCompare(b.eventId);
+}
+
 function sortEvents(events: BrowserDiagnosticEventV1[]): readonly BrowserDiagnosticEventV1[] {
-    return events.sort((a, b) => a.capturedAtMs - b.capturedAtMs || a.eventId.localeCompare(b.eventId));
+    return events.sort(compareEvents);
+}
+
+function mergeSortedEvents(
+    existing: readonly BrowserDiagnosticEventV1[],
+    added: readonly BrowserDiagnosticEventV1[],
+): readonly BrowserDiagnosticEventV1[] {
+    const merged: BrowserDiagnosticEventV1[] = new Array(existing.length + added.length);
+    let i = 0;
+    let j = 0;
+    let k = 0;
+    while (i < existing.length && j < added.length) {
+        if (compareEvents(existing[i]!, added[j]!) <= 0) {
+            merged[k++] = existing[i++]!;
+        } else {
+            merged[k++] = added[j++]!;
+        }
+    }
+    while (i < existing.length) merged[k++] = existing[i++]!;
+    while (j < added.length) merged[k++] = added[j++]!;
+    return merged;
 }
 
 function acceptedDiagnosticValuesEqual(left: unknown, right: unknown): boolean {
@@ -435,30 +459,54 @@ function reconcileViewEvents(
     incoming: readonly BrowserDiagnosticEventV1[],
 ): BrowserDiagnosticsViewState | undefined {
     let generation = view?.navigationGeneration ?? incoming[0]!.navigationGeneration;
+    let resetGeneration = !view || view.events.length === 0;
     const byId = new Map(view?.events.map(event => [event.eventId, event]));
     let changed = false;
+    let hasUpsert = false;
     let updatedAtMs = view?.updatedAtMs ?? 0;
+    const appendedById = new Map<string, BrowserDiagnosticEventV1>();
     for (const event of incoming) {
         if (event.navigationGeneration < generation) continue;
         if (event.navigationGeneration > generation) {
             generation = event.navigationGeneration;
             byId.clear();
+            appendedById.clear();
+            resetGeneration = true;
+            hasUpsert = false;
             changed = true;
         }
         const id = event.eventId;
         const previous = byId.get(id);
         if (previous && acceptedDiagnosticValuesEqual(previous, event)) continue;
+        if (previous && !appendedById.has(id)) {
+            hasUpsert = true;
+        } else if (!resetGeneration) {
+            appendedById.set(id, event);
+        }
         byId.set(id, event);
         updatedAtMs = Math.max(updatedAtMs, event.capturedAtMs);
         changed = true;
     }
     if (!changed) return view;
     const identity = incoming[0]!;
+    let events: readonly BrowserDiagnosticEventV1[];
+    if (!resetGeneration && !hasUpsert && view && view.events.length > 0) {
+        const added = [...appendedById.values()];
+        if (added.length > 1) added.sort(compareEvents);
+        const tail = view.events[view.events.length - 1]!;
+        events = added.length === 0
+            ? view.events
+            : compareEvents(tail, added[0]!) <= 0
+                ? [...view.events, ...added]
+                : mergeSortedEvents(view.events, added);
+    } else {
+        events = sortEvents([...byId.values()]);
+    }
     return {
         browserSessionId: identity.browserSessionId,
         viewId: identity.viewId,
         navigationGeneration: generation,
-        events: sortEvents([...byId.values()]),
+        events,
         updatedAtMs,
         ...(view?.navigationGeneration === generation && view.snapshotState ? { snapshotState: view.snapshotState } : {}),
     };
@@ -561,28 +609,105 @@ export function selectBrowserDiagnosticsForView(
         };
     }
 
-    const events = view.events.filter(event => !isBrowserDiagnosticLifecycleEvent(event));
     const disconnected = view.snapshotState?.connection === 'disconnected';
-    const hasIndependentContent = events.some(event => event.fidelity !== 'cdp');
+    const consumedSet = input.consumedFamilies ? new Set(input.consumedFamilies) : null;
+    type FamilyAccumulator = {
+        latestEvent: BrowserDiagnosticEventV1;
+        latestLifecycle: BrowserDiagnosticEventV1 | undefined;
+        fidelity: BrowserDiagnosticFidelityV1;
+        trusted: boolean;
+        hasIndependentSource: boolean;
+    };
+    const byFamily = new Map<BrowserDiagnosticFamilyV1, FamilyAccumulator>();
+    const projectedContentEvents: BrowserDiagnosticEventProjection[] = [];
+    let overallFidelity: BrowserDiagnosticFidelityV1 = 'unavailable';
+    let overallTrusted = true;
+    let contentEventCount = 0;
+    let hasIndependentContent = false;
+
+    for (let index = 0; index < view.events.length; index += 1) {
+        const event = view.events[index]!;
+        const isLifecycle = isBrowserDiagnosticLifecycleEvent(event);
+        overallFidelity = pickHigherFidelity(overallFidelity, event.fidelity);
+        if (!event.trusted) overallTrusted = false;
+
+        if (!isLifecycle) {
+            contentEventCount += 1;
+            if (event.fidelity !== 'cdp') hasIndependentContent = true;
+            if (!consumedSet || consumedSet.has(event.family)) {
+                projectedContentEvents.push(projectEvent(event));
+            }
+        }
+
+        const existingFamily = byFamily.get(event.family);
+        if (!existingFamily) {
+            byFamily.set(event.family, {
+                latestEvent: event,
+                latestLifecycle: isLifecycle ? event : undefined,
+                fidelity: pickHigherFidelity('unavailable', event.fidelity),
+                trusted: event.trusted,
+                hasIndependentSource: event.fidelity !== 'cdp' && event.fidelity !== 'unavailable',
+            });
+        } else {
+            existingFamily.latestEvent = event;
+            if (isLifecycle) existingFamily.latestLifecycle = event;
+            existingFamily.fidelity = pickHigherFidelity(existingFamily.fidelity, event.fidelity);
+            if (!event.trusted) existingFamily.trusted = false;
+            if (event.fidelity !== 'cdp' && event.fidelity !== 'unavailable') {
+                existingFamily.hasIndependentSource = true;
+            }
+        }
+    }
+
+    const families: BrowserDiagnosticFamilyProjection[] = BROWSER_DIAGNOSTIC_FAMILIES.map((family) => {
+        const acc = byFamily.get(family);
+        if (!acc) {
+            return {
+                family,
+                status: 'unavailable',
+                fidelity: 'unavailable',
+                trusted: false,
+                reasonCode: 'unsupported_fidelity',
+            };
+        }
+        const effectiveEvent = acc.latestLifecycle?.kind === 'collector.degraded'
+            ? acc.latestLifecycle
+            : acc.latestEvent;
+        let projection: BrowserDiagnosticFamilyProjection;
+        if (effectiveEvent.kind === 'diagnostics.unavailable') {
+            projection = {
+                family,
+                status: 'unavailable',
+                fidelity: effectiveEvent.fidelity,
+                trusted: effectiveEvent.trusted,
+                ...(effectiveEvent.unavailableReason ? { reasonCode: effectiveEvent.unavailableReason } : {}),
+            };
+        } else {
+            projection = {
+                family,
+                status: effectiveEvent.kind === 'collector.degraded' ? 'stale' : 'available',
+                ...(effectiveEvent.kind === 'collector.degraded' && typeof effectiveEvent.data.reasonCode === 'string'
+                    ? { reasonCode: effectiveEvent.data.reasonCode } : {}),
+                fidelity: acc.fidelity,
+                trusted: acc.trusted,
+            };
+        }
+        return disconnected && !acc.hasIndependentSource && projection.status !== 'unavailable'
+            ? { ...projection, status: 'stale', reasonCode: view.snapshotState?.reasonCode }
+            : projection;
+    });
+
     return {
-        status: disconnected && !hasIndependentContent ? events.length > 0 ? 'stale' : 'unavailable' : 'available',
+        status: disconnected && !hasIndependentContent ? contentEventCount > 0 ? 'stale' : 'unavailable' : 'available',
         sourceKind: 'browserDiagnostics',
         browserSessionId: view.browserSessionId,
         viewId: view.viewId,
         navigationGeneration: view.navigationGeneration,
-        fidelity: view.events.reduce<BrowserDiagnosticFidelityV1>(
-            (fidelity, event) => pickHigherFidelity(fidelity, event.fidelity),
-            'unavailable',
-        ),
-        trusted: view.events.every((event) => event.trusted),
-        eventCount: events.length,
-        families: BROWSER_DIAGNOSTIC_FAMILIES.map((family) => {
-            const projection = projectFamily(family, view.events);
-            const hasIndependentSource = view.events.some(event => event.family === family && event.fidelity !== 'cdp' && event.fidelity !== 'unavailable');
-            return disconnected && !hasIndependentSource && projection.status !== 'unavailable'
-                ? { ...projection, status: 'stale', reasonCode: view.snapshotState?.reasonCode } : projection;
-        }),
-        events: events.filter(event => !input.consumedFamilies || input.consumedFamilies.includes(event.family)).map(projectEvent),
+        fidelity: overallFidelity,
+        trusted: overallTrusted,
+        eventCount: contentEventCount,
+        families,
+        events: projectedContentEvents,
         ...(view.snapshotState ? { connection: view.snapshotState.connection, reasonCode: view.snapshotState.reasonCode,
             ...(view.snapshotState.actionFailure ? { actionFailure: view.snapshotState.actionFailure } : {}),
             evictedEventCount: view.snapshotState.evictedEventCount ?? 0,

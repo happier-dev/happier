@@ -18,15 +18,19 @@ type BrowserDiagnosticsRetainedEvent = Readonly<{
     revision: number;
 }>;
 
-type BrowserDiagnosticsDaemonViewState = Readonly<{
-    browserSessionId: string;
-    viewId: string;
-    navigationGeneration: number;
-    events: readonly BrowserDiagnosticsRetainedEvent[];
-    eventsByRevision: readonly BrowserDiagnosticsRetainedEvent[];
+type BrowserDiagnosticsDaemonViewState = {
+    readonly browserSessionId: string;
+    readonly viewId: string;
+    readonly navigationGeneration: number;
+    readonly events: BrowserDiagnosticsRetainedEvent[];
+    readonly eventsByRevision: BrowserDiagnosticsRetainedEvent[];
+    readonly byEventId: Map<string, BrowserDiagnosticsRetainedEvent>;
+    readonly lifecycleByFamily: Map<string, BrowserDiagnosticsRetainedEvent>;
+    readonly networkByRequestId: Map<string, BrowserDiagnosticsRetainedEvent>;
+    contentCount: number;
     revision: number;
     evictedEventCount: number;
-}>;
+};
 
 type BrowserDiagnosticsDaemonDiagnostic = {
     code: 'invalid_event' | 'stale_navigation';
@@ -61,39 +65,169 @@ function compareEvents(a: BrowserDiagnosticEventV1, b: BrowserDiagnosticEventV1)
     return a.capturedAtMs - b.capturedAtMs || a.eventId.localeCompare(b.eventId);
 }
 
-function appendBoundedEvent(
-    view: BrowserDiagnosticsDaemonViewState | undefined,
-    event: BrowserDiagnosticEventV1,
-    maxEventsPerView: number,
-    revision: number,
-): BrowserDiagnosticsDaemonViewState {
-    const previousEvents = view && event.navigationGeneration === view.navigationGeneration
-        ? view.events
-        : [];
-    const dedupedEvents = previousEvents.filter(({ event: previous }) => previous.eventId !== event.eventId
-        && !(isBrowserDiagnosticLifecycleEvent(event) && isBrowserDiagnosticLifecycleEvent(previous) && previous.family === event.family));
-    const published = { event, revision };
-    const retained = [...dedupedEvents, published];
-    const lifecycle = retained.filter(({ event }) => isBrowserDiagnosticLifecycleEvent(event));
-    const content = retained.filter(({ event }) => !isBrowserDiagnosticLifecycleEvent(event))
-        .sort((a, b) => compareEvents(a.event, b.event));
-    const evictedEventCount = (view?.navigationGeneration === event.navigationGeneration ? view.evictedEventCount : 0)
-        + Math.max(0, content.length - maxEventsPerView);
-    const events = [...lifecycle, ...content.slice(-maxEventsPerView)].sort((a, b) => compareEvents(a.event, b.event));
-    // Index the same retained records in publication order. Capture order can differ
-    // after upserts; cursor reads must not walk unchanged history to find revisions.
-    const retainedEvents = new Set(events);
-    const eventsByRevision = (view?.eventsByRevision ?? []).filter(entry => retainedEvents.has(entry));
-    if (retainedEvents.has(published)) eventsByRevision.push(published);
+function createViewState(event: BrowserDiagnosticEventV1): BrowserDiagnosticsDaemonViewState {
     return {
         browserSessionId: event.browserSessionId,
         viewId: event.viewId,
         navigationGeneration: event.navigationGeneration,
-        revision,
-        evictedEventCount,
-        events,
-        eventsByRevision,
+        events: [],
+        eventsByRevision: [],
+        byEventId: new Map(),
+        lifecycleByFamily: new Map(),
+        networkByRequestId: new Map(),
+        contentCount: 0,
+        revision: 0,
+        evictedEventCount: 0,
     };
+}
+
+function findSortedInsertIndex(
+    events: readonly BrowserDiagnosticsRetainedEvent[],
+    event: BrowserDiagnosticEventV1,
+): number {
+    let low = 0;
+    let high = events.length;
+    while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (compareEvents(events[mid]!.event, event) <= 0) low = mid + 1;
+        else high = mid;
+    }
+    return low;
+}
+
+function findExactEventIndex(
+    events: readonly BrowserDiagnosticsRetainedEvent[],
+    target: BrowserDiagnosticsRetainedEvent,
+): number {
+    let low = 0;
+    let high = events.length;
+    while (low < high) {
+        const mid = (low + high) >>> 1;
+        const cmp = compareEvents(events[mid]!.event, target.event);
+        if (cmp < 0) low = mid + 1;
+        else high = mid;
+    }
+    for (let index = low; index < events.length; index += 1) {
+        if (events[index] === target) return index;
+        if (compareEvents(events[index]!.event, target.event) !== 0) break;
+    }
+    return events.indexOf(target);
+}
+
+function findExactRevisionIndex(
+    eventsByRevision: readonly BrowserDiagnosticsRetainedEvent[],
+    target: BrowserDiagnosticsRetainedEvent,
+): number {
+    let low = 0;
+    let high = eventsByRevision.length - 1;
+    while (low <= high) {
+        const mid = (low + high) >>> 1;
+        const rev = eventsByRevision[mid]!.revision;
+        if (rev === target.revision) return mid;
+        if (rev < target.revision) low = mid + 1;
+        else high = mid - 1;
+    }
+    return -1;
+}
+
+function readNetworkRequestId(event: BrowserDiagnosticEventV1): string | null {
+    if (event.family !== 'network') return null;
+    const requestId = event.data.requestId;
+    return typeof requestId === 'string' && requestId.length > 0 ? requestId : null;
+}
+
+function removeRetainedEntry(
+    view: BrowserDiagnosticsDaemonViewState,
+    entry: BrowserDiagnosticsRetainedEvent,
+): void {
+    const eventIdx = findExactEventIndex(view.events, entry);
+    if (eventIdx >= 0) view.events.splice(eventIdx, 1);
+    const revIdx = findExactRevisionIndex(view.eventsByRevision, entry);
+    if (revIdx >= 0) view.eventsByRevision.splice(revIdx, 1);
+    if (view.byEventId.get(entry.event.eventId) === entry) {
+        view.byEventId.delete(entry.event.eventId);
+    }
+    if (isBrowserDiagnosticLifecycleEvent(entry.event)) {
+        if (view.lifecycleByFamily.get(entry.event.family) === entry) {
+            view.lifecycleByFamily.delete(entry.event.family);
+        }
+    } else {
+        view.contentCount -= 1;
+    }
+    const requestId = readNetworkRequestId(entry.event);
+    if (requestId && view.networkByRequestId.get(requestId) === entry) {
+        view.networkByRequestId.delete(requestId);
+        // Preserve earliest remaining event for this requestId if another exists.
+        for (const candidate of view.events) {
+            if (readNetworkRequestId(candidate.event) === requestId) {
+                view.networkByRequestId.set(requestId, candidate);
+                break;
+            }
+        }
+    }
+}
+
+function appendBoundedEvent(
+    existing: BrowserDiagnosticsDaemonViewState | undefined,
+    event: BrowserDiagnosticEventV1,
+    maxEventsPerView: number,
+    revision: number,
+): BrowserDiagnosticsDaemonViewState {
+    const view = existing && event.navigationGeneration === existing.navigationGeneration
+        ? existing
+        : createViewState(event);
+
+    const previousById = view.byEventId.get(event.eventId);
+    if (previousById) removeRetainedEntry(view, previousById);
+
+    const isLifecycle = isBrowserDiagnosticLifecycleEvent(event);
+    if (isLifecycle) {
+        const previousLifecycle = view.lifecycleByFamily.get(event.family);
+        if (previousLifecycle && previousLifecycle !== previousById) {
+            removeRetainedEntry(view, previousLifecycle);
+        }
+    }
+
+    const published: BrowserDiagnosticsRetainedEvent = { event, revision };
+    const len = view.events.length;
+    if (len === 0 || compareEvents(view.events[len - 1]!.event, event) <= 0) {
+        view.events.push(published);
+    } else {
+        const insertIdx = findSortedInsertIndex(view.events, event);
+        view.events.splice(insertIdx, 0, published);
+    }
+    view.eventsByRevision.push(published);
+    view.byEventId.set(event.eventId, published);
+    if (isLifecycle) {
+        view.lifecycleByFamily.set(event.family, published);
+    } else {
+        view.contentCount += 1;
+    }
+    const requestId = readNetworkRequestId(event);
+    if (requestId) {
+        const currentNetwork = view.networkByRequestId.get(requestId);
+        if (!currentNetwork || compareEvents(event, currentNetwork.event) < 0) {
+            view.networkByRequestId.set(requestId, published);
+        }
+    }
+
+    while (view.contentCount > maxEventsPerView) {
+        // Evict the oldest non-lifecycle event (at index 0 or right after the few lifecycle records).
+        let oldestContent: BrowserDiagnosticsRetainedEvent | undefined;
+        for (let index = 0; index < view.events.length; index += 1) {
+            const candidate = view.events[index]!;
+            if (!isBrowserDiagnosticLifecycleEvent(candidate.event)) {
+                oldestContent = candidate;
+                break;
+            }
+        }
+        if (!oldestContent) break;
+        removeRetainedEntry(view, oldestContent);
+        view.evictedEventCount += 1;
+    }
+
+    view.revision = revision;
+    return view;
 }
 
 export function createBrowserDiagnosticsDaemonStore(input: Readonly<{
@@ -144,7 +278,9 @@ export function createBrowserDiagnosticsDaemonStore(input: Readonly<{
             return { status: 'rejected', reason: 'stale_navigation' };
         }
 
-        const previous = existing?.events.find(previous => previous.event.eventId === event.eventId)?.event;
+        const previous = existing && existing.navigationGeneration === event.navigationGeneration
+            ? existing.byEventId.get(event.eventId)?.event
+            : undefined;
         const previousPrivate = previous ? privateRequests.get(previous) : undefined;
         if (privateRequest) privateRequests.set(event, { ...previousPrivate, ...privateRequest,
             requestExtraInfo: [...previousPrivate?.requestExtraInfo ?? [], ...privateRequest.requestExtraInfo ?? []],
@@ -176,12 +312,12 @@ export function createBrowserDiagnosticsDaemonStore(input: Readonly<{
         getNetworkRequest(request) {
             const view = viewsByKey.get(browserViewKey(request));
             return view?.navigationGeneration === request.navigationGeneration
-                ? view.events.find(({ event }) => event.family === 'network' && event.data.requestId === request.requestId)?.event : undefined;
+                ? view.networkByRequestId.get(request.requestId)?.event : undefined;
         },
         getPrivateNetworkRequest(request) {
             const view = viewsByKey.get(browserViewKey(request));
             const event = view?.navigationGeneration === request.navigationGeneration
-                ? view.events.find(({ event }) => event.family === 'network' && event.data.requestId === request.requestId)?.event : undefined;
+                ? view.networkByRequestId.get(request.requestId)?.event : undefined;
             const privateRequest = event ? privateRequests.get(event) : undefined;
             return event && privateRequest ? { event, privateRequest } : undefined;
         },

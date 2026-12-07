@@ -80,4 +80,42 @@ describe('live-stream viewer transport', () => {
         transport.send(stop);
         expect(emit).not.toHaveBeenCalled();
     });
+
+    it('validates each inbound and outbound frame envelope once instead of re-parsing across transport and payload codec', async () => {
+        const streamV1 = await import('@happier-dev/protocol/machines/peer/mediation/stream/v1');
+        const wireSpy = vi.spyOn(streamV1.MachineLiveStreamRelayEnvelopeV1Schema, 'safeParse');
+        const decodedSpy = vi.spyOn(streamV1.MachineLiveStreamDecodedEnvelopeV1Schema, 'safeParse');
+
+        const sealed = await sealMachineLiveStreamEnvelopeV1(frame, { mode: 'plain' });
+        if (!sealed.ok) throw new Error(sealed.code);
+        wireSpy.mockClear();
+        decodedSpy.mockClear();
+
+        const emit = vi.fn();
+        const deliver = vi.fn();
+        const onError = vi.fn();
+        const transport = createMachineLiveStreamSocketTransport({
+            emit,
+            deliver,
+            onError,
+            resolveContent: async () => ({ mode: 'plain' }),
+            isCurrent: () => true,
+        });
+
+        transport.receive(sealed.value);
+        await vi.waitFor(() => expect(deliver).toHaveBeenCalledWith(frame));
+        expect(wireSpy).toHaveBeenCalledTimes(1);
+        expect(decodedSpy).toHaveBeenCalledTimes(0);
+
+        wireSpy.mockClear();
+        decodedSpy.mockClear();
+        transport.send(frame);
+        await vi.waitFor(() => expect(emit).toHaveBeenCalled());
+        expect(decodedSpy).toHaveBeenCalledTimes(1);
+        expect(wireSpy).toHaveBeenCalledTimes(0);
+        expect(onError).not.toHaveBeenCalled();
+
+        wireSpy.mockRestore();
+        decodedSpy.mockRestore();
+    });
 });

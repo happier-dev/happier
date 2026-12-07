@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../../../../lazyZodSchema.js';
 import { z } from '../../../../zodRuntimePolicy.js';
 import { createCanonicalJsonSigningInput } from '../../../../crypto/canonicalJson.js';
-import { decodeBase64, encodeBase64 } from '../../../../crypto/base64.js';
+import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../../../../crypto/base64.js';
 import {
   MachineLiveStreamDecodedEnvelopeV1Schema,
   MachineLiveStreamRelayEnvelopeV1Schema,
@@ -35,6 +35,47 @@ export function hasMachineLiveStreamSensitiveContentV1(envelope: MachineLiveStre
   return envelope.message.kind === 'frame' || envelope.message.kind === 'sideband_control';
 }
 
+const DECODED_FRAME_ALLOWED_KEYS = new Set([
+  'v',
+  'streamId',
+  'sequence',
+  'timestampMs',
+  'payloadKind',
+  'payloadEncoding',
+  'payloadBase64',
+  'payloadSizeBytes',
+  'codecId',
+]);
+
+function hasOnlyAllowedFrameKeys(message: Record<string, unknown>, frame: Record<string, unknown>): boolean {
+  for (const key of Object.keys(message)) {
+    if (key !== 'kind' && key !== 'frame') return false;
+  }
+  for (const key of Object.keys(frame)) {
+    if (!DECODED_FRAME_ALLOWED_KEYS.has(key)) return false;
+  }
+  return true;
+}
+
+function matchesBoundWireFrame(
+  authEnvelope: MachineLiveStreamRelayEnvelopeV1,
+  authFrame: Extract<MachineLiveStreamRelayEnvelopeV1['message'], { kind: 'frame' }>['frame'],
+  wire: MachineLiveStreamWireEnvelopeV1,
+  wireFrame: Extract<MachineLiveStreamWireEnvelopeV1['message'], { kind: 'frame' }>['frame'],
+): boolean {
+  return authEnvelope.v === wire.v
+    && authEnvelope.sourceMachineId === wire.sourceMachineId
+    && authEnvelope.targetMachineId === wire.targetMachineId
+    && authEnvelope.viewerSocketId === wire.viewerSocketId
+    && authFrame.v === wireFrame.v
+    && authFrame.streamId === wireFrame.streamId
+    && authFrame.sequence === wireFrame.sequence
+    && authFrame.timestampMs === wireFrame.timestampMs
+    && authFrame.payloadKind === wireFrame.payloadKind
+    && authFrame.payloadEncoding === wireFrame.payloadEncoding
+    && authFrame.codecId === wireFrame.codecId;
+}
+
 function projectPayload(envelope: MachineLiveStreamRelayEnvelopeV1, ciphertext?: string): MachineLiveStreamWireEnvelopeV1 {
   const message = envelope.message;
   if (message.kind === 'frame') {
@@ -59,14 +100,58 @@ export async function sealMachineLiveStreamEnvelopeV1(
 ): Promise<Result<MachineLiveStreamWireEnvelopeV1>> {
   const parsed = MachineLiveStreamDecodedEnvelopeV1Schema.safeParse(input);
   if (!parsed.success) return { ok: false, code: 'stream_payload_invalid' };
-  if (!hasMachineLiveStreamSensitiveContentV1(parsed.data) || content.mode === 'plain') {
-    try { return { ok: true, value: projectPayload(parsed.data) }; }
+  const envelope = parsed.data;
+  if (envelope.message.kind === 'frame') {
+    if (!hasOnlyAllowedFrameKeys(envelope.message, envelope.message.frame)) {
+      return { ok: false, code: 'stream_payload_invalid' };
+    }
+    const { payloadBase64, payloadSizeBytes, ...header } = envelope.message.frame;
+    if (content.mode === 'plain') {
+      return {
+        ok: true,
+        value: {
+          ...envelope,
+          message: {
+            kind: 'frame',
+            frame: {
+              ...header,
+              payload: { t: 'plain', v: payloadBase64 },
+              payloadSizeBytes,
+            },
+          },
+        },
+      };
+    }
+    if (!content.cipher) return { ok: false, code: 'stream_encryption_material_unavailable' };
+    try {
+      const c = await content.cipher.encryptRaw({ purpose: 'machine_live_stream_v1', envelope });
+      if (typeof c !== 'string') return { ok: false, code: 'stream_encryption_failed' };
+      const ciphertextBytes = readCanonicalPaddedBase64DecodedLength(c);
+      if (ciphertextBytes === null) return { ok: false, code: 'stream_encryption_failed' };
+      return {
+        ok: true,
+        value: {
+          ...envelope,
+          message: {
+            kind: 'frame',
+            frame: {
+              ...header,
+              payload: { t: 'encrypted', c },
+              payloadSizeBytes: ciphertextBytes,
+            },
+          },
+        },
+      };
+    } catch { return { ok: false, code: 'stream_encryption_failed' }; }
+  }
+  if (!hasMachineLiveStreamSensitiveContentV1(envelope) || content.mode === 'plain') {
+    try { return { ok: true, value: projectPayload(envelope) }; }
     catch { return { ok: false, code: 'stream_payload_invalid' }; }
   }
   if (!content.cipher) return { ok: false, code: 'stream_encryption_material_unavailable' };
   try {
-    const c = await content.cipher.encryptRaw({ purpose: 'machine_live_stream_v1', envelope: parsed.data });
-    return { ok: true, value: projectPayload(parsed.data, c) };
+    const c = await content.cipher.encryptRaw({ purpose: 'machine_live_stream_v1', envelope });
+    return { ok: true, value: projectPayload(envelope, c) };
   } catch { return { ok: false, code: 'stream_encryption_failed' }; }
 }
 
@@ -78,18 +163,31 @@ export async function openMachineLiveStreamEnvelopeV1(
   const wire = parsed.data;
   const message = wire.message;
   if (message.kind !== 'frame' && message.kind !== 'sideband_control') {
-    return { ok: true, value: MachineLiveStreamDecodedEnvelopeV1Schema.parse(wire) };
+    return { ok: true, value: wire as MachineLiveStreamRelayEnvelopeV1 };
   }
   const payload = message.kind === 'frame' ? message.frame.payload : message.control.payload;
   if ((content.mode === 'plain') !== (payload.t === 'plain')) return { ok: false, code: 'stream_payload_mode_mismatch' };
   if (payload.t === 'plain') {
-    const frameHeader = message.kind === 'frame'
-      ? (({ payload: _payload, ...header }) => header)(message.frame) : null;
-    const decoded = message.kind === 'frame'
-      ? { ...wire, message: { kind: 'frame', frame: {
-        ...frameHeader, payloadBase64: payload.v,
-      } } }
-      : { ...wire, message: { kind: 'sideband_control', control: payload.v } };
+    if (message.kind === 'frame') {
+      // `wire` was already strictly validated by `MachineLiveStreamRelayEnvelopeV1Schema`, including
+      // canonical base64 and decoded byte length matching `payloadSizeBytes`.
+      const { payload: wirePayload, ...header } = message.frame;
+      if (wirePayload.t !== 'plain') return { ok: false, code: 'stream_payload_mode_mismatch' };
+      return {
+        ok: true,
+        value: {
+          ...wire,
+          message: {
+            kind: 'frame',
+            frame: {
+              ...header,
+              payloadBase64: wirePayload.v,
+            },
+          },
+        },
+      };
+    }
+    const decoded = { ...wire, message: { kind: 'sideband_control', control: payload.v } };
     const result = MachineLiveStreamDecodedEnvelopeV1Schema.safeParse(decoded);
     if (!result.success) return { ok: false, code: 'stream_payload_invalid' };
     if (createCanonicalJsonSigningInput(projectPayload(result.data)) !== createCanonicalJsonSigningInput(wire)) {
@@ -103,6 +201,19 @@ export async function openMachineLiveStreamEnvelopeV1(
     if (!authenticated.success) return { ok: false, code: 'stream_payload_authentication_failed' };
     // Reconstruct all clear routing, stream and frame headers from authenticated content.
     // A substituted machine/tab/sequence/stream cannot decrypt into a different live flow.
+    if (message.kind === 'frame') {
+      const authEnvelope = authenticated.data.envelope;
+      if (authEnvelope.message.kind !== 'frame') {
+        return { ok: false, code: 'stream_payload_binding_mismatch' };
+      }
+      if (!hasOnlyAllowedFrameKeys(authEnvelope.message, authEnvelope.message.frame)) {
+        return { ok: false, code: 'stream_payload_authentication_failed' };
+      }
+      if (!matchesBoundWireFrame(authEnvelope, authEnvelope.message.frame, wire, message.frame)) {
+        return { ok: false, code: 'stream_payload_binding_mismatch' };
+      }
+      return { ok: true, value: authEnvelope };
+    }
     if (createCanonicalJsonSigningInput(projectPayload(authenticated.data.envelope, payload.c)) !== createCanonicalJsonSigningInput(wire)) {
       return { ok: false, code: 'stream_payload_binding_mismatch' };
     }

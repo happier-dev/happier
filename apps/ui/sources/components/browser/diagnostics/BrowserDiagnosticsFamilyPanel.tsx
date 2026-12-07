@@ -296,21 +296,26 @@ export function sanitizeTestIdPart(input: string): string {
     return input.replace(/[^A-Za-z0-9_-]+/g, '_');
 }
 
+const NUMBER_FORMAT_INT = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
+const NUMBER_FORMAT_1 = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+const NUMBER_FORMAT_2 = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+const NUMBER_FORMAT_3 = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 });
+
 export function formatNumber(value: number): string {
-    return new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(value);
+    return NUMBER_FORMAT_INT.format(value);
 }
 
 export function formatDurationMs(value: number): string {
     if (value >= 1000) {
-        return `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(value / 1000)} s`;
+        return `${NUMBER_FORMAT_2.format(value / 1000)} s`;
     }
-    return `${new Intl.NumberFormat(undefined, { maximumFractionDigits: value < 10 ? 1 : 0 }).format(value)} ms`;
+    return `${(value < 10 ? NUMBER_FORMAT_1 : NUMBER_FORMAT_INT).format(value)} ms`;
 }
 
 export function formatBytes(value: number): string {
     if (value < 1024) return `${formatNumber(value)} B`;
-    if (value < 1024 * 1024) return `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(value / 1024)} kB`;
-    return `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(value / (1024 * 1024))} MB`;
+    if (value < 1024 * 1024) return `${NUMBER_FORMAT_1.format(value / 1024)} kB`;
+    return `${NUMBER_FORMAT_1.format(value / (1024 * 1024))} MB`;
 }
 
 export function formatClockTime(epochMs: number): string {
@@ -393,7 +398,7 @@ function familyStatusTestIdPart(status: BrowserDiagnosticsStatus): string {
 
 export function formatBrowserDiagnosticFieldValue(value: string | number | boolean): string {
     if (typeof value === 'number') {
-        return new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 }).format(value);
+        return NUMBER_FORMAT_3.format(value);
     }
     if (typeof value === 'boolean') {
         return value ? t('common.yes') : t('common.no');

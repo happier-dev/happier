@@ -134,10 +134,24 @@ function payloadKindForFrame(
     return null;
 }
 
-function payloadToBase64(payload: SimulatorCaptureFramePayload['payload']): string | null {
-    if (typeof payload === 'string') return payload.length > 0 ? payload : null;
+function payloadToBase64AndSize(
+    payload: SimulatorCaptureFramePayload['payload'],
+): Readonly<{ payloadBase64: string; payloadSizeBytes: number }> | null {
+    if (typeof payload === 'string') {
+        if (payload.length === 0) return null;
+        return {
+            payloadBase64: payload,
+            payloadSizeBytes: getMachineLiveStreamPayloadDecodedByteLength(payload),
+        };
+    }
     if (payload.byteLength <= 0) return null;
-    return Buffer.from(payload).toString('base64');
+    const view = Buffer.isBuffer(payload)
+        ? payload
+        : Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength);
+    return {
+        payloadBase64: view.toString('base64'),
+        payloadSizeBytes: payload.byteLength,
+    };
 }
 
 function normalizeProducerFrame(input: Readonly<{
@@ -173,8 +187,8 @@ function normalizeProducerFrame(input: Readonly<{
 
     if (input.frame.codecId !== input.negotiatedCodecId) return { ok: false, reasonCode: 'codec_not_negotiated' };
 
-    const payloadBase64 = payloadToBase64(input.frame.payload);
-    if (!payloadBase64) return { ok: false, reasonCode: 'invalid_frame' };
+    const encoded = payloadToBase64AndSize(input.frame.payload);
+    if (!encoded) return { ok: false, reasonCode: 'invalid_frame' };
 
     const payloadKind = payloadKindForFrame(input.frame, input.negotiatedCodecId);
     if (!payloadKind) return { ok: false, reasonCode: 'invalid_frame' };
@@ -188,8 +202,8 @@ function normalizeProducerFrame(input: Readonly<{
             timestampMs: input.frame.timestampMs ?? input.nowMs(),
             payloadKind,
             payloadEncoding: 'binary_base64',
-            payloadBase64,
-            payloadSizeBytes: getMachineLiveStreamPayloadDecodedByteLength(payloadBase64),
+            payloadBase64: encoded.payloadBase64,
+            payloadSizeBytes: encoded.payloadSizeBytes,
             codecId: input.negotiatedCodecId,
         },
     };
