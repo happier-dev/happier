@@ -9,6 +9,8 @@ import { formatTokenCount, formatTokenCountLong, formatUsageCalendarDate, format
 import { readBuiltinUsagePublicPresentationDescriptorV1 } from '@happier-dev/protocol/widgets/builtinWidgetDescriptorV1';
 import { PUBLIC_PROFILE_ASSET_LABELS, PUBLIC_PROFILE_LOCALE } from './publicProfileLabels';
 
+type PublicUsageRecordKind = Parameters<NonNullable<HappierPublicProfileUsageLabels['records']>['format']>[0];
+
 /** Anonymous host wording for the shared bodies; only the already public view supplies its calendar. */
 export function publicProfileUsageLabels(view: PublicProfileViewV1): HappierPublicProfileUsageLabels {
     const count = (value: number) => formatTokenCountLong(value, PUBLIC_PROFILE_LOCALE);
@@ -30,7 +32,7 @@ export function publicProfileUsageLabels(view: PublicProfileViewV1): HappierPubl
     const levels = { quiet: charts.levelQuiet, steady: charts.levelSteady, busy: charts.levelBusy, busiest: charts.levelBusiest };
     const values = { show: charts.showValues, hide: charts.hideValues };
     const recordTitles = { activeDays: fields.activeDays, currentStreakDays: fields.currentStreak, bestStreakDays: fields.bestStreak,
-        peakParallel: charts.recordPeak, longestTurnMs: charts.recordLongestTurn };
+        peakParallel: charts.recordPeak, mergedPrs: fields.mergedPrs, longestTurnMs: charts.recordLongestTurn } satisfies Record<PublicUsageRecordKind, string>;
     const recordPeriod = PUBLIC_PROFILE_ASSET_LABELS.period(view.snapshot.period);
     const labels = {
         chartLabel: widgetId => readBuiltinUsagePublicPresentationDescriptorV1(widgetId)?.title ?? 'Public activity',
@@ -161,7 +163,8 @@ export function publicProfileUsageLabels(view: PublicProfileViewV1): HappierPubl
         },
         records: {
             format: (kind, value) => ({ title: recordTitles[kind], detail: `Within the supplied period · ${recordPeriod}`,
-                value: kind === 'longestTurnMs' ? duration(value) : kind === 'peakParallel' ? `${count(value)} at once` : days(value) }),
+                value: kind === 'longestTurnMs' ? duration(value) : kind === 'peakParallel' ? `${count(value)} at once`
+                    : kind === 'mergedPrs' ? count(value) : days(value) }),
             caption: 'Shared records within the period shown.',
         },
     } satisfies Required<HappierPublicProfileUsageLabels>;

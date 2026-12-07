@@ -54,6 +54,15 @@ describe('anonymous Usage chart labels', () => {
         expect(labels.records?.format('activeDays', 0).value.match(/\d+/)?.[0]).toBe('0');
     });
 
+    it('labels merged pull request records with a grouped count, including zero', () => {
+        const labels = publicProfileUsageLabels(view);
+        expect(labels.records?.format('mergedPrs', 1234)).toMatchObject({
+            title: 'Linked merged pull requests',
+            value: '1,234',
+        });
+        expect(labels.records?.format('mergedPrs', 0).value).toBe('0');
+    });
+
     it('says one day in the singular wherever a day count is spoken', () => {
         const labels = publicProfileUsageLabels(view);
         expect(labels.sky?.streakNow(1)).toBe('Now · 1 day');
