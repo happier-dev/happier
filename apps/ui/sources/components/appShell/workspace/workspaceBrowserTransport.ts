@@ -2,67 +2,10 @@ import type { WorkspaceUrlTransport } from './workspaceNavigationAdapter';
 import type { WorkspaceNavigationEntry } from './workspaceNavigationHistory';
 import { dispatchBrowserBackToLayerStack, hasBrowserBackLayer } from '@/keyboard/escape';
 import { interceptUnsavedChangesBrowserPopState } from '@/utils/navigation/runGuardedNavigation';
-import { BROWSER_HISTORY_NAVIGATION_CHANGED, readBrowserHistoryIndex, readBrowserHistoryNavigationAvailability, trackBrowserHistoryNavigation } from '@/utils/navigation/browserHistoryNavigation';
+import { readBrowserHistoryIndex, readBrowserHistoryNavigationAvailability } from '@/utils/navigation/browserHistoryNavigation';
+import { readAdmittedWorkspaceEntryHref, setAdmittedWorkspaceEntryHref } from './workspaceBrowserHistory';
 
-let browserWindow: Window | null = null;
-let releaseBrowserHistoryNavigation: (() => void) | null = null;
-let admittedEntryHref: string | null = null;
-type WorkspaceBrowserHistoryBinding = Readonly<{
-    acceptPopState?: (state: unknown, event: PopStateEvent) => boolean;
-}>;
-let workspaceHistoryBinding: WorkspaceBrowserHistoryBinding | null = null;
-
-function onWorkspacePopState(event: PopStateEvent): void {
-    admittedEntryHref = null;
-    if (workspaceHistoryBinding?.acceptPopState?.(event.state, event)) {
-        event.stopImmediatePropagation();
-        return;
-    }
-    // Only an unbound/unrecognized entry has no direction-aware owner.
-    interceptUnsavedChangesBrowserPopState(event);
-}
-
-function projectAdmittedEntryUrl(target: Window, url: string | URL): string | URL {
-    const entryHref = admittedEntryHref;
-    const { location } = target;
-    if (!entryHref || location.pathname + location.search + location.hash !== entryHref) return url;
-    const candidate = new URL(url, location.href);
-    if (candidate.origin !== location.origin) return url;
-    // Expo can publish a navigator's index or serialize the same child query
-    // differently while the authenticated shell and its replacement are mounting.
-    const path = candidate.pathname;
-    const entry = new URL(entryHref, location.href);
-    if (path === '/' || entry.pathname.startsWith(`${path}/`)) return entryHref;
-    if (path !== entry.pathname) return url;
-    candidate.searchParams.sort();
-    entry.searchParams.sort();
-    return candidate.search === entry.search && candidate.hash === entry.hash ? entryHref : url;
-}
-
-/** App-entry bootstrap: one capture owner, before Expo evaluates its history mirror. */
-export function installWorkspaceBrowserHistory(): void {
-    if (typeof window === 'undefined' || !window.history || typeof window.addEventListener !== 'function' || browserWindow === window) return;
-    browserWindow?.removeEventListener('popstate', onWorkspacePopState, true);
-    releaseBrowserHistoryNavigation?.();
-    browserWindow = window;
-    admittedEntryHref = null;
-    const target = window;
-    releaseBrowserHistoryNavigation = trackBrowserHistoryNavigation(target.history,
-        () => {
-            const { pathname, search, hash } = target.location;
-            if (admittedEntryHref !== null && pathname + search + hash !== admittedEntryHref) admittedEntryHref = null;
-            target.dispatchEvent(new Event(BROWSER_HISTORY_NAVIGATION_CHANGED));
-        },
-        url => projectAdmittedEntryUrl(target, url));
-    window.addEventListener('popstate', onWorkspacePopState, true);
-}
-
-/** Bind the mounted workspace transport to the already-installed browser owner. */
-export function bindWorkspaceBrowserHistory(binding: WorkspaceBrowserHistoryBinding): () => void {
-    installWorkspaceBrowserHistory();
-    workspaceHistoryBinding = binding;
-    return () => { if (workspaceHistoryBinding === binding) workspaceHistoryBinding = null; };
-}
+export { bindWorkspaceBrowserHistory, installWorkspaceBrowserHistory } from './workspaceBrowserHistory';
 
 type BrowserHistoryBoundary = Pick<History, 'state' | 'pushState' | 'replaceState' | 'go'>;
 
@@ -113,20 +56,20 @@ export function createWorkspaceBrowserTransport(input: Readonly<{
     };
     return {
         readAdmittedHref() {
-            return admittedEntryHref;
+            return readAdmittedWorkspaceEntryHref();
         },
         retainCurrentHref() {
-            if (admittedEntryHref !== null) return;
+            if (readAdmittedWorkspaceEntryHref() !== null) return;
             const href = input.getHref();
             if (href.split(/[?#]/)[0] === '/') return;
-            admittedEntryHref = href;
-            return () => { if (admittedEntryHref === href) admittedEntryHref = null; };
+            setAdmittedWorkspaceEntryHref(href);
+            return () => { if (readAdmittedWorkspaceEntryHref() === href) setAdmittedWorkspaceEntryHref(null); };
         },
         enterHref(href, replace, admitted = false) {
-            admittedEntryHref = null;
+            setAdmittedWorkspaceEntryHref(null);
             const id = writeHref(href, replace);
             // Retain the exact address as serialized by the browser on its first write.
-            if (admitted) admittedEntryHref = input.getHref();
+            if (admitted) setAdmittedWorkspaceEntryHref(input.getHref());
             // A replaced unbound URL must not retain the old tab's identity.
             entries.delete(id);
             currentPosition = readBrowserHistoryIndex(input.history) ?? null;
@@ -150,7 +93,7 @@ export function createWorkspaceBrowserTransport(input: Readonly<{
             this.retainCurrentHref();
         },
         commit(href, entry, replace, position) {
-            admittedEntryHref = null;
+            setAdmittedWorkspaceEntryHref(null);
             const id = writeHref(href, replace);
             currentPosition = readBrowserHistoryIndex(input.history) ?? position;
             entries.set(id, { entry, position, browserPosition: currentPosition });

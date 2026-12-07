@@ -9,9 +9,18 @@ export type LocaleBundle = Readonly<{
 }>;
 
 // Platform adapters supply bytes; this owner retains locale choice, caching and retries.
-const bundles = new Map<SupportedLanguage, LocaleBundle>([['en', { host: en, plugins: englishPlugins }]]);
+// English stays synchronous without evaluating its translation graph before first copy lookup.
+const bundles = new Map<SupportedLanguage, LocaleBundle>();
 const pending = new Map<SupportedLanguage, Promise<void>>();
+
+export function hasLocaleBundle(language: SupportedLanguage): boolean {
+    return language === 'en' || bundles.has(language);
+}
+
 export function readLocaleBundle(language: SupportedLanguage): LocaleBundle | undefined {
+    if (language === 'en' && !bundles.has('en')) {
+        bundles.set('en', { host: en, plugins: englishPlugins });
+    }
     return bundles.get(language);
 }
 

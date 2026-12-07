@@ -1,7 +1,7 @@
 import { DEFAULT_LANGUAGE, SUPPORTED_LANGUAGE_CODES, SUPPORTED_LANGUAGES, getLanguageEnglishName, getLanguageNativeName, type SupportedLanguage } from './_all';
 import type { Translations } from './_types';
 import { commitPreferredLanguage, getPreferredLanguage, normalizePreferredLanguage, resolveLanguageFromDeviceLocales } from './preferredLanguage';
-import { preloadLocaleBundle, readLocaleBundle } from './localeBundlesSync';
+import { hasLocaleBundle, preloadLocaleBundle, readLocaleBundle } from './localeBundlesSync';
 import type { BundledPluginTranslationKey } from './bundledPluginTranslationKeys.generated';
 
 export { DEFAULT_LANGUAGE, SUPPORTED_LANGUAGE_CODES, SUPPORTED_LANGUAGES, getLanguageEnglishName, getLanguageNativeName, type SupportedLanguage };
@@ -146,7 +146,7 @@ export function setPreferredLanguageFromSettings(value: unknown): void {
     requestedLanguageOverride = normalizePreferredLanguage(value);
     const language = requestedLanguageOverride ?? resolveLanguageFromDeviceLocales();
     // An unloaded web chunk must never replace the current translated UI with fallback copy.
-    if (readLocaleBundle(language)) commitPreferredLanguage(requestedLanguageOverride);
+    if (hasLocaleBundle(language)) commitPreferredLanguage(requestedLanguageOverride);
 }
 
 /** Explicit requests (such as a voice language) load copy without changing the UI locale. */
@@ -171,7 +171,7 @@ export async function preloadTranslationsForSettings(value: unknown): Promise<vo
 }
 
 export function areTranslationsReadyForSettings(value: unknown): boolean {
-    return readLocaleBundle(normalizePreferredLanguage(value) ?? resolveLanguageFromDeviceLocales()) !== undefined;
+    return hasLocaleBundle(normalizePreferredLanguage(value) ?? resolveLanguageFromDeviceLocales());
 }
 
 /**

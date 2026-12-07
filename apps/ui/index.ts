@@ -3,8 +3,8 @@ import './sources/boot/configureZodLocale';
 import '@expo/metro-runtime';
 import { installAbortSignalThrowIfAborted } from './sources/boot/installAbortSignalThrowIfAborted';
 import { installUtf8TextDecoder } from './sources/boot/installUtf8TextDecoder';
-import { installWorkspaceBrowserHistory } from './sources/components/appShell/workspace/workspaceBrowserTransport';
-import { prepareTauriMainStartupRoute } from './sources/desktop/deepLinks/installDesktopDeepLinks';
+import { installWorkspaceBrowserHistory } from './sources/components/appShell/workspace/workspaceBrowserHistory';
+import { desktopHostKind, getDesktopHostWindowLabel } from './sources/utils/platform/desktopHost';
 import { installWebReactPerformanceMeasureCleanup } from './sources/dev/webReactPerformanceMeasures';
 import { captureConnectedAccountOAuthCallbackUrl } from './sources/sync/ops/connectedAccounts/connectedAccountOAuthCallbackUrl';
 import { syncPerformanceTelemetry } from './sources/sync/runtime/syncPerformanceTelemetry';
@@ -25,7 +25,9 @@ captureConnectedAccountOAuthCallbackUrl();
 installWorkspaceBrowserHistory();
 
 declare const require: (id: string) => unknown;
-const desktopStartupRoute = prepareTauriMainStartupRoute();
+const desktopStartupRoute = typeof window !== 'undefined' && desktopHostKind() === 'tauri' && getDesktopHostWindowLabel() === 'main'
+    ? import('./sources/desktop/deepLinks/installDesktopDeepLinks').then(({ prepareTauriMainStartupRoute }) => prepareTauriMainStartupRoute())
+    : undefined;
 
 if (typeof window !== 'undefined') {
     if (typeof __DEV__ !== 'undefined' && __DEV__ && typeof document !== 'undefined') {
@@ -74,17 +76,20 @@ if (typeof window !== 'undefined') {
     }
 }
 
-try {
-    require('./sources/activity/adapters/ios/backgroundWake/defineLiveActivityBackgroundWakeTask');
-} catch {
-    // Background wake is best-effort and native-only; unsupported runtimes keep booting normally.
+if (process.env.EXPO_OS !== 'web') {
+    try {
+        require('./sources/activity/adapters/ios/backgroundWake/defineLiveActivityBackgroundWakeTask');
+    } catch {
+        // Background wake is best-effort and native-only; unsupported runtimes keep booting normally.
+    }
 }
 
-require('./sources/unistyles');
 // Publish the single sync runtime before Router mounts consumers (including
 // native headless tasks). Lazy screens import only its narrow public handle.
 let demoBoot: Promise<unknown> | undefined;
+let webRuntimeBoot: Promise<unknown> | undefined;
 if (process.env.EXPO_PUBLIC_HAPPIER_DEMO_BUILD === '1') {
+    require('./sources/unistyles');
     const { bootDemoRuntime } = require('./sources/demoMode/runtime/demoBoot') as typeof import('./sources/demoMode/runtime/demoBoot');
     const url = new URL(window.location.href);
     demoBoot = bootDemoRuntime(url).then(({ featuredRoute }) => {
@@ -92,23 +97,28 @@ if (process.env.EXPO_PUBLIC_HAPPIER_DEMO_BUILD === '1') {
             window.history.replaceState(window.history.state, '', featuredRoute.href);
         }
     });
+} else if (process.env.EXPO_OS === 'web') {
+    webRuntimeBoot = import('./sources/boot/bootWebRuntime');
 } else {
+    require('./sources/unistyles');
     require('./sources/sync/syncEngine');
 }
 // Android action broadcasts start the main React host without mounting Router.
 // Define the existing notification task before either headless or UI delivery.
-try {
-    require('./sources/activity/notifications/backgroundWake/defineSessionChangedBackgroundWakeTask');
-} catch {
-    console.warn('[notifications] Background notification task unavailable');
-}
-try {
-    const { initializeIOSNotificationBackgroundResponses } = require('./sources/activity/notifications/runtime/iosNotificationBackgroundResponses') as {
-        initializeIOSNotificationBackgroundResponses(): Promise<boolean>;
-    };
-    void initializeIOSNotificationBackgroundResponses();
-} catch {
-    console.warn('[notifications] iOS background notification runtime unavailable');
+if (process.env.EXPO_OS !== 'web') {
+    try {
+        require('./sources/activity/notifications/backgroundWake/defineSessionChangedBackgroundWakeTask');
+    } catch {
+        console.warn('[notifications] Background notification task unavailable');
+    }
+    try {
+        const { initializeIOSNotificationBackgroundResponses } = require('./sources/activity/notifications/runtime/iosNotificationBackgroundResponses') as {
+            initializeIOSNotificationBackgroundResponses(): Promise<boolean>;
+        };
+        void initializeIOSNotificationBackgroundResponses();
+    } catch {
+        console.warn('[notifications] iOS background notification runtime unavailable');
+    }
 }
 function mountRouter() {
     if (typeof window !== 'undefined') {
@@ -126,6 +136,14 @@ function mountRouter() {
     require('expo-router/entry');
 }
 
-if (demoBoot) void demoBoot.then(mountRouter);
-else if (desktopStartupRoute) void desktopStartupRoute.then(mountRouter, mountRouter);
-else mountRouter();
+if (demoBoot) {
+    void demoBoot.then(mountRouter);
+} else if (webRuntimeBoot && desktopStartupRoute) {
+    void Promise.all([webRuntimeBoot, desktopStartupRoute.catch(() => undefined)]).then(mountRouter);
+} else if (webRuntimeBoot) {
+    void webRuntimeBoot.then(mountRouter);
+} else if (desktopStartupRoute) {
+    void desktopStartupRoute.then(mountRouter, mountRouter);
+} else {
+    mountRouter();
+}
