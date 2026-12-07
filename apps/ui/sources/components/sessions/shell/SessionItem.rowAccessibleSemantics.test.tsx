@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { resolveSessionRowLayout } from '@/components/ui/lists/collection/collectionDisplaySettings';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { createSessionItemRowViewModel } from './sessionItemRowViewModelTestFixture';
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
@@ -87,6 +88,9 @@ installSessionShellCommonModuleMocks({
             translate: (key: string, params?: Record<string, unknown>) => key === 'status.keptInAttention' ? en.status.keptInAttention
                 : key === 'status.tryingAgain' ? en.status.tryingAgain
                 : key === 'session.workState.badge.goal' ? `Goal: ${String(params?.title ?? '')}`
+                : key === 'sessionWork.list.noteAge' ? en.sessionWork.list.noteAge({ age: String(params?.age) })
+                : key === 'time.compactAge.minutes' ? en.time.compactAge.minutes({ count: Number(params?.count) })
+                : key === 'status.updatedAtTime' ? en.status.updatedAtTime({ time: String(params?.time) })
                 : ROW_STATUS_COPY[key] ?? key,
         });
     },
@@ -283,6 +287,36 @@ describe('SessionItem outer row accessible semantics', () => {
         routerPush.mockReset();
         rowPreferences.backgroundWorkAttentionMode = 'keepWorking';
         standardCleanup();
+    });
+
+    it('announces an authored note time that stays accurate as its visual age changes', async () => {
+        vi.useRealTimers();
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        const nowMs = Math.ceil(NOW_MS / 60_000) * 60_000;
+        vi.setSystemTime(nowMs);
+        const { getSessionStatus } = await import('@/utils/sessions/sessionUtils');
+        const authoredAt = nowMs - 120_000;
+        const baseSession = createRowSession({}, 'authored-note');
+        const session: Session = { ...baseSession,
+            encryptionMode: 'plain', latestTurnStatus: 'completed', latestTurnStatusObservedAt: nowMs,
+            metadata: { ...baseSession.metadata!, work: { statusReason: 'Build is ready', statusReasonSetAt: authoredAt } },
+        };
+        const rowViewModel = createSessionItemRowViewModel({ session, overrides: {
+            sessionStatus: getSessionStatus(session, nowMs),
+        } });
+        const screen = await renderScreen(<SessionItem session={session} rowViewModel={rowViewModel}
+            rowLayout={resolveSessionRowLayout({ preset: 'detailed' })} />);
+
+        expect(screen.getTextContent()).toContain('2m ago');
+        await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+        expect(screen.getTextContent()).toContain('3m ago');
+        const label = String(readOuterRow(screen, session.id).props.accessibilityLabel);
+        expect(label).toContain('Build is ready');
+        expect(label).not.toContain('2m ago');
+        const noteTime = new Intl.DateTimeFormat('en', {
+            year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+        }).format(authoredAt);
+        expect(label).toContain(`Updated ${noteTime}`);
     });
 
     it.each(['default', 'minimal'] as const)('shows and announces background work plus unread across every preference in %s density', async (density) => {

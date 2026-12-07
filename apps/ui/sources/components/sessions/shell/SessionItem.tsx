@@ -56,13 +56,13 @@ import { useWorkspaceOpenActions } from '@/components/appShell/workspace/useWork
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 import { useEntityComposerMention } from '@/components/ui/treeDragDrop/useEntityComposerMention';
 import { useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
-import { t } from '@/text';
+import { getPreferredLanguage, t } from '@/text';
 import { hasSessionListUnreadAttention } from '@/sync/domains/session/listing/sessionListBackgroundWorkAttention';
 import { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { createSessionListPresentationSource } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { getSessionStatus, presentSessionAwarenessNowLineV1, type SessionStatus } from '@/utils/sessions/sessionUtils';
-import { formatShortRelativeTimeAt } from '@/utils/time/formatShortRelativeTime';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type { HappierCollectionRowContentProps } from '@happier-dev/plugin-ui/presentation';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { PinIcon, PinSlashIcon } from './sessionPinIcons';
@@ -1378,12 +1378,15 @@ const SessionItemContent = React.memo(
                 ? t('sessionWork.list.subSessions', { count: liveReportCount })
                 : null,
         ].filter(Boolean).join('. ');
-        const noteAgeLabel = noteSetAt !== null
-            ? t('sessionWork.list.noteAge', { age: formatShortRelativeTimeAt(noteSetAt, Date.now()) }) : null;
+        const noteDate = noteSetAt === null ? null : new Date(noteSetAt);
+        const noteTimeLabel = noteDate && Number.isFinite(noteDate.getTime())
+            ? t('status.updatedAtTime', { time: formatWithCachedDateTimeFormatter(noteDate, getPreferredLanguage(), {
+                year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+            }) }) : null;
         const rowAccessibilityLabel = [sessionNameResolved, rowContext?.accessibleLabel, reportsAccessibilityLabel, rowAttentionAccessibilityLabel,
             draft?.hasPreview ? t('sessionDrafts.badge') : null,
             botPausedLine,
-            nowLine ? [nowLine, noteAgeLabel].filter(Boolean).join(', ') : null,
+            nowLine ? [nowLine, noteTimeLabel].filter(Boolean).join(', ') : null,
             (rowLayout ? !rowLayout.hidden.includes('latestMessage') : rowLines > 1) ? latestMessage : null,
             !progressChip && runningWorkCount ? t('sessionWork.strip.stillWorking', { count: runningWorkCount }) : null,
             rowProgress ? describeSessionRowProgress(rowProgress) : null,

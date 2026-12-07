@@ -15,7 +15,7 @@ const formatNoteAge = (age: string) => ` · ${t('sessionWork.list.noteAge', { ag
  * One text on a Session row's detail line (lab ideas-1118-shell scene 7): the now line, an external Session's own
  * line, the branch, the Machine, a plugin's context or the Project. The now line reads in secondary ink; quiet details, and a note that waits while
  * nothing moves, in tertiary. A note older than the latest turn end says its own age on the shared clock, so a
- * minute turning wakes only that leaf. The row's accessible label carries the same words.
+ * minute turning wakes only that leaf. The row's accessible label announces the note and its authored time.
  */
 export const SessionRowLineText = React.memo(function SessionRowLineText(props: Readonly<{
     children: string;
