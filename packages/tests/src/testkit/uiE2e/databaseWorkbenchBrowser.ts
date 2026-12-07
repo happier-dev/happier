@@ -8,6 +8,8 @@ import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Page } from '@playwright/test';
 
+import { WORKBENCH_PAGE_VIEW_ID } from '../../../../plugins/database-workbench/src/ui/surface/views';
+
 import { repoRootDir } from '../paths';
 import { startUiWeb, type StartedUiWeb } from '../process/uiWeb';
 import { ensureUiWebWorkspacePrebuild } from '../process/uiWebWorkspacePrebuild';
@@ -105,18 +107,26 @@ export async function startDatabaseWorkbenchBrowser(params: Readonly<{
     await approveTerminalConnect({ page });
     await send({ kind: 'approved' });
     const { scope, runtime } = await receive('ready');
-    const services = new URL(`/projects/${encodeURIComponent(scope.workspace.workspaceId)}/services`, ui.baseUrl);
-    services.searchParams.set('serverId', scope.workspace.serverId);
-    services.searchParams.set('happier_hmr', '0');
+    let connectedDatabase: Readonly<{ label: string; subPath: string }> | undefined;
     return { ui, runtime, stop,
       async openDatabase(label: string) {
-        await gotoDomContentLoadedWithRetries(page, services.href);
-        await page.getByTestId('project-services-screen').getByTestId('project-services-page')
-          .getByText(label, { exact: true }).filter({ visible: true }).click({ timeout: 40_000 });
+        if (connectedDatabase?.label !== label) {
+          throw new Error('DBW browser fixture needs to connect this database before opening it');
+        }
+        // Saved Account connections have a Workbench page address. Project
+        // Services lists databases discovered from the checkout.
+        const workbench = new URL(
+          `/plugins/${runtime.plugin.id}/${WORKBENCH_PAGE_VIEW_ID}/${connectedDatabase.subPath}`,
+          ui.baseUrl,
+        );
+        workbench.searchParams.set('serverId', scope.workspace.serverId);
+        workbench.searchParams.set('happier_hmr', '0');
+        await gotoDomContentLoadedWithRetries(page, workbench.href);
       },
       async connectDatabase(label: string) {
         await send({ kind: 'connect', label });
-        await receive('connected');
+        const { subPath } = await receive('connected');
+        connectedDatabase = { label, subPath };
       },
       async sql(database: string, input: string) {
         await send({ kind: 'sql', database, input });

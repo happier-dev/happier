@@ -2,6 +2,8 @@ import { once } from 'node:events';
 import { createConnection } from 'node:net';
 import { createInterface } from 'node:readline';
 
+import { encodeWorkbenchPageSubPath } from '../../../../plugins/database-workbench/src/ui/surface/subPath';
+
 import { startDatabaseWorkbenchInsightsFixture } from '../databaseWorkbench';
 
 type Fixture = Awaited<ReturnType<typeof startDatabaseWorkbenchInsightsFixture>>;
@@ -16,7 +18,7 @@ export type WorkbenchFixtureRequest =
 export type WorkbenchFixtureReply =
   | { kind: 'pair'; options: Omit<Parameters<CompleteTerminalConnect>[0], 'waitForSuccess'> }
   | { kind: 'ready'; scope: Fixture['scope']; runtime: Fixture['runtime'] }
-  | { kind: 'connected' }
+  | { kind: 'connected'; subPath: string }
   | { kind: 'sql'; output: string }
   | { kind: 'failed'; error: string };
 
@@ -48,8 +50,8 @@ export async function serveDatabaseWorkbenchFixture(path: string) {
     send({ kind: 'ready', scope: fixture.scope, runtime: fixture.runtime });
     for (let request = await receive(); request; request = await receive()) {
       if (request.kind === 'connect') {
-        await fixture.connectDatabase(fixture.postgres.selectedDatabaseUrl, request.label);
-        send({ kind: 'connected' });
+        const descriptor = await fixture.connectDatabase(fixture.postgres.selectedDatabaseUrl, request.label);
+        send({ kind: 'connected', subPath: encodeWorkbenchPageSubPath(descriptor) });
       } else if (request.kind === 'sql') {
         send({ kind: 'sql', output: await fixture.postgres.sql(request.database, request.input) });
       }
