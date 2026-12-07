@@ -23,7 +23,7 @@ it.each([false, true])('retains authored Account manual authentication across MC
     const nativeRpc = vi.spyOn(machineRpc, 'callMachineRpc').mockRejectedValue(new Error('No Machine in portable Account fixture'));
     const credentialFiles = vi.spyOn(persistence, 'readCredentials').mockRejectedValue(new Error('Credential files are unavailable in this fixture'));
     // The live MCP client owns the permission witness; ApiSessionClient does not.
-    const session = Object.assign(createMutableApiSessionClientFixture({ sessionId: 'mcp-portable-authentication', overrides: {
+    const session = Object.assign(createMutableApiSessionClientFixture({ sessionId: 'mcp-portable-authentication', metadataPermissionMode: 'default', overrides: {
         getServerBinding: () => ({ serverId: 'mcp-portable', serverUrl: origin }),
         getServerFeaturesSnapshot: () => ({ status: 'ready', features }),
         getWorkDepth: () => 0,
