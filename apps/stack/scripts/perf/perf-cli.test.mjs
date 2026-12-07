@@ -259,6 +259,8 @@ test('M01, M05, and M08 machine subpage and daemon-backed flows are registered w
 
 test('Hosted read journeys accept the Home server id required for their browser route', async t => {
   const { journeys, browserJourneyPath } = await import('./journeys/registry.mjs');
+  assert.equal(journeys.accountPlanQuota.browser.readiness, '[data-testid="plan-quota"]',
+    'the quota journey must wait for the hosted quota section');
   assert.equal(browserJourneyPath(journeys.homeEconomicsPeriod.browser, { 'server-id': 'srv 1' }),
     '/settings/home/srv%201/economics');
   const temp = await createTempFixture(t, { prefix: 'perf-hosted-read-' });

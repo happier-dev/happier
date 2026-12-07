@@ -307,7 +307,7 @@ export const journeys = Object.freeze({
   sessionTerminalFirstOutput: { browser: { definition: true, fixtureOverride: true } },
   publicPlans: { steps: ['GET /v1/plans', 'observe published catalog'] },
   accountPlan: { steps: ['GET /v1/account/plan', 'observe current plan'] },
-  accountPlanQuota: { browser: route('/settings/plan', '[data-testid="plan-supporter-screen"]'),
+  accountPlanQuota: { browser: route('/settings/plan', '[data-testid="plan-quota"]'),
     steps: ['GET /v1/account/plan?includeQuota=1', 'observe current meters'] },
   accountPlanResetRedeem: { steps: ['POST /v1/account/plan/resets/redeem with a disposable reset token', 'observe updated meter'] },
   homeEconomicsPeriod: { browser: { path: '/settings/home/', option: 'server-id', query: '/economics',
