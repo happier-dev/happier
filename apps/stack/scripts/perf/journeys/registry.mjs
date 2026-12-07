@@ -16,6 +16,7 @@ import pluginsSettingsMinimum from './pluginsSettings.minimum.json' with { type:
 import storeMinimum from './store.minimum.json' with { type: 'json' };
 import channelsMinimum from './channels.minimum.json' with { type: 'json' };
 import channelsSettingsMinimum from './channelsSettings.minimum.json' with { type: 'json' };
+import channelsGitHubSetupMinimum from './channelsGitHubSetup.minimum.json' with { type: 'json' };
 import externalSessionsBrowseMinimum from './externalSessionsBrowse.minimum.json' with { type: 'json' };
 import externalSessionLinkMinimum from './externalSessionLink.minimum.json' with { type: 'json' };
 
@@ -188,10 +189,11 @@ export const journeys = Object.freeze({
     ade: { metric: 'plugins-settings-open', ...phases('navigationStartMs', 'readyAtMs') },
   },
   channelsGitHubSetup: {
-    browser: { definition: true, fixtureOverride: true },
-    steps: ['open GitHub setup', 'install the loopback fixture App and enroll its repository',
-      'deliver a fixture repository event', 'observe its ingestion receipt'],
-    ade: { metric: 'channels-github-event-ingested', ...phases('setupStartMs', 'ingestionReceiptMs') },
+    justification: channelsGitHubSetupMinimum,
+    browser: { definition: true, measureAde: true, capturesAde: true },
+    steps: ['open Connect in Connected Services', 'select GitHub and its GitHub App installation method',
+      'observe the admitted installation and repository fields'],
+    ade: { metric: 'channels-github-setup-admitted', ...phases('setupStartMs', 'fieldsVisibleMs') },
   },
   externalSessionsBrowse: {
     justification: externalSessionsBrowseMinimum,
