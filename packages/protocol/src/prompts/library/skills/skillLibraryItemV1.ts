@@ -51,23 +51,62 @@ export function skillSourceIdentityV1(provenance: SkillProvenanceV1, siblingPath
   return null;
 }
 
+type HeldSkillEntry = Readonly<{ item: unknown; index: number }>;
+type HeldSkillIndex = {
+  length: number;
+  byRegistry: Map<string, HeldSkillEntry>;
+  bySourceId: Map<string, HeldSkillEntry>;
+  byUpload: Map<string, HeldSkillEntry>;
+};
+const heldSkillIndexCache = new WeakMap<readonly unknown[], HeldSkillIndex>();
+
+function indexHeldSkills<T extends Readonly<{ skillId: string; provenance: SkillProvenanceV1; name?: string; digest?: string }>>(
+  items: readonly T[],
+): HeldSkillIndex {
+  let index = heldSkillIndexCache.get(items);
+  if (!index || index.length > items.length) {
+    index = { length: 0, byRegistry: new Map(), bySourceId: new Map(), byUpload: new Map() };
+    heldSkillIndexCache.set(items, index);
+  }
+  for (let i = index.length; i < items.length; i += 1) {
+    const item = items[i]!;
+    const entry: HeldSkillEntry = { item, index: i };
+    if (item.provenance.kind === 'registry') {
+      const regKey = `${item.provenance.registry.sourceId}\0${item.provenance.registry.itemId}`;
+      if (!index.byRegistry.has(regKey)) index.byRegistry.set(regKey, entry);
+    }
+    const sourceId = skillSourceIdentityV1(item.provenance);
+    if (sourceId !== null && !index.bySourceId.has(sourceId)) index.bySourceId.set(sourceId, entry);
+    if (item.name !== undefined && item.digest !== undefined) {
+      const uploadKey = `${item.name}\0${item.digest}`;
+      if (!index.byUpload.has(uploadKey)) index.byUpload.set(uploadKey, entry);
+    }
+  }
+  index.length = items.length;
+  return index;
+}
+
 /** Shared Add identity: registry listings know their key; resolved imports also know their source/content. */
 export function findHeldSkillV1<T extends Readonly<{ skillId: string; provenance: SkillProvenanceV1; name?: string; digest?: string }>>(
   items: readonly T[],
   candidate: Readonly<{ registry: Readonly<{ sourceId: string; itemId: string }> }>
     | Readonly<{ provenance: SkillProvenanceV1; name: string; digest: string }>,
 ): T | null {
+  if (items.length === 0) return null;
   const provenance = 'provenance' in candidate ? candidate.provenance : null;
   const registry = 'registry' in candidate ? candidate.registry : provenance?.kind === 'registry' ? provenance.registry : null;
   const sourceIdentity = provenance ? skillSourceIdentityV1(provenance) : null;
-  return items.find(item => {
-    if (registry && item.provenance.kind === 'registry'
-      && item.provenance.registry.sourceId === registry.sourceId && item.provenance.registry.itemId === registry.itemId) return true;
-    if (sourceIdentity !== null && sourceIdentity === skillSourceIdentityV1(item.provenance)) return true;
-    // Uploads have no stable source key. Compare current content, never the historical imported digest.
-    return 'provenance' in candidate && provenance?.kind === 'upload'
-      && item.name === candidate.name && item.digest === candidate.digest;
-  }) ?? null;
+  const isUpload = 'provenance' in candidate && provenance?.kind === 'upload';
+  const index = indexHeldSkills(items);
+  let best: HeldSkillEntry | undefined;
+  const consider = (hit: HeldSkillEntry | undefined) => {
+    if (hit && (!best || hit.index < best.index)) best = hit;
+  };
+  if (registry) consider(index.byRegistry.get(`${registry.sourceId}\0${registry.itemId}`));
+  if (sourceIdentity !== null) consider(index.bySourceId.get(sourceIdentity));
+  // Uploads have no stable source key. Compare current content, never the historical imported digest.
+  if (isUpload) consider(index.byUpload.get(`${candidate.name}\0${candidate.digest}`));
+  return (best?.item as T | undefined) ?? null;
 }
 export type ReadOnlySkillProvenanceV1 = Extract<SkillProvenanceV1, { kind: 'first_party' | 'plugin' }>;
 export function isReadOnlySkillProvenanceV1(provenance: SkillProvenanceV1): provenance is ReadOnlySkillProvenanceV1 {

@@ -3,7 +3,7 @@ import { PromptLibraryRecordV1Schema, type PromptLibraryCatalogKeyV1 } from '@ha
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { observePromptLibraryCatalog } from '@/sync/engine/settings/promptLibraryCatalogEngine';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { getPromptLibraryCatalogValue, subscribePromptLibraryCatalogRow, subscribePromptLibraryCatalogSnapshots, type PromptLibraryCatalogValueSnapshot, type PromptLibraryValueV1 } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
+import { getPromptLibraryCatalogValue, subscribePromptLibraryCatalogRow, type PromptLibraryCatalogValueSnapshot, type PromptLibraryValueV1 } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import { writePromptLibraryRecord } from '@/sync/api/account/apiPromptLibraryCatalog';
 
 const unavailableScope = Object.freeze({ status: 'unavailable', value: null, revision: 'absent',
@@ -22,9 +22,8 @@ function usePromptLibraryCatalogSource<K extends PromptLibraryCatalogKeyV1>(key:
     React.useEffect(() => captured && enabled ? observePromptLibraryCatalog(captured, row) : undefined, [captured, enabled, row]);
     const subscribe = React.useMemo(() => {
         if (!enabled || !captured) return noSubscription;
-        if (!row) return subscribePromptLibraryCatalogSnapshots;
-        return (listener: () => void) => subscribePromptLibraryCatalogRow(captured, row, listener);
-    }, [captured, enabled, row]);
+        return (listener: () => void) => subscribePromptLibraryCatalogRow(captured, key, listener);
+    }, [captured, enabled, key]);
     const read = React.useCallback(() => explicitlyUnavailable ? unavailableScope : getPromptLibraryCatalogValue(captured, key),
         [captured, explicitlyUnavailable, key]);
     return { captured, read, subscribe };
@@ -39,8 +38,8 @@ export function usePromptLibraryCatalogSelection<K extends PromptLibraryCatalogK
 }
 
 export function usePromptLibraryCatalogValue<K extends PromptLibraryCatalogKeyV1>(key: K, requestedScope?: ServerAccountScope | null) {
-    const { captured, read } = usePromptLibraryCatalogSource(key, requestedScope);
-    const snapshot = React.useSyncExternalStore(subscribePromptLibraryCatalogSnapshots, read, read);
+    const { captured, read, subscribe } = usePromptLibraryCatalogSource(key, requestedScope);
+    const snapshot = React.useSyncExternalStore(subscribe, read, read);
     const write = React.useCallback(async (value: PromptLibraryValueV1<K>) => {
         if (!captured || snapshot.status !== 'ready' || snapshot.stale) throw new Error('Prompt library catalog is unavailable');
         const record = PromptLibraryRecordV1Schema.parse({ key, value });

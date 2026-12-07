@@ -340,39 +340,94 @@ export async function listReservedAccountScopedKvRowsInTx<TEnvelope, TCandidate 
     if (input.limit !== undefined && (!Number.isSafeInteger(input.limit) || input.limit <= 0)) {
         throw new Error(`${input.domain.label} limit must be a positive integer`);
     }
-    const scope = await resolveAccountScopeInTx(tx, input.accountId);
-    if (scope.status !== "ready") return scope;
-    const keyScope = input.physicalKey !== undefined
-        ? { equals: input.physicalKey }
-        : input.physicalKeys !== undefined
-        ? { in: [...input.physicalKeys] }
-        : { startsWith: input.physicalPrefix };
-    const prefixes = input.physicalPrefixes === undefined ? {} : {
-        OR: input.physicalPrefixes.map(prefix => ({ key: getDbProviderFromEnv(process.env, 'postgres') === 'sqlite'
-            // SQLite LIKE has no default escape and ignores ASCII case. Its
-            // binary key ordering gives an exact range for these ASCII prefixes.
-            ? { gte: prefix, lt: prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1) }
-            : { startsWith: prefix.replace(/[\\%_]/g, '\\$&') } })),
-    };
-    const query = {
-        where: { accountId: input.accountId, ...prefixes, key: { ...keyScope,
-            ...(input.excludedPhysicalKeySuffix === undefined ? {} : { not: { endsWith: input.excludedPhysicalKeySuffix } }),
-            ...(input.cursor !== undefined ? { gt: input.cursor } : {}) } },
-        orderBy: { key: "asc" as const },
-        ...(input.limit !== undefined ? { take: input.limit } : {}),
-    };
-    const revisionSelect = { id: true, key: true, version: true, updatedAt: true } as const;
-    if (input.conditional?.current !== undefined) {
-        const revisions = await tx.userKVStore.findMany({ ...query, select: revisionSelect });
-        const validator = input.conditional.validator(scope.mode, revisions);
-        if (validator === input.conditional.current) return input.conditional.unchanged(validator);
+    let scope: Extract<AccountScope, { status: "ready" }>;
+    let storedRows: readonly Readonly<{ key: string; version: number; value: Uint8Array | null; createdAt: Date }>[];
+    let validator: string | undefined;
+    let query:
+        | {
+            where: {
+                accountId: string;
+                OR?: { key: { gte: string; lt: string } | { startsWith: string } }[];
+                key: Record<string, unknown>;
+            };
+            orderBy: { key: "asc" };
+            take?: number;
+        }
+        | undefined;
+    const singleStatementKeys = input.physicalKeys !== undefined
+        && input.conditional === undefined
+        && input.limit === undefined
+        && input.cursor === undefined
+        && input.excludedPhysicalKeySuffix === undefined;
+    if (singleStatementKeys && input.physicalKeys.length > 0) {
+        const prisma = getActivePrismaRuntime();
+        const quote = getDbProviderFromEnv(process.env, "postgres") === "mysql" ? "`" : '"';
+        const identifier = (name: string) => prisma.raw(`${quote}${name}${quote}`);
+        const joined = await tx.$queryRaw<Array<AccountEncryptionRow & Readonly<{
+            kvKey: string | null;
+            version: number | bigint | null;
+            value: Uint8Array | null;
+            createdAt: Date | number | string | bigint | null;
+        }>>>(prisma.sql`
+            SELECT a.${identifier("encryptionMode")}, a.${identifier("publicKey")},
+                a.${identifier("contentPublicKey")}, a.${identifier("contentPublicKeySig")},
+                kv.${identifier("key")} AS ${identifier("kvKey")},
+                kv.${identifier("version")}, kv.${identifier("value")}, kv.${identifier("createdAt")}
+            FROM ${identifier("Account")} a
+            LEFT JOIN ${identifier("UserKVStore")} kv
+                ON kv.${identifier("accountId")} = a.${identifier("id")}
+                AND kv.${identifier("key")} IN (${prisma.join([...input.physicalKeys])})
+            WHERE a.${identifier("id")} = ${input.accountId}
+            ORDER BY kv.${identifier("key")} ASC
+        `);
+        const resolved = resolveAccountScope(joined[0] ?? null);
+        if (resolved.status !== "ready") return resolved;
+        scope = resolved;
+        storedRows = joined.flatMap(row => {
+            if (row.kvKey === null || row.version === null || row.createdAt === null) return [];
+            const createdAt = row.createdAt instanceof Date
+                ? row.createdAt
+                : new Date(typeof row.createdAt === "bigint" ? Number(row.createdAt) : row.createdAt);
+            return [{ key: row.kvKey, version: Number(row.version), value: row.value, createdAt }];
+        });
+    } else {
+        const resolved = await resolveAccountScopeInTx(tx, input.accountId);
+        if (resolved.status !== "ready") return resolved;
+        scope = resolved;
+        const keyScope = input.physicalKey !== undefined
+            ? { equals: input.physicalKey }
+            : input.physicalKeys !== undefined
+            ? { in: [...input.physicalKeys] }
+            : { startsWith: input.physicalPrefix };
+        const prefixes = input.physicalPrefixes === undefined ? {} : {
+            OR: input.physicalPrefixes.map(prefix => ({ key: getDbProviderFromEnv(process.env, 'postgres') === 'sqlite'
+                // SQLite LIKE has no default escape and ignores ASCII case. Its
+                // binary key ordering gives an exact range for these ASCII prefixes.
+                ? { gte: prefix, lt: prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1) }
+                : { startsWith: prefix.replace(/[\\%_]/g, '\\$&') } })),
+        };
+        query = {
+            where: { accountId: input.accountId, ...prefixes, key: { ...keyScope,
+                ...(input.excludedPhysicalKeySuffix === undefined ? {} : { not: { endsWith: input.excludedPhysicalKeySuffix } }),
+                ...(input.cursor !== undefined ? { gt: input.cursor } : {}) } },
+            orderBy: { key: "asc" as const },
+            ...(input.limit !== undefined ? { take: input.limit } : {}),
+        };
+        const revisionSelect = { id: true, key: true, version: true, updatedAt: true } as const;
+        if (input.conditional?.current !== undefined) {
+            const revisions = await tx.userKVStore.findMany({ ...query, select: revisionSelect });
+            const currentValidator = input.conditional.validator(scope.mode, revisions);
+            if (currentValidator === input.conditional.current) return input.conditional.unchanged(currentValidator);
+        }
+        const contentSelect = { key: true, version: true, value: true, createdAt: true } as const;
+        const conditional = input.conditional;
+        const fetched = conditional
+            ? await tx.userKVStore.findMany({ ...query, select: { ...contentSelect, ...revisionSelect } })
+                .then(rows => ({ rows, validator: conditional.validator(scope.mode, rows) }))
+            : { rows: await tx.userKVStore.findMany({ ...query, select: contentSelect }), validator: undefined };
+        storedRows = fetched.rows;
+        validator = fetched.validator;
     }
-    const contentSelect = { key: true, version: true, value: true, createdAt: true } as const;
-    const conditional = input.conditional;
-    const { rows: storedRows, validator } = conditional
-        ? await tx.userKVStore.findMany({ ...query, select: { ...contentSelect, ...revisionSelect } })
-            .then(rows => ({ rows, validator: conditional.validator(scope.mode, rows) }))
-        : { rows: await tx.userKVStore.findMany({ ...query, select: contentSelect }), validator: undefined };
     const rows: Array<{ physicalKey: string; revision: number; envelope: TEnvelope | null }> = [];
     const diagnostics: Array<{ physicalKey: string; revision: number; reason: "invalid-stored-content" }> = [];
     for (const row of storedRows) {
@@ -389,7 +444,7 @@ export async function listReservedAccountScopedKvRowsInTx<TEnvelope, TCandidate 
     }
     if (!input.diagnostics && diagnostics.length > 0) return { status: "invalid-stored-content" };
     const lastPhysicalKey = storedRows.at(-1)?.key;
-    const remaining = input.limit !== undefined && storedRows.length === input.limit && lastPhysicalKey !== undefined
+    const remaining = query && input.limit !== undefined && storedRows.length === input.limit && lastPhysicalKey !== undefined
         ? await tx.userKVStore.findFirst({
             where: { ...query.where, key: { ...query.where.key, gt: lastPhysicalKey } },
             select: { key: true },

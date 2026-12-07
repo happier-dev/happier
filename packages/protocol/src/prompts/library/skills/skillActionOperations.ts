@@ -211,14 +211,17 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
     }
     return items;
   }
-  function projectSummary(skillId: string, revision: string, summary: SkillListSummaryV1, lock: SkillLockV1,
-    creator: ArtifactSavedByV1 | undefined, rules: readonly (ReachRuleV1 & { skillId: string })[], folderId: string | null): SkillListItemV1 {
-    const itemRules = rules.filter(rule => rule.skillId === skillId);
-    return { skillId, name: summary.name, description: summary.description, revision, rules: itemRules,
+  function projectSummaryWithRules(skillId: string, revision: string, summary: SkillListSummaryV1, lock: SkillLockV1,
+    creator: ArtifactSavedByV1 | undefined, itemRules: readonly (ReachRuleV1 & { skillId: string })[], folderId: string | null): SkillListItemV1 {
+    return { skillId, name: summary.name, description: summary.description, revision, rules: [...itemRules],
       trust: summary.trust, cost: summary.cost, provenance: lock.provenance, modified: isSkillModifiedV1(lock, summary.digest),
       updatePolicy: lock.updatePolicy, ...(lock.upstream ? { upstream: lock.upstream } : {}), createdAt: summary.createdAt,
       ...(creator ? { creator } : {}), migratedFromContext: itemRules.some(rule => isMigratedReachRuleIdV1(rule.id)),
       userInvocable: summary.userInvocable, folderId };
+  }
+  function projectSummary(skillId: string, revision: string, summary: SkillListSummaryV1, lock: SkillLockV1,
+    creator: ArtifactSavedByV1 | undefined, rules: readonly (ReachRuleV1 & { skillId: string })[], folderId: string | null): SkillListItemV1 {
+    return projectSummaryWithRules(skillId, revision, summary, lock, creator, rules.filter(rule => rule.skillId === skillId), folderId);
   }
   async function project(opened: Awaited<ReturnType<typeof read>>, rules: readonly (ReachRuleV1 & { skillId: string })[], folderId: string | null = null): Promise<SkillListItemV1> {
     return projectSummary(opened.skillId, opened.revision, buildSkillListSummaryV1(opened.content), opened.lock,
@@ -295,8 +298,8 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
       ...(incomplete.length ? { incomplete } : {}) };
   }
   async function includeInstalledSkills(skillIds: readonly string[], sessionId: string, signal?: AbortSignal) {
-    const receipts = [];
-    for (const skillId of skillIds) receipts.push(await includeSkill({ skillId, includedInSessionId: null as string | null }, sessionId, signal));
+    const receipts = await Promise.all(skillIds.map(skillId =>
+      includeSkill({ skillId, includedInSessionId: null as string | null }, sessionId, signal)));
     return projectInstalledSkills(receipts);
   }
   async function createMany(items: readonly Readonly<{ files: readonly SkillFileInputV1[]; provenance: SkillProvenanceV1; inLibrary?: string; sourceFolderName?: string }>[],
@@ -305,25 +308,28 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
     const reach = resolveCreateReachV1({ kind: 'skill', caller, requested: where, ctx: { nowMs: nowMs(), newId: port.randomId } });
     if (!reach.ok) return reach;
     const receipts: Pick<SkillLibraryActionResultByIdV1['skills.create'], 'skillId' | 'includedInSessionId' | 'incomplete'>[] = [];
+    const seenReceiptIds = new Set<string>();
     let rulesFailure: SkillAcknowledgedFailureV1 | undefined;
     for (const item of items) {
       try {
-        const identity = held ? { provenance: item.provenance, name: readSkillFrontmatterV1(skillMarkdown(item.files)).name!,
+        const identity = !item.inLibrary && held ? { provenance: item.provenance, name: readSkillFrontmatterV1(skillMarkdown(item.files)).name!,
           digest: computePromptBundleDigestV1({ v: 1, entries: [...item.files], createdAtMs: 0, updatedAtMs: 0 }) } : null;
         const existingId = item.inLibrary ?? (held && identity ? findHeldSkillV1(held, identity)?.skillId : undefined);
-        if (existingId && receipts.some(receipt => receipt.skillId === existingId)) continue;
+        if (existingId && seenReceiptIds.has(existingId)) continue;
         const receipt = existingId
           ? await includeSkill({ ok: true as const, skillId: existingId, revision: (await read(existingId, signal)).revision,
             includedInSessionId: null }, reach.includeInSessionId, signal)
           : await create(item.files, item.provenance, caller, where, signal, item.sourceFolderName);
         if (!receipt.ok) return receipt;
         receipts.push(receipt);
+        seenReceiptIds.add(receipt.skillId);
         if (held && identity && !existingId) held.push({ ...identity, skillId: receipt.skillId });
       } catch (error) {
         if (error instanceof SkillRulesAcknowledgedFailureV1) {
           rulesFailure ??= error;
           for (const skillId of error.details.skillIds) {
             receipts.push({ skillId, includedInSessionId: null, incomplete: 'rules' });
+            seenReceiptIds.add(skillId);
             if (held) held.push({ provenance: item.provenance, name: readSkillFrontmatterV1(skillMarkdown(item.files)).name!,
               digest: computePromptBundleDigestV1({ v: 1, entries: [...item.files], createdAtMs: 0, updatedAtMs: 0 }), skillId });
           }
@@ -529,27 +535,44 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
             content,
           ]);
           signal?.throwIfAborted(); port.skillRules.assertCurrent();
+          const rulesBySkillId = new Map<string, Array<ReachRuleV1 & { skillId: string }>>();
+          for (const rule of rules.rules) {
+            const key = rule.skillId;
+            const group = rulesBySkillId.get(key);
+            if (group) group.push(rule);
+            else rulesBySkillId.set(key, [rule]);
+          }
+          const requestedSkillIds = input.skillIds ? new Set(input.skillIds) : null;
           const items: SkillListItemV1[] = []; const unavailableItems: SkillUnavailableItemV1[] = [];
           for (const result of opened) {
             if (result.kind === 'unavailable') { unavailableItems.push(result.item); continue; }
             const { header } = result;
             const folder = folderCatalog?.status === 'ready' ? resolveArtifactOrganizationHeaderV1({ header: header.header,
               organization: folderCatalog.value, artifactId: header.id, owned: header.owned === true }).folderId ?? null : null;
-            const item = projectSummary(header.id, result.revision, result.summary, result.lock, result.creator, rules.rules, folder);
+            const item = projectSummaryWithRules(header.id, result.revision, result.summary, result.lock, result.creator,
+              rulesBySkillId.get(header.id) ?? [], folder);
             items.push(usage && Object.hasOwn(usage.row.lastUsedAt, item.skillId)
               ? { ...item, lastUsedAt: usage.row.lastUsedAt[item.skillId] } : item);
           }
           for (const skill of [...FIRST_PARTY_SKILLS_V1, ...pluginSkills]) {
-            if (input.skillIds && !input.skillIds.includes(skill.skillId)) continue;
-            const item = await project(await read(skill.skillId, signal, pluginSkills), rules.rules);
+            if (requestedSkillIds && !requestedSkillIds.has(skill.skillId)) continue;
+            const openedSkill = await read(skill.skillId, signal, pluginSkills);
+            const item = projectSummaryWithRules(openedSkill.skillId, openedSkill.revision, buildSkillListSummaryV1(openedSkill.content),
+              openedSkill.lock, openedSkill.artifact?.provenance?.skillCreator, rulesBySkillId.get(openedSkill.skillId) ?? [], null);
             items.push(usage && Object.hasOwn(usage.row.lastUsedAt, item.skillId)
               ? { ...item, lastUsedAt: usage.row.lastUsedAt[item.skillId] } : item);
           }
           const usageObservedSince = skillUsageObservedSinceV1(usage?.row);
-          result = { usageObservedSince, ...(unavailableItems.length ? { unavailableItems } : {}), items: items.filter(item => { const statuses = deriveSkillAccountStatusesV1(item, { nowMs: nowMs(), usageObservedSince });
-            return (!input.query || `${item.name} ${item.description ?? ''}`.toLowerCase().includes(input.query.toLowerCase()))
-              && (!input.state || input.state === 'in_use' && !statuses.includes('off') || input.state === 'off' && statuses.includes('off')
-                || (input.state === 'updates' || input.state === 'needs_attention') && statuses.includes('update')); }),
+          const queryLower = input.query?.toLowerCase();
+          const now = input.state ? nowMs() : 0;
+          const filteredItems = !queryLower && !input.state ? items : items.filter(item => {
+            if (queryLower && !`${item.name} ${item.description ?? ''}`.toLowerCase().includes(queryLower)) return false;
+            if (!input.state) return true;
+            const statuses = deriveSkillAccountStatusesV1(item, { nowMs: now, usageObservedSince });
+            return input.state === 'in_use' && !statuses.includes('off') || input.state === 'off' && statuses.includes('off')
+              || (input.state === 'updates' || input.state === 'needs_attention') && statuses.includes('update');
+          });
+          result = { usageObservedSince, ...(unavailableItems.length ? { unavailableItems } : {}), items: filteredItems,
             revision: `${rules.revision}:${usage?.revision ?? 'unavailable'}:${items.map(item => item.revision).join(',')}:${JSON.stringify(unavailableItems)}` }; break;
         }
         case 'skills.create': { const input = inputs[actionId].parse(raw); result = await create(renameMarkdown(input.files, input.name, input.description), { kind: 'written' }, caller, input.where, signal); break; }
@@ -612,10 +635,25 @@ export function createSkillActionExecuteV1(port: SkillActionPortV1) {
             const uploaded = input.source.files;
             const roots = readSkillUploadRootsV1(uploaded.map(file => file.path));
             if (!roots.length) return fail('missing_required_entry');
+            const rootSet = new Set(roots);
+            const hasEmptyRoot = rootSet.has('');
+            const filesByRoot = new Map<string, SkillFileInputV1[]>(roots.map(root => [root, []]));
+            for (const file of uploaded) {
+              if (hasEmptyRoot) filesByRoot.get('')!.push(file);
+              let slash = file.path.indexOf('/');
+              while (slash !== -1) {
+                const prefix = file.path.slice(0, slash);
+                if (rootSet.has(prefix)) {
+                  filesByRoot.get(prefix)!.push({ ...file, path: file.path.slice(slash + 1) });
+                }
+                slash = file.path.indexOf('/', slash + 1);
+              }
+            }
+            const importedAt = nowMs();
             previews = roots.map(path => {
-              const files = uploaded.filter(file => !path || file.path.startsWith(path + '/')).map(file => ({ ...file, path: path ? file.path.slice(path.length + 1) : file.path }));
-              validateFiles(files, nowMs()); const md = skillMarkdown(files), fm = readSkillFrontmatterV1(md);
-              return { path, name: fm.name!, description: fm.description ?? null, files, provenance: { kind: 'upload' as const, importedAt: nowMs() }, trust: deriveSkillTrustV1(files), cost: estimateSkillCostV1(md), ...outsideReferences(md, files) };
+              const files = filesByRoot.get(path)!;
+              validateFiles(files, importedAt); const md = skillMarkdown(files), fm = readSkillFrontmatterV1(md);
+              return { path, name: fm.name!, description: fm.description ?? null, files, provenance: { kind: 'upload' as const, importedAt }, trust: deriveSkillTrustV1(files), cost: estimateSkillCostV1(md), ...outsideReferences(md, files) };
             });
           }
           else if (input.source.kind === 'registry') { if (!port.readRegistryItem || !port.readRegistrySource) return fail('unsupported_source'); const pointer = input.source;

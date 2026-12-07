@@ -65,7 +65,7 @@ export function registerPromptLibraryRoutes(app: Fastify): void {
   }, async (request, reply) => {
     const keys = request.query.keys === undefined ? undefined : listKeys.safeParse(request.query.keys.split(','));
     if (keys && !keys.success) return reply.code(400).send({ error: 'invalid-params' });
-    try { return reply.send(await inReadSnapshot(tx => listPromptLibraryRowsInTx(tx, { accountId: request.userId, keys: keys?.data }), { transactionClass: 'prompt-library-list' })); }
+    try { return reply.send(await inReadSnapshot(tx => listPromptLibraryRowsInTx(tx, { accountId: request.userId, keys: keys?.data }), { transactionClass: 'prompt-library-list', singleStatementRead: true })); }
     catch { return reply.code(500).send({ error: 'internal' }); }
   });
 }

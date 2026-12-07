@@ -123,7 +123,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('T
                 actorAccountId: member.id, sharedWithTeamId: team.id,
             }))).toEqual({ ok: true, counts: { projectDocuments: 0, prompts: 1, workflows: 1, reviews: 1, otherArtifacts: 4 } });
             const artifactReads = statements.filter(query => /FROM "(?:public"\.")?(?:Artifact|ArtifactGrant)"/u.test(query));
-            expect(artifactReads.filter(query => query.includes('COUNT('))).toHaveLength(5);
+            expect(artifactReads.filter(query => query.includes('COUNT('))).toHaveLength(1);
             expect(artifactReads.filter(query => /\."(?:header|body|provenance|dataEncryptionKey|provenanceDataEncryptionKey)"/u.test(query))).toEqual([]);
             return [...statements].sort();
         };
@@ -139,7 +139,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('T
             const large = await measure();
             expect(large).toEqual(small);
             console.info('TEAM_MIXED_ARTIFACT_SQL', JSON.stringify({ unrelatedArtifacts: unrelated.length,
-                storedKinds: storedKinds.length, selectStatements: large.length, artifactCounts: 5, bodyReads: 0 }));
+                storedKinds: storedKinds.length, selectStatements: large.length, artifactCounts: 1, bodyReads: 0 }));
         } finally { await observed.$disconnect(); }
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
             const selectedIds = new Set<string>();

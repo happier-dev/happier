@@ -137,8 +137,11 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
     selectedCatalog = { revision: rulesRead.revision, authority: rulesRead.authority };
     const rules = rulesRead.record.value.rules;
     unavailableReason = 'session_skill_selection_unavailable';
-    const retained = await traceSkillPreparationPhase('session_selection', () => prepareSessionStackSkillMigration(input.sessionMetadata, { credentials,
-      accountSnapshot: snapshot, operationContext: input.operationContext, projectEntries: project.entries }));
+    const [retained, featureEnabled] = await Promise.all([
+      traceSkillPreparationPhase('session_selection', () => prepareSessionStackSkillMigration(input.sessionMetadata, { credentials,
+        accountSnapshot: snapshot, operationContext: input.operationContext, projectEntries: project.entries })),
+      resolveFirstPartySkillFeatures({ serverUrl: resolveServerHttpBaseUrl(), settings: snapshot.settings }),
+    ]);
     await current();
     if (retained.status !== 'ready') return { plan: emptyPlan, indexItems: [], unavailable: true, unavailableReason };
     let selection = readSessionCapabilitySelectionFromMetadataV1(input.sessionMetadata);
@@ -160,25 +163,25 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
     const candidates = [...new Set([...rules.map(rule => rule.skillId),
       ...(selection.skills?.forceIncludeSkillIds ?? []), ...(selection.skills?.forceExcludeSkillIds ?? []),
       ...FIRST_PARTY_SKILLS_V1.map(skill => skill.skillId)])];
-    const featureEnabled = await resolveFirstPartySkillFeatures({ serverUrl: resolveServerHttpBaseUrl(),
-      settings: snapshot.settings });
-    await current();
     const selected = resolveSessionCapabilitiesV1({ context, mcp: null,
       isFeatureEnabled: featureId => featureEnabled[featureId] === true,
       skills: { items: candidates.map(skillId => ({ skillId, name: skillId })), rules: normalizedRules },
       selection, agentAcceptsUserMcp: false }).skills;
     const requiredPluginIds = selected.items.filter(item => item.selected && isPluginSkillIdV1(item.id)).map(item => item.id);
     const settings = snapshot.settings;
-    const pluginSkills = input.pluginSkills?.filter(skill => requiredPluginIds.includes(skill.skillId)) ?? await traceSkillPreparationPhase('plugin_content', () => readAccountPluginSkills({ credentials,
-      settings, skillIds: requiredPluginIds, serverHttpBaseUrl: input.operationContext?.serverHttpBaseUrl,
-      isCurrent: async () => { await current(); return true; } }));
+    const [pluginSkills, additionalProjectDirectories] = await Promise.all([
+      input.pluginSkills
+        ? Promise.resolve(input.pluginSkills.filter(skill => requiredPluginIds.includes(skill.skillId)))
+        : traceSkillPreparationPhase('plugin_content', () => readAccountPluginSkills({ credentials,
+          settings, skillIds: requiredPluginIds, serverHttpBaseUrl: input.operationContext?.serverHttpBaseUrl,
+          isCurrent: async () => { await current(); return true; } })),
+      resolveAgentNativeSkillDirectories(input.agentId, {
+        catalog: input.contributes, sessionMetadata: input.sessionMetadata,
+      }),
+    ]);
     await current();
     reach = { context, rules, featureEnabled, catalog: selectedCatalog };
     unavailableReason = 'skill_plan_unavailable';
-    const additionalProjectDirectories = await resolveAgentNativeSkillDirectories(input.agentId, {
-      catalog: input.contributes, sessionMetadata: input.sessionMetadata,
-    });
-    await current();
     const { plan, contents, nativeSkills } = await traceSkillPreparationPhase('plan', () => prepareSessionSkillPlan({ artifacts, selected, agentSkills, pluginSkills,
       purpose: input.lifecycle ?? 'start', agentHasActionChannel: input.agentHasActionChannel, directory: input.directory,
       additionalProjectDirectories, home: input.home, assertCurrent: current }));

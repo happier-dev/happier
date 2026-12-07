@@ -27,6 +27,7 @@ import {
 import { useAppShellPluginUiDeclarationSources } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { createPluginSkillSourceIdentityPublication, EMPTY_PLUGIN_SKILL_SOURCE_IDENTITY, type PluginSkillSourceIdentity } from './pluginSkillSourceIdentity';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isArtifactInventoryLoaded } from '@/sync/domains/artifacts/artifactInventory';
 import { resolveSkillReachV1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
 import { useSkillFeatureEnabled } from './useSkillFeatureEnabled';
@@ -153,12 +154,16 @@ const readRulesError = (snapshot: PromptLibraryCatalogValueSnapshot<'skill-rules
 const readUsage = (snapshot: PromptLibraryCatalogValueSnapshot<'skill-usage'>) => snapshot.status === 'unavailable' ? null : snapshot.value;
 const readFolders = (snapshot: PromptLibraryCatalogValueSnapshot<'folders'>) => snapshot.value;
 
+const EMPTY_SKILL_REVISIONS: Readonly<Record<string, string>> = Object.freeze({});
+const EMPTY_SKILL_RULES: readonly (SkillListItemV1['rules'][number])[] = Object.freeze([]);
+const emptyStrings: readonly string[] = Object.freeze([]);
+
 function contentKey(skills: readonly string[]): string {
   return JSON.stringify([...skills].sort());
 }
 
 /** Reuse the previous row object for an unchanged item, so memoised rows keep their identity. */
-function reconcile<T extends Readonly<{ skillId: string }>>(
+export function reconcileSkillLibraryItems<T extends Readonly<{ skillId: string }>>(
   previous: readonly T[],
   next: readonly T[],
 ): readonly T[] {
@@ -167,11 +172,52 @@ function reconcile<T extends Readonly<{ skillId: string }>>(
   const merged = next.map((item, index) => {
     const prior = byId.get(item.skillId);
     const kept =
-      prior && JSON.stringify(prior) === JSON.stringify(item) ? prior : item;
+      prior === item || (prior !== undefined && sameStrictJsonValue(prior, item)) ? prior : item;
     if (kept !== previous[index]) changed = true;
     return kept;
   });
   return changed ? merged : previous;
+}
+
+/** Project live skill rules and usage onto placed items in O(S + R) while preserving unchanged row identities. */
+export function projectDisplayedSkillLibraryItems(
+  placedItems: readonly SkillListItemV1[],
+  rules: Readonly<{ rules: readonly (SkillListItemV1['rules'][number] & Readonly<{ skillId: string }>)[] }> | null | undefined,
+  usage: Readonly<{ lastUsedAt: Readonly<Record<string, number>> }> | null | undefined,
+): readonly SkillListItemV1[] {
+  if (placedItems.length === 0) return placedItems;
+  let rulesBySkillId: Map<string, SkillListItemV1['rules']> | null = null;
+  if (rules) {
+    rulesBySkillId = new Map();
+    for (const rule of rules.rules) {
+      const existing = rulesBySkillId.get(rule.skillId);
+      if (existing) existing.push(rule);
+      else rulesBySkillId.set(rule.skillId, [rule]);
+    }
+  }
+  let changed = false;
+  const next = placedItems.map((item) => {
+    const current = rulesBySkillId ? (rulesBySkillId.get(item.skillId) ?? EMPTY_SKILL_RULES) : item.rules;
+    const { lastUsedAt: previousUse, ...withoutUse } = item;
+    const lastUsedAt = usage && Object.hasOwn(usage.lastUsedAt, item.skillId)
+      ? usage.lastUsedAt[item.skillId] : undefined;
+    const migratedFromContext = current.some(rule => isMigratedReachRuleIdV1(rule.id));
+    if (
+      (item.rules === current || sameStrictJsonValue(item.rules, current))
+      && previousUse === lastUsedAt
+      && item.migratedFromContext === migratedFromContext
+    ) {
+      return item;
+    }
+    changed = true;
+    return {
+      ...withoutUse,
+      rules: current === EMPTY_SKILL_RULES ? [] : [...current],
+      migratedFromContext,
+      ...(lastUsedAt === undefined ? {} : { lastUsedAt }),
+    };
+  });
+  return changed ? next : placedItems;
 }
 
 /**
@@ -194,12 +240,17 @@ export function useSkillsLibrary(
   const { binding, ready } = useMountedActionExecution(scope);
   const accountLifetime = binding ? readServerAccountScopeOwnerLifetime(binding) : null;
   const readsActiveScope = areServerAccountScopesEqual(scope, activeScope);
-  // The selected destination observes K ids, so an unrelated Artifact publication
-  // neither renders it nor invalidates its admitted list read.
-  const sourceKey = useStorage(state => contentKey(!readsActiveScope ? [] : selectedIds
-    ? selectedIds.flatMap(id => state.artifactSkillRevisions[id] ? [state.artifactSkillRevisions[id]] : [])
-    : Object.values(state.artifactSkillRevisions)));
-  const sourceRevisions = React.useMemo<readonly string[]>(() => JSON.parse(sourceKey), [sourceKey]);
+  // Select the reference-stable revisions map so unrelated global store ticks stay O(1).
+  const artifactSkillRevisions = useStorage(state =>
+    readsActiveScope ? state.artifactSkillRevisions : EMPTY_SKILL_REVISIONS);
+  const sourceRevisions = React.useMemo<readonly string[]>(() => {
+    if (!readsActiveScope) return emptyStrings;
+    const list = selectedIds
+      ? selectedIds.flatMap(id => artifactSkillRevisions[id] ? [artifactSkillRevisions[id]] : [])
+      : Object.values(artifactSkillRevisions);
+    return list.length <= 1 ? list : [...list].sort();
+  }, [artifactSkillRevisions, readsActiveScope, selectedIds]);
+  const sourceKey = React.useMemo(() => JSON.stringify(sourceRevisions), [sourceRevisions]);
   const inventoryUnreadyCount = useStorage(state => selectedIds
     ? selectedIds.filter(id => state.artifacts[id]?.isDecrypted === false).length : state.artifactInventoryUnreadyCount);
   const inventoryReady = useStorage(state => selectedIds === undefined && state.isDataReady && isArtifactInventoryLoaded(state, SKILL_ARTIFACT_KINDS)
@@ -328,8 +379,8 @@ export function useSkillsLibrary(
               ? (prev.snapshot?.items ?? emptyItems)
               : emptyItems;
           const snapshot: Snapshot = {
-            items: reconcile(previous, parsed.items),
-            unavailableItems: reconcile(
+            items: reconcileSkillLibraryItems(previous, parsed.items),
+            unavailableItems: reconcileSkillLibraryItems(
               prev.scopeKey === scopeKey
                 ? (prev.snapshot?.unavailableItems ?? emptyUnavailableItems)
                 : emptyUnavailableItems,
@@ -372,7 +423,7 @@ export function useSkillsLibrary(
   const placedItems = React.useMemo(() => {
     if (!snapshot) return emptyItems;
     if (!folders) return snapshot.items;
-    return reconcile(
+    return reconcileSkillLibraryItems(
       snapshot.items,
       snapshot.items.map((item) => {
         // The Action already resolved placement for the current Account. Reuse
@@ -395,23 +446,10 @@ export function useSkillsLibrary(
       return { ...previous, snapshot: next };
     });
   }, [scopeKey, snapshot, placedItems]);
-  const displayedItems = React.useMemo(() => {
-    return reconcile(
-      placedItems,
-      placedItems.map((item) => {
-        const current = rules?.rules.filter(
-          (rule) => rule.skillId === item.skillId,
-        ) ?? item.rules;
-        const { lastUsedAt: previousUse, ...withoutUse } = item;
-        const lastUsedAt = usage && Object.hasOwn(usage.lastUsedAt, item.skillId)
-          ? usage.lastUsedAt[item.skillId] : undefined;
-        const migratedFromContext = current.some(rule => isMigratedReachRuleIdV1(rule.id));
-        return JSON.stringify(item.rules) === JSON.stringify(current) && previousUse === lastUsedAt
-          && item.migratedFromContext === migratedFromContext ? item
-          : { ...withoutUse, rules: current, migratedFromContext, ...(lastUsedAt === undefined ? {} : { lastUsedAt }) };
-      }),
-    );
-  }, [placedItems, rules, usage]);
+  const displayedItems = React.useMemo(
+    () => projectDisplayedSkillLibraryItems(placedItems, rules, usage),
+    [placedItems, rules, usage],
+  );
   const availableItems = React.useMemo(() => displayedItems.filter(item => resolveSkillReachV1(item.skillId, [], {
     machineId: '', machinePlatform: null, directory: null, projectKey: null, agentId: null }, isFeatureEnabled).available),
   [displayedItems, isFeatureEnabled]);

@@ -120,7 +120,9 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
     ? buildArtifactHtmlContentCspV1(options.networkOff === true ? { network: 'none' }
       : options.requestedCapabilities ?? bundle.requestedCapabilities)
     : `default-src 'none'; script-src 'nonce-${generatedNonce}'; style-src data:; img-src data:; font-src data:; media-src 'none'; connect-src data:; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`;
-  const text = (path: string): string => new TextDecoder('utf-8', { fatal: true }).decode(decodeBase64(bundle.files[path].contentBase64));
+  const textDecoder = new TextDecoder('utf-8', { fatal: true });
+  const textEncoder = new TextEncoder();
+  const text = (path: string): string => textDecoder.decode(decodeBase64(bundle.files[path].contentBase64));
   // Physical names are not URL references. Escape URL metacharacters exactly
   // once while retaining the browser's spelling for ordinary path characters.
   const virtualUrl = (path: string): string => new URL(path.replace(/[%#?]/gu, character => encodeURIComponent(character)), BUNDLE_ORIGIN + '/').href;
@@ -169,14 +171,50 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
     }
     defaultTreeAdapter.detachNode(element);
   }
+  type CompiledImportMap = Readonly<{
+    exact: Readonly<Record<string, string | null>>;
+    prefixes: readonly (readonly [string, string | null])[];
+  }>;
+  const compileImportMap = (mapping: ImportMap): CompiledImportMap => {
+    const prefixes: Array<readonly [string, string | null]> = [];
+    for (const [key, value] of Object.entries(mapping)) {
+      if (key.endsWith('/')) prefixes.push([key, value]);
+    }
+    prefixes.sort((a, b) => b[0].length - a[0].length);
+    return { exact: mapping, prefixes };
+  };
+  const rootImportMap = compileImportMap(imports);
+  const compiledScopes = Object.keys(scopes)
+    .sort((a, b) => b.length - a.length)
+    .map(scope => [scope, compileImportMap({ ...imports, ...scopes[scope] })] as const);
   const resolveModule = (reference: string, from: string): string => {
     if (!/^(?:\.{0,2}\/|[a-zA-Z][a-zA-Z\d+.-]*:)/u.test(reference)) {
       const source = virtualUrl(from);
-      const scope = Object.keys(scopes).filter(key => source.startsWith(key)).sort((a, b) => b.length - a.length)[0];
-      const mapping = scope === undefined ? imports : { ...imports, ...scopes[scope] };
-      const key = Object.keys(mapping).filter(key => reference === key || (key.endsWith('/') && reference.startsWith(key))).sort((a, b) => b.length - a.length)[0];
-      if (key === undefined || mapping[key] === null) throw new Error('Unresolved HTML bundle module: ' + reference);
-      reference = mapping[key]! + reference.slice(key.length);
+      let compiled = rootImportMap;
+      for (const [scope, scopedMap] of compiledScopes) {
+        if (source.startsWith(scope)) {
+          compiled = scopedMap;
+          break;
+        }
+      }
+      let matchedKey: string | undefined;
+      let matchedTarget: string | null | undefined;
+      if (Object.hasOwn(compiled.exact, reference)) {
+        matchedKey = reference;
+        matchedTarget = compiled.exact[reference];
+      } else {
+        for (const [prefix, target] of compiled.prefixes) {
+          if (reference.startsWith(prefix)) {
+            matchedKey = prefix;
+            matchedTarget = target;
+            break;
+          }
+        }
+      }
+      if (matchedKey === undefined || matchedTarget === null || matchedTarget === undefined) {
+        throw new Error('Unresolved HTML bundle module: ' + reference);
+      }
+      reference = matchedTarget + reference.slice(matchedKey.length);
       from = bundle.entrypoint;
     }
     const path = resolvePath(reference, from);
@@ -184,41 +222,112 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
   };
   const rewriteJavaScript = (code: string, from: string): string => {
     const [references] = parseModule(code);
-    for (const reference of [...references].reverse()) {
-      let replacement: string;
-      if (reference.d === -2) replacement = `({url:${scriptJson(virtualUrl(from))}})`;
-      else if (reference.n !== undefined) {
-        const target = resolveModule(reference.n, from);
-        replacement = reference.d === -1 ? target.replaceAll('\\', '\\\\').replaceAll("'", "\\'").replaceAll('"', '\\"') : scriptJson(target);
-      } else {
-        replacement = `globalThis.__HAPPIER_HTML_BUNDLE_RESOLVE_V1__(${code.slice(reference.s, reference.e)},${scriptJson(virtualUrl(from))})`;
+    if (references.length === 0) return code;
+    const fromUrl = virtualUrl(from);
+    let fromUrlJson: string | undefined;
+    const formatRef = (reference: (typeof references)[number]): string => {
+      if (reference.d === -2) {
+        fromUrlJson ??= scriptJson(fromUrl);
+        return `({url:${fromUrlJson}})`;
       }
-      code = code.slice(0, reference.s) + replacement + code.slice(reference.e);
+      if (reference.n !== undefined) {
+        const target = resolveModule(reference.n, from);
+        return reference.d === -1 ? target.replaceAll('\\', '\\\\').replaceAll("'", "\\'").replaceAll('"', '\\"') : scriptJson(target);
+      }
+      fromUrlJson ??= scriptJson(fromUrl);
+      return `globalThis.__HAPPIER_HTML_BUNDLE_RESOLVE_V1__(${code.slice(reference.s, reference.e)},${fromUrlJson})`;
+    };
+    let nonOverlapping = true;
+    for (let i = 1; i < references.length; i += 1) {
+      if (references[i]!.s < references[i - 1]!.e) {
+        nonOverlapping = false;
+        break;
+      }
+    }
+    if (nonOverlapping) {
+      const chunks: string[] = [];
+      let cursor = 0;
+      for (const reference of references) {
+        if (reference.s > cursor) chunks.push(code.slice(cursor, reference.s));
+        chunks.push(formatRef(reference));
+        cursor = reference.e;
+      }
+      if (cursor < code.length) chunks.push(code.slice(cursor));
+      return chunks.join('');
+    }
+    for (const reference of [...references].reverse()) {
+      code = code.slice(0, reference.s) + formatRef(reference) + code.slice(reference.e);
     }
     return code;
   };
   const urls = new Map<string, string>();
+  const cssDepsByPath = new Map<string, ReadonlySet<string>>();
   const resolving = new Set<string>();
+  const cssFrameStack: Array<{ hitAncestors: Set<string>; deps: Set<string> }> = [];
   const assetUrl = (reference: string, from: string): string => {
     const path = resolvePath(reference, from);
     if (path === null) return reference;
     const suffix = new URL(reference, virtualUrl(from)).hash;
     const asset = bundle.files[path];
     const mime = asset.mime.toLowerCase();
+    const parentCssFrame = cssFrameStack.at(-1);
     // Chromium ignores the import back to an ancestor, preserving the rest of
     // each stylesheet. An empty local stylesheet represents that ignored edge.
-    if (resolving.has(path)) return `data:${asset.mime};base64,${suffix}`;
-    // Imported CSS depends on its current ancestry: a.css -> b.css must not
-    // cache b.css without a.css for a later independent b.css entrypoint.
-    const nestedStylesheet = mime === 'text/css' && resolving.size > 0;
+    if (resolving.has(path)) {
+      if (parentCssFrame) {
+        parentCssFrame.hitAncestors.add(path);
+        parentCssFrame.deps.add(path);
+      }
+      return `data:${asset.mime};base64,${suffix}`;
+    }
     const existing = urls.get(path);
-    if (existing !== undefined && !nestedStylesheet) return existing + suffix;
+    if (existing !== undefined) {
+      if (mime !== 'text/css') return existing + suffix;
+      const cachedDeps = cssDepsByPath.get(path);
+      let overlapsActiveAncestor = false;
+      if (cachedDeps && resolving.size > 0) {
+        for (const ancestor of resolving) {
+          if (cachedDeps.has(ancestor)) {
+            overlapsActiveAncestor = true;
+            break;
+          }
+        }
+      }
+      if (!overlapsActiveAncestor) {
+        if (parentCssFrame) {
+          parentCssFrame.deps.add(path);
+          if (cachedDeps) for (const dep of cachedDeps) parentCssFrame.deps.add(dep);
+        }
+        return existing + suffix;
+      }
+    }
     resolving.add(path);
-    const bytes = mime === 'text/css' ? encodeBase64(new TextEncoder().encode(rewriteCss(text(path), path)))
-      : JAVASCRIPT_MIMES.has(mime) ? encodeBase64(new TextEncoder().encode(rewriteJavaScript(text(path), path))) : asset.contentBase64;
-    const result = `data:${asset.mime};base64,${bytes}`;
-    resolving.delete(path);
-    if (!nestedStylesheet) urls.set(path, result);
+    let result: string;
+    if (mime === 'text/css') {
+      const frame = { hitAncestors: new Set<string>(), deps: new Set<string>() };
+      cssFrameStack.push(frame);
+      const bytes = encodeBase64(textEncoder.encode(rewriteCss(text(path), path)));
+      cssFrameStack.pop();
+      resolving.delete(path);
+      result = `data:${asset.mime};base64,${bytes}`;
+      frame.hitAncestors.delete(path);
+      // Imported CSS depends on an active ancestor only when a cycle skipped one.
+      // Acyclic stylesheets (and cyclic entrypoints whose own cycle closed) cache cleanly.
+      if (frame.hitAncestors.size === 0) {
+        urls.set(path, result);
+        cssDepsByPath.set(path, frame.deps);
+      }
+      if (parentCssFrame) {
+        parentCssFrame.deps.add(path);
+        for (const dep of frame.deps) parentCssFrame.deps.add(dep);
+        for (const anc of frame.hitAncestors) parentCssFrame.hitAncestors.add(anc);
+      }
+    } else {
+      const bytes = JAVASCRIPT_MIMES.has(mime) ? encodeBase64(textEncoder.encode(rewriteJavaScript(text(path), path))) : asset.contentBase64;
+      result = `data:${asset.mime};base64,${bytes}`;
+      resolving.delete(path);
+      urls.set(path, result);
+    }
     return result + suffix;
   };
   const rewriteCss = (css: string, from: string): string => css
@@ -282,11 +391,12 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
     importMap.attrs.push({ name: 'nonce', value: generatedNonce });
   }
   const urlMap = Object.fromEntries([...urls].map(([path, url]) => [virtualUrl(path), url]));
+  const urlMapJson = scriptJson(urlMap);
   const config = options.bootstrapConfig === undefined ? '' : `Object.defineProperty(globalThis,"__HAPPIER_UI_FRAME_BOOTSTRAP_V1__",{value:Object.freeze(${scriptJson(options.bootstrapConfig)}),writable:false,configurable:false});`;
   const links = options.externalHttpLinks === true ? 'Object.defineProperty(globalThis,"__HAPPIER_UI_FRAME_EXTERNAL_LINKS_V1__",{value:true,writable:false,configurable:false});' : '';
   const guest = options.guestBootstrapScript?.replace(/<\/script/giu, '<\\/script') ?? '';
-  setContent(bootstrap, `${config}${links}${artifactHtmlFrameAdmissionScriptV1(egressCeiling)}(${installBundleResources.toString()})(${scriptJson(urlMap)},${scriptJson(virtualUrl(bundle.entrypoint))});${guest}`);
-  setContent(importMap, scriptJson({ imports: urlMap }));
+  setContent(bootstrap, `${config}${links}${artifactHtmlFrameAdmissionScriptV1(egressCeiling)}(${installBundleResources.toString()})(${urlMapJson},${scriptJson(virtualUrl(bundle.entrypoint))});${guest}`);
+  setContent(importMap, `{"imports":${urlMapJson}}`);
   for (const node of [...prefixHead.childNodes].reverse()) {
     defaultTreeAdapter.detachNode(node);
     if (head.childNodes[0]) defaultTreeAdapter.insertBefore(head, node, head.childNodes[0]);

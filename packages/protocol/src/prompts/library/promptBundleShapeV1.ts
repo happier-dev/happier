@@ -65,6 +65,70 @@ export type SkillBundleContentV1 = Readonly<{
   digest: string;
 }>;
 
+const utf8Decoder = new TextDecoder();
+
+/** Validate an already schema-parsed bundle body against its schema id. */
+export function validatePromptBundleEntriesV1(
+  bundleSchemaId: PromptBundleSchemaIdV1,
+  body: PromptBundleBodyV1,
+  portable: boolean,
+): PromptBundleValidationResult {
+  // Artifact document quotas and the containing HTTP/Action transport own byte admission.
+  // Registry skills already exceed the former 1 MiB ceiling; file count has no separate resource boundary.
+  const seen = new Set<string>();
+  for (const entry of body.entries) {
+    const normalized = normalizePosixRelativePath(entry.path, portable);
+    if (!normalized.ok) {
+      return {
+        ok: false,
+        errorCode: 'invalid_path',
+        message: normalized.message,
+        path: entry.path,
+      };
+    }
+    if (seen.has(normalized.normalized)) {
+      return {
+        ok: false,
+        errorCode: 'duplicate_path',
+        message: 'duplicate entry path',
+        path: normalized.normalized,
+      };
+    }
+    seen.add(normalized.normalized);
+  }
+
+  if (bundleSchemaId === 'skills.skill_md_v1') {
+    if (!seen.has('SKILL.md')) {
+      return {
+        ok: false,
+        errorCode: 'missing_required_entry',
+        message: 'skills bundles require SKILL.md at bundle root',
+        requiredPath: 'SKILL.md',
+      };
+    }
+  } else if (bundleSchemaId !== 'bundle.generic_v1') {
+    return { ok: false, errorCode: 'unsupported_schema', message: `unsupported schema: ${bundleSchemaId}` };
+  }
+
+  return { ok: true };
+}
+
+/** Shared structured projection for an already-parsed skills bundle body. */
+export function readAdmittedSkillBundleContentV1(
+  body: PromptBundleBodyV1,
+  readFrontmatter: (skillMd: string) => ReturnType<typeof readStoredSkillFrontmatterV1> = readStoredSkillFrontmatterV1,
+): SkillBundleContentV1 | null {
+  if (!validatePromptBundleEntriesV1('skills.skill_md_v1', body, false).ok) return null;
+  const entry = body.entries.find(item => item.path === 'SKILL.md' && item.contentKind === 'utf8');
+  if (!entry) return null;
+  try {
+    const skillMd = utf8Decoder.decode(decodeBase64(entry.contentBase64, 'base64'));
+    const frontmatter = readFrontmatter(skillMd);
+    return frontmatter.name ? { body, skillMd, frontmatter: { ...frontmatter, name: frontmatter.name },
+      digest: computePromptBundleDigestV1(body) } : null;
+  } catch { return null; }
+}
+
 /** The same opened bundle projection supplies discovery, delivery and skill reads. */
 export function readSkillBundleContentV1(artifact: Readonly<{ header: unknown; body?: unknown }>): SkillBundleContentV1 | null {
   const header = PromptBundleArtifactHeaderV1Schema.safeParse(artifact.header);
@@ -72,15 +136,8 @@ export function readSkillBundleContentV1(artifact: Readonly<{ header: unknown; b
   let value: unknown;
   try { value = JSON.parse(artifact.body); } catch { return null; }
   const body = PromptBundleBodyV1Schema.safeParse(value);
-  if (!body.success || !validateStoredPromptBundleBodyV1AgainstSchemaId({ bundleSchemaId: header.data.bundleSchemaId, body: body.data }).ok) return null;
-  const entry = body.data.entries.find(entry => entry.path === 'SKILL.md' && entry.contentKind === 'utf8');
-  if (!entry) return null;
-  try {
-    const skillMd = new TextDecoder().decode(decodeBase64(entry.contentBase64, 'base64'));
-    const frontmatter = readStoredSkillFrontmatterV1(skillMd);
-    return frontmatter.name ? { body: body.data, skillMd, frontmatter: { ...frontmatter, name: frontmatter.name },
-      digest: computePromptBundleDigestV1(body.data) } : null;
-  } catch { return null; }
+  if (!body.success) return null;
+  return readAdmittedSkillBundleContentV1(body.data);
 }
 
 /** Normalize an already-admitted retained body for current writes, preserving the raw read contract. */
@@ -133,51 +190,9 @@ export function validateStoredPromptBundleBodyV1AgainstSchemaId(input: PromptBun
 }
 
 function validatePromptBundleBody(input: PromptBundleValidationInput, portable: boolean): PromptBundleValidationResult {
-  const schemaId = input.bundleSchemaId;
-  const body = input.body;
-
-  const bodyParsed = PromptBundleBodyV1Schema.safeParse(body);
+  const bodyParsed = PromptBundleBodyV1Schema.safeParse(input.body);
   if (!bodyParsed.success) {
     return { ok: false, errorCode: 'invalid_request', message: 'invalid_body' };
   }
-
-  // Artifact document quotas and the containing HTTP/Action transport own byte admission.
-  // Registry skills already exceed the former 1 MiB ceiling; file count has no separate resource boundary.
-  const seen = new Set<string>();
-  for (const entry of body.entries) {
-    const normalized = normalizePosixRelativePath(entry.path, portable);
-    if (!normalized.ok) {
-      return {
-        ok: false,
-        errorCode: 'invalid_path',
-        message: normalized.message,
-        path: entry.path,
-      };
-    }
-    if (seen.has(normalized.normalized)) {
-      return {
-        ok: false,
-        errorCode: 'duplicate_path',
-        message: 'duplicate entry path',
-        path: normalized.normalized,
-      };
-    }
-    seen.add(normalized.normalized);
-
-  }
-
-  if (schemaId === 'skills.skill_md_v1') {
-    if (!seen.has('SKILL.md')) {
-      return {
-        ok: false,
-        errorCode: 'missing_required_entry',
-        message: 'skills bundles require SKILL.md at bundle root',
-        requiredPath: 'SKILL.md',
-      };
-    }
-  } else if (schemaId !== 'bundle.generic_v1') {
-    return { ok: false, errorCode: 'unsupported_schema', message: `unsupported schema: ${schemaId}` };
-  }
-
-  return { ok: true };
+  return validatePromptBundleEntriesV1(input.bundleSchemaId, bodyParsed.data, portable);
 }

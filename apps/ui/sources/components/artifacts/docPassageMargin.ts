@@ -71,6 +71,71 @@ const sameRevision = (left: ArtifactRevisionV1, right: ArtifactRevisionV1) =>
   left.headerVersion === right.headerVersion &&
   left.bodyVersion === right.bodyVersion;
 
+type CachedMarginThreadEntry = Readonly<{
+  discussionId: string;
+  source: string;
+  headerVersion: number;
+  bodyVersion: number;
+  messageCount: number;
+  lastMessage: DocPassageMarginMessage | undefined;
+  result: DocPassageMarginThread<DocPassageMarginMessage> | null;
+}>;
+const marginThreadCache = new WeakMap<object, CachedMarginThreadEntry>();
+
+function computeDocPassageMarginThread<M extends DocPassageMarginMessage>(
+  thread: Readonly<{ discussionId: string; messages: readonly M[] }>,
+  source: string,
+  revision: ArtifactRevisionV1,
+): DocPassageMarginThread<M> | null {
+  const ordered = [...thread.messages].sort(
+    (left, right) => left.seq - right.seq,
+  );
+  const root = ordered.find(
+    (message) => message.replyTarget?.kind === 'doc_passage',
+  );
+  const original = root ? readDiscussionContentPassage(root.content) : null;
+  if (!root || !original) return null;
+  // Re-attaching is a later comment with its own passage basis (`doc.comment.reply` without a parent);
+  // the thread is placed by the latest readable one and keeps the first as what it was started on.
+  const anchor = selectDocPassageThreadAnchorMessageV1(ordered.filter(message => message.content !== null));
+  const passage = readDiscussionContentPassage(anchor?.content) ?? original;
+  const replies = ordered.filter((message) => message !== root);
+  const proposals = ordered.filter(
+    (message) =>
+      message.content !== null &&
+      'kind' in message.content &&
+      message.content.kind === 'doc_edit_proposal',
+  );
+  // Each suggestion keeps its own disposition: the edit in the revision being read is the one
+  // accepted into it, whether or not a later suggestion on the same words is still open.
+  const { location, quote, quoteRevision, acceptedProposal } = locateDocPassageThreadV1({ target: passage,
+    source, revision, messages: ordered });
+  // The card shows what a person can still act on, otherwise the latest decision. Accepted placement
+  // remains separate: declining a later suggestion must not erase its receipt behind the older Accept.
+  const open = [...proposals]
+    .reverse()
+    .find((message) => (message.docEditProposalDispositionV1?.state ?? 'open') === 'open');
+  const proposal = open ?? proposals[proposals.length - 1] ?? null;
+  const openContent = open?.content && 'kind' in open.content && open.content.kind === 'doc_edit_proposal'
+    ? open.content.proposal : null;
+  const suggestion = openContent && sameRevision(openContent.baseRevision, revision)
+    && source.slice(openContent.target.range.start, openContent.target.range.end) === openContent.before
+    ? { range: openContent.target.range, after: openContent.after } : null;
+  return {
+    discussionId: thread.discussionId,
+    passage,
+    original,
+    location,
+    quote,
+    quoteRevision,
+    root,
+    replies,
+    proposal,
+    acceptedProposal,
+    suggestion,
+  };
+}
+
 /**
  * Place each passage thread of a Doc against the revision being read.
  *
@@ -96,67 +161,47 @@ export function buildDocPassageMargin<M extends DocPassageMarginMessage>(
   let accepted: DocPassageMarginAccepted | null = null;
   let unreadable = 0;
   for (const thread of input.threads) {
-    const ordered = [...thread.messages].sort(
-      (left, right) => left.seq - right.seq,
-    );
-    const root = ordered.find(
-      (message) => message.replyTarget?.kind === 'doc_passage',
-    );
-    const original = root ? readDiscussionContentPassage(root.content) : null;
-    if (!root || !original) {
+    const cacheKey: object = thread.messages.length === 1 ? thread.messages[0]! : thread.messages;
+    const cached = marginThreadCache.get(cacheKey);
+    let placed: DocPassageMarginThread<M> | null;
+    if (
+      cached
+      && cached.discussionId === thread.discussionId
+      && cached.source === input.source
+      && cached.headerVersion === input.revision.headerVersion
+      && cached.bodyVersion === input.revision.bodyVersion
+      && cached.messageCount === thread.messages.length
+      && cached.lastMessage === thread.messages[thread.messages.length - 1]
+    ) {
+      placed = cached.result as DocPassageMarginThread<M> | null;
+    } else {
+      placed = computeDocPassageMarginThread(thread, input.source, input.revision);
+      marginThreadCache.set(cacheKey, {
+        discussionId: thread.discussionId,
+        source: input.source,
+        headerVersion: input.revision.headerVersion,
+        bodyVersion: input.revision.bodyVersion,
+        messageCount: thread.messages.length,
+        lastMessage: thread.messages[thread.messages.length - 1],
+        result: placed,
+      });
+    }
+    if (!placed) {
       unreadable += 1;
       continue;
     }
-    // Re-attaching is a later comment with its own passage basis (`doc.comment.reply` without a parent);
-    // the thread is placed by the latest readable one and keeps the first as what it was started on.
-    const anchor = selectDocPassageThreadAnchorMessageV1(ordered.filter(message => message.content !== null));
-    const passage = readDiscussionContentPassage(anchor?.content) ?? original;
-    const replies = ordered.filter((message) => message !== root);
-    const proposals = ordered.filter(
-      (message) =>
-        message.content !== null &&
-        'kind' in message.content &&
-        message.content.kind === 'doc_edit_proposal',
-    );
-    // Each suggestion keeps its own disposition: the edit in the revision being read is the one
-    // accepted into it, whether or not a later suggestion on the same words is still open.
-    const { location, quote, quoteRevision, acceptedProposal } = locateDocPassageThreadV1({ target: passage,
-      source: input.source, revision: input.revision, messages: ordered });
-    // The card shows what a person can still act on, otherwise the latest decision. Accepted placement
-    // remains separate: declining a later suggestion must not erase its receipt behind the older Accept.
-    const open = [...proposals]
-      .reverse()
-      .find((message) => (message.docEditProposalDispositionV1?.state ?? 'open') === 'open');
-    const proposal = open ?? proposals[proposals.length - 1] ?? null;
-    const disposition = acceptedProposal?.docEditProposalDispositionV1;
-    if (disposition?.state === 'accepted' && acceptedProposal) {
+    const disposition = placed.acceptedProposal?.docEditProposalDispositionV1;
+    if (disposition?.state === 'accepted' && placed.acceptedProposal) {
       if (!accepted || disposition.decidedBy.atMs > accepted.atMs) {
         accepted = {
           deciderAccountId: disposition.decidedBy.accountId,
-          proposerAccountId: acceptedProposal.authorAccountId,
+          proposerAccountId: placed.acceptedProposal.authorAccountId,
           atMs: disposition.decidedBy.atMs,
           revision: disposition.acceptedRevision,
         };
       }
     }
-    const openContent = open?.content && 'kind' in open.content && open.content.kind === 'doc_edit_proposal'
-      ? open.content.proposal : null;
-    const suggestion = openContent && sameRevision(openContent.baseRevision, input.revision)
-      && input.source.slice(openContent.target.range.start, openContent.target.range.end) === openContent.before
-      ? { range: openContent.target.range, after: openContent.after } : null;
-    threads.push({
-      discussionId: thread.discussionId,
-      passage,
-      original,
-      location,
-      quote,
-      quoteRevision,
-      root,
-      replies,
-      proposal,
-      acceptedProposal,
-      suggestion,
-    });
+    threads.push(placed);
   }
   const position = (thread: DocPassageMarginThread<M>) =>
     thread.location.state === 'detached'
