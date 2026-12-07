@@ -58,10 +58,10 @@
       "id": "overview-top-processes",
       "consumer": "MachineUsingTheMost (useMachineProcesses)",
       "reason": "feature",
-      "why": "Read and watch top resource-consuming processes shown in Overview's Using the most section.",
+      "why": "Read initial top resource-consuming processes and maintain one live 2 s parked watch stream (~3 frames in a 4.5–6.5 s settle window, matching machineProcesses).",
       "rpc": [
         { "endpoint": "RPC machines.processes.list", "count": 1, "bytes": 8192 },
-        { "endpoint": "RPC daemon.processes.watch", "count": 1, "bytes": 4096 }
+        { "endpoint": "RPC daemon.processes.watch", "count": 3, "bytes": 12288 }
       ]
     },
     {
