@@ -8,7 +8,11 @@ import type {
   AgentExternalSessionsReadAfterTranscriptResult, AgentExternalSessionsResult, AgentExternalSessionsTranscriptPage,
   AgentExternalSessionTranscriptItem,
 } from '@happier-dev/plugin-sdk/sessions/external';
-import { createAgentExternalSessionsProducerOverflowFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
+import {
+  createAgentExternalSessionsProducerOverflowFailure,
+  createExternalSessionCandidateArrayByteCounter,
+  isAgentExternalSessionsResultWithinByteBudget,
+} from '@happier-dev/plugin-sdk/sessions/external';
 import { createExternalSessionUnsupportedTranscriptItem } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { decodeCursorCliMessage, readCursorSqliteStoreSignature, type CursorConversationSource } from './cliStore.js';
@@ -117,48 +121,71 @@ export async function listCursorAppCandidates(store: CursorAppStore, request: Ag
     ...(partial || next !== null ? { searchIncomplete: true } : {}),
   } });
   if (target === 'content' && query) return result(null);
+  const queryLower = query.toLocaleLowerCase();
+  const countCandidateBytes = createExternalSessionCandidateArrayByteCounter<AgentExternalSessionCandidate>(
+    (candidate) => Buffer.byteLength(JSON.stringify(candidate), 'utf8'),
+  );
+  const fitsWithProposed = (proposed: AgentExternalSessionCandidate, next: string | null): boolean => {
+    if (request.maxSerializedBytes === undefined) return true;
+    const envelopeBytes = Buffer.byteLength(JSON.stringify({
+      ok: true,
+      value: {
+        candidates: [],
+        nextCursor: next === null ? null : encodeJson({ ...scan, after: next, partial }),
+        ...(target === 'content' ? { contentCoverage: partial || next !== null ? 'partial' : 'complete' } : {}),
+        ...(partial || next !== null ? { searchIncomplete: true } : {}),
+      },
+    }), 'utf8');
+    return envelopeBytes + countCandidateBytes(candidates, proposed) <= request.maxSerializedBytes;
+  };
   try {
     return withStore(store, (db) => {
       assertFormat(db);
-      const rows = db.prepare(`SELECT composerId, createdAt, isArchived, isSubagent, recency, value FROM composerHeaders
-        WHERE composerId > ?${request.includeThreads ? '' : ' AND isSubagent = 0'} ORDER BY composerId`).all(scan.after).map(readHeaderRow);
+      const batchSize = Math.max(64, Math.trunc(request.maxItems) * 2);
+      const headerQuery = db.prepare(`SELECT composerId, createdAt, isArchived, isSubagent, recency, value FROM composerHeaders
+        WHERE composerId > ?${request.includeThreads ? '' : ' AND isSubagent = 0'} ORDER BY composerId LIMIT ?`);
       const messages = db.prepare("SELECT json_array_length(value, '$.fullConversationHeadersOnly') AS n FROM cursorDiskKV WHERE key = ?");
       const linkData = { cursorSource: CURSOR_APP_SOURCE };
       let last = scan.after;
-      for (const row of rows) {
-        request.signal.throwIfAborted();
-        if (candidates.length >= request.maxItems) return result(last);
-        const print = fingerprint(row);
-        let count = previousMessages(request.readCandidateIndexState?.({ remoteSessionId: row.composerId, linkData }), print);
-        if (count === undefined) {
-          try {
-            const found: unknown = messages.get(`composerData:${row.composerId}`);
-            count = isRecord(found) && typeof found.n === 'number' ? found.n : null;
-          } catch { count = null; }
+      while (true) {
+        const fetchLimit = candidates.length >= request.maxItems ? 1 : batchSize;
+        const rows = headerQuery.all(last, fetchLimit).map(readHeaderRow);
+        if (rows.length === 0) return result(null);
+        for (const row of rows) {
+          request.signal.throwIfAborted();
+          if (candidates.length >= request.maxItems) return result(last);
+          const print = fingerprint(row);
+          let count = previousMessages(request.readCandidateIndexState?.({ remoteSessionId: row.composerId, linkData }), print);
+          if (count === undefined) {
+            try {
+              const found: unknown = messages.get(`composerData:${row.composerId}`);
+              count = isRecord(found) && typeof found.n === 'number' ? found.n : null;
+            } catch { count = null; }
+          }
+          let header: Record<string, unknown>;
+          try { const parsed: unknown = JSON.parse(row.value); if (!isRecord(parsed)) throw new Error('header'); header = parsed; }
+          catch { throw new CursorAppStoreFormatError('header value'); }
+          const previousLast = last; last = row.composerId;
+          // An empty conversation (a new-chat tab that never got a message) is not a session.
+          if (!count) continue;
+          const title = typeof header.name === 'string' && header.name.trim() ? header.name.trim() : null;
+          const workspace = isRecord(header.workspaceIdentifier) && isRecord(header.workspaceIdentifier.uri) ? header.workspaceIdentifier.uri : null;
+          const cwd = typeof workspace?.fsPath === 'string' && workspace.fsPath ? workspace.fsPath : undefined;
+          const parent = isRecord(header.subagentInfo) && typeof header.subagentInfo.parentComposerId === 'string' ? header.subagentInfo.parentComposerId : null;
+          if (query && ![title ?? '', cwd ?? '', row.composerId].some(text => text.toLocaleLowerCase().includes(queryLower))) continue;
+          const state: AppHeadState = { v: 1, kind: 'cursor_app_head', fingerprint: print, messages: count };
+          const proposed: AgentExternalSessionCandidate = { remoteSessionId: row.composerId, title: title ?? row.composerId, ...(cwd ? { cwd } : {}),
+            createdAtMs: row.createdAt, updatedAtMs: row.recency, ...(row.isArchived ? { archived: true } : {}),
+            ...(row.isSubagent ? { thread: { kind: 'subagent' as const, parentRemoteSessionId: parent } } : {}),
+            linkData, ...(request.readCandidateIndexState ? { candidateIndexState: state } : {}) };
+          if (!fitsWithProposed(proposed, row.composerId)) {
+            if (!candidates.length) return createAgentExternalSessionsProducerOverflowFailure('Cursor app candidate cannot fit the caller result budget.');
+            return result(previousLast);
+          }
+          candidates.push(proposed);
         }
-        let header: Record<string, unknown>;
-        try { const parsed: unknown = JSON.parse(row.value); if (!isRecord(parsed)) throw new Error('header'); header = parsed; }
-        catch { throw new CursorAppStoreFormatError('header value'); }
-        const previousLast = last; last = row.composerId;
-        // An empty conversation (a new-chat tab that never got a message) is not a session.
-        if (!count) continue;
-        const title = typeof header.name === 'string' && header.name.trim() ? header.name.trim() : null;
-        const workspace = isRecord(header.workspaceIdentifier) && isRecord(header.workspaceIdentifier.uri) ? header.workspaceIdentifier.uri : null;
-        const cwd = typeof workspace?.fsPath === 'string' && workspace.fsPath ? workspace.fsPath : undefined;
-        const parent = isRecord(header.subagentInfo) && typeof header.subagentInfo.parentComposerId === 'string' ? header.subagentInfo.parentComposerId : null;
-        if (query && ![title ?? '', cwd ?? '', row.composerId].some(text => text.toLocaleLowerCase().includes(query.toLocaleLowerCase()))) continue;
-        const state: AppHeadState = { v: 1, kind: 'cursor_app_head', fingerprint: print, messages: count };
-        candidates.push({ remoteSessionId: row.composerId, title: title ?? row.composerId, ...(cwd ? { cwd } : {}),
-          createdAtMs: row.createdAt, updatedAtMs: row.recency, ...(row.isArchived ? { archived: true } : {}),
-          ...(row.isSubagent ? { thread: { kind: 'subagent' as const, parentRemoteSessionId: parent } } : {}),
-          linkData, ...(request.readCandidateIndexState ? { candidateIndexState: state } : {}) });
-        if (!isAgentExternalSessionsResultWithinByteBudget(result(row.composerId), request.maxSerializedBytes)) {
-          candidates.pop();
-          if (!candidates.length) return createAgentExternalSessionsProducerOverflowFailure('Cursor app candidate cannot fit the caller result budget.');
-          return result(previousLast);
-        }
+        if (rows.length < fetchLimit) return result(null);
       }
-      return result(null);
     });
   } catch (error) {
     if (error instanceof CursorAppStoreFormatError) return CURSOR_APP_STORE_UNSUPPORTED;

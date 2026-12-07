@@ -18,6 +18,7 @@ import {
   normalizeString,
   readNonBlankOpaqueIdentifier,
 } from '../../../runtime/server/openCodeParsing.js';
+import type { OpenCodeServerDialect } from '../../../runtime/server/dialect.js';
 import {
   createOpenCodeExternalSessionClient,
   type OpenCodeExternalSessionSource,
@@ -497,54 +498,99 @@ export function createOpenCodeExternalSessionObservationContribution(params: Rea
         }
       }
 
-      await Promise.all([...linksByDirectory.entries()].map(
-        async ([_directory, directoryGroup]) => {
+      const groups = [...linksByDirectory.values()];
+      if (groups.length === 0) {
+        return {
+          purpose: 'observation_evidence',
+          outcomes,
+        };
+      }
+
+      const applyStatuses = (
+        links: readonly DirectoryLink[],
+        statuses: Readonly<Record<string, { type?: string }>>,
+      ) => {
+        for (const link of links) {
+          if (!Object.prototype.hasOwnProperty.call(statuses, link.remoteSessionId)) {
+            outcomes[link.index] = {
+              linkKey: link.linkKey,
+              facts: [{
+                kind: 'successful_empty',
+                evidenceClass: 'reconciliation',
+                observedAtMs,
+                expiresAtMs: observedAtMs + OBSERVATION_FACT_TTL_MS,
+                emptyTurnPhase: 'idle',
+              }],
+            };
+            continue;
+          }
+          const value = mapOpenCodeStatus(statuses[link.remoteSessionId]?.type);
+          outcomes[link.index] = {
+            linkKey: link.linkKey,
+            facts: [
+              value
+                ? turnPhaseFact(value, 'reconciliation', observedAtMs)
+                : retrievalFailedFact(observedAtMs),
+            ],
+          };
+        }
+      };
+
+      let dialect: OpenCodeServerDialect;
+      try {
+        dialect = await resolveDialect({
+          source: groups[0]!.source,
+          managedEndpointRead: request.managedEndpointRead,
+          signal: request.signal,
+        });
+      } catch {
+        return {
+          purpose: 'observation_evidence',
+          outcomes,
+        };
+      }
+
+      if (dialect === 'v2') {
+        try {
+          const client = await createOpenCodeExternalSessionClient({
+            source: groups[0]!.source,
+            dialect,
+            env,
+            baseUrlAuthority: 'canonical',
+            managedEndpointRead: request.managedEndpointRead,
+          });
+          try {
+            const statuses = await client.sessionStatusList({ signal: request.signal });
+            for (const directoryGroup of groups) {
+              applyStatuses(directoryGroup.links, statuses);
+            }
+          } finally {
+            await client.dispose();
+          }
+        } catch {
+          // Prefilled retrieval_failed outcomes remain for every link in this resource.
+        }
+      } else {
+        await Promise.all(groups.map(async (directoryGroup) => {
           try {
             const client = await createOpenCodeExternalSessionClient({
               source: directoryGroup.source,
-              dialect: await resolveDialect({
-                source: directoryGroup.source,
-                managedEndpointRead: request.managedEndpointRead,
-                signal: request.signal,
-              }),
+              dialect,
               env,
               baseUrlAuthority: 'canonical',
               managedEndpointRead: request.managedEndpointRead,
             });
             try {
               const statuses = await client.sessionStatusList({ signal: request.signal });
-              for (const link of directoryGroup.links) {
-                if (!Object.prototype.hasOwnProperty.call(statuses, link.remoteSessionId)) {
-                  outcomes[link.index] = {
-                    linkKey: link.linkKey,
-                    facts: [{
-                      kind: 'successful_empty',
-                      evidenceClass: 'reconciliation',
-                      observedAtMs,
-                      expiresAtMs: observedAtMs + OBSERVATION_FACT_TTL_MS,
-                      emptyTurnPhase: 'idle',
-                    }],
-                  };
-                  continue;
-                }
-                const value = mapOpenCodeStatus(statuses[link.remoteSessionId]?.type);
-                outcomes[link.index] = {
-                  linkKey: link.linkKey,
-                  facts: [
-                    value
-                      ? turnPhaseFact(value, 'reconciliation', observedAtMs)
-                      : retrievalFailedFact(observedAtMs),
-                  ],
-                };
-              }
+              applyStatuses(directoryGroup.links, statuses);
             } finally {
               await client.dispose();
             }
           } catch {
             // This directory's prefilled failures do not poison other directory groups.
           }
-        },
-      ));
+        }));
+      }
 
       return {
         purpose: 'observation_evidence',

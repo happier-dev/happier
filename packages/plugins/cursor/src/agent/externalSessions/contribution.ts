@@ -1,13 +1,15 @@
 import { createHash } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 import type {
   AgentExternalSessionsContribution, AgentExternalSessionsInvocation, AgentExternalSessionsResult,
   AgentExternalSessionsPageTranscriptRequest, AgentExternalSessionsTranscriptPage,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import { createAgentExternalSessionsProducerOverflowFailure, getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsResultWithinByteBudget } from '@happier-dev/plugin-sdk/sessions/external';
+import { canonicalizePath, isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
 import { readJsonlFileBackwardPage, readJsonlFileForward } from '@happier-dev/plugin-sdk/sessions/file-stores';
-import { discoverCursorNativeFiles, readCursorMetadata, resolveCursorNativeSource, type CursorNativeSource } from './source.js';
-import { cursorFileWitness, decodeCursorNativeRecord, decodeTranscriptCursor, encodeCursor, type CursorFileWitness } from './transcript.js';
+import { discoverCursorNativeFiles, readCursorMetadata, resolveCursorNativeSource, type CursorNativeFile, type CursorNativeSource } from './source.js';
+import { cursorFileWitness, decodeCursorNativeRecord, decodeTranscriptCursor, encodeCursor, type CursorFileWitness, type CursorTranscriptCursor } from './transcript.js';
 import { listCursorNativeCandidates } from './candidates.js';
 import { CURSOR_CLI_SOURCE, cursorCliStoreWatchFiles, discoverCursorCliStores } from './cliStore.js';
 import { findCursorCliStore, isCursorCliStoreCursor, pageCursorCliStoreTranscript, readAfterCursorCliStoreTranscript } from './cliStoreTranscript.js';
@@ -29,24 +31,69 @@ async function findFile(root: CursorNativeSource, id: string, signal: AbortSigna
   // An ambiguous native identity cannot select an arbitrary project transcript.
   return matches.length === 1 ? matches[0]! : null;
 }
+
+async function resolveFileFromCursor(
+  root: CursorNativeSource,
+  cursor: CursorTranscriptCursor,
+  signal: AbortSignal,
+): Promise<CursorNativeFile | null> {
+  if (cursor.filePath) {
+    const projectsRoot = join(root.homeDir, 'projects');
+    if (
+      isCanonicalAbsolutePathInsideRoot(projectsRoot, cursor.filePath)
+      && basename(cursor.filePath) === `${cursor.id}.jsonl`
+    ) {
+      const info = await lstat(cursor.filePath).catch(() => null);
+      if (info?.isFile() && !info.isSymbolicLink() && await canonicalizePath(cursor.filePath) === cursor.filePath) {
+        let metadataPath: string | undefined;
+        if (cursor.metadataPath) {
+          const chatsRoot = join(root.homeDir, 'chats');
+          if (isCanonicalAbsolutePathInsideRoot(chatsRoot, cursor.metadataPath)) {
+            const metaInfo = await lstat(cursor.metadataPath).catch(() => null);
+            if (metaInfo?.isFile() && !metaInfo.isSymbolicLink() && await canonicalizePath(cursor.metadataPath) === cursor.metadataPath) {
+              metadataPath = cursor.metadataPath;
+            }
+          }
+        }
+        return { id: cursor.id, path: cursor.filePath, ...(metadataPath ? { metadataPath } : {}) };
+      }
+    }
+  }
+  return await findFile(root, cursor.id, signal);
+}
+
 function samePrefix(a: CursorFileWitness, b: CursorFileWitness) { return a.identity === b.identity && a.size === b.size && a.prefix === b.prefix; }
 
-// readAfter hands over the file it found and the prefix witness it already
-// verified against the cursor, so one read neither re-walks nor re-hashes them.
-type CursorVerifiedRead = Readonly<{ file: NonNullable<Awaited<ReturnType<typeof findFile>>>; prefix: CursorFileWitness }>;
+// readAfter and initial pageTranscript hand over the file (and prefix witness)
+// already resolved, so one read neither re-walks nor re-hashes them.
+type CursorVerifiedRead = Readonly<{ file: CursorNativeFile; prefix?: CursorFileWitness }>;
 
 async function page(root: CursorNativeSource, request: AgentExternalSessionsPageTranscriptRequest, verified?: CursorVerifiedRead): Promise<AgentExternalSessionsResult<AgentExternalSessionsTranscriptPage>> {
-  const file = verified?.file ?? await findFile(root, request.remoteSessionId, request.signal);
+  const previous = request.cursor ? decodeTranscriptCursor(request.cursor) : null;
+  if (request.cursor && (!previous || previous.homeDir !== root.homeDir || previous.id !== request.remoteSessionId)) return { ok: false, code: 'invalid_request' };
+  const file = verified?.file
+    ?? (previous ? await resolveFileFromCursor(root, previous, request.signal) : await findFile(root, request.remoteSessionId, request.signal));
   if (!file) return { ok: false, code: 'candidate_not_found' };
   const metadata = await readCursorMetadata(file);
   if (!metadata.supported) return { ok: false, code: 'unsupported' };
-  const previous = request.cursor ? decodeTranscriptCursor(request.cursor) : null;
-  if (request.cursor && (!previous || previous.homeDir !== root.homeDir || previous.id !== file.id)) return { ok: false, code: 'invalid_request' };
   let witness = verified?.prefix ?? await cursorFileWitness(file.path, previous?.witness.size, request.signal, previous?.witness);
   if (previous && !samePrefix(previous.witness, witness)) return { ok: false, code: 'source_invalid' };
   const info = await lstat(file.path);
   if (request.direction === 'newer' && info.size !== witness.size) witness = await cursorFileWitness(file.path, undefined, request.signal);
-  const cursor = (position: number, captured = witness) => encodeCursor({ v: 1, kind: 'cursorTranscript', homeDir: root.homeDir, id: file.id, position, witness: captured });
+  const canonicalFilePath = previous?.filePath === file.path ? file.path : await canonicalizePath(file.path);
+  const canonicalMetadataPath = file.metadataPath
+    ? (previous?.metadataPath === file.metadataPath ? file.metadataPath : await canonicalizePath(file.metadataPath))
+    : undefined;
+  const cursor = (position: number, captured = witness) => encodeCursor({
+    v: 1,
+    kind: 'cursorTranscript',
+    homeDir: root.homeDir,
+    id: file.id,
+    position,
+    witness: captured,
+    filePath: canonicalFilePath,
+    ...(canonicalMetadataPath ? { metadataPath: canonicalMetadataPath } : {}),
+  });
   const raw = request.direction === 'older'
     ? await readJsonlFileBackwardPage({ filePath: file.path, endOffsetBytes: previous?.position ?? witness.size,
       maxBytes: request.maxSerializedBytes, maxItems: request.maxItems, maxOversizeLineBytes: witness.size, includeMalformedRecords: true })
@@ -136,7 +183,9 @@ export const cursorExternalSessionsContribution: AgentExternalSessionsContributi
     if (!root) return { ok: false, code: 'source_invalid' };
     // A cursor names its store; a first page uses the JSONL transcript when one exists, else the CLI store.
     if (isCursorCliStoreCursor(request.cursor)) return pageCursorCliStoreTranscript(root.homeDir, request);
-    if (request.cursor || await findFile(root, request.remoteSessionId, request.signal)) return page(root, request);
+    if (request.cursor) return page(root, request);
+    const file = await findFile(root, request.remoteSessionId, request.signal);
+    if (file) return page(root, request, { file });
     return pageCursorCliStoreTranscript(root.homeDir, request);
   }); },
   readAfterTranscript(request) { return run<ReadAfterTranscriptValue>(request, async () => {
@@ -149,7 +198,7 @@ export const cursorExternalSessionsContribution: AgentExternalSessionsContributi
     if (isCursorCliStoreCursor(request.cursor)) return readAfterCursorCliStoreTranscript(root.homeDir, request);
     const previous = decodeTranscriptCursor(request.cursor);
     if (!previous || previous.homeDir !== root.homeDir || previous.id !== request.remoteSessionId) return ok({ outcome: 'gap_or_cursor_expired' as const });
-    const file = await findFile(root, request.remoteSessionId, request.signal);
+    const file = await resolveFileFromCursor(root, previous, request.signal);
     if (!file) return ok({ outcome: 'source_unavailable' as const });
     const info = await lstat(file.path);
     if (info.size < previous.witness.size) return ok({ outcome: 'source_replaced' as const });

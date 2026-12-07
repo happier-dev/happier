@@ -7,13 +7,20 @@ import type { AgentExternalSessionsListCandidatesRequest, AgentExternalSessionsR
 import { cursorExternalSessionsContribution as contribution } from './contribution.js';
 import { cursorFixtureRow, CURSOR_FIXTURE_ID, writeCursorNativeFixture } from './__fixtures__/native.test-support.js';
 
-const nativeDirectoryReads = vi.hoisted(() => ({ paths: [] as string[] }));
+const nativeDirectoryReads = vi.hoisted(() => ({ paths: [] as string[], opens: [] as string[] }));
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...actual, readdir: ((path: Parameters<typeof actual.readdir>[0], ...rest: unknown[]) => {
-    nativeDirectoryReads.paths.push(String(path));
-    return (actual.readdir as (...args: unknown[]) => unknown)(path, ...rest);
-  }) as typeof actual.readdir };
+  return {
+    ...actual,
+    readdir: ((path: Parameters<typeof actual.readdir>[0], ...rest: unknown[]) => {
+      nativeDirectoryReads.paths.push(String(path));
+      return (actual.readdir as (...args: unknown[]) => unknown)(path, ...rest);
+    }) as typeof actual.readdir,
+    open: ((path: Parameters<typeof actual.open>[0], ...rest: unknown[]) => {
+      nativeDirectoryReads.opens.push(String(path));
+      return (actual.open as (...args: unknown[]) => unknown)(path, ...rest);
+    }) as typeof actual.open,
+  };
 });
 vi.mock('node:fs', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs')>();
@@ -141,7 +148,7 @@ describe('Cursor native role/content dialect', () => {
     expect(bounded).toMatchObject({ ok: false, code: 'agent_error' });
     expect(Buffer.byteLength(JSON.stringify(bounded))).toBeLessThan(4096);
   });
-  it('verifies an appended transcript prefix once and walks the store once per readAfter', async () => {
+  it('verifies an appended transcript boundary without full-file streaming or directory walks per readAfter', async () => {
     const f = await fixture();
     const first = value(await contribution.pageTranscript({ ...f.request, remoteSessionId: CURSOR_FIXTURE_ID, direction: 'older' }));
     await appendFile(f.transcriptPath, cursorFixtureRow('user', 'garnet appended message'));
@@ -149,19 +156,23 @@ describe('Cursor native role/content dialect', () => {
     streams.mockClear();
     const projectsDir = join(f.homeDir, 'projects');
     nativeDirectoryReads.paths.length = 0;
+    nativeDirectoryReads.opens.length = 0;
     const after = value(await contribution.readAfterTranscript({ ...f.request, remoteSessionId: CURSOR_FIXTURE_ID, cursor: first.tailCursor! }));
     expect(after.outcome).toBe('advanced');
-    // One hash of the previously delivered prefix and one of the grown file bind the new cursor.
-    expect(streams.mock.calls.filter(([path]) => String(path) === f.transcriptPath)).toHaveLength(2);
-    expect(nativeDirectoryReads.paths.filter((path) => path === projectsDir)).toHaveLength(1);
+    // Bounded FileHandle boundary checks replace full-file createReadStream, and cursor-embedded paths skip store walks.
+    expect(streams.mock.calls.filter(([path]) => String(path) === f.transcriptPath)).toHaveLength(0);
+    expect(nativeDirectoryReads.opens.filter((path) => path === f.transcriptPath).length).toBeLessThanOrEqual(3);
+    expect(nativeDirectoryReads.paths.filter((path) => path === projectsDir)).toHaveLength(0);
   });
   it('does not reopen unchanged transcript bodies for a tail observation', async () => {
     const f = await fixture();
     const page = value(await contribution.pageTranscript({ ...f.request, remoteSessionId: CURSOR_FIXTURE_ID, direction: 'older' }));
     // Real OS read boundary: an unchanged tail must settle from its file
     // identity and high-resolution modification witness alone.
+    nativeDirectoryReads.opens.length = 0;
     vi.mocked(nativeFs.createReadStream).mockImplementation(() => { throw new Error('Unexpected full transcript reread'); });
     expect(value(await contribution.readAfterTranscript({ ...f.request, remoteSessionId: CURSOR_FIXTURE_ID, cursor: page.tailCursor! }))).toMatchObject({ outcome: 'already_current' });
+    expect(nativeDirectoryReads.opens.filter((path) => path === f.transcriptPath)).toHaveLength(0);
   });
   it('retires an absent session only when its native source remains available', async () => {
     const f = await fixture();

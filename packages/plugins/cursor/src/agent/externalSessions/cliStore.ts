@@ -5,6 +5,7 @@ import type { AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk
 import { createExternalSessionUnsupportedTranscriptItem } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { CURSOR_IO_CONCURRENCY, mapWithConcurrency } from './source.js';
 
 /**
  * Cursor keeps conversations in more than one native store. Each source has
@@ -76,21 +77,32 @@ export async function discoverCursorCliStores(homeDir: string, signal: AbortSign
 }>> {
   const conversations: CursorCliStoreConversation[] = [];
   const directories: string[] = [join(homeDir, 'acp-sessions')];
-  const consider = async (dir: string, origin: CursorCliStoreConversation['origin']) => {
+  const [chatWorkspaces, acpEntries] = await Promise.all([
+    directoryEntries(join(homeDir, 'chats')),
+    directoryEntries(join(homeDir, 'acp-sessions')),
+  ]);
+  signal.throwIfAborted();
+
+  const workspaceDirs = chatWorkspaces.filter((workspace) => workspace.isDirectory());
+  const chatTargets = (await mapWithConcurrency(workspaceDirs, CURSOR_IO_CONCURRENCY, async (workspace) => {
+    signal.throwIfAborted();
+    const chats = (await directoryEntries(join(homeDir, 'chats', workspace.name))).filter((chat) => chat.isDirectory());
+    return chats.map((chat) => ({ dir: join(homeDir, 'chats', workspace.name, chat.name), origin: 'chat' as const }));
+  })).flat();
+  const acpTargets = acpEntries
+    .filter((session) => session.isDirectory())
+    .map((session) => ({ dir: join(homeDir, 'acp-sessions', session.name), origin: 'acp' as const }));
+
+  const targets = [...chatTargets, ...acpTargets];
+  await mapWithConcurrency(targets, CURSOR_IO_CONCURRENCY, async ({ dir, origin }) => {
     signal.throwIfAborted();
     directories.push(dir);
     const storePath = join(dir, 'store.db');
-    if (await isRegularFile(storePath)) conversations.push({ id: basename(dir), storePath, origin, metadataPath: join(dir, 'meta.json') });
-  };
-  for (const workspace of await directoryEntries(join(homeDir, 'chats'))) {
-    if (!workspace.isDirectory()) continue;
-    for (const chat of await directoryEntries(join(homeDir, 'chats', workspace.name))) {
-      if (chat.isDirectory()) await consider(join(homeDir, 'chats', workspace.name, chat.name), 'chat');
+    if (await isRegularFile(storePath)) {
+      conversations.push({ id: basename(dir), storePath, origin, metadataPath: join(dir, 'meta.json') });
     }
-  }
-  for (const session of await directoryEntries(join(homeDir, 'acp-sessions'))) {
-    if (session.isDirectory()) await consider(join(homeDir, 'acp-sessions', session.name), 'acp');
-  }
+  });
+
   conversations.sort((a, b) => a.storePath < b.storePath ? -1 : a.storePath > b.storePath ? 1 : 0);
   return { conversations, directories };
 }
@@ -205,9 +217,17 @@ export function readCursorCliRootMessageIds(root: Uint8Array): readonly string[]
 }
 
 export type CursorCliStoreMessages = Readonly<{ head: CursorCliStoreHead; messageIds: readonly string[]; messages: readonly unknown[] }>;
+export type CursorCliStoreIndex = Readonly<{
+  head: CursorCliStoreHead;
+  messageIds: readonly string[];
+  readMessage(id: string): unknown;
+}>;
 
-/** Reads the conversation at its latest root in one read-only transaction-free pass. */
-export function readCursorCliStoreMessages(conversation: CursorCliStoreConversation): CursorCliStoreMessages {
+/** Opens the store once to expose its head, root message id list, and lazy per-blob reader. */
+export function withReadOnlyCursorCliStoreIndex<T>(
+  conversation: CursorCliStoreConversation,
+  work: (index: CursorCliStoreIndex) => T,
+): T {
   return withReadOnlyStore(conversation.storePath, (db) => {
     const head = readHeadRow(db);
     const blob = db.prepare('SELECT data FROM blobs WHERE id = ?');
@@ -217,11 +237,20 @@ export function readCursorCliStoreMessages(conversation: CursorCliStoreConversat
       return row.data;
     };
     const messageIds = readCursorCliRootMessageIds(readBlob(head.rootBlobId));
-    const messages = messageIds.map((id) => {
+    const readMessage = (id: string): unknown => {
       try { return JSON.parse(Buffer.from(readBlob(id)).toString('utf8')) as unknown; } catch { return undefined; }
-    });
-    return { head, messageIds, messages };
+    };
+    return work({ head, messageIds, readMessage });
   });
+}
+
+/** Reads the conversation at its latest root in one read-only transaction-free pass. */
+export function readCursorCliStoreMessages(conversation: CursorCliStoreConversation): CursorCliStoreMessages {
+  return withReadOnlyCursorCliStoreIndex(conversation, ({ head, messageIds, readMessage }) => ({
+    head,
+    messageIds,
+    messages: messageIds.map(readMessage),
+  }));
 }
 
 export type CursorCliDecodedMessage = Readonly<{ items: readonly AgentExternalSessionTranscriptItem[]; text: string | null; partial: boolean }>;
