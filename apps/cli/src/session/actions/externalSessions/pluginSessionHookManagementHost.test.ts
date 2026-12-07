@@ -162,6 +162,7 @@ function inventoryRecord(
     state: ExternalSessionHookInstallationInventoryRecord['state'] = 'active',
 ): ExternalSessionHookInstallationInventoryRecord {
     return {
+        recordRef: installationId,
         machineId: 'machine-1',
         qualifiedAgent: agent,
         installationId,
@@ -408,7 +409,7 @@ function createFixture(input: Readonly<{
         stop: vi.fn(async () => undefined),
     } satisfies QualifiedExternalSessionHookListener;
     const detectCliSnapshot = vi.fn(async () => cliSnapshot());
-    const readInventoryPage = vi.fn(async () => ({
+    const readInventory = vi.fn(async () => ({
         ok: true as const,
         records: [] as ExternalSessionHookInstallationInventoryRecord[],
         diagnostics: [],
@@ -436,7 +437,7 @@ function createFixture(input: Readonly<{
     const dependencies: PluginSessionHookManagementHostDependencies = {
         acquireRuntimeRegistryLease: async () => ({ registry, release }),
         detectCliSnapshot,
-        readInventoryPage,
+        readInventory,
         readInstallationRecord,
         readConfigSnapshot,
         applyInstallationAction,
@@ -462,7 +463,7 @@ function createFixture(input: Readonly<{
         activate,
         resolveInstallation,
         detectCliSnapshot,
-        readInventoryPage: dependencies.readInventoryPage,
+        readInventory: dependencies.readInventory,
         readInstallationRecord: dependencies.readInstallationRecord,
         readConfigSnapshot: dependencies.readConfigSnapshot,
         applyInstallationAction: dependencies.applyInstallationAction,
@@ -529,7 +530,7 @@ describe('createPluginSessionHookManagementHost', () => {
         const cold = createFixture({
             cold: true,
             dependencyOverrides: {
-                readInventoryPage: async () => ({
+                readInventory: async () => ({
                     ok: true,
                     records: [inventoryRecord(fixtureHostInstallationId)],
                     diagnostics: [],
@@ -836,7 +837,7 @@ describe('createPluginSessionHookManagementHost', () => {
         const existing = createFixture({
             cold: true,
             dependencyOverrides: {
-                readInventoryPage: vi.fn(async () => ({
+                readInventory: vi.fn(async () => ({
                     ok: true as const,
                     records: [
                         inventoryRecord(
@@ -864,7 +865,7 @@ describe('createPluginSessionHookManagementHost', () => {
         const appeared = createFixture({
             cold: true,
             dependencyOverrides: {
-                readInventoryPage: vi.fn(async () => {
+                readInventory: vi.fn(async () => {
                     inventoryRead += 1;
                     return {
                         ok: true as const,
@@ -896,7 +897,7 @@ describe('createPluginSessionHookManagementHost', () => {
         let custodyPresent = false;
         const fixture = createFixture({
             dependencyOverrides: {
-                readInventoryPage: vi.fn(async () => ({
+                readInventory: vi.fn(async () => ({
                     ok: true as const,
                     records: custodyPresent
                         ? [inventoryRecord(fixtureHostInstallationId, 'disabled')]
@@ -972,7 +973,7 @@ describe('createPluginSessionHookManagementHost', () => {
         const records = [inventoryRecord(fixtureHostInstallationId)];
         const fixture = createFixture({
             dependencyOverrides: {
-                readInventoryPage: async () => ({
+                readInventory: async () => ({
                     ok: true,
                     records,
                     diagnostics: [],
@@ -1056,7 +1057,7 @@ describe('createPluginSessionHookManagementHost', () => {
     it('point-queries only the selected installation when one Agent has two durable rows', async () => {
         const fixture = createFixture({
             dependencyOverrides: {
-                readInventoryPage: vi.fn(async () => ({
+                readInventory: vi.fn(async () => ({
                     ok: true as const,
                     records: [
                         inventoryRecord('installation-other', 'disabled'),
@@ -1089,7 +1090,7 @@ describe('createPluginSessionHookManagementHost', () => {
             nextCursor: null,
         });
 
-        expect(fixture.readInventoryPage).not.toHaveBeenCalled();
+        expect(fixture.readInventory).not.toHaveBeenCalled();
         expect(fixture.readInstallationRecord).toHaveBeenCalledTimes(3);
         expect(fixture.resolveInstallation).toHaveBeenCalledOnce();
         expect(fixture.resolveInstallation.mock.calls[0]![0])
@@ -1146,7 +1147,7 @@ describe('createPluginSessionHookManagementHost', () => {
             });
 
             expect(fixture.activate).not.toHaveBeenCalled();
-            expect(fixture.readInventoryPage).not.toHaveBeenCalled();
+            expect(fixture.readInventory).not.toHaveBeenCalled();
             expect(fixture.detectCliSnapshot).not.toHaveBeenCalled();
             expect(fixture.resolveInstallation).not.toHaveBeenCalled();
         },
@@ -1186,7 +1187,7 @@ describe('createPluginSessionHookManagementHost', () => {
         const fixture = createFixture({
             listener: Promise.reject(new Error('listener unavailable')),
             dependencyOverrides: {
-                readInventoryPage: async () => ({
+                readInventory: async () => ({
                     ok: true,
                     records: [inventoryRecord(fixtureHostInstallationId)],
                     diagnostics: [],
@@ -1283,18 +1284,18 @@ describe('createPluginSessionHookManagementHost', () => {
         expect(fixture.resolveInstallation).not.toHaveBeenCalled();
     });
 
-    it('hydrates every inventory page without config writes and queues one reload pass', async () => {
+    it('reads custody once per hydration and queues one reload pass without config writes', async () => {
         let pass = 0;
-        let releaseFirstPage!: () => void;
-        const firstPage = new Promise<void>((resolve) => {
-            releaseFirstPage = resolve;
+        let releaseFirstRead!: () => void;
+        const firstRead = new Promise<void>((resolve) => {
+            releaseFirstRead = resolve;
         });
         const fixture = createFixture({
             dependencyOverrides: {
-                readInventoryPage: vi.fn(async ({ cursor }) => {
-                    if (!cursor && pass === 0) {
+                readInventory: vi.fn(async () => {
+                    if (pass === 0) {
                         pass += 1;
-                        await firstPage;
+                        await firstRead;
                     }
                     return {
                         ok: true as const,
@@ -1307,31 +1308,26 @@ describe('createPluginSessionHookManagementHost', () => {
 
         const firstHydration = fixture.host.hydrate();
         const queuedHydration = fixture.host.hydrate();
-        releaseFirstPage();
+        releaseFirstRead();
         await Promise.all([firstHydration, queuedHydration]);
 
-        expect(fixture.readInventoryPage).toHaveBeenCalledTimes(2);
+        expect(fixture.readInventory).toHaveBeenCalledTimes(2);
         expect(fixture.applyInstallationAction).not.toHaveBeenCalled();
         expect(fixture.resolveInstallation).not.toHaveBeenCalled();
     });
 
-    it('does not truncate hydration after fifty advancing inventory pages', async () => {
-        let page = 0;
+    it('checks every active custody record without re-reading the inventory during hydration', async () => {
+        const records = Array.from({ length: 51 }, (_, index) => inventoryRecord(`installation-${index}`));
         const fixture = createFixture({
             dependencyOverrides: {
-                readInventoryPage: vi.fn(async () => {
-                    page += 1;
-                    return {
-                        ok: true as const,
-                        records: [],
-                        diagnostics: [],
-                        ...(page < 51 ? { nextCursor: `page-${page + 1}` } : {}),
-                    };
-                }),
+                readInventory: vi.fn(async () => ({ ok: true as const, records, diagnostics: [] })),
+                readInstallationRecord: vi.fn(async () => null),
             },
         });
         await fixture.host.hydrate();
-        expect(fixture.readInventoryPage).toHaveBeenCalledTimes(51);
+        expect(fixture.readInventory).toHaveBeenCalledOnce();
+        expect(fixture.readInstallationRecord).toHaveBeenCalledTimes(records.length);
+        expect(fixture.listener.enable).not.toHaveBeenCalled();
     });
 
     it.each([null, 'omitted'] as const)('restores and rotates an installed hook with matcher %s without changing settings', async (matcher) => {
@@ -1348,7 +1344,7 @@ describe('createPluginSessionHookManagementHost', () => {
                             : ownedEntry.entry,
                     }],
                 })),
-                readInventoryPage: vi.fn(async () => ({
+                readInventory: vi.fn(async () => ({
                     ok: true as const,
                     records: [inventoryRecord(fixtureHostInstallationId)],
                     diagnostics: [],
@@ -1412,7 +1408,7 @@ describe('createPluginSessionHookManagementHost', () => {
         const fixture = createFixture({
             installationVariant: twoEventVariant,
             dependencyOverrides: {
-                readInventoryPage: vi.fn(async () => ({
+                readInventory: vi.fn(async () => ({
                     ok: true as const,
                     records: [inventoryRecord(
                         fixtureHostInstallationId,
@@ -1590,7 +1586,7 @@ describe('createPluginSessionHookManagementHost', () => {
         const fixture = createFixture({
             installationVariant: twoEventVariant,
             dependencyOverrides: {
-                readInventoryPage: vi.fn(async () => ({
+                readInventory: vi.fn(async () => ({
                     ok: true as const,
                     records: [inventoryRecord(
                         fixtureHostInstallationId,
@@ -1763,7 +1759,7 @@ describe('createPluginSessionHookManagementHost', () => {
         });
         const fixture = createFixture({
             dependencyOverrides: {
-                readInventoryPage: vi.fn(async () => ({
+                readInventory: vi.fn(async () => ({
                     ok: true as const,
                     records: [inventoryRecord(fixtureHostInstallationId)],
                     diagnostics: [],
@@ -1847,7 +1843,7 @@ describe('createPluginSessionHookManagementHost', () => {
         });
         const fixture = createFixture({
             dependencyOverrides: {
-                readInventoryPage: vi.fn(async () => ({
+                readInventory: vi.fn(async () => ({
                     ok: true as const,
                     records: [inventoryRecord(fixtureHostInstallationId)],
                     diagnostics: [],
@@ -1920,7 +1916,7 @@ describe('createPluginSessionHookManagementHost', () => {
         // before the lock would revive it after the removal committed.
         const hydrating = fixture.host.hydrate({ reason: 'plugin_reload' });
         await vi.waitFor(() => {
-            expect(fixture.readInventoryPage).toHaveBeenCalled();
+            expect(fixture.readInventory).toHaveBeenCalled();
         });
         await new Promise((resolve) => setTimeout(resolve, 0));
         await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1941,7 +1937,7 @@ describe('createPluginSessionHookManagementHost', () => {
     it('keeps disabled custody passive across bootstrap and reload', async () => {
         const fixture = createFixture({
             dependencyOverrides: {
-                readInventoryPage: vi.fn(async () => ({
+                readInventory: vi.fn(async () => ({
                     ok: true as const,
                     records: [inventoryRecord(
                         fixtureHostInstallationId,
@@ -1970,7 +1966,7 @@ describe('createPluginSessionHookManagementHost', () => {
     it('projects only exact owned custody into installed status readiness and never auto-enables', async () => {
         const fixture = createFixture({
             dependencyOverrides: {
-                readInventoryPage: vi.fn(async () => ({
+                readInventory: vi.fn(async () => ({
                     ok: true as const,
                     records: [inventoryRecord(
                         fixtureHostInstallationId,
@@ -2045,7 +2041,7 @@ describe('createPluginSessionHookManagementHost', () => {
         async (_reason, readConfigSnapshot) => {
             const fixture = createFixture({
                 dependencyOverrides: {
-                    readInventoryPage: vi.fn(async () => ({
+                    readInventory: vi.fn(async () => ({
                         ok: true as const,
                         records: [inventoryRecord(
                             fixtureHostInstallationId,
@@ -2105,7 +2101,7 @@ describe('createPluginSessionHookManagementHost', () => {
         });
         fixture = createFixture({
             dependencyOverrides: {
-                readInventoryPage: vi.fn(async () => ({
+                readInventory: vi.fn(async () => ({
                     ok: true as const,
                     records: [inventoryRecord(
                         fixtureHostInstallationId,
@@ -2192,7 +2188,7 @@ describe('createPluginSessionHookManagementHost', () => {
         const fixture = createFixture({
             installationVariant: secondTargetVariant,
             dependencyOverrides: {
-                readInventoryPage: vi.fn(async () => ({
+                readInventory: vi.fn(async () => ({
                     ok: true as const,
                     records: [inventoryRecord(
                         fixtureHostInstallationId,
@@ -2674,7 +2670,7 @@ describe('createPluginSessionHookManagementHost', () => {
     it('keeps bootstrap missing credentials non-admitted and durably disables failed reload rotation', async () => {
         const missing = createFixture({
             dependencyOverrides: {
-                readInventoryPage: vi.fn(async () => ({
+                readInventory: vi.fn(async () => ({
                     ok: true as const,
                     records: [inventoryRecord(fixtureHostInstallationId)],
                     diagnostics: [],
@@ -2711,7 +2707,7 @@ describe('createPluginSessionHookManagementHost', () => {
         let reloadRecord = installationRecord();
         const reload = createFixture({
             dependencyOverrides: {
-                readInventoryPage: vi.fn(async () => ({
+                readInventory: vi.fn(async () => ({
                     ok: true as const,
                     records: [inventoryRecord(fixtureHostInstallationId)],
                     diagnostics: [],
@@ -2761,14 +2757,14 @@ describe('createPluginSessionHookManagementHost', () => {
         expect(reloadRecord.state).toBe('disabled');
     });
 
-    it('disposal awaits an active hydration page and prevents every later effect', async () => {
+    it('disposal awaits an active custody read and prevents every later effect', async () => {
         let releasePage!: () => void;
         const page = new Promise<void>((resolve) => {
             releasePage = resolve;
         });
         const fixture = createFixture({
             dependencyOverrides: {
-                readInventoryPage: vi.fn(async () => {
+                readInventory: vi.fn(async () => {
                     await page;
                     return {
                         ok: true as const,
@@ -2780,7 +2776,7 @@ describe('createPluginSessionHookManagementHost', () => {
         });
         const hydration = fixture.host.hydrate();
         await vi.waitFor(() => {
-            expect(fixture.readInventoryPage).toHaveBeenCalledOnce();
+            expect(fixture.readInventory).toHaveBeenCalledOnce();
         });
         const disposal = fixture.host.dispose();
         releasePage();
@@ -2790,7 +2786,7 @@ describe('createPluginSessionHookManagementHost', () => {
         expect(fixture.listener.enable).not.toHaveBeenCalled();
         expect(fixture.release).toHaveBeenCalledOnce();
         await fixture.host.hydrate();
-        expect(fixture.readInventoryPage).toHaveBeenCalledOnce();
+        expect(fixture.readInventory).toHaveBeenCalledOnce();
     });
 
     it('disposal during credential hydration disables the late principal and leaks no lease', async () => {
@@ -2800,7 +2796,7 @@ describe('createPluginSessionHookManagementHost', () => {
         });
         const fixture = createFixture({
             dependencyOverrides: {
-                readInventoryPage: vi.fn(async () => ({
+                readInventory: vi.fn(async () => ({
                     ok: true as const,
                     records: [inventoryRecord(fixtureHostInstallationId)],
                     diagnostics: [],
@@ -3057,54 +3053,65 @@ describe('createPluginSessionHookManagementHost', () => {
     });
 
     it.each(['install', 'enable'] as const)(
-        'fails %s inside the custody commit when the feature turns off',
+        'finishes an admitted %s when the feature turns off and refuses the next request',
         async (action) => {
             let enabled = true;
+            let staged = false;
+            const stagedRecord = installationRecord('disabled');
             const applyInstallationAction: PluginSessionHookManagementHostDependencies[
                 'applyInstallationAction'
             ] = vi.fn(async (request) => {
                 enabled = false;
-                return request.isCurrent && !await request.isCurrent()
-                    ? {
-                        ok: false as const,
-                        code: 'generation_mismatch' as const,
-                    }
-                    : {
-                        ok: true as const,
-                        state: 'installed_enabled' as const,
-                        changedConfiguration: false,
-                        revision: 2,
-                    };
+                if (request.isCurrent && !await request.isCurrent()) {
+                    return { ok: false as const, code: 'generation_mismatch' as const };
+                }
+                if (request.action === 'install') staged = true;
+                return {
+                    ok: true as const,
+                    state: request.action === 'install'
+                        ? 'installed_disabled' as const
+                        : 'installed_enabled' as const,
+                    changedConfiguration: request.action === 'install',
+                    revision: 2,
+                };
             });
+            const isFeatureEnabled = vi.fn(() => enabled);
             const fixture = createFixture({
-                isFeatureEnabled: () => enabled,
+                isFeatureEnabled,
                 dependencyOverrides: {
                     applyInstallationAction,
                     ...(action === 'install'
                         ? {
-                            readInstallationRecord:
-                                async () => null,
+                            readInstallationRecord: async () => staged ? stagedRecord : null,
                         }
                         : {}),
                 },
             });
 
-            const response = action === 'install'
-                ? await fixture.host.install({
+            const execute = () => action === 'install'
+                ? fixture.host.install({
                     machineId: 'machine-1',
                     agent,
                     expectedPreviewId: fixtureExpectedPreviewId,
                 })
-                : await fixture.host.enable({
+                : fixture.host.enable({
                     machineId: 'machine-1',
                     agent,
                     installationId: fixtureHostInstallationId,
                 });
-            expect(response).toMatchObject({
-                ok: false,
-                diagnostic: { code: 'installation_replaced' },
+            await expect(execute()).resolves.toMatchObject({
+                ok: true,
+                status: { state: 'installed_enabled' },
             });
-            expect(fixture.listener.enable).not.toHaveBeenCalled();
+            expect(fixture.listener.enable).toHaveBeenCalled();
+            expect(isFeatureEnabled).toHaveBeenCalledTimes(1);
+
+            await expect(execute()).resolves.toMatchObject({
+                ok: false,
+                diagnostic: { code: 'operation_failed' },
+            });
+            expect(isFeatureEnabled).toHaveBeenCalledTimes(2);
+            await fixture.host.dispose();
         },
     );
 
@@ -3431,7 +3438,7 @@ describe('createPluginSessionHookManagementHost', () => {
         });
         const fixture = createFixture({
             dependencyOverrides: {
-                readInventoryPage: vi.fn(async () => ({
+                readInventory: vi.fn(async () => ({
                     ok: true as const,
                     records: record
                         ? [inventoryRecord(

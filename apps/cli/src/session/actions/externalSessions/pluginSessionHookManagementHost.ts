@@ -21,7 +21,7 @@ import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
 import {
     applyExternalSessionHookInstallationAction,
     readExternalSessionHookInstallationConfigSnapshot,
-    readExternalSessionHookInstallationInventoryPage,
+    readExternalSessionHookInstallationInventory,
     readExternalSessionHookInstallationRecord,
     resolveExternalSessionHookInstallationRecordPath,
     resolveExternalSessionHookPhysicalTargetPath,
@@ -47,7 +47,7 @@ type RuntimeRegistryLease = Readonly<{
 export type PluginSessionHookManagementHostDependencies = Readonly<{
     acquireRuntimeRegistryLease(): Promise<RuntimeRegistryLease>;
     detectCliSnapshot: typeof detectCliSnapshotOnDaemonPath;
-    readInventoryPage: typeof readExternalSessionHookInstallationInventoryPage;
+    readInventory: typeof readExternalSessionHookInstallationInventory;
     readInstallationRecord: typeof readExternalSessionHookInstallationRecord;
     readConfigSnapshot:
         typeof readExternalSessionHookInstallationConfigSnapshot;
@@ -66,7 +66,7 @@ const defaultDependencies: PluginSessionHookManagementHostDependencies = {
     acquireRuntimeRegistryLease:
         async () => await acquireAuthoritativePluginRuntimeRegistryLease(),
     detectCliSnapshot: detectCliSnapshotOnDaemonPath,
-    readInventoryPage: readExternalSessionHookInstallationInventoryPage,
+    readInventory: readExternalSessionHookInstallationInventory,
     readInstallationRecord: readExternalSessionHookInstallationRecord,
     readConfigSnapshot: readExternalSessionHookInstallationConfigSnapshot,
     applyInstallationAction: applyExternalSessionHookInstallationAction,
@@ -588,7 +588,7 @@ function attention(
 }
 
 function statusFromRecord(
-    record: ExternalSessionHookInstallationInventoryRecord,
+    record: Pick<ExternalSessionHookInstallationInventoryRecord, 'state' | 'installationId'>,
 ): PluginSessionHookInstallationStatusV1 {
     if (record.state === 'active') {
         return {
@@ -794,8 +794,10 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
     let activeOperationCount = 0;
     let resolveOperationsDrained: (() => void) | null = null;
 
-    const admitOperation = (): (() => void) | null => {
-        if (disposed || lifecycleController.signal.aborted) return null;
+    const admitOperation = (signal?: AbortSignal): (() => void) | null => {
+        if (disposed || lifecycleController.signal.aborted || signal?.aborted || !featureEnabled()) {
+            return null;
+        }
         activeOperationCount += 1;
         let released = false;
         return () => {
@@ -823,7 +825,6 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
         !disposed
         && !lifecycleController.signal.aborted
         && !signal?.aborted
-        && featureEnabled()
         && (
             !current
             || (
@@ -918,26 +919,19 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
                         await dependencies.acquireRuntimeRegistryLease();
                     try {
                         if (disposed || !featureEnabled()) return;
-                        let cursor: string | undefined;
-                        const seenCursors = new Set<string>();
-                        while (true) {
-                        const page = await dependencies.readInventoryPage({
-                            activeServerDir,
-                            ...(cursor ? { cursor } : {}),
-                            limit: 50,
-                        });
-                        if (!page.ok) {
+                        const inventory = await dependencies.readInventory({ activeServerDir });
+                        if (!inventory.ok) {
                             throw new Error(
-                                `Session-hook inventory hydration failed: ${page.code}`,
+                                `Session-hook inventory hydration failed: ${inventory.code}`,
                             );
                         }
                         if (disposed || !featureEnabled()) return;
-                        for (const inventory of page.records) {
+                        for (const inventoryRecord of inventory.records) {
                             if (disposed || !featureEnabled()) return;
-                            if (inventory.machineId !== input.machineId) {
+                            if (inventoryRecord.machineId !== input.machineId) {
                                 continue;
                             }
-                            if (inventory.state !== 'active') continue;
+                            if (inventoryRecord.state !== 'active') continue;
                             // Restoring, rotating and enabling ingress is a
                             // credential effect on one installation, so it
                             // takes the same per-installation lock every
@@ -948,23 +942,23 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
                             // waits until hydration has finished.
                             const outcome = await withMutationLock(
                                 mutationKey(
-                                    inventory.qualifiedAgent,
-                                    inventory.installationId,
+                                    inventoryRecord.qualifiedAgent,
+                                    inventoryRecord.installationId,
                                 ),
                                 async (): Promise<'next' | 'stop'> => {
                                 if (disposed || !featureEnabled()) return 'stop';
                                 const current = findCurrentRuntime(
                                     registryLease.registry,
-                                    inventory.qualifiedAgent,
+                                    inventoryRecord.qualifiedAgent,
                                 );
                                 if (!current) return 'next';
                                 const record =
                                     await dependencies.readInstallationRecord(
                                         recordPath({
                                             activeServerDir,
-                                            agent: inventory.qualifiedAgent,
+                                            agent: inventoryRecord.qualifiedAgent,
                                             installationId:
-                                                inventory.installationId,
+                                                inventoryRecord.installationId,
                                         }),
                                     );
                                 if (disposed || !featureEnabled()) return 'stop';
@@ -972,7 +966,7 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
                                 if (
                                     record.state !== 'active'
                                     || record.hostInstallationId
-                                        !== inventory.installationId
+                                        !== inventoryRecord.installationId
                                 ) {
                                     return 'next';
                                 }
@@ -1168,16 +1162,6 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
                             );
                             if (outcome === 'stop') return;
                         }
-                        const next = page.nextCursor;
-                        if (!next) break;
-                        if (seenCursors.has(next)) {
-                            throw new Error(
-                                'Session-hook inventory hydration cursor did not advance',
-                            );
-                        }
-                        seenCursors.add(next);
-                        cursor = next;
-                    }
                     } finally {
                         await registryLease.release().catch(() => undefined);
                     }
@@ -1197,8 +1181,8 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
             options?: PluginSessionHookManagementHostOptions,
         ):
         Promise<PluginSessionHookStatusResponseV1> {
-            const releaseOperation = admitOperation();
-            if (!releaseOperation || !featureEnabled() || options?.signal?.aborted) {
+            const releaseOperation = admitOperation(options?.signal);
+            if (!releaseOperation) {
                 return failure('operation_failed', false);
             }
             const registryLease = await dependencies
@@ -1223,20 +1207,8 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
                                 listCatalogExternalSessionsAgents(
                                     registryLease.registry,
                                 ),
-                            readCustodyPage: async (request) =>
-                                await dependencies.readInventoryPage({
-                                    activeServerDir,
-                                    ...(request.qualifiedAgent
-                                        ? {
-                                            qualifiedAgent:
-                                                request.qualifiedAgent,
-                                        }
-                                        : {}),
-                                    ...(request.cursor
-                                        ? { cursor: request.cursor }
-                                        : {}),
-                                    limit: request.limit,
-                                }),
+                            readCustody: async (request) =>
+                                await dependencies.readInventory({ activeServerDir, ...request }),
                             resolveCurrentStatus:
                                 async ({ agent, custody }) => {
                                     const runtime = current.find(
@@ -1355,37 +1327,17 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
                 const scanForCustody = async (): Promise<
                     'absent' | 'present' | 'failed'
                 > => {
-                    let cursor: string | undefined;
-                    const seenCursors = new Set<string>();
-                    for (let pageIndex = 0; pageIndex < 100; pageIndex += 1) {
-                        const page = await dependencies.readInventoryPage({
-                            activeServerDir,
-                            qualifiedAgent: target.agent,
-                            ...(cursor ? { cursor } : {}),
-                            limit: 50,
-                        }).catch(() => null);
-                        if (
-                            !page
-                            || !page.ok
-                            || page.diagnostics.length > 0
-                        ) {
-                            return 'failed';
-                        }
-                        if (page.records.some((record) => (
-                            record.machineId === input.machineId
-                            && record.qualifiedAgent.pluginId
-                                === target.agent.pluginId
-                            && record.qualifiedAgent.localId
-                                === target.agent.localId
-                        ))) {
-                            return 'present';
-                        }
-                        if (!page.nextCursor) return 'absent';
-                        if (seenCursors.has(page.nextCursor)) return 'failed';
-                        seenCursors.add(page.nextCursor);
-                        cursor = page.nextCursor;
-                    }
-                    return 'failed';
+                    const inventory = await dependencies.readInventory({
+                        activeServerDir,
+                        qualifiedAgent: target.agent,
+                    }).catch(() => null);
+                    if (!inventory?.ok || inventory.diagnostics.length > 0) return 'failed';
+                    const hasCustody = inventory.records.some((record) => (
+                        record.machineId === input.machineId
+                        && record.qualifiedAgent.pluginId === target.agent.pluginId
+                        && record.qualifiedAgent.localId === target.agent.localId
+                    ));
+                    return hasCustody ? 'present' : 'absent';
                 };
                 const readSelectedRecord = async (): Promise<
                     ExternalSessionHookInstallationRecord | null
@@ -1702,13 +1654,8 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
                         ));
                     }
                     return pointSuccess(statusFromRecord({
-                        machineId: fullRecord.machineId,
-                        qualifiedAgent: fullRecord.qualifiedAgent,
                         installationId: fullRecord.hostInstallationId,
-                        variantId: fullRecord.variantId,
                         state: fullRecord.state,
-                        updatedAtMs: fullRecord.updatedAtMs,
-                        revision: fullRecord.revision,
                     }));
                 }
                 const preview = await planInstallPreview({
@@ -1746,8 +1693,8 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
             options?: PluginSessionHookManagementHostOptions,
         ):
         Promise<PluginSessionHookInstallResponseV1> {
-            const releaseOperation = admitOperation();
-            if (!releaseOperation || !featureEnabled() || options?.signal?.aborted) {
+            const releaseOperation = admitOperation(options?.signal);
+            if (!releaseOperation) {
                 return failure('operation_failed', false);
             }
             const registryLease = await dependencies
@@ -1845,15 +1792,9 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
                     return PluginSessionHookInstallResponseV1Schema.parse({
                         ok: true,
                         status: statusFromRecord({
-                            machineId: existingRecord.machineId,
-                            qualifiedAgent:
-                                existingRecord.qualifiedAgent,
                             installationId:
                                 existingRecord.hostInstallationId,
-                            variantId: existingRecord.variantId,
                             state: existingRecord.state,
-                            updatedAtMs: existingRecord.updatedAtMs,
-                            revision: existingRecord.revision,
                         }),
                     });
                 }
@@ -2156,8 +2097,8 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
             options?: PluginSessionHookManagementHostOptions,
         ):
         Promise<PluginSessionHookToggleResponseV1> {
-            const releaseOperation = admitOperation();
-            if (!releaseOperation || !featureEnabled() || options?.signal?.aborted) {
+            const releaseOperation = admitOperation(options?.signal);
+            if (!releaseOperation) {
                 return failure('operation_failed', false);
             }
             try {
@@ -2209,8 +2150,8 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
             options?: PluginSessionHookManagementHostOptions,
         ):
         Promise<PluginSessionHookToggleResponseV1> {
-            const releaseOperation = admitOperation();
-            if (!releaseOperation || !featureEnabled() || options?.signal?.aborted) {
+            const releaseOperation = admitOperation(options?.signal);
+            if (!releaseOperation) {
                 return failure('operation_failed', false);
             }
             const record = await loadRecord(mutation);
@@ -2420,8 +2361,8 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
             options?: PluginSessionHookManagementHostOptions,
         ):
         Promise<PluginSessionHookUninstallResponseV1> {
-            const releaseOperation = admitOperation();
-            if (!releaseOperation || !featureEnabled() || options?.signal?.aborted) {
+            const releaseOperation = admitOperation(options?.signal);
+            if (!releaseOperation) {
                 return failure('operation_failed', false);
             }
             const record = await loadRecord(mutation);

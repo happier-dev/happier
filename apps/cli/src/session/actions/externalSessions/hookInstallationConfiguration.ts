@@ -78,6 +78,7 @@ export type ExternalSessionHookInstallationRecord = Readonly<{
 }>;
 
 export type ExternalSessionHookInstallationInventoryRecord = Readonly<{
+    recordRef: string;
     machineId: string;
     qualifiedAgent: QualifiedAgent;
     installationId: string;
@@ -92,16 +93,15 @@ export type ExternalSessionHookInstallationInventoryDiagnostic = Readonly<{
     recordRef: string;
 }>;
 
-export type ExternalSessionHookInstallationInventoryPageResult =
+export type ExternalSessionHookInstallationInventoryResult =
     | Readonly<{
         ok: true;
         records: readonly ExternalSessionHookInstallationInventoryRecord[];
         diagnostics: readonly ExternalSessionHookInstallationInventoryDiagnostic[];
-        nextCursor?: string;
     }>
     | Readonly<{
         ok: false;
-        code: 'invalid_cursor' | 'invalid_limit' | 'inventory_read_failed';
+        code: 'inventory_read_failed';
     }>;
 
 export type ExternalSessionHookInstallationActionErrorCode =
@@ -202,9 +202,6 @@ type TargetMutation = Readonly<{
 const PRIVATE_DIRECTORY_MODE = 0o700;
 const PRIVATE_FILE_MODE = 0o600;
 const MAX_TARGET_PATH_UTF8_BYTES = 4_096;
-const MAX_INSTALLATION_INVENTORY_PAGE_SIZE = 50;
-const MAX_INSTALLATION_INVENTORY_CURSOR_LENGTH = 4_096;
-const MAX_INSTALLATION_INVENTORY_DIRECTORY_ENTRIES = 10_000;
 const MAX_INSTALLATION_RECORD_BYTES =
     PLUGIN_SESSION_HOOK_STATUS_INVENTORY_MAX_SERIALIZED_BYTES;
 const MAX_AGENT_HOOK_CONFIGURATION_BYTES =
@@ -572,79 +569,6 @@ export async function readExternalSessionHookInstallationRecord(
     return result.kind === 'found' ? result.record : null;
 }
 
-type InstallationInventoryCursorPayload = Readonly<{
-    v: 1;
-    s: string;
-    a: string;
-}>;
-
-type InstallationInventoryDescriptor = Readonly<{
-    recordRef: string;
-    path?: string;
-    diagnostic?: ExternalSessionHookInstallationInventoryDiagnostic['code'];
-}>;
-
-type InstallationInventoryTraversalBudget = {
-    directoryEntriesRead: number;
-};
-
-type InstallationInventoryDirectoryReadResult =
-    | Readonly<{ kind: 'found'; entries: readonly Dirent[] }>
-    | Readonly<{ kind: 'missing' | 'read_failed' | 'too_large' }>;
-
-function installationInventoryScopeDigest(input: Readonly<{
-    activeServerDir: string;
-    qualifiedAgent?: QualifiedAgent;
-}>): string {
-    const filter = input.qualifiedAgent
-        ? `${input.qualifiedAgent.pluginId}\u0000${input.qualifiedAgent.localId}`
-        : '*';
-    return sha256Hex(
-        `external-session-hook-installation-inventory-scope-v1\u0000`
-        + `${input.activeServerDir}\u0000${filter}`,
-    );
-}
-
-function encodeInstallationInventoryCursor(
-    payload: InstallationInventoryCursorPayload,
-): string {
-    return Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
-}
-
-function decodeInstallationInventoryCursor(
-    cursor: string,
-    expectedScopeDigest: string,
-): InstallationInventoryCursorPayload | null {
-    if (
-        cursor.length === 0
-        || cursor.length > MAX_INSTALLATION_INVENTORY_CURSOR_LENGTH
-    ) {
-        return null;
-    }
-    try {
-        const decoded = Buffer.from(cursor, 'base64url');
-        if (decoded.toString('base64url') !== cursor) return null;
-        const value = JSON.parse(decoded.toString('utf8')) as unknown;
-        if (
-            !isPlainObject(value)
-            || !hasExactKeys(value, ['v', 's', 'a'])
-            || value.v !== 1
-            || value.s !== expectedScopeDigest
-            || typeof value.a !== 'string'
-            || !/^[a-f0-9]{64}$/u.test(value.a)
-        ) {
-            return null;
-        }
-        return {
-            v: 1,
-            s: expectedScopeDigest,
-            a: value.a,
-        };
-    } catch {
-        return null;
-    }
-}
-
 function installationInventoryDescriptorRef(
     kind: 'agent-directory' | 'record',
     agentDirectoryName: string,
@@ -656,105 +580,95 @@ function installationInventoryDescriptorRef(
     );
 }
 
-async function readInstallationInventoryDirectory(
+async function visitInstallationInventoryDirectory(
     path: string,
-    budget: InstallationInventoryTraversalBudget,
-): Promise<InstallationInventoryDirectoryReadResult> {
+    visit: (entry: Dirent) => Promise<void>,
+): Promise<'found' | 'missing' | 'read_failed'> {
     let directory;
     try {
         directory = await opendir(path);
     } catch (error) {
         return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT'
-            ? { kind: 'missing' }
-            : { kind: 'read_failed' };
+            ? 'missing'
+            : 'read_failed';
     }
-    const entries: Dirent[] = [];
     try {
         while (true) {
             const entry = await directory.read();
-            if (!entry) break;
-            budget.directoryEntriesRead += 1;
-            if (
-                budget.directoryEntriesRead
-                > MAX_INSTALLATION_INVENTORY_DIRECTORY_ENTRIES
-            ) {
-                return { kind: 'too_large' };
-            }
-            entries.push(entry);
+            if (!entry) return 'found';
+            await visit(entry);
         }
-        return { kind: 'found', entries };
     } catch {
-        return { kind: 'read_failed' };
+        return 'read_failed';
     } finally {
-        await directory.close().catch(() => {});
+        await directory.close().catch(() => undefined);
     }
 }
 
-async function readInstallationInventoryAgentDirectory(
-    rootPath: string,
-    agentDirectoryName: string,
-    budget: InstallationInventoryTraversalBudget,
-): Promise<
-    | Readonly<{
-        ok: true;
-        descriptors: readonly InstallationInventoryDescriptor[];
-    }>
-    | Readonly<{ ok: false }>
-> {
-    const result = await readInstallationInventoryDirectory(
-        join(rootPath, agentDirectoryName),
-        budget,
-    );
-    if (result.kind === 'too_large') return { ok: false };
-    if (result.kind !== 'found') {
-        return {
-            ok: true,
-            descriptors: [{
-                recordRef: installationInventoryDescriptorRef(
-                    'agent-directory',
-                    agentDirectoryName,
-                ),
-                diagnostic: 'record_read_failed',
-            }],
-        };
-    }
-    return {
-        ok: true,
-        descriptors: result.entries
-            .filter((entry) =>
-                entry.name.endsWith('.json')
-                && !entry.name.startsWith('.tmp-'))
-            .map((entry): InstallationInventoryDescriptor => {
-                const recordRef = installationInventoryDescriptorRef(
-                    'record',
-                    agentDirectoryName,
-                    entry.name,
-                );
-                return entry.isFile()
-                    ? {
-                        recordRef,
-                        path: join(rootPath, agentDirectoryName, entry.name),
-                    }
-                    : {
-                        recordRef,
-                        diagnostic: 'invalid_record',
-                    };
-            }),
-    };
-}
-
-async function readInstallationInventoryDescriptors(input: Readonly<{
+export async function readExternalSessionHookInstallationInventory(input: Readonly<{
     activeServerDir: string;
     qualifiedAgent?: QualifiedAgent;
-}>): Promise<
-    | Readonly<{ ok: true; descriptors: readonly InstallationInventoryDescriptor[] }>
-    | Readonly<{ ok: false }>
-> {
+}>): Promise<ExternalSessionHookInstallationInventoryResult> {
     const rootPath = resolveExternalSessionHookInstallationRecordsRoot(input.activeServerDir);
-    const traversalBudget: InstallationInventoryTraversalBudget = {
-        directoryEntriesRead: 0,
+    const records: ExternalSessionHookInstallationInventoryRecord[] = [];
+    const diagnostics: ExternalSessionHookInstallationInventoryDiagnostic[] = [];
+    const reportAgentDirectoryReadFailure = (directoryName: string): void => {
+        diagnostics.push({
+            code: 'record_read_failed',
+            recordRef: installationInventoryDescriptorRef('agent-directory', directoryName),
+        });
     };
-    let agentDirectoryNames: readonly string[];
+    const readAgentDirectory = async (directoryName: string): Promise<void> => {
+        const directoryPath = join(rootPath, directoryName);
+        const result = await visitInstallationInventoryDirectory(directoryPath, async (entry) => {
+            if (!entry.name.endsWith('.json') || entry.name.startsWith('.tmp-')) return;
+
+            const recordRef = installationInventoryDescriptorRef('record', directoryName, entry.name);
+            if (!entry.isFile()) {
+                diagnostics.push({ code: 'invalid_record', recordRef });
+                return;
+            }
+            const path = join(directoryPath, entry.name);
+            const result = await readInstallationRecordResult(path);
+            if (result.kind !== 'found') {
+                diagnostics.push({
+                    code: result.kind === 'invalid' ? 'invalid_record' : 'record_read_failed',
+                    recordRef,
+                });
+                return;
+            }
+            const record = result.record;
+            const expectedPath = resolveExternalSessionHookInstallationRecordPath({
+                activeServerDir: input.activeServerDir,
+                qualifiedAgent: record.qualifiedAgent,
+                hostInstallationId: record.hostInstallationId,
+            });
+            if (
+                expectedPath !== path
+                || (
+                    input.qualifiedAgent
+                    && (
+                        record.qualifiedAgent.pluginId !== input.qualifiedAgent.pluginId
+                        || record.qualifiedAgent.localId !== input.qualifiedAgent.localId
+                    )
+                )
+            ) {
+                diagnostics.push({ code: 'invalid_record', recordRef });
+                return;
+            }
+            records.push({
+                recordRef,
+                machineId: record.machineId,
+                qualifiedAgent: record.qualifiedAgent,
+                installationId: record.hostInstallationId,
+                variantId: record.variantId,
+                state: record.state,
+                updatedAtMs: record.updatedAtMs,
+                revision: record.revision,
+            });
+        });
+        if (result !== 'found') reportAgentDirectoryReadFailure(directoryName);
+    };
     if (input.qualifiedAgent) {
         const directoryPath = resolveExternalSessionHookInstallationAgentDirectory({
             activeServerDir: input.activeServerDir,
@@ -763,167 +677,30 @@ async function readInstallationInventoryDescriptors(input: Readonly<{
         const directoryName = basename(directoryPath);
         try {
             const directory = await lstat(directoryPath);
-            if (!directory.isDirectory()) {
-                return {
-                    ok: true,
-                    descriptors: [{
-                        recordRef: installationInventoryDescriptorRef(
-                            'agent-directory',
-                            directoryName,
-                        ),
-                        diagnostic: 'record_read_failed',
-                    }],
-                };
+            if (directory.isDirectory()) {
+                await readAgentDirectory(directoryName);
+            } else {
+                reportAgentDirectoryReadFailure(directoryName);
             }
         } catch (error) {
-            if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
-                return { ok: true, descriptors: [] };
+            if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+                reportAgentDirectoryReadFailure(directoryName);
             }
-            return {
-                ok: true,
-                descriptors: [{
-                    recordRef: installationInventoryDescriptorRef(
-                        'agent-directory',
-                        directoryName,
-                    ),
-                    diagnostic: 'record_read_failed',
-                }],
-            };
         }
-        agentDirectoryNames = [directoryName];
     } else {
-        const result = await readInstallationInventoryDirectory(
-            rootPath,
-            traversalBudget,
-        );
-        if (result.kind === 'missing') {
-            return { ok: true, descriptors: [] };
-        }
-        if (result.kind !== 'found') {
-            return { ok: false };
-        }
-        const configurationLockName = basename(
-            resolveConfigurationLockPath(input.activeServerDir),
-        );
-        agentDirectoryNames = result.entries
-            .filter((entry) =>
+        const configurationLockName = basename(resolveConfigurationLockPath(input.activeServerDir));
+        const result = await visitInstallationInventoryDirectory(rootPath, async (entry) => {
+            if (
                 entry.isDirectory()
                 && entry.name !== configurationLockName
-                && !entry.name.startsWith(`${configurationLockName}.`))
-            .map((entry) => entry.name);
-    }
-
-    // Custody v1 admits at most one bounded descriptor inventory before sorting.
-    // Record bytes remain deferred until after page slicing below.
-    const descriptors: InstallationInventoryDescriptor[] = [];
-    for (const agentDirectoryName of [...agentDirectoryNames].sort()) {
-        const result = await readInstallationInventoryAgentDirectory(
-            rootPath,
-            agentDirectoryName,
-            traversalBudget,
-        );
-        if (!result.ok) return { ok: false };
-        descriptors.push(...result.descriptors);
-    }
-    descriptors.sort((left, right) =>
-        left.recordRef < right.recordRef ? -1 : left.recordRef > right.recordRef ? 1 : 0);
-    return { ok: true, descriptors };
-}
-
-export async function readExternalSessionHookInstallationInventoryPage(input: Readonly<{
-    activeServerDir: string;
-    qualifiedAgent?: QualifiedAgent;
-    cursor?: string;
-    limit?: number;
-}>): Promise<ExternalSessionHookInstallationInventoryPageResult> {
-    const limit = input.limit ?? MAX_INSTALLATION_INVENTORY_PAGE_SIZE;
-    if (
-        !Number.isSafeInteger(limit)
-        || limit < 1
-        || limit > MAX_INSTALLATION_INVENTORY_PAGE_SIZE
-    ) {
-        return { ok: false, code: 'invalid_limit' };
-    }
-    const scopeDigest = installationInventoryScopeDigest(input);
-    const cursor = input.cursor === undefined
-        ? null
-        : decodeInstallationInventoryCursor(input.cursor, scopeDigest);
-    if (input.cursor !== undefined && !cursor) {
-        return { ok: false, code: 'invalid_cursor' };
-    }
-    const descriptorResult = await readInstallationInventoryDescriptors(input);
-    if (!descriptorResult.ok) {
-        return { ok: false, code: 'inventory_read_failed' };
-    }
-    const afterRef = cursor?.a;
-    const candidates = descriptorResult.descriptors
-        .filter((descriptor) => afterRef === undefined || descriptor.recordRef > afterRef)
-        .slice(0, limit + 1);
-    const page = candidates.slice(0, limit);
-    const records: ExternalSessionHookInstallationInventoryRecord[] = [];
-    const diagnostics: ExternalSessionHookInstallationInventoryDiagnostic[] = [];
-    for (const descriptor of page) {
-        if (descriptor.diagnostic) {
-            diagnostics.push({
-                code: descriptor.diagnostic,
-                recordRef: descriptor.recordRef,
-            });
-            continue;
-        }
-        const result = await readInstallationRecordResult(descriptor.path!);
-        if (result.kind !== 'found') {
-            diagnostics.push({
-                code: result.kind === 'invalid' ? 'invalid_record' : 'record_read_failed',
-                recordRef: descriptor.recordRef,
-            });
-            continue;
-        }
-        const record = result.record;
-        const expectedPath = resolveExternalSessionHookInstallationRecordPath({
-            activeServerDir: input.activeServerDir,
-            qualifiedAgent: record.qualifiedAgent,
-            hostInstallationId: record.hostInstallationId,
-        });
-        if (
-            expectedPath !== descriptor.path
-            || (
-                input.qualifiedAgent
-                && (
-                    record.qualifiedAgent.pluginId !== input.qualifiedAgent.pluginId
-                    || record.qualifiedAgent.localId !== input.qualifiedAgent.localId
-                )
-            )
-        ) {
-            diagnostics.push({
-                code: 'invalid_record',
-                recordRef: descriptor.recordRef,
-            });
-            continue;
-        }
-        records.push({
-            machineId: record.machineId,
-            qualifiedAgent: record.qualifiedAgent,
-            installationId: record.hostInstallationId,
-            variantId: record.variantId,
-            state: record.state,
-            updatedAtMs: record.updatedAtMs,
-            revision: record.revision,
-        });
-    }
-    return {
-        ok: true,
-        records,
-        diagnostics,
-        ...(candidates.length > limit && page.length > 0
-            ? {
-                nextCursor: encodeInstallationInventoryCursor({
-                    v: 1,
-                    s: scopeDigest,
-                    a: page[page.length - 1]!.recordRef,
-                }),
+                && !entry.name.startsWith(`${configurationLockName}.`)
+            ) {
+                await readAgentDirectory(entry.name);
             }
-            : {}),
-    };
+        });
+        if (result === 'read_failed') return { ok: false, code: 'inventory_read_failed' };
+    }
+    return { ok: true, records, diagnostics };
 }
 
 async function writeInstallationRecord(
