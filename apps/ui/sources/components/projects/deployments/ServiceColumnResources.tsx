@@ -124,14 +124,16 @@ export function ServiceColumnResourceBatch(props: Readonly<{ owner: Owner; deman
 
 function ServiceColumnResourcePublication(props: Readonly<{ owner: Owner; demands: readonly ServiceColumnDemand[];
   resource: Resource; snapshot: PluginUiResourceSnapshot | null; refresh: () => Promise<unknown> }>) {
+  const content = props.snapshot?.value;
   const rows = React.useMemo(() => {
+    if (!content) return null;
     let input: unknown;
-    if (props.snapshot?.value?.contentType === 'application/json') {
-      try { input = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(props.snapshot.value.bytes)); } catch { input = undefined; }
+    if (content.contentType === 'application/json') {
+      try { input = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(content.bytes)); } catch { input = undefined; }
     }
     const parsed = PluginServiceListFieldResourceResultV1Schema.safeParse(input);
     return parsed.success ? parsed.data.items : null;
-  }, [props.snapshot]);
+  }, [content]);
   React.useEffect(() => {
     if (!rows) return;
     const fields = new Map<string, ReadonlyMap<string, ServiceColumnValue>>();
@@ -141,8 +143,9 @@ function ServiceColumnResourcePublication(props: Readonly<{ owner: Owner; demand
       props.owner.publish(demand.key, values.get(demand.environmentId) ?? { value: null });
     }
   }, [props.owner, props.demands, rows]);
-  return props.snapshot?.error || props.snapshot?.freshness === 'stale' ? <View><SurfaceFreshnessLine
+  const invalid = content !== undefined && rows === null;
+  return props.snapshot?.error || props.snapshot?.freshness === 'stale' || invalid ? <View><SurfaceFreshnessLine
     testID={`services.columns.${props.resource.pluginId}.${props.resource.localId}.${props.demands[0]?.collectorMachineId ?? 'account'}.freshness`}
-    reason={props.snapshot?.error?.message ?? t('common.unavailable')}
+    reason={props.snapshot?.error?.message ?? t(invalid ? 'pluginRuntime.responseInvalid' : 'common.unavailable')}
     action={{ label: t('common.retry'), onPress: () => { void props.refresh(); } }} /></View> : null;
 }

@@ -371,8 +371,14 @@ it('batches mounted Services subjects once at the real Resource boundary and pre
     const exact = { ...binding(account.lifetime), pluginId: fixture.manifest.id, context: { kind: 'surface' as const, mountInstanceKey: 'services',
         launchInput: { entity: 'service', serverId: account.lifetime.scope.serverId, environmentIds: demands.map(demand => demand.environmentId) } } };
     let unavailable = false;
+    let malformed = false;
     machineResourceRpc.read.mockImplementation(async () => {
         if (unavailable) return { supported: true, result: { ok: false, reason: 'unavailable', code: 'plugin_resource_unavailable' } };
+        if (malformed) {
+            const response = resourceResponse('d');
+            return { ...response, result: { ...response.result, resource: demands[0]!.resource, kind: 'asset',
+                bytesBase64: Buffer.from(JSON.stringify({ items: [{ environmentId: 'busy', value: { malformed: true } }] })).toString('base64') } };
+        }
         const bytes = await producer.value.read(createTestResourceInvocationContext({ context: exact.context }));
         const response = resourceResponse(selectedValues.busy === 7 ? 'a' : 'b');
         return { ...response, result: { ...response.result,
@@ -408,8 +414,11 @@ it('batches mounted Services subjects once at the real Resource boundary and pre
         expect(screen.findByTestId(freshnessId)).toBeNull();
         const refresh = async () => {
             const lease = acquirePluginContextualResourceStore(exact)!;
-            try { await act(async () => { await lease.store.getEntry(demands[0]!.resource).refresh(); }); }
-            finally { lease.dispose(); }
+            try {
+                const entry = lease.store.getEntry(demands[0]!.resource);
+                await act(async () => { await entry.refresh(); });
+                return entry.getSnapshot();
+            } finally { lease.dispose(); }
         };
         notifyBusy.mockClear();
         notifyZero.mockClear();
@@ -417,8 +426,15 @@ it('batches mounted Services subjects once at the real Resource boundary and pre
         await refresh();
         expect(notifyBusy).not.toHaveBeenCalled();
         expect(notifyZero).not.toHaveBeenCalled();
+        malformed = true;
+        const invalid = await refresh();
+        expect(invalid).toMatchObject({ digest: resourceResponse('d').result.digest, freshness: 'fresh' });
+        expect(invalid.error).toBeUndefined();
+        await vi.waitFor(() => expect(screen.findHostByTestId(`${freshnessId}-action`)).not.toBeNull());
+        expect(owner.read('busy')?.value).toBe(7);
+        malformed = false;
         unavailable = true;
-        await refresh();
+        await act(async () => { await screen.findHostByTestId(`${freshnessId}-action`)!.props.onPress(); });
         await vi.waitFor(() => expect(screen.findByTestId(freshnessId)).not.toBeNull());
         expect(owner.read('busy')?.value).toBe(7);
         unavailable = false;
@@ -429,7 +445,7 @@ it('batches mounted Services subjects once at the real Resource boundary and pre
         expect(owner.read('zero')?.value).toBe(0);
         expect(notifyBusy).toHaveBeenCalledTimes(1);
         expect(notifyZero).not.toHaveBeenCalled();
-        expect(machineResourceRpc.read).toHaveBeenCalledTimes(4);
+        expect(machineResourceRpc.read).toHaveBeenCalledTimes(5);
         // Adding a mounted Environment changes this collector's admitted occurrence while the original cell stays mounted.
         const replacement = { ...exact, context: { ...exact.context, launchInput: { ...exact.context.launchInput,
             environmentIds: [...exact.context.launchInput.environmentIds, 'new-environment'] } } };
@@ -439,7 +455,7 @@ it('batches mounted Services subjects once at the real Resource boundary and pre
             result: { ok: false, reason: 'unavailable', code: 'plugin_resource_unavailable' } });
         await screen.update(<PluginContextualResourceStoreProvider><ServiceColumnResourceBatch owner={owner}
             demands={[...demands, added]} binding={replacement} resource={demands[0]!.resource} /></PluginContextualResourceStoreProvider>);
-        await vi.waitFor(() => expect(machineResourceRpc.read.mock.calls.length).toBeGreaterThanOrEqual(5));
+        await vi.waitFor(() => expect(machineResourceRpc.read.mock.calls.length).toBeGreaterThanOrEqual(6));
         expect.soft(owner.read('busy')?.value).toBe(8);
         const empty = resourceResponse('c');
         machineResourceRpc.read.mockResolvedValue({ ...empty, result: { ...empty.result,
