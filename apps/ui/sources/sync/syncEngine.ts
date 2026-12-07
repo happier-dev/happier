@@ -4968,6 +4968,14 @@ class Sync {
         finally { this.pluginAvailabilityFullReads -= 1; }
     };
 
+    /** An imperative exact read holds a named presenter, so it borrows the same queue as a mounted reader. */
+    public ensureNamedPluginAccountAvailability = async (lifetime: ServerAccountScopeLifetime, pluginId: string): Promise<void> => {
+        const release = this.acquirePluginAccountAvailability(lifetime, pluginId);
+        if (!release) return;
+        try { await this.pluginAvailabilitySync.read(); }
+        finally { release(); }
+    };
+
     /** Join the existing Availability queue after an authenticated declaration claim. */
     public refreshPluginAccountAvailability = async (pluginIds?: readonly string[]): Promise<void> => {
         if (pluginIds === undefined) this.pluginAvailabilityProjectionHydrator.requireFullRefresh();

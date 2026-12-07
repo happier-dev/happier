@@ -2458,6 +2458,7 @@ function createBoundReader(input: Readonly<{
     readUiProjectionInputs: () => PluginAccountUiProjectionInputs | null;
     readObservationSnapshot: (pluginId?: string) => object | null;
     loadExactMaterializations?: (pluginId: string, signal: AbortSignal) => Promise<ExactPluginMaterializations | null>;
+    loadPluginAvailability?: (pluginId: string) => Promise<void>;
     ensureBundledDeclarations: (pluginIds: readonly string[]) => Promise<void>;
     ensureTargetDeclarations: (pluginId: string, targetedOnly: boolean) => Promise<void>;
     readTargetedDeclaration: (loader: BundledTargetedDeclarationLoader) => PluginHostBundledUiTargetedDeclaration | undefined;
@@ -2576,9 +2577,15 @@ function createBoundReader(input: Readonly<{
             if (digest && !input.readDeclarationBody(digest)) await input.ensureDeclarationBodies(pluginId, [digest]);
         },
         ensureCurrentAccountExecution: async (pluginId: string) => {
-            const current = input.readInitialFailure(pluginId) ?? readAccountExecutionSelection(input.readState(), input.scope, pluginId);
+            const read = () => input.readInitialFailure(pluginId) ?? readAccountExecutionSelection(input.readState(), input.scope, pluginId);
+            let current = read();
+            // An Account caller can be this plugin's first reader: demand its Availability, never only observe it.
+            if (current.kind === 'unavailable' && current.code === 'account_availability_not_loaded' && input.loadPluginAvailability) {
+                await input.loadPluginAvailability(pluginId);
+                current = read();
+            }
             if (current.kind === 'unavailable' && current.code === 'plugin_ui_declaration_pending') await input.ensureBundledDeclarations([pluginId]);
-            return input.readInitialFailure(pluginId) ?? readAccountExecutionSelection(input.readState(), input.scope, pluginId);
+            return read();
         },
         ensureAccountTargetDeclarations: async (pluginId, options) => {
             if (readProjectionForScope(input.readState(), input.scope)) {
@@ -2787,6 +2794,8 @@ export function createPluginAccountAvailabilityReaderStore(input: (Readonly<{
         => Promise<PluginAccountAvailabilityIntentReadResponseV1 | null>;
     loadExactMaterializations?: (scope: ServerAccountScope, pluginId: string, signal: AbortSignal)
         => Promise<ExactPluginMaterializations | null>;
+    /** One attempt of the Availability queue's exact read for this plugin. */
+    loadPluginAvailability?: (scope: ServerAccountScope, pluginId: string) => Promise<void>;
 }> = {}): PluginAccountAvailabilityReaderStore {
     let loadHostBundledUi = input.loadHostBundledUi;
     let hostBundledUi = loadHostBundledUi ? Object.freeze([]) : prepareBundledUiDeclarations(input.hostBundledUi ?? []);
@@ -3196,6 +3205,7 @@ export function createPluginAccountAvailabilityReaderStore(input: (Readonly<{
                     ?? (state && areServerAccountScopesEqual(state.scope, scoped) ? derived?.uiInputs ?? null : null),
                 readObservationSnapshot,
                 loadExactMaterializations: input.loadExactMaterializations?.bind(undefined, scoped),
+                loadPluginAvailability: input.loadPluginAvailability?.bind(undefined, scoped),
                 ensureBundledDeclarations,
                 ensureTargetDeclarations,
                 readTargetedDeclaration: loader => targetedDeclarationLoads.get(loader)?.manifest,

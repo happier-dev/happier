@@ -60,6 +60,12 @@ const readerStore = createPluginAccountAvailabilityReaderStore({
         const { sync } = await import('@/sync/sync');
         return await sync.readPluginAccountDeclarationBodies(pluginId, digests);
     },
+    loadPluginAvailability: async (scope, pluginId) => {
+        const lifetime = currentProjectionLifetime(scope);
+        if (!lifetime) return;
+        const { sync } = await import('@/sync/sync');
+        await sync.ensureNamedPluginAccountAvailability(lifetime, pluginId);
+    },
     loadEventDeclarationIntent: async (scope, pluginId) => {
         if (!currentProjectionLifetime(scope)) return null;
         const { sync } = await import('@/sync/sync');

@@ -156,6 +156,7 @@ export function createDemoSyncRuntime(story: DemoStory, sessions: ReturnType<typ
         prepareAuthoringMemory: noRefresh,
         acquirePluginAccountAvailability: subscribeStatic,
         ensurePluginAccountAvailability: async () => {},
+        ensureNamedPluginAccountAvailability: async () => {},
         onPushPermissionGranted: noop,
         readOrdinarySessionListFrontier: () => frontier,
         readOrdinarySessionListLifecycle: () => lifecycle,

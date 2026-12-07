@@ -329,6 +329,61 @@ it('retries Triage Investigate on a retained failed Run after a cold declaration
     }
 });
 
+it('reads the Account census when an already-bound Account notice dispatches Triage’s native failure Action', async () => {
+    await account.restore({ machines: [], features: createRootLayoutFeaturesResponse({ features: { plugins: { enabled: true,
+        ui: { enabled: true, reactNativeBundles: { enabled: true } } } } }) });
+    const { scope } = captureActiveServerAccountScopeLifetime()!;
+    const declaration = BUNDLED_PLUGIN_UI_APP_DECLARATIONS[0]!;
+    const { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentsListActionOutputV1Schema,
+        PluginAvailabilityMaterializationsReadActionOutputV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+    const paths = PluginAvailabilityActionHttpPathsV1;
+    let censusReads = 0;
+    account.home.answer(account.serverId, `POST ${paths['account.plugins.availability.materializations.read']}`, { select: () => {
+        censusReads++;
+        return { body: PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse({
+            availabilityCursor: 1, snapshots: [], inventoryComplete: true, releases: [] }) };
+    } });
+    account.home.answer(account.serverId, `POST ${paths['account.plugins.availability.intents.list']}`, { select: input => {
+        const requested = (input as { pluginIds?: readonly string[] }).pluginIds;
+        const intentReads = !requested || requested.includes(declaration.pluginId) ? [{ pluginId: declaration.pluginId, response: {
+            availabilityCursor: 1, hostingCapability: { enabled: false }, release: null, packageAssets: [], uiArtifacts: [],
+            intent: { pluginId: declaration.pluginId, desiredVersion: null, enabled: true, offlineUiHosting: 'disabled',
+                writableCollections: declaration.collectionContracts, revision: 'bound-notice' } } }] : [];
+        return { body: PluginAvailabilityIntentsListActionOutputV1Schema.parse({ availabilityCursor: 1,
+            pluginIds: intentReads.map(entry => entry.pluginId), failedPluginIds: [], intentReads }) };
+    } });
+    account.home.answer(account.serverId, `GET /v1/account/plugin-storage/${encodeURIComponent(declaration.pluginId)}`,
+        { body: { status: 'absent' } });
+    clearPluginAccountAvailabilityProjection();
+    const { createAccountNoticeInvestigation } = await import('@/hooks/inbox/accountNoticeInvestigation');
+    const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+    const subject = { kind: 'workflowRun', serverId: scope.serverId, runId: '00000000-0000-4000-8000-000000000055' } as const;
+    const packages = await readWorkspacePackages(resolve(process.cwd(), '../..'));
+    const require = createRequire(import.meta.url);
+    const bridges = await Promise.all(packaged.investigationHostModules
+        .filter(specifier => /^@happier-dev\/(?:plugin-sdk|plugin-ui|protocol)(?:\/|$)/u.test(specifier))
+        .map(specifier => loadVitestModuleForNodeRequire(pathToFileURL(require.resolve(specifier)),
+            () => import(pathToFileURL(resolveWorkspaceSource(packages, specifier, { conditions: ['react-native', 'browser'] })).href))));
+    let screen: Awaited<ReturnType<typeof renderMountedCurrentUiContext>> | undefined;
+    try {
+        screen = await renderMountedCurrentUiContext(<></>, { withAppShellActions: true });
+        // D08: the Inbox already holds the binding, and nothing on the page has read this Account's census.
+        expect(readPluginAccountAvailability(scope).readCurrentAccountExecution(declaration.pluginId))
+            .toMatchObject({ kind: 'unavailable', code: 'account_availability_not_loaded' });
+        const investigation = createAccountNoticeInvestigation({ scope, isCurrent: () => true,
+            execute: createFrontDoorActionExecute(),
+            binding: { pluginId: declaration.pluginId, action: 'native-failure/handle-v1' } });
+        let answer: Awaited<ReturnType<typeof investigation.readAgentActions>> | undefined;
+        await act(async () => { answer = await investigation.readAgentActions(subject, true); });
+        expect(answer).toEqual(expect.arrayContaining([expect.objectContaining({ actionId: 'workflows.investigate-run' })]));
+        expect(censusReads).toBeGreaterThan(0);
+        expect(packaged.machineRpc).not.toHaveBeenCalled();
+    } finally {
+        await screen?.unmount();
+        for (const bridge of bridges) bridge.dispose();
+    }
+});
+
 it.each(['own', 'foreign', 'missing-purpose'] as const)('opens the E2EE GitHub source Account sheet: %s', async ownership => {
     await account.restore({ accountId: 'source-owner', machines: [], e2eeSecret: new Uint8Array(32).fill(9),
         waivedActions: ['connectedServices.purposes.default.set'],
