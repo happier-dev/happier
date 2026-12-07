@@ -1,6 +1,6 @@
 import { ExecutionTargetV1Schema } from "@happier-dev/protocol/machines/managed/managedIntentV1";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
-import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plugins/availability/operations";
+import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plugins/availability/claimableMaterializations";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { getActivePrismaRuntime } from "@/storage/prisma";

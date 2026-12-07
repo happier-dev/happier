@@ -117,7 +117,7 @@ import { portableQueryChunks as automationPortableQueryChunks } from "@/storage/
 import { parseStoredSessionTurnFacts } from "@/app/session/turns/parseSessionTurnState";
 import { checkCurrentPluginWebhookEndpointCorrespondenceTxV1 } from "@/app/plugins/webhooks/endpointCorrespondence";
 import { getOrCreateServerIdentityId, readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
-import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plugins/availability/operations";
+import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plugins/availability/claimableMaterializations";
 import {
     assertAutomationTemplateEnvelopeForAccountMode,
     AutomationEventFilterValidationError,

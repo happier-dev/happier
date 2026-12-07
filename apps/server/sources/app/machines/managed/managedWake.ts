@@ -29,7 +29,7 @@ import { verifyCurrentExternalActionPrincipalInTx, verifyCurrentExternalActionPr
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import { isCurrentSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { resolveCurrentClaimablePluginMachineMaterializationsTx } from '@/app/plugins/availability/operations';
+import { resolveCurrentClaimablePluginMachineMaterializationsTx } from '@/app/plugins/availability/claimableMaterializations';
 import { markPluginWebhookAccountChangedInTxV1 } from '@/app/plugins/webhooks/accountChange';
 import { emitAutomationRunUpdatedToMachineOnly } from '@/app/automations/automationChangePublisher';
 import { afterTx, inReadSnapshot, type Tx } from '@/storage/inTx';

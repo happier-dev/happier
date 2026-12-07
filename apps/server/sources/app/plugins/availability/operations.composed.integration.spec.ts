@@ -88,10 +88,8 @@ import {
     resolveCurrentAutomationEventContributionTx,
 } from "@/app/automations/automationEventCurrentness";
 
-import {
-    createPluginAvailabilityOperations,
-    resolveCurrentClaimablePluginMachineMaterializationTx,
-} from "./operations";
+import { createPluginAvailabilityOperations } from "./operations";
+import { resolveCurrentClaimablePluginMachineMaterializationTx } from "./claimableMaterializations";
 import { registerPluginAvailabilityRoutes } from "./routes";
 import { artifactsRoutes } from "@/app/api/routes/artifacts/artifactsRoutes";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";

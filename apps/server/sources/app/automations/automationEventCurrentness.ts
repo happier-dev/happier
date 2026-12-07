@@ -6,7 +6,7 @@ import { readAutomationEligibleEventContributionV1, type AutomationEligibleEvent
 
 import { type DeclarationIntentIdentity } from "@/app/plugins/availability/declarationReadRows";
 import { resolveCurrentPluginDeclarationTx } from "@/app/plugins/availability/currentDeclaration";
-import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plugins/availability/operations";
+import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plugins/availability/claimableMaterializations";
 import { readCurrentPluginWebhookEndpointTargetTxV1 } from "@/app/plugins/webhooks/endpointStore";
 import type { Tx } from "@/storage/inTx";
 

@@ -24,14 +24,12 @@ import {
  * identities; absent domain adapters fail closed in the shared resolver.
  */
 export const pluginCollectionHostReferenceResolver = createPluginCollectionHostReferenceResolver({
-    // Getters read each adapter at call time: the Session and Connected Account adapters import
-    // this module back through the collection mutation owner (runtime import cycle).
-    get account() { return accountPluginCollectionHostReferenceAdapter; },
-    get machine() { return machinePluginCollectionHostReferenceAdapter; },
-    get session() { return sessionPluginCollectionHostReferenceAdapter; },
-    get message() { return messagePluginCollectionHostReferenceAdapter; },
-    get artifact() { return artifactPluginCollectionHostReferenceAdapter; },
-    get connectedAccount() { return connectedAccountPluginCollectionHostReferenceAdapter; },
+    account: accountPluginCollectionHostReferenceAdapter,
+    machine: machinePluginCollectionHostReferenceAdapter,
+    session: sessionPluginCollectionHostReferenceAdapter,
+    message: messagePluginCollectionHostReferenceAdapter,
+    artifact: artifactPluginCollectionHostReferenceAdapter,
+    connectedAccount: connectedAccountPluginCollectionHostReferenceAdapter,
 } satisfies PluginCollectionHostReferenceAdapters);
 
 /** Request-bound resolver: only the Session domain varies because its Team access is credential-qualified. */

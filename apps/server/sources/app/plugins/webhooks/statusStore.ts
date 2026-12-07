@@ -6,7 +6,7 @@ import { PluginWebhookAccountStatusResultV1Schema, PluginWebhookAutomationAdmiss
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { validateAutomationStoredContentEnvelopeOuterForMode } from "@/app/automations/automationStoredContentRead";
 import { readManagedWebhookDeliveryWakeInTx } from "@/app/machines/managed/managedWake";
-import { resolveCurrentClaimablePluginMachineMaterializationsTx } from "@/app/plugins/availability/operations";
+import { resolveCurrentClaimablePluginMachineMaterializationsTx } from "@/app/plugins/availability/claimableMaterializations";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { readHomeConfigEnv } from "@/app/home/settings/homeSettings";

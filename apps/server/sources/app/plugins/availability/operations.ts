@@ -1,6 +1,7 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
-import { readDeclarationIntentIdentitiesTx, readSelectedDeclarationManifestsTx, type DeclarationIntentIdentity } from './declarationReadRows';
+import { readSelectedDeclarationManifestsTx } from './declarationReadRows';
+import { materializationInputFromRow, storedMaterializationRowSelect, type StoredMaterializationRow } from './claimableMaterializations';
 import { readIntentRows, decodeIntentReadRow, readIntentListDeclarations } from './intentReadRows';
 import { updateIntentRow } from './intentWriteRows';
 import { trimNativeHeap } from '@/utils/runtime/nativeHeapTrim';
@@ -22,7 +23,6 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import type { PluginAvailabilityUiArtifactReadActionInputV1 } from '@happier-dev/protocol/plugins/availability/actions';
 import { isPluginCollectionSchemaWideningV1, type PluginCollectionQuotaDimensionV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
-import { supportsMachineOperationProtocolCapabilityV1, type MachineOperationProtocolCapabilityNameV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { type PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
 import { type ArtifactAccountEncryptionMigrationOwnershipV1 } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
 import { decodePackageAssetArchiveBodyV1, openPackageAssetArchiveV1, PLUGIN_PACKAGE_ASSET_ARCHIVE_KIND_V1 } from '@happier-dev/protocol/plugins/availability/packageAssetV1';
@@ -60,8 +60,6 @@ import { readCollectionSharingAudienceInTx, readCollectionSharingAudiencesInTx }
 import { readStagedCollectionPreparationPluginIdsTx, retirePluginCollectionCandidatePreparationStagesTx } from "@/app/plugins/data/collections/candidatePreparationLifecycle";
 import { getOrCreateServerIdentityId, readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { requireManagedControllerInTx } from "@/app/machines/managed/managedRows";
-import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
-import { persistentMachineWhere } from "@/app/machines/machineSelection";
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
@@ -89,7 +87,6 @@ import {
     readCurrentPluginDeclarationV1,
     readCurrentMachinePluginDeclarationsV1,
     readReleaseLessDeclarationBodiesTx,
-    readReleaseLessDeclarationListSummary,
     mergeReleaseLessDeclarationV2,
     readStoredPluginManifestV2,
 } from "./currentDeclaration";
@@ -1318,36 +1315,6 @@ async function assertHostingCapacityTx(params: Readonly<{
     }
 }
 
-type StoredMaterializationRow = Readonly<{
-    serverIdentityId: string;
-    machineId: string;
-    materializationId: string;
-    pluginId: string;
-    version: string;
-    sourceClass: string;
-    portableRelease: boolean;
-    archiveDigestSha256: string | null;
-    uiArtifacts: unknown;
-    enabled: boolean;
-    trustState: string;
-    observedAt: Date;
-}>;
-
-const storedMaterializationRowSelect = {
-    serverIdentityId: true,
-    machineId: true,
-    materializationId: true,
-    pluginId: true,
-    version: true,
-    sourceClass: true,
-    portableRelease: true,
-    archiveDigestSha256: true,
-    uiArtifacts: true,
-    enabled: true,
-    trustState: true,
-    observedAt: true,
-} satisfies Record<keyof StoredMaterializationRow, true>;
-
 const INVENTORY_TRANSACTION_CLASS = "plugin-availability.inventory";
 
 function readInventoryStatement<T>(
@@ -1396,29 +1363,6 @@ async function readPackedPostgresMaterializationRows(
     if (unpackStarted !== undefined) recordWebLatencyPhase(`db.${INVENTORY_TRANSACTION_CLASS}.unpack`,
         performance.now() - unpackStarted, undefined, { rowCount: rows.length });
     return rows;
-}
-
-function materializationInputFromRow(row: StoredMaterializationRow) {
-    return {
-        serverIdentityId: row.serverIdentityId,
-        machineId: row.machineId,
-        materializationId: row.materializationId,
-        pluginId: row.pluginId,
-        version: row.version,
-        sourceClass: row.sourceClass,
-        portableRelease: row.portableRelease,
-        ...(row.archiveDigestSha256 === null
-            ? {}
-            : { archiveDigestSha256: row.archiveDigestSha256 }),
-        uiArtifacts: row.uiArtifacts,
-        enabled: row.enabled,
-        trustState: row.trustState,
-        observedAt: row.observedAt.getTime(),
-    };
-}
-
-function materializationFromRow(row: StoredMaterializationRow) {
-    return PluginMachineMaterializationV1Schema.parse(materializationInputFromRow(row));
 }
 
 /** Project the output of the authenticated report writer. Detect retained pre-slot rows by their old envelope. */
@@ -1504,353 +1448,6 @@ function reconcileMaterializationReplacement(input: Readonly<{
         snapshot: { ...input.next, materializations: reconciledMaterializations },
         changedPluginIds: [...changedPluginIds].sort(comparePluginIds),
     };
-}
-
-const releaseCorrespondenceSelect = {
-    pluginId: true,
-    version: true,
-    archiveDigestSha256: true,
-    uiSlots: true,
-} as const;
-
-function releaseCorrespondenceFactsFromRow(
-    row: Pick<StoredReleaseRow, keyof typeof releaseCorrespondenceSelect>,
-): Parameters<typeof isExactPluginMachineMaterializationReleaseCorrespondenceV1>[1] {
-    if (!Array.isArray(row.uiSlots)) {
-        throw new PluginAvailabilityOperationError("plugin_release_content_conflict");
-    }
-    return {
-        ref: { pluginId: row.pluginId, version: row.version },
-        archiveDigestSha256: PluginUiArtifactDigestV1Schema.parse(row.archiveDigestSha256),
-        uiSlots: row.uiSlots.map(slot => PluginUiReleaseSlotV1Schema.parse(slot)),
-    };
-}
-
-/**
- * Availability keeps immutable release facts at the Account release owner.
- * A portable machine report becomes claimable only when its exact installed
- * coordinate and UI slots correspond to the immutable Account release.
- */
-async function hasExactAccountReleaseCorrespondenceTx(input: Readonly<{
-    tx: Tx;
-    accountId: string;
-    materialization: PluginMachineMaterializationV1;
-}>): Promise<boolean> {
-    if (!input.materialization.portableRelease) {
-        return false;
-    }
-    const release = await input.tx.accountPluginRelease.findUnique({
-        where: {
-            accountId_pluginId_version: {
-                accountId: input.accountId,
-                pluginId: input.materialization.pluginId,
-                version: input.materialization.version,
-            },
-        },
-        select: releaseCorrespondenceSelect,
-    });
-    if (!release) return false;
-    try {
-        return isExactPluginMachineMaterializationReleaseCorrespondenceV1(
-            input.materialization,
-            releaseCorrespondenceFactsFromRow(release),
-        );
-    } catch {
-        return false;
-    }
-}
-
-export type CurrentClaimablePluginMachineMaterialization =
-    | Readonly<{
-        kind: "current";
-        materialization: PluginMachineMaterializationV1;
-        /**
-         * Identity of the declaration this materialization executes: the
-         * portable release archive digest, or the claimed manifest digest of
-         * a release-less intent.
-         */
-        declarationDigestSha256: PluginUiArtifactDigestV1;
-        machineInstallationId: string;
-        pluginMaterializationRevision: bigint | null;
-        /** Included for release-less resolutions so same-tx declaration readers reuse the fetched row. */
-        declarationIntent?: DeclarationIntentIdentity;
-    }>
-    | Readonly<{ kind: "notCurrent" }>;
-
-/**
- * A daemon-selected (bundled/development) materialization has no portable
- * release. It is claimable only while the Account intent is a release-less
- * claim whose declaration names this exact version; a present-user release
- * selection displaces the claim.
- */
-function releaseLessDeclarationDigestForMaterialization(
-    materialization: PluginMachineMaterializationV1,
-    intent: Readonly<{ desiredVersion: string | null; releaseLessDeclaration: unknown }> | null | undefined,
-): PluginUiArtifactDigestV1 | null {
-    if (materialization.portableRelease) return null;
-    if (!intent || intent.desiredVersion !== null) return null;
-    const declaration = readReleaseLessDeclarationListSummary(intent.releaseLessDeclaration, materialization.pluginId,
-        { machineId: materialization.machineId }).currentDeclaration;
-    return declaration?.manifestVersion === materialization.version
-        ? declaration.manifestDigestSha256
-        : null;
-}
-
-type ClaimableMachineRowV1 = Readonly<{
-    pluginMaterializationRevision: bigint | null;
-    operationProtocolCapabilities: unknown;
-    operationProtocolCapabilitiesRevision: number | null;
-    revokedAt: Date | null;
-    replacedByMachineId: string | null;
-}>;
-
-function isClaimableMachineRowV1(
-    machine: ClaimableMachineRowV1 | null,
-    requiredMachineOperationCapability?: MachineOperationProtocolCapabilityNameV1,
-    retainedInstallation = false,
-): machine is ClaimableMachineRowV1 & { pluginMaterializationRevision: bigint } {
-    return machine !== null
-        && machine.pluginMaterializationRevision !== null
-        && (retainedInstallation || classifyMachineAvailabilityState(machine) === "available")
-        && (
-            requiredMachineOperationCapability === undefined
-            || (
-                typeof machine.operationProtocolCapabilitiesRevision === "number"
-                && machine.operationProtocolCapabilitiesRevision >= 1
-                && supportsMachineOperationProtocolCapabilityV1(
-                    machine.operationProtocolCapabilities,
-                    requiredMachineOperationCapability,
-                )
-            )
-        );
-}
-
-/**
- * Classifies every current materialization for one authenticated machine
- * installation with a fixed number of database queries. Consumers that select
- * work across materializations use this projection instead of re-running the
- * exact currentness reader once per candidate. A consumer of one plugin scopes
- * the database read before loading or parsing other plugins' declarations.
- */
-type ClaimableMaterializationTarget = Readonly<{
-    machineId: string;
-    machineInstallationId: string;
-    pluginId?: string;
-}>;
-
-export async function resolveCurrentClaimablePluginMachineMaterializationsTx(params: Readonly<{
-    tx: Tx;
-    accountId: string;
-    serverIdentityId: string;
-    version?: string;
-    requiredMachineOperationCapability?: MachineOperationProtocolCapabilityNameV1;
-    /** An admitted row reads what its exact installation published; admission owns lifecycle. */
-    retainedInstallation?: boolean;
-}> & (ClaimableMaterializationTarget & Readonly<{ orderByMaterializationId?: true }>
-    | Readonly<{ targets: readonly ClaimableMaterializationTarget[] }>)): Promise<readonly (PluginMachineMaterializationV1 & { machineInstallationId: string })[]> {
-    const targets = [...new Map(('targets' in params ? params.targets : [params]).map(target =>
-        [JSON.stringify([target.machineId, target.machineInstallationId, target.pluginId]), target])).values()];
-    if (targets.length === 0) return [];
-    const machineSelect = {
-            id: true, installationId: true,
-            pluginMaterializationRevision: true,
-            operationProtocolCapabilities: true,
-            operationProtocolCapabilitiesRevision: true,
-            revokedAt: true,
-            replacedByMachineId: true,
-    } as const;
-    let currentTargets: readonly ClaimableMaterializationTarget[];
-    if ('targets' in params) {
-        const machines = [];
-        for (const chunk of portableQueryChunks({ values: targets, bindingsPerValue: 2, fixedBindings: 2 })) {
-            machines.push(...await params.tx.machine.findMany({ where: { accountId: params.accountId,
-                OR: chunk.map(target => ({ id: target.machineId, installationId: target.machineInstallationId })) }, select: machineSelect }));
-        }
-        const currentInstallations = new Set(machines.filter(machine => isClaimableMachineRowV1(machine,
-            params.requiredMachineOperationCapability, params.retainedInstallation)).map(machine => JSON.stringify([machine.id, machine.installationId])));
-        currentTargets = targets.filter(target => currentInstallations.has(JSON.stringify([target.machineId, target.machineInstallationId])));
-    } else {
-        const machine = await params.tx.machine.findFirst({ where: { accountId: params.accountId,
-            id: params.machineId, installationId: params.machineInstallationId }, select: machineSelect });
-        currentTargets = isClaimableMachineRowV1(machine, params.requiredMachineOperationCapability, params.retainedInstallation) ? [params] : [];
-    }
-    if (currentTargets.length === 0) return [];
-
-    const installationsByMachineId = new Map(currentTargets.map(target => [target.machineId, target.machineInstallationId]));
-    const rows = [];
-    // Account, Home, enabled, trust and Prisma pagination accompany each
-    // exact Machine/plugin pair; transport chunks never limit domain results.
-    for (const chunk of portableQueryChunks({ values: currentTargets, bindingsPerValue: 2,
-        fixedBindings: 5 + (params.version === undefined ? 0 : 1) })) {
-        rows.push(...await params.tx.pluginMachineMaterialization.findMany({
-        where: {
-            accountId: params.accountId,
-            serverIdentityId: params.serverIdentityId,
-            ...('targets' in params ? { OR: chunk.map(target => ({ machineId: target.machineId,
-                ...(target.pluginId === undefined ? {} : { pluginId: target.pluginId }) })) }
-                : { machineId: params.machineId, ...(params.pluginId === undefined ? {} : { pluginId: params.pluginId }) }),
-            ...(params.version === undefined ? {} : { version: params.version }),
-            enabled: true,
-            trustState: "trusted",
-        },
-        ...('targets' in params || !params.orderByMaterializationId ? {} : { orderBy: { materializationId: 'asc' } }),
-        select: {
-            serverIdentityId: true,
-            machineId: true,
-            materializationId: true,
-            pluginId: true,
-            version: true,
-            sourceClass: true,
-            portableRelease: true,
-            archiveDigestSha256: true,
-            uiArtifacts: true,
-            enabled: true,
-            trustState: true,
-            observedAt: true,
-        },
-        }));
-    }
-    if (rows.length === 0) return [];
-
-    const portableRows = rows.filter((row) => row.portableRelease);
-    const nonPortablePluginIds = [...new Set(rows.flatMap((row) => (
-        row.portableRelease ? [] : [row.pluginId]
-    )))];
-    const intents = await readDeclarationIntentIdentitiesTx(params.tx, params.accountId, nonPortablePluginIds);
-    const intentsByPluginId = new Map(intents.map((intent) => [intent.pluginId, intent] as const));
-    const releases = [];
-    const releaseRefs = [...new Map(portableRows.map(row => [`${row.pluginId}\0${row.version}`, row])).values()];
-    for (const refs of portableQueryChunks({ values: releaseRefs, bindingsPerValue: 2, fixedBindings: 2 })) {
-        releases.push(...await params.tx.accountPluginRelease.findMany({
-        where: {
-            accountId: params.accountId,
-            OR: refs.map((row) => ({ pluginId: row.pluginId, version: row.version })),
-        },
-        select: releaseCorrespondenceSelect,
-        }));
-    }
-    const releasesByRef = new Map(
-        releases.map((release) => [`${release.pluginId}\0${release.version}`, release] as const),
-    );
-    return [...new Map(rows.map(row => [JSON.stringify([row.machineId, row.materializationId]), row])).values()].flatMap((row) => {
-        try {
-            const machineInstallationId = installationsByMachineId.get(row.machineId);
-            if (machineInstallationId === undefined) return [];
-            const materialization = { ...materializationFromRow(row), machineInstallationId };
-            if (!materialization.portableRelease) {
-                return releaseLessDeclarationDigestForMaterialization(
-                    materialization,
-                    intentsByPluginId.get(materialization.pluginId),
-                ) === null ? [] : [materialization];
-            }
-            const release = releasesByRef.get(`${row.pluginId}\0${row.version}`);
-            return release
-                && isExactPluginMachineMaterializationReleaseCorrespondenceV1(
-                    materialization,
-                    releaseCorrespondenceFactsFromRow(release),
-                )
-                ? [materialization]
-                : [];
-        } catch {
-            return [];
-        }
-    });
-}
-
-/**
- * Revalidates the machine installation and its exact current Availability row
- * within the caller's transaction. Consumers use this for admission only;
- * this owner deliberately does not choose an execution source or target.
- */
-export async function resolveCurrentClaimablePluginMachineMaterializationTx(params: Readonly<{
-    tx: Tx;
-    accountId: string;
-    serverIdentityId: string;
-    machineId: string;
-    /** Exact callers bind their installation. Legacy routing resolves the live installation here. */
-    machineInstallationId?: string;
-    materializationId: string;
-    pluginId: string;
-    /** Exact release holders supply their version. Occurrence callers use the selected row's version. */
-    version?: string;
-    requirePersistentMachine?: true;
-    requiredMachineOperationCapability?: MachineOperationProtocolCapabilityNameV1;
-}>): Promise<CurrentClaimablePluginMachineMaterialization> {
-    const { sql, identifier } = storageSql();
-    const installation = params.machineInstallationId === undefined
-        ? sql.sql`m.${identifier("installationId")} IS NOT NULL`
-        : sql.sql`m.${identifier("installationId")} = ${params.machineInstallationId}`;
-    // Machine admission and its materialization must describe the same installation snapshot.
-    const [row] = await params.tx.$queryRaw<(Omit<StoredMaterializationRow, "enabled" | "portableRelease">
-        & Omit<ClaimableMachineRowV1, "pluginMaterializationRevision"> & {
-        installationId: string;
-        enabled: boolean | number | bigint;
-        portableRelease: boolean | number | bigint;
-        pluginMaterializationRevision: bigint | number | string | null;
-    })[]>(sql.sql`
-        SELECT ${sql.join(Object.keys(storedMaterializationRowSelect).map(name => sql.sql`p.${identifier(name)}`))},
-            m.${identifier("installationId")}, m.${identifier("pluginMaterializationRevision")},
-            m.${identifier("operationProtocolCapabilities")}, m.${identifier("operationProtocolCapabilitiesRevision")},
-            m.${identifier("revokedAt")}, m.${identifier("replacedByMachineId")}
-        FROM ${identifier("PluginMachineMaterialization")} p
-        JOIN ${identifier("Machine")} m ON m.id = p.${identifier("machineId")} AND m.${identifier("accountId")} = p.${identifier("accountId")}
-        WHERE p.${identifier("accountId")} = ${params.accountId} AND p.${identifier("machineId")} = ${params.machineId}
-            AND p.${identifier("serverIdentityId")} = ${params.serverIdentityId} AND p.${identifier("materializationId")} = ${params.materializationId}
-            AND p.${identifier("pluginId")} = ${params.pluginId} AND ${installation}
-            ${params.version === undefined ? sql.empty : sql.sql`AND p.version = ${params.version}`}
-            ${params.requirePersistentMachine ? sql.sql`AND m.kind = ${persistentMachineWhere.kind}` : sql.empty}
-    `);
-    if (!row) return { kind: "notCurrent" };
-    const machine = {
-        ...row,
-        pluginMaterializationRevision: row.pluginMaterializationRevision === null ? null : BigInt(row.pluginMaterializationRevision),
-    };
-    if (!isClaimableMachineRowV1(machine, params.requiredMachineOperationCapability)) return { kind: "notCurrent" };
-    const { pluginMaterializationRevision } = machine;
-
-    let materialization: PluginMachineMaterializationV1;
-    try {
-        materialization = materializationFromRow({ ...row, enabled: Boolean(row.enabled), portableRelease: Boolean(row.portableRelease) });
-    } catch {
-        return { kind: "notCurrent" };
-    }
-    if (!materialization.enabled || materialization.trustState !== "trusted") {
-        return { kind: "notCurrent" };
-    }
-    if (!materialization.portableRelease) {
-        const [intent] = await readDeclarationIntentIdentitiesTx(params.tx, params.accountId, [materialization.pluginId]);
-        const declarationDigestSha256 = releaseLessDeclarationDigestForMaterialization(
-            materialization,
-            intent,
-        );
-        return declarationDigestSha256 === null
-            ? { kind: "notCurrent" }
-            : {
-                kind: "current",
-                materialization,
-                declarationDigestSha256,
-                machineInstallationId: row.installationId,
-                pluginMaterializationRevision,
-                ...(intent ? { declarationIntent: intent } : {}),
-            };
-    }
-    if (
-        materialization.archiveDigestSha256 !== undefined
-        && await hasExactAccountReleaseCorrespondenceTx({
-            tx: params.tx,
-            accountId: params.accountId,
-            materialization,
-        })
-    ) {
-        return {
-            kind: "current",
-            materialization,
-            declarationDigestSha256: materialization.archiveDigestSha256,
-            machineInstallationId: row.installationId,
-            pluginMaterializationRevision,
-        };
-    }
-    return { kind: "notCurrent" };
 }
 
 export type PluginAvailabilityOperations = Readonly<{

@@ -49,7 +49,7 @@ vi.mock("@/storage/prisma", () => ({
 vi.mock("@/app/encryption/accountEncryptionTransition", () => ({
     acquireAccountEncryptionTransitionFenceInTx: mocks.acquireFence,
 }));
-vi.mock("@/app/plugins/availability/operations", () => ({
+vi.mock("@/app/plugins/availability/claimableMaterializations", () => ({
     resolveCurrentClaimablePluginMachineMaterializationTx: mocks.resolveTarget,
 }));
 vi.mock("@/app/serverIdentity/serverIdentity", () => ({

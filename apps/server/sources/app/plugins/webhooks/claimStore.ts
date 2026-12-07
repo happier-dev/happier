@@ -8,7 +8,7 @@ import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/ac
 import {
     resolveCurrentClaimablePluginMachineMaterializationTx,
     resolveCurrentClaimablePluginMachineMaterializationsTx,
-} from "@/app/plugins/availability/operations";
+} from "@/app/plugins/availability/claimableMaterializations";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";

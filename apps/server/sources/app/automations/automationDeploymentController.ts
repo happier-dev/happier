@@ -8,7 +8,7 @@ import { isEnvironmentControllerBoundEvent } from './automationDeploymentEnviron
 import { ensureAutomationEventCatalogStateTx } from './automationEnabledTransition';
 import { emitAutomationAssignmentUpdated } from './automationChangePublisher';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { resolveCurrentClaimablePluginMachineMaterializationsTx } from '@/app/plugins/availability/operations';
+import { resolveCurrentClaimablePluginMachineMaterializationsTx } from '@/app/plugins/availability/claimableMaterializations';
 
 /** Environment CAS moves future definition assignments; admitted Run assignments remain immutable. */
 export async function reassignDeploymentEnvironmentAutomationsInTx(tx: Tx, actorAccountId: string,

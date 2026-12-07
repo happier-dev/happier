@@ -28,7 +28,7 @@ vi.mock('@/app/serverIdentity/serverIdentity', () => ({
     }),
 }));
 
-vi.mock('@/app/plugins/availability/operations', () => ({
+vi.mock('@/app/plugins/availability/claimableMaterializations', () => ({
     resolveCurrentClaimablePluginMachineMaterializationsTx: vi.fn(async ({ pluginId }: { pluginId: string }) => {
         state.materializationLookups += 1;
         return [{

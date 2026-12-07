@@ -5,7 +5,8 @@ import { db } from "@/storage/db";
 import { inReadSnapshot } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
-import { createPluginAvailabilityOperations, resolveCurrentClaimablePluginMachineMaterializationTx } from "./operations";
+import { createPluginAvailabilityOperations } from "./operations";
+import { resolveCurrentClaimablePluginMachineMaterializationTx } from "./claimableMaterializations";
 import { createReleaseLessDeclarationV1, mergeReleaseLessDeclarationV2, readCurrentMachinePluginDeclarationsV1, readCurrentPluginDeclarationV1,
     resolveCurrentPluginDeclarationsTx } from "./currentDeclaration";
 

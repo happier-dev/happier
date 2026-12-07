@@ -9,7 +9,7 @@ import { canManagedControllerAcquirePresetForRequesterV1, ExecutionTargetV1Schem
 import { ensureAutomationEventCatalogStateTx } from "@/app/automations/automationEnabledTransition";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
-import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plugins/availability/operations";
+import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plugins/availability/claimableMaterializations";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { isPrismaErrorCode } from "@/storage/db";
 import { afterTx, inTx } from "@/storage/inTx";

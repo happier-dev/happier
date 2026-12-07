@@ -1,4 +1,4 @@
-import { resolveCurrentClaimablePluginMachineMaterializationTx, resolveCurrentClaimablePluginMachineMaterializationsTx } from "@/app/plugins/availability/operations";
+import { resolveCurrentClaimablePluginMachineMaterializationTx, resolveCurrentClaimablePluginMachineMaterializationsTx } from "@/app/plugins/availability/claimableMaterializations";
 import type { Tx } from "@/storage/inTx";
 
 import { resolveCurrentPluginWebhookClaimAuthoritiesTxV1 } from "./currentContribution";

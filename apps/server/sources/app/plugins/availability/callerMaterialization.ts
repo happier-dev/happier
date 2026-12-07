@@ -3,7 +3,7 @@ import type { MachineOperationProtocolCapabilityNameV1 } from '@happier-dev/prot
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { inReadSnapshot } from "@/storage/inTx";
 
-import { resolveCurrentClaimablePluginMachineMaterializationTx } from "./operations";
+import { resolveCurrentClaimablePluginMachineMaterializationTx } from "./claimableMaterializations";
 
 const currentCaller = Symbol("currentPluginMaterializationCaller");
 

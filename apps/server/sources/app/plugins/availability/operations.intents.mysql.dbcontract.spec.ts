@@ -5,7 +5,8 @@ import { MAX_PLUGIN_IDENTIFIER_BYTES } from "@happier-dev/protocol/plugins/plugi
 import { db, getDbProviderFromEnv, initDbMysql } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
-import { createPluginAvailabilityOperations, resolveCurrentClaimablePluginMachineMaterializationTx } from "./operations";
+import { createPluginAvailabilityOperations } from "./operations";
+import { resolveCurrentClaimablePluginMachineMaterializationTx } from "./claimableMaterializations";
 import { compactReleaseLessDeclarations, createReleaseLessDeclarationV1, mergeReleaseLessDeclarationV2, readCurrentMachinePluginDeclarationsV1, readCurrentPluginDeclarationV1,
     resolveCurrentPluginDeclarationsTx } from "./currentDeclaration";
 
