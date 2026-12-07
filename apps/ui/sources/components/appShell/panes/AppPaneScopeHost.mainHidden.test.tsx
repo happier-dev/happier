@@ -73,6 +73,21 @@ describe('AppPaneScopeHost main column', () => {
             main={<Main />} /></AppPaneProvider>);
         expect(readShellColumnActionOwner('main')?.arrangementAvailable).toBe(false);
     });
+    it('offers the arrangement switch and the side panel toggle only where the page lays out beside them, not on phone-width web', async () => {
+        const right = { destinationIds: ['git'], render: () => <div /> };
+        const page = () => <AppPaneProvider><AppPaneScopeHost scopeId="app" arrangement="honour"
+            mainColumn={{ hideLabel: 'Hide page', showLabel: 'Show page', identity: { name: 'Page' } }}
+            main={<Main />} rightPaneBuiltinAdapter={right} /></AppPaneProvider>;
+        width = 390;
+        const phone = await renderScreen(page());
+        expect(readShellColumnActionOwner('main')?.arrangementAvailable).toBe(false);
+        expect(readShellColumnActionOwner('side')?.available).toBe(false);
+        await phone.unmount();
+        width = 1200;
+        await renderScreen(page());
+        expect(readShellColumnActionOwner('main')?.arrangementAvailable).toBe(true);
+        expect(readShellColumnActionOwner('side')?.available).toBe(true);
+    });
     it('lets only the focused app destination reconcile the shared hide preference', async () => {
         const mainColumn = { hideLabel: 'Hide page', showLabel: 'Show page', identity: { name: 'Page' } };
         function RetainedPage(props: Readonly<{ focused: boolean; detailsOpen: boolean }>) {

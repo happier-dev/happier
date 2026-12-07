@@ -312,7 +312,12 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
     const showActionRail = useAppPaneActionRailVisible(props.scopeId, paneAdapter?.rightSidebarAdapter ?? null);
     const detailsPaneEnabled = paneAdapter?.detailsPaneEnabled !== false;
     const preference = usePaneArrangement();
-    const arrangement = props.arrangement === 'honour' && deviceType !== 'phone' ? preference.arrangement : 'session';
+    // A phone (native, and phone-width web) lays the page out alone: it follows no arrangement and has no side
+    // panel beside it, so neither is offered there (REREVIEW-C-1207 #4). The multi-pane layout's own device type
+    // stays `tablet` on all web for its overlay mode; this is the page's form factor.
+    const besidePage = deviceType !== 'phone';
+    const arrangementHonoured = props.arrangement === 'honour' && besidePage;
+    const arrangement = arrangementHonoured ? preference.arrangement : 'session';
     const destinationDetails = props.destinationDetails;
     const destinationOwnsDetails = destinationDetails !== undefined;
     const presentDetailsOverlay = detailsPaneEnabled && detailsOverlayOpen;
@@ -746,8 +751,8 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
                     descriptor={props.mainColumn}
                     rightOpen={presentedRightOpen}
                     detailsOpen={effectiveDetailsOpen}
-                    sideAvailable={(rightSidebarAdapter !== null && rightSidebarAdapter.available !== false) || rightPaneBuiltinAdapter !== null}
-                    arrangementHonoured={props.arrangement === 'honour'}
+                    sideAvailable={besidePage && ((rightSidebarAdapter !== null && rightSidebarAdapter.available !== false) || rightPaneBuiltinAdapter !== null)}
+                    arrangementHonoured={arrangementHonoured}
                     onControlsChange={props.onMainColumnControlsChange}
                     setHidden={setMainHidden}
                     setSideVisible={setSideVisible}
