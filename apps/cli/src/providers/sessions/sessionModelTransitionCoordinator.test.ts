@@ -1862,6 +1862,25 @@ describe('createSessionModelTransitionCoordinator', () => {
     expect(harness.unfence).not.toHaveBeenCalled();
   });
 
+  it('retains the Home refusal when the caller rereads an applied model awaiting reconciliation', async () => {
+    const next = native('openai/muse-spark-1.3');
+    const harness = createHarness({ initial: native('openai/muse-spark-1.2'), authoritativeRuntimeReadback: true });
+    harness.publishActive.mockRejectedValueOnce(createAuthenticationHttpStatusError(403, 'Unauthorized (403)', { error: 'Forbidden' }));
+
+    try {
+      const refused = await harness.coordinator.submit(next, { source: 'command' });
+      expect(refused).toMatchObject({
+        ok: false, status: 'reconciliation_required', activeSelection: next, requestedSelection: next,
+        failureCause: { phase: 'turn_start', httpStatus: 403, retryable: false },
+      });
+      expect(await harness.coordinator.submit(next, { source: 'command' })).toEqual(refused);
+      expect(harness.applyRuntime).toHaveBeenCalledOnce();
+      expect(harness.unfence).not.toHaveBeenCalled();
+    } finally {
+      await harness.coordinator.dispose();
+    }
+  });
+
 
 
   it('does not roll a retired run back when active-fact publication rejects late', async () => {

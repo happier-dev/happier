@@ -420,7 +420,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   let reconciliationRequired = false;
   let reconciliationActiveSelection: ProviderBoundModelRef | null =
     activeTarget.selection;
-  let reconciliationReadbackRefusal: Readonly<{
+  let reconciliationPublicationRefusal: Readonly<{
+    reason: string;
     failureCause: SessionRuntimeIssueV1['failureCause'];
   }> | null = null;
   let reconciliationTargets: readonly AuthorizedSessionModelTransitionTarget[] =
@@ -445,8 +446,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   const readReconciliationFailure = (selection: ProviderBoundModelRef) => reconciliationFailure(
     reconciliationActiveSelection,
     selection,
-    reconciliationReadbackRefusal === null ? undefined : 'runtime_readback_publication_failed',
-    reconciliationReadbackRefusal?.failureCause,
+    reconciliationPublicationRefusal?.reason,
+    reconciliationPublicationRefusal?.failureCause,
   );
 
   /**
@@ -1026,12 +1027,11 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       reconciliationRequired = true;
       reconciliationActiveSelection = target.selection;
       reconciliationTargets = [target];
-      proposal.resolve(reconciliationFailure(
-        reconciliationActiveSelection,
-        proposal.selection,
-        'runtime_readback_publication_failed',
-        projectActiveModelPublicationFailureCause(error) ?? failureCause,
-      ));
+      reconciliationPublicationRefusal = {
+        reason: 'runtime_readback_publication_failed',
+        failureCause: projectActiveModelPublicationFailureCause(error) ?? failureCause,
+      };
+      proposal.resolve(readReconciliationFailure(proposal.selection));
       return { recovered: true };
     }
   };
@@ -1604,15 +1604,14 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         ? null
         : observedAppliedTarget?.selection ?? null;
       reconciliationTargets = runtimeObservedDriftModelId !== null ? [] : [target];
-      proposal.resolve(reconciliationFailure(
-        reconciliationActiveSelection,
-        proposal.selection,
-        projectSessionModelTransitionReason(
+      reconciliationPublicationRefusal = {
+        reason: projectSessionModelTransitionReason(
           error instanceof Error ? error.message : null,
           'active_fact_publication_failed',
         ),
-        projectActiveModelPublicationFailureCause(error),
-      ));
+        failureCause: projectActiveModelPublicationFailureCause(error),
+      };
+      proposal.resolve(readReconciliationFailure(proposal.selection));
       return;
     }
 
@@ -1751,7 +1750,10 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         reconciliationRequired = true;
         reconciliationActiveSelection = target.selection;
         reconciliationTargets = [target];
-        reconciliationReadbackRefusal = { failureCause: projectActiveModelPublicationFailureCause(error) };
+        reconciliationPublicationRefusal = {
+          reason: 'runtime_readback_publication_failed',
+          failureCause: projectActiveModelPublicationFailureCause(error),
+        };
         try {
           await ensureActiveFence();
         } catch {
@@ -1829,7 +1831,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       }
       reconciliationRequired = false;
       reconciliationTargets = [];
-      reconciliationReadbackRefusal = null;
+      reconciliationPublicationRefusal = null;
       await clearActiveFence();
       if (!isCurrent()) return;
       if (reconciliationRequired || runtimeObservedDriftModelId !== null) {
@@ -1983,7 +1985,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         reconciliationRequired = true;
         reconciliationActiveSelection = null;
         reconciliationTargets = [];
-        reconciliationReadbackRefusal = null;
+        reconciliationPublicationRefusal = null;
       }
       readbackReconciliationRequested = true;
       ensurePump();
