@@ -56,6 +56,13 @@ export type DeploymentDeclaredAddInputs = Readonly<{
     unresolved: true;
 }>;
 
+function readLiteralComposePort(value: unknown): number | null {
+    const port = LocalServiceEndpointV1Schema.shape.port.safeParse(
+        typeof value === 'string' && /^\d+$/u.test(value) ? Number(value) : value,
+    );
+    return port.success ? port.data : null;
+}
+
 /** Literal numeric published host port from Compose short syntax (`HOST:CONTAINER`, `IP:HOST:CONTAINER`, `[IPV6]:HOST:CONTAINER[/proto]`). */
 function readLiteralShortPublishedPort(value: string): number | null {
     const trimmed = value.trim();
@@ -67,9 +74,8 @@ function readLiteralShortPublishedPort(value: string): number | null {
     const parts = withoutIpv6.split(':');
     const candidate = parts.length === 2 ? parts[0] : parts.length === 3 ? parts[1] : null;
     const container = parts.length >= 2 ? parts[parts.length - 1] : null;
-    if (!candidate || !container || !/^\d+$/u.test(candidate) || !/^\d+$/u.test(container)) return null;
-    const port = LocalServiceEndpointV1Schema.shape.port.safeParse(Number(candidate));
-    return port.success ? port.data : null;
+    if (!container || !/^\d+$/u.test(container)) return null;
+    return readLiteralComposePort(candidate);
 }
 
 export async function readDeploymentAddDeclaredInputs(
@@ -100,8 +106,8 @@ export async function readDeploymentAddDeclaredInputs(
                 continue;
             }
             if (!record(port)) continue;
-            const literal = LocalServiceEndpointV1Schema.shape.port.safeParse(port.published);
-            if (literal.success) published.add(literal.data);
+            const literal = readLiteralComposePort(port.published);
+            if (literal !== null) published.add(literal);
             ports.push({ target: scalar(port.target), published: scalar(port.published),
                 bindAddress: text(port.host_ip), protocol: text(port.protocol) });
         }
@@ -125,11 +131,6 @@ export async function readDeploymentComposeServiceFacts(document: string): Promi
 }>> {
     const source = await parseDeploymentComposeSourceV1(document);
     const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
-    const literal = (value: unknown): number | null => {
-        const text = typeof value === 'number' ? String(value) : typeof value === 'string' ? value.split('/')[0]!.split(':').at(-1)! : '';
-        const port = LocalServiceEndpointV1Schema.shape.port.safeParse(/^\d+$/u.test(text) ? Number(text) : Number.NaN);
-        return port.success ? port.data : null;
-    };
     const declarations = record(source.services) ? source.services : {};
     const serviceImages = new Map<string, string>();
     const tcpContainerPorts = new Map<string, readonly number[]>();
@@ -141,7 +142,8 @@ export async function readDeploymentComposeServiceFacts(document: string): Promi
         const ports = new Set<number>();
         const tcp = new Set<number>();
         for (const entry of entries) {
-            const containerPort = literal(record(entry) ? entry.target : entry);
+            const target = record(entry) ? entry.target : entry;
+            const containerPort = readLiteralComposePort(typeof target === 'string' ? target.split('/')[0]!.split(':').at(-1) : target);
             if (containerPort === null) continue;
             ports.add(containerPort);
             const protocol = record(entry) ? entry.protocol : typeof entry === 'string' ? entry.split('/')[1] : undefined;

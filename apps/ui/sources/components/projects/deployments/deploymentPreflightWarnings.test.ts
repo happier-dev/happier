@@ -46,13 +46,17 @@ describe('deployment preflight warnings', () => {
                 '127.0.0.1:8080:80', '32768:80', '[::1]:32769:80/tcp', '127.0.0.1::80', '8000-8010:80', '${PORT}:81', 82,
                 { target: 80, published: 18080, host_ip: '127.0.0.1', protocol: 'tcp' },
                 { target: 81, published: '${PORT}', protocol: 'udp' },
+                { target: 83, published: '18083' },
+                { target: 84, published: '18084-18090' },
             ] },
         } }), ['web-2']);
         expect(declarations).toEqual({ services: [{ service: 'web-2', name: '${APP_NAME}-2', ports: [
             '127.0.0.1:8080:80', '32768:80', '[::1]:32769:80/tcp', '127.0.0.1::80', '8000-8010:80', '${PORT}:81', 82,
             { target: 80, published: 18080, bindAddress: '127.0.0.1', protocol: 'tcp' },
             { target: 81, published: '${PORT}', bindAddress: null, protocol: 'udp' },
-        ] }], query: { ports: [8080, 32768, 32769, 18080], nativeNames: [] }, unresolved: true });
+            { target: 83, published: '18083', bindAddress: null, protocol: null },
+            { target: 84, published: '18084-18090', bindAddress: null, protocol: null },
+        ] }], query: { ports: [8080, 32768, 32769, 18080, 18083], nativeNames: [] }, unresolved: true });
         expect(JSON.stringify(declarations)).not.toContain('never-project');
         expect(await readDeploymentAddDeclaredInputs('services: { web: { image: nginx } }', ['web']))
             .toEqual({ services: [{ service: 'web', name: null, ports: [] }], query: { ports: [], nativeNames: [] }, unresolved: true });
