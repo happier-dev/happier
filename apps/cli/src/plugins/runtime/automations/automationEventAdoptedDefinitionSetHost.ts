@@ -247,6 +247,7 @@ export function createAutomationEventAdoptedDefinitionSetHostV1(params: Readonly
   ): Promise<boolean>;
   readStoredDefinitions?: AutomationEventStoredDefinitionsHttpTransportV1['read'];
   beforeReadStoredDefinitions?: (signal?: AbortSignal) => Promise<void>;
+  onStoredDefinitionsReadStart?: () => (result: unknown) => void;
   resolveAccountEncryptionCurrentness?: (
     signal?: AbortSignal,
   ) => Promise<AccountEncryptionCurrentnessResponse>;
@@ -331,7 +332,8 @@ export function createAutomationEventAdoptedDefinitionSetHostV1(params: Readonly
         await params.beforeReadStoredDefinitions(request.signal);
         request.signal?.throwIfAborted();
       }
-      return await readStoredDefinitions({
+      const observeReadResult = params.onStoredDefinitionsReadStart?.();
+      const result = await readStoredDefinitions({
         ...request,
         caller: {
           pluginId: params.caller.pluginId,
@@ -340,6 +342,8 @@ export function createAutomationEventAdoptedDefinitionSetHostV1(params: Readonly
           materialization: params.caller,
         },
       });
+      observeReadResult?.(result);
+      return result;
     },
     projectStoredDefinition: async ({
       storedDefinition,

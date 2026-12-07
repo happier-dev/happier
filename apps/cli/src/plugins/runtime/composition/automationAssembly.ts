@@ -41,6 +41,7 @@ export function assembleAutomationRuntime(input: Readonly<{
     resolveAccountId?: (signal?: AbortSignal) => Promise<string>;
     isEagerStartupReadReady?: () => boolean;
     beforeReadStoredDefinitions?: (pluginId: string, signal?: AbortSignal) => Promise<void>;
+    onStoredDefinitionsReadStart?: (pluginId: string) => (result: unknown) => void;
 }>) {
     const watcherBroker = input.watcherTransport ? createAutomationEventWatcherBroker(input.watcherTransport) : undefined;
     // Native controllers also consume sources assigned to another observer.
@@ -132,6 +133,12 @@ export function assembleAutomationRuntime(input: Readonly<{
                         ? {
                             beforeReadStoredDefinitions: (signal?: AbortSignal) =>
                                 input.beforeReadStoredDefinitions!(target.pluginId, signal),
+                        }
+                        : {}),
+                    ...(input.onStoredDefinitionsReadStart
+                        ? {
+                            onStoredDefinitionsReadStart: () =>
+                                input.onStoredDefinitionsReadStart!(target.pluginId),
                         }
                         : {}),
                     onAdopted: () => input.onAdopted?.(target.pluginId),

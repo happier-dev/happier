@@ -1716,6 +1716,64 @@ export async function resolveExecutablePluginRuntimeRegistry(
             if (pluginIds.includes(pluginId)) configuredEventDemandCallerConflicts.delete(key);
         }
     };
+    let automationEventCatalogInvalidationEpoch = 0;
+    let observedEmptyEventCatalog: Readonly<{
+        accountLifetime: ReturnType<typeof getActiveAccountSettingsSnapshotLifetimeToken>;
+        epoch: number;
+    }> | null = null;
+    let activeAutomationCatalogRefresh: Promise<void> | null = null;
+    const invalidateObservedEmptyEventCatalog = (): void => {
+        automationEventCatalogInvalidationEpoch += 1;
+        observedEmptyEventCatalog = null;
+    };
+    const isObservedAccountEventCatalogEmpty = (
+        accountLifetime: ReturnType<typeof getActiveAccountSettingsSnapshotLifetimeToken>,
+    ): boolean => (
+        observedEmptyEventCatalog !== null
+        && observedEmptyEventCatalog.accountLifetime === accountLifetime
+        && observedEmptyEventCatalog.epoch === automationEventCatalogInvalidationEpoch
+    );
+    const observeAccountEventCatalogReadResult = (observation: Readonly<{
+        accountLifetime: ReturnType<typeof getActiveAccountSettingsSnapshotLifetimeToken>;
+        readEpoch: number;
+        result: unknown;
+    }>): void => {
+        if (
+            observation.readEpoch !== automationEventCatalogInvalidationEpoch
+            || getActiveAccountSettingsSnapshotLifetimeToken() !== observation.accountLifetime
+        ) return;
+        if (!observation.result || typeof observation.result !== 'object') return;
+        const record = observation.result as Readonly<{ kind?: unknown; revision?: unknown; definitions?: unknown }>;
+        if (
+            record.revision === '0'
+            && (record.kind === 'unchanged'
+                || (record.kind === 'page' && Array.isArray(record.definitions) && record.definitions.length === 0))
+        ) {
+            observedEmptyEventCatalog = {
+                accountLifetime: observation.accountLifetime,
+                epoch: observation.readEpoch,
+            };
+        } else if (record.kind === 'page' || record.kind === 'unchanged') {
+            observedEmptyEventCatalog = null;
+        }
+    };
+    const awaitActiveAutomationCatalogRefresh = async (signal: AbortSignal): Promise<void> => {
+        const inFlight = activeAutomationCatalogRefresh;
+        if (!inFlight) return;
+        signal.throwIfAborted();
+        let onAbort: (() => void) | undefined;
+        try {
+            await Promise.race([
+                inFlight.catch(() => undefined),
+                new Promise<void>((_, reject) => {
+                    onAbort = () => reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+                    signal.addEventListener('abort', onAbort, { once: true });
+                }),
+            ]);
+        } finally {
+            if (onAbort) signal.removeEventListener('abort', onAbort);
+        }
+    };
     async function readConfiguredAutomationEventSourceDemand(
         pluginId: string,
         signal: AbortSignal,
@@ -1738,6 +1796,25 @@ export async function resolveExecutablePluginRuntimeRegistry(
         }
         const conflictKey = `${pluginId}\u0000${occurrenceId}\u0000${materialization.materializationId}`;
         if (configuredEventDemandCallerConflicts.has(conflictKey)) return false;
+        const actionIds = [...new Set((target.manifest.contributes.events ?? []).flatMap(event =>
+            event.kind === 'event' && event.automation?.completionOutcome !== undefined
+                ? event.automation.completesActionIds ?? [] : []))];
+        await awaitActiveAutomationCatalogRefresh(signal);
+        signal.throwIfAborted();
+        if (isObservedAccountEventCatalogEmpty(accountLifetime)) {
+            if (actionIds.length > 0) {
+                const credentials = await readSessionCredentials();
+                signal.throwIfAborted();
+                if (!credentials) throw new Error('automation_event_source_demand_unavailable');
+                if (getActiveAccountSettingsSnapshotLifetimeToken() !== accountLifetime) {
+                    throw new Error('automation_event_source_demand_unavailable');
+                }
+                return await readCliHasAfterActionAutomationsV1({
+                    token: credentials.token, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+                }, actionIds);
+            }
+            return false;
+        }
         // Let machine availability publication and this plugin's own release-less
         // declaration claim settle before probing stored definitions so cold
         // startups do not hit 409 caller_materialization_not_current races.
@@ -1760,6 +1837,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     && pluginSourceCustodyEqual(currentCustody, sourceCustody);
             },
         });
+        const readEpoch = automationEventCatalogInvalidationEpoch;
         const remainingReads = new AbortController();
         const readSignal = AbortSignal.any([signal, remainingReads.signal]);
         const reads = [...transportKinds].map(kind => transport.read({
@@ -1796,14 +1874,12 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     || !('definitions' in page) || !Array.isArray(page.definitions)) {
                     throw new Error('automation_event_source_demand_unavailable');
                 }
+                observeAccountEventCatalogReadResult({ accountLifetime, readEpoch, result: page });
                 if (page.definitions.length > 0) return true;
             }
         } finally {
             remainingReads.abort();
         }
-        const actionIds = [...new Set((target.manifest.contributes.events ?? []).flatMap(event =>
-            event.kind === 'event' && event.automation?.completionOutcome !== undefined
-                ? event.automation.completesActionIds ?? [] : []))];
         if (actionIds.length > 0) {
             return await readCliHasAfterActionAutomationsV1({
                 token: credentials.token, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
@@ -3454,6 +3530,13 @@ export async function resolveExecutablePluginRuntimeRegistry(
             await claimReleaseLessDeclaration(pluginId).catch(() => undefined);
             signal?.throwIfAborted();
         },
+        onStoredDefinitionsReadStart: () => {
+            const accountLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
+            const readEpoch = automationEventCatalogInvalidationEpoch;
+            return (result) => {
+                observeAccountEventCatalogReadResult({ accountLifetime, readEpoch, result });
+            };
+        },
         onAdopted(pluginId) {
             reconcileAdoptedHealthChecks?.();
             if (pluginId === DATABASE_FINDING_EVENT_REF.pluginId) notifyCollectorDatabaseDemand();
@@ -4431,6 +4514,19 @@ export async function resolveExecutablePluginRuntimeRegistry(
         },
         managedServices: invocationManagedServicesOwner,
     });
+    const runTrackedAutomationCatalogRefresh = (pluginIds?: readonly string[]): Promise<void> => {
+        const previous = activeAutomationCatalogRefresh;
+        const refreshPromise = (async () => {
+            if (previous) await previous.catch(() => undefined);
+            await automationAssembly.refreshSourceDefinitions(pluginIds);
+        })();
+        activeAutomationCatalogRefresh = refreshPromise;
+        void refreshPromise.then(
+            () => { if (activeAutomationCatalogRefresh === refreshPromise) activeAutomationCatalogRefresh = null; },
+            () => { if (activeAutomationCatalogRefresh === refreshPromise) activeAutomationCatalogRefresh = null; },
+        );
+        return refreshPromise;
+    };
     // Subscribe before service consumers: one host push dirties each shared
     // adopted catalog once, irrespective of its number of observers.
     const automationCatalogSubscription = invocationServiceOwners.stableEventsBroker.subscribeHost({
@@ -4442,8 +4538,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 const preserveCallerConflict = event.payload.reason !== 'reconnect'
                     && event.payload.pluginIds === undefined;
                 if (!preserveCallerConflict) clearConfiguredEventDemandCallerConflicts(event.payload.pluginIds);
+                invalidateObservedEmptyEventCatalog();
                 automationAssembly.invalidateSourceDefinitions(event.payload.pluginIds, { preserveCallerConflict });
-                await automationAssembly.refreshSourceDefinitions(event.payload.pluginIds);
+                await runTrackedAutomationCatalogRefresh(event.payload.pluginIds);
                 await automationAssembly.replayMachinePresence(event.payload.pluginIds);
             }
             if (event.payload.machinePresenceOccurrences) await automationAssembly.admitMachinePresenceOccurrences(event.payload.machinePresenceOccurrences);
@@ -7295,12 +7392,13 @@ export async function resolveExecutablePluginRuntimeRegistry(
             await (daemonDeclarationPublication ? prepareDaemonDeclarationClaims() : publishReleaseLessDeclarationClaims());
             if (configuredEventDemandCallerConflicts.size > 0) {
                 configuredEventDemandCallerConflicts.clear();
+                invalidateObservedEmptyEventCatalog();
                 automationAssembly.invalidateSourceDefinitions();
             }
             if (deferredEagerStartupAutomationRefresh && consumerAssembly.isOccurrenceCurrent()) {
                 deferredEagerStartupAutomationRefresh = false;
                 void (async () => {
-                    await automationAssembly.refreshSourceDefinitions();
+                    await runTrackedAutomationCatalogRefresh();
                     if (consumerAssembly.isOccurrenceCurrent()) {
                         await automationAssembly.replayMachinePresence();
                     }
