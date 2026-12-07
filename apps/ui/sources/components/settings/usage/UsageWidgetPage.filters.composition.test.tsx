@@ -63,7 +63,7 @@ import { UsageCoachWidget } from './widgets/UsageCoachWidget';
 import { UsageWidgetPage } from './UsageWidgetPage';
 import { buildUsageRouteParams, resolveUsagePageInitialFilters, type UsageRouteWritableParams } from './usageRouteParams';
 import { describeUsageWidgetSlotValue, type UsageWidgetPageScope } from './usageWidgetPageContext';
-import { createUsageWidgetPresets, USAGE_SESSION_WIDGET_PRESET_ID, USAGE_WIDGET_PRESET_IDS } from './usageWidgetPresets';
+import { createUsageWidgetPresets, USAGE_SESSION_WIDGET_AREA, USAGE_SESSION_WIDGET_PRESET_ID, USAGE_WIDGET_PRESET_IDS } from './usageWidgetPresets';
 import * as usageAnalytics from '@/sync/api/account/usageAnalytics';
 import * as usageWidgetResource from './useUsageWidgetResource';
 import { UsageCostFactsWidget } from './widgets/UsageCostFactsWidget';
@@ -1795,15 +1795,16 @@ describe('mounted Usage page scope commands', () => {
         expect(transcriptRequests).toEqual([[id]]);
     });
 
-    it.each(['Period summary only', 'compact Overview'] as const)('offers Read now for unconverted Today history in %s', async view => {
+    it.each(['Period summary only', 'compact Overview', 'foreign Session pin'] as const)('scopes Read now for unconverted Today history in %s', async view => {
         const nowMs = 1_710_000_000_000;
         vi.spyOn(Date, 'now').mockReturnValue(nowMs);
         const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testkit/fixtures/sessionDisplayFixtures');
         const { SessionSystemRecordStoredUpsertRequestSchema } = await import('@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes');
         const id = 'unconverted-history';
         const session = createPlainSessionWithDisplayRecordFixture({ id, seq: 1, active: false, createdAt: nowMs - 1000, updatedAt: nowMs - 100 });
-        const summaryOnly = view === 'Period summary only';
-        const layoutId = summaryOnly ? 'summary-only' : 'overview';
+        const foreignPin = view === 'foreign Session pin';
+        const summaryOnly = view !== 'compact Overview';
+        const layoutId = foreignPin ? USAGE_SESSION_WIDGET_PRESET_ID : summaryOnly ? 'summary-only' : 'overview';
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
         let layoutArtifact: ReturnType<typeof createLayoutArtifactHttpBoundary<WidgetAreaLayoutV1>> | undefined;
         const transcriptRequests: Array<readonly string[]> = [];
@@ -1843,11 +1844,12 @@ describe('mounted Usage page scope commands', () => {
         publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
         if (summaryOnly) {
             const surface: WidgetSurfaceRefV1 = { serverId: server.id, accountId: 'account-a',
-                owner: { kind: 'corePage', pageId: 'usage', area: 'main', layoutId } };
+                owner: { kind: 'corePage', pageId: 'usage', area: foreignPin ? USAGE_SESSION_WIDGET_AREA : 'main', layoutId } };
             const layout = WidgetAreaLayoutV1Schema.parse({ v: 1, surface, items: [{ kind: 'widget', instance: {
                 v: 1, id: 'summary', definition: { kind: 'builtin', id: 'usage_period_summary' },
                 bindings: { metric: { kind: 'value', value: 'tokens' }, period: { kind: 'context', slot: 'period' },
-                    costBasis: { kind: 'context', slot: 'costBasis' }, session: { kind: 'context', slot: 'session' } },
+                    costBasis: { kind: 'context', slot: 'costBasis' },
+                    session: foreignPin ? { kind: 'value', value: [id] } : { kind: 'context', slot: 'session' } },
             } }] });
             layoutArtifact = createLayoutArtifactHttpBoundary('account-a', { artifactId: buildWidgetSurfaceArtifactIdV1(surface),
                 kind: WIDGET_SURFACE_ARTIFACT_KIND_V1, defaultLayout: layout, parseLayout: value => WidgetAreaLayoutV1Schema.parse(value),
@@ -1858,7 +1860,8 @@ describe('mounted Usage page scope commands', () => {
         const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
         const screen = await renderMeasuredPage(<InjectedAuthProvider credentials={credentials}>
             <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider><CurrentContextPort />
-                <UsageWidgetPage initialFilters={resolveUsagePageInitialFilters({ layoutId, period: 'today', scope: JSON.stringify({ session: [id] }) })} />
+                <UsageWidgetPage sessionId={foreignPin ? 'opened-session' : undefined}
+                    initialFilters={resolveUsagePageInitialFilters({ layoutId, period: 'today', scope: JSON.stringify({ session: [id] }) })} />
             </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
         </InjectedAuthProvider>);
         const coach = () => screen.findAllByType(UsageCoachWidget)[0]?.props;
@@ -1872,6 +1875,11 @@ describe('mounted Usage page scope commands', () => {
         expect(finding()).toBeNull();
         expect(transcriptRequests).toEqual([]);
         const action = 'usage-page.header.historyAction';
+        if (foreignPin) {
+            expect(screen.findByType(UsagePeriodSummaryWidget).props.slice.shownQuery.session).toEqual([id]);
+            expect(screen.findHostByTestId(action)).toBeNull();
+            return;
+        }
         await waitForHomeGovernance(() => {
             expect(screen.findHostByTestId(action)).not.toBeNull();
             expect(screen.getTextContent()).toContain(t('usage.board.page.historyReadNow'));

@@ -596,9 +596,9 @@ export function useUsageWidgetBatchSlices(): readonly UsageQueryResultSlice[] {
 
 /**
  * The shown page's one history read: a displayed query that reads Sessions' activity (accounting and Session
- * evidence), preferring the page period and then one that also reads transcripts.
+ * evidence), limited to the route Session when present, then preferring the page period and transcript evidence.
  */
-export function useUsageWidgetBatchHistory(admittedPeriod?: UsageQuery['period']): UsageHistoryModel {
+export function useUsageWidgetBatchHistory(admittedPeriod?: UsageQuery['period'], sessionId?: string): UsageHistoryModel {
     const auth = useAuth();
     const batch = React.useContext(UsageWidgetBatchContext);
     const plan = batch?.resource.plan;
@@ -606,11 +606,12 @@ export function useUsageWidgetBatchHistory(admittedPeriod?: UsageQuery['period']
     const query = React.useMemo(() => {
         if (!plan) return null;
         const rows = [...plan.widgets.values()].flatMap(row => row.query && row.key && row.query.includeAccounting && row.query.includeSessionEvidence
+            && (sessionId === undefined || (row.query.session?.length === 1 && row.query.session[0] === sessionId))
             ? [{ query: row.query, key: row.key }] : [])
             .sort((a, b) => Number(sameStrictJsonValue(b.query.period, pagePeriod)) - Number(sameStrictJsonValue(a.query.period, pagePeriod))
                 || Number(b.query.includeTranscriptEvidence) - Number(a.query.includeTranscriptEvidence) || a.key.localeCompare(b.key));
         return rows[0] ? { query: rows[0].query, authority: plan.scope } : null;
-    }, [plan, pagePeriod]);
+    }, [plan, pagePeriod, sessionId]);
     return useUsageHistory({ credentials: auth.credentials, query });
 }
 

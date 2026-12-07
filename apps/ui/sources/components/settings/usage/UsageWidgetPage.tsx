@@ -502,7 +502,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   ], [scopeFilters, setPageScope, linkedSession]);
   const pageReadRetry = useUsageWidgetPageRetry();
   const homeUnavailable = useActiveHomeUnavailable();
-  const historyRead = useUsageWidgetBatchHistory(props.admittedPeriod);
+  const historyRead = useUsageWidgetBatchHistory(props.admittedPeriod, props.sessionId);
   const { publication, selectLayout, selectPeriod, selectCostBasis, selectFilter, retryRead, retryLayouts, history } = usePublishUsageWidgetPageContext({
     page,
     authority: props.authority,
