@@ -139,9 +139,11 @@ export const MachineProvisionerSections = React.memo(
   },
 );
 
-/** The flow's first step shows this many kinds of a group; one more tile opens the rest in place (lab o-1, o-1more). */
+/**
+ * The flow's first step shows this many kinds of a group; a quiet centred "+N more" under the grid opens the rest in
+ * place (owner 2026-12-07: never a tile of its own).
+ */
 const FLOW_TILES_SHOWN = 6;
-const FLOW_MORE_TILE = '__more';
 /** A flow tile's description stops at two lines, so every tile in a row keeps one height (lab o-1). */
 const FLOW_TILE_DESCRIPTION_LINES = 2;
 
@@ -195,34 +197,16 @@ export const MachineProvisionerFlowTiles = React.memo(
     }, [props.cards]);
     const own = React.useMemo(() => props.cards.filter((card) => card.location === 'cloud' && card.billing !== 'cloud'), [props.cards]);
     const local = React.useMemo(() => props.cards.filter((card) => card.location === 'local'), [props.cards]);
-    const select = (id: string) => {
-      if (id === FLOW_MORE_TILE) { setExpanded((open) => !open); return; }
-      props.onSelect(id);
-    };
     const group = (cards: readonly ManagedProvisionerCard[], key: 'cloud' | 'own' | 'local', label: string, aside: string) => {
       if (cards.length === 0) return null;
       const folds = cards.length > FLOW_TILES_SHOWN;
-      const shownCount = FLOW_TILES_SHOWN - 1;
       // A chosen kind folded away stays in view: it takes the last shown place.
       const chosenIndex = cards.findIndex((card) => card.id === props.selectedId);
       const shown = !folds || expanded ? cards
-        : chosenIndex >= shownCount ? [...cards.slice(0, shownCount - 1), cards[chosenIndex]!] : cards.slice(0, shownCount);
-      const rest = cards.filter((card) => !shown.includes(card));
+        : chosenIndex >= FLOW_TILES_SHOWN ? [...cards.slice(0, FLOW_TILES_SHOWN - 1), cards[chosenIndex]!] : cards.slice(0, FLOW_TILES_SHOWN);
+      const hidden = cards.length - shown.length;
       const options: Array<SelectionTile<string>> = shown.map((card) => flowTile(card, `${props.testID}.${key}`));
-      if (folds) {
-        options.push(expanded ? {
-          id: FLOW_MORE_TILE, title: t('managedOneOff.showFewer'), subtitle: t('managedOneOff.showFewerBody'),
-          mark: <Icon name="chevron-up" size={FLOW_TILE_GLYPH_SIZE} color={theme.colors.text.secondary} />,
-          testID: `${props.testID}.${key}.more`,
-        } : {
-          id: FLOW_MORE_TILE, title: t('managedOneOff.more', { count: rest.length }),
-          // A glimpse of the rest, cut short rather than listed in full (lab o-1 "Fly Machines, Cua BYOC, Docker cloud…").
-          subtitle: `${rest.slice(0, 3).map((card) => card.title).join(', ')}\u2026`,
-          status: t('managedOneOff.showAll'),
-          mark: <Icon name="plus" size={FLOW_TILE_GLYPH_SIZE} color={theme.colors.text.secondary} />,
-          testID: `${props.testID}.${key}.more`,
-        });
-      }
+      const foldLabel = expanded ? t('managedOneOff.showFewer') : t('managedOneOff.more', { count: hidden });
       const byId = new Map(cards.map((card) => [card.id, card]));
       return (
         <HappierField key={key} label={label} aside={aside} theme={pluginTheme} testID={`${props.testID}.${key}`}>
@@ -231,7 +215,7 @@ export const MachineProvisionerFlowTiles = React.memo(
             testIdPrefix={`${props.testID}.${key}`}
             options={options}
             value={props.selectedId}
-            onChange={(next) => { if (next) select(next); }}
+            onChange={(next) => { if (next) props.onSelect(next); }}
             {...flowTileGrid(props.compact)}
             renderOptionFooter={({ option }) => {
               const card = byId.get(option.id);
@@ -240,6 +224,13 @@ export const MachineProvisionerFlowTiles = React.memo(
               ) : null;
             }}
           />
+          {folds ? (
+            // Quiet and centred under the grid, at the grid's own gap: the rest open in place, and fold back.
+            <View style={styles.flowFold}>
+              <TextLinkButton size="meta" icon={expanded ? 'chevron-up' : 'plus'} label={foldLabel} accessibilityLabel={foldLabel}
+                onPress={() => setExpanded((open) => !open)} testID={`${props.testID}.${key}.more`} />
+            </View>
+          ) : null}
         </HappierField>
       );
     };
@@ -636,6 +627,11 @@ const styles = StyleSheet.create((theme) => ({
   },
   flowLead: {
     gap: theme.space.s8,
+  },
+  // The fold control under the grid: centred, at the grid's tight tile gap (8) above it.
+  flowFold: {
+    alignItems: 'center',
+    marginTop: theme.space.s8,
   },
   flowLocal: {
     gap: theme.space.s8,

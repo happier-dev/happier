@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { t } from '@/text';
 
 import type { ManagedProvisionerCard } from './managedMachineDisplay';
 import { MachineProvisionerFlowTiles } from './MachineProvisionerSections';
@@ -71,7 +72,7 @@ describe('the one-off flow’s where step (lab machine-pick-1204 o-1)', () => {
     expect(screen.findByTestId(`${TID}.cloud.undeclared`)).toBeNull();
     expect(screen.findByTestId(`${TID}.own.undeclared`)).not.toBeNull();
   });
-  it('shows five cloud kinds, ready ones first, then one more tile that opens the rest in place and folds them back', async () => {
+  it('shows six cloud kinds, ready ones first, then a centred "+N more" control below the grid that opens the rest in place and folds them back (owner 2026-12-07)', async () => {
     const cloud = [
       needsAccount('e2b'),
       card('vercel'),
@@ -87,19 +88,26 @@ describe('the one-off flow’s where step (lab machine-pick-1204 o-1)', () => {
       cloud
         .map((entry) => entry.id)
         .filter((id) => screen.findByTestId(`${TID}.cloud.${id}`));
-    expect(new Set(shown())).toEqual(new Set(['vercel', 'daytona', 'agent37', 'e2b', 'modal']));
-    expect(screen.findByTestId(`${TID}.cloud.more`)).not.toBeNull();
+    // Six provider tiles fill the grid; the rest wait behind one control under it, never a seventh tile.
+    expect(new Set(shown())).toEqual(new Set(['vercel', 'daytona', 'agent37', 'e2b', 'modal', 'fly']));
+    const { SelectionTiles } = await import('@/components/ui/forms/SelectionTiles');
+    const cloudTiles = () => screen.tree.findAllByType(SelectionTiles).find((node) => node.props.testIdPrefix === `${TID}.cloud`)!;
+    expect(new Set(cloudTiles().props.options.map((option: { id: string }) => option.id))).toEqual(new Set(shown()));
+    const more = () => screen.findByTestId(`${TID}.cloud.more`);
+    expect(more()?.props.accessibilityLabel).toBe(t('managedOneOff.more', { count: 2 }));
     await screen.pressByTestIdAsync(`${TID}.cloud.more`);
     expect(shown()).toHaveLength(cloud.length);
+    expect(cloudTiles().props.options).toHaveLength(cloud.length);
+    expect(more()?.props.accessibilityLabel).toBe(t('managedOneOff.showFewer'));
     await screen.pressByTestIdAsync(`${TID}.cloud.more`);
-    expect(shown()).toHaveLength(5);
+    expect(shown()).toHaveLength(6);
   });
 
   it('keeps a chosen kind in view when the rest fold away', async () => {
     const cloud = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((id) => card(id));
     const { screen } = await renderTiles(cloud, 'g');
     expect(screen.findByTestId(`${TID}.cloud.g`)).not.toBeNull();
-    expect(screen.findByTestId(`${TID}.cloud.e`)).toBeNull();
+    expect(screen.findByTestId(`${TID}.cloud.f`)).toBeNull();
   });
 
   it('chooses a tile without taking its step, and leaves a kind that must be installed first unchosen with its guide', async () => {

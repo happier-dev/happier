@@ -32,6 +32,7 @@ import type { PluginUiClientExecutableProjectionSource } from '@/components/plug
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { readDeclaredConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeSelectionV1';
 import { BUNDLED_MACHINE_PROVISIONER_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -315,6 +316,17 @@ export function useManagedProvisionerPresentation(input: Readonly<{
         <ManagedProvisionerMark pluginId={row?.contribution.pluginId} icon={row?.descriptor?.icon} size={size} resolving={!row?.descriptor?.icon && projectionResolving}
             installedPackage={row ? installedPackages?.[row.contribution.pluginId] : null} machineId={input.controller?.machineId} serverId={input.serverId} />
     );
+    // Which connected services a purpose draws on, from the same declaration source as the rest of this presentation:
+    // the controller's projection, or with no controller the Account's admitted manifest (as the Connect sheet reads it).
+    const purposeConsumer = provisioner?.contribution;
+    const purposeServiceRefs = React.useCallback((purpose: string) => {
+        if (!purposeConsumer) return undefined;
+        const qualified = { consumer: purposeConsumer, purpose };
+        return (!input.controller && accountSelection?.kind === 'available'
+            ? readDeclaredConnectedAccountPurposeV1({ purpose: qualified, accountSelection })
+            : readDeclaredConnectedAccountPurposeV1({ purpose: qualified, projection: uiProjection,
+                machineProvisionersById: uiProjection.machineProvisionersById }))?.serviceRefs;
+    }, [purposeConsumer, input.controller, accountSelection, uiProjection]);
     return { localized, title: provisioner ? localized(provisioner.contribution.pluginId, provisioner.descriptor.title) : null,
         descriptor: provisioner?.descriptor,
         savedLaunchPresentation,
@@ -325,7 +337,7 @@ export function useManagedProvisionerPresentation(input: Readonly<{
         mark: markFor(markedProvisioner), markAt: (size: number) => markFor(markedProvisioner, size), markFor,
         projection: uiProjection, projectionReady: input.declarationsOnly ? true : input.controller ? projection.phase === 'ready' : accountReady,
         projectionFailed: input.controller ? projection.phase === 'error' || projection.phase === 'unsupported'
-            : accountSelection?.kind === 'unavailable' && accountSelection.code !== 'plugin_ui_declaration_pending', repair };
+            : accountSelection?.kind === 'unavailable' && accountSelection.code !== 'plugin_ui_declaration_pending', repair, purposeServiceRefs };
 }
 
 /** A Preset as its mark reads it: creation (launch + controller) is optional; setup-only Presets have none. */

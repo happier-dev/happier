@@ -441,6 +441,46 @@ describe('mounted managed configurator', () => {
       } finally { await footerScreen.unmount(); }
     } finally { await screen.unmount(); }
   });
+  it('as the one-off flow\'s second step, "Also save as a preset" can be ticked before the form is complete and rides on Start (lab o-2, owner 2026-12-07)', async () => {
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://one-off-save-preset.example',
+      serverIdentityId: 'srv_one_off_save_preset', accountId: 'owner', currentAccount: true });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: 'host', installationId: 'installation' })]);
+    const sandbox = { ...provisioner, descriptor: { ...provisioner.descriptor, kindTitle: 'Sandbox' } };
+    for (const [actionId, result] of [
+      ['machines.provisioners.list', { controller: defaultController, provisioners: [sandbox] }],
+      ['machines.provisioners.check', { available: true }],
+      ['machines.provisioners.options', createManagedCpuOptionsFixture([{ id: 'small', title: 'Small', cpu: 2 }, { id: 'large', title: 'Large', cpu: 8 }])],
+    ] as const) await answerProvisionerAction(serverId, `/v1/actions/${actionId}`, { select: value => {
+      const request = readProvisionerRequest(value);
+      return { body: { v: 1, actionId, requestId: request.requestId, execution: { ok: true, result } } };
+    } });
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { HappierChoiceField } = await import('@happier-dev/plugin-ui/presentation');
+    const { Checkbox } = await import('@happier-dev/plugin-ui/components');
+    const { t } = await import('@/text');
+    const sheetFooter = vi.fn<(footer: React.ReactNode | null) => void>();
+    const onUse = vi.fn();
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey(sandbox.contribution)} initialController={defaultController}
+      onUse={onUse} startsSession sheetFooter={sheetFooter} flowHeading={() => undefined} onCancel={vi.fn()} />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.flow.size')).not.toBeNull());
+      // No size yet: the box is still a choice the person can make now; it rides on Start.
+      const savePreset = () => screen.tree.findAllByType(Checkbox).find(node => node.props.testID === 'managed-config.flow.save-preset')!;
+      const use = async () => {
+        const footer = await renderScreen(<>{sheetFooter.mock.calls.at(-1)?.[0]}</>);
+        try { return footer.findByTestId('managed-config.use')?.props.disabled; } finally { await footer.unmount(); }
+      };
+      expect(savePreset().props.disabled).not.toBe(true);
+      await act(async () => savePreset().props.onChange(true));
+      expect(savePreset().props.checked).toBe(true);
+      expect(await use()).toBe(true);
+      // Ticked, it rides on Start: once the form is complete, Start (which also saves it) is on.
+      await act(async () => screen.tree.findAllByType(HappierChoiceField)
+        .find(node => node.props.label === t('managedMachines.config.size'))!.props.onChange('small'));
+      await waitForHomeGovernance(async () => expect(await use()).toBe(false));
+    } finally { await screen.unmount(); }
+  });
   it('as Edit settings, reopens step two with the reviewed name and archive choice, and Keep it writes the archive effect into Use (owner ruling 2026-12-05)', async () => {
     const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://one-off-edit.example',
       serverIdentityId: 'srv_one_off_edit', accountId: 'owner', currentAccount: true });
@@ -1758,6 +1798,63 @@ describe('mounted managed configurator', () => {
         for (const request of requests) expect(readProvisionerRequest(request.input).input)
           .toMatchObject({ controller: defaultController });
       }
+    } finally { await screen.unmount(); }
+  });
+  it('as a flow step that needs a controller from this browser, asks the provider nothing until one is chosen (SSH, owner 2026-12-07)', async () => {
+    runtimeHost.current = 'browser';
+    const plugin = 'ssh';
+    const { PLUGIN } = await import('../../../../../../../packages/plugins/machine-ssh/src/manifest');
+    const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+    const { installBundledPluginUiDeclarationsForTests } = await import('@/dev/testkit/mocks/bundledPluginUiAssets');
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN.manifest);
+    onTestFinished(installBundledPluginUiDeclarationsForTests([{ pluginId: manifest.id, pluginVersion: manifest.version,
+      packageName: `@happier-dev/plugins-machine-${plugin}`, displayName: plugin, hasMachineProvisioners: true, entriesById: {},
+      normalizedManifest: manifest }]));
+    const serverId = await addPresetHome({ name: 'No machines', serverUrl: `https://no-controller-${plugin}.example.test`,
+      serverIdentityId: `srv_no_controller_${plugin}`, accountId: 'owner', currentAccount: true });
+    const { readPluginAccountAvailability, replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } =
+      await import('@/sync/domains/plugins/availability/projection');
+    onTestFinished(clearPluginAccountAvailabilityProjection);
+    const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId) || serverId, accountId: 'owner' };
+    replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1,
+      intentReads: [{ pluginId: manifest.id, response: createEnabledMachinePluginIntentReadFixture(manifest) }], materializations: [], snapshots: [] } });
+    const declarations = await readPluginAccountAvailability(scope).ensureCurrentAccountExecutionDeclarations({ family: 'machineProvisioners' });
+    if (declarations.kind !== 'available') throw new Error('Expected the Account declaration producer');
+    const { projectAccountManagedProvisioners } = await import('@happier-dev/cli-common/machines/managed/provisioners');
+    const selected = projectAccountManagedProvisioners(declarations.declarations).find(row => row.contribution.pluginId === manifest.id);
+    if (!selected) throw new Error(`Expected bundled ${plugin}`);
+    // A daemon-target provider always needs a machine to ask through; an Account one a browser can't reach takes the same gate.
+    const blocked = { ...selected, credentialPurposes: [] };
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, []);
+    for (const [actionId, result] of [
+      ['machines.provisioners.list', { provisioners: [blocked] }],
+      ['machines.provisioners.check', { available: true }],
+      ['machines.provisioners.options', createManagedCpuOptionsFixture([{ id: 'small', title: 'Small', cpu: 2 }])],
+    ] as const) await answerProvisionerAction(serverId, `/v1/actions/${actionId}`, { select: value => {
+      const request = readProvisionerRequest(value);
+      return { body: { v: 1, actionId, requestId: request.requestId, execution: { ok: true, result } } };
+    } });
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { t } = await import('@/text');
+    const sheetFooter = vi.fn<(footer: React.ReactNode | null) => void>();
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey(selected.contribution)}
+      onUse={vi.fn()} startsSession sheetFooter={sheetFooter} flowHeading={() => undefined} onCancel={vi.fn()} />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.flow.managed-from'), screen.getTextContent()).not.toBeNull());
+      await flushHookEffects();
+      // No machine is chosen to ask through: no read is sent, so no read can fail with a code.
+      expect(harness.requestsFor('/v1/actions/machines.provisioners.check')).toHaveLength(0);
+      expect(harness.requestsFor('/v1/actions/machines.provisioners.options')).toHaveLength(0);
+      expect(screen.findByTestId('managed-config.error')).toBeNull();
+      // Nothing is being checked either: no "Checking choices" line waits for a read that is not sent.
+      const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+      expect(screen.tree.findAllByType(SurfaceStateCard).filter(node => node.props.kind === 'loading')).toHaveLength(0);
+      const footerScreen = await renderScreen(<>{sheetFooter.mock.calls.at(-1)?.[0]}</>);
+      try {
+        expect(footerScreen.findByTestId('managed-config.use')?.props.disabled).toBe(true);
+        expect(footerScreen.getTextContent()).toContain(t('managedMachines.add.chooseController'));
+      } finally { await footerScreen.unmount(); }
     } finally { await screen.unmount(); }
   });
   it.each([false, true])('reads Account options metadata and presentation without a controller or Machine RPC (preset: %s)', async presetOnly => {

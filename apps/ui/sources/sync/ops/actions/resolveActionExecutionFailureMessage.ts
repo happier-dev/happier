@@ -146,6 +146,8 @@ export function describeActionExecutionPrerequisite(code: unknown): Readonly<{
     return null;
 }
 
+const MACHINE_CODE_TOKEN = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)+$/;
+
 function readFailureMessage(value: unknown, options?: FailurePresentationOptions): string | null {
     if (isDemoUnavailable(value)) return t('common.demo.notInDemoReason');
     const record = asRecord(value);
@@ -170,7 +172,8 @@ function readFailureMessage(value: unknown, options?: FailurePresentationOptions
     const code = record.errorCode ?? record.code ?? record.rpcErrorCode;
     const remediation = pluginError ? readPluginActionFailureAuthorPayload(value.data).remediation
         : PluginDiagnosticRemediationV1Schema.safeParse(record.remediation).data;
-    const reason = (message && message !== code ? message : null) || readFailureFallbackMessage(record, options);
+    // A bare machine token in the message slot ("outcome_unknown") is a code, not the author's words: the typed code says it.
+    const reason = (message && message !== code && !MACHINE_CODE_TOKEN.test(message) ? message : null) || readFailureFallbackMessage(record, options);
     return reason && remediation?.kind === 'retry' ? `${reason} ${t('errors.tryAgain')}` : reason;
 }
 

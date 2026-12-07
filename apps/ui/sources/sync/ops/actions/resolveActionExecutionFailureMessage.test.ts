@@ -39,6 +39,18 @@ describe('Action failure presentation', () => {
         }, 'fallback')).toBe('fallback');
     });
 
+    it('never presents a machine code carried as the failure message: the typed code says it in plain words (owner 2026-12-07, Boat)', () => {
+        const failure = { ok: false as const, errorCode: 'plugin_action_outcome_unknown', error: 'plugin_action_outcome_unknown',
+            message: 'outcome_unknown' };
+        const reason = resolveActionExecutionFailureMessage(failure, 'fallback');
+        expect(reason).not.toBe('outcome_unknown');
+        expect(reason).toBe(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'plugin_action_outcome_unknown',
+            error: 'plugin_action_outcome_unknown' }, 'fallback'));
+        // An authored sentence is still the author's.
+        expect(resolveActionExecutionFailureMessage({ ...failure, message: 'Boat could not confirm the request.' }, 'fallback'))
+            .toBe('Boat could not confirm the request.');
+    });
+
     it('presents a distinct recovery message for each code-only database setup refusal', () => {
         const codes = [
             'read_role_invalid', 'target_mismatch', 'database_connection_unavailable',

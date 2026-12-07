@@ -269,10 +269,13 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     const sheetDismiss = useSheetDismiss();
     const dismiss = sheet ? sheetDismiss : null;
     const drag = useSheetDrag(dismiss);
-    // A bounded card keeps the tallest height the person has acted on while it is presented, so a pushed child (a
-    // folder browser) or a narrowed list never shrinks the container under them; it still grows. Other layouts before
-    // they act (tiles measuring their width) are not kept: a screen first fits its settled content. A placeholder the
-    // person watched (`useKeepModalCardHeightOnLeave`) is kept too, when its answer replaces it.
+    // A centred bounded card keeps the tallest height the person has acted on while it is presented, so a pushed child
+    // (a folder browser) or a narrowed list never shrinks and re-centres the container under them; it still grows. Other
+    // layouts before they act (tiles measuring their width) are not kept: a screen first fits its settled content. A
+    // placeholder the person watched (`useKeepModalCardHeightOnLeave`) is kept too, when its answer replaces it.
+    // A top-placed flow sheet never re-centres, so a press keeps nothing there: it fits its content per step, and a
+    // closed disclosure gives its room back (owner ruling 2026-12-06).
+    const topPlaced = props.topPlacementDepth !== undefined && !sheet;
     const [shownHeight, setShownHeight] = React.useState(0);
     const latestHeight = React.useRef(0);
     const keepActedHeight = React.useCallback(() => {
@@ -306,14 +309,14 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     }, [props.contentReady]);
     React.useEffect(() => {
         const element = frameRef.current;
-        if (!bounded || Platform.OS !== 'web' || typeof HTMLElement === 'undefined' || !(element instanceof HTMLElement)) return;
+        if (!bounded || topPlaced || Platform.OS !== 'web' || typeof HTMLElement === 'undefined' || !(element instanceof HTMLElement)) return;
         element.addEventListener('pointerdown', keepActedHeight, true);
         element.addEventListener('keydown', keepActedHeight, true);
         return () => {
             element.removeEventListener('pointerdown', keepActedHeight, true);
             element.removeEventListener('keydown', keepActedHeight, true);
         };
-    }, [bounded, keepActedHeight]);
+    }, [bounded, topPlaced, keepActedHeight]);
     const [shownScreen, setShownScreen] = React.useState(props.screenKey);
     if (shownScreen !== props.screenKey) {
         setShownScreen(props.screenKey);

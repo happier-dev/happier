@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
-import { View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 
-import { useOptionalHappierUiTypography } from '../../environment/context.js';
+import { resolveHappierUiPalette, useOptionalHappierUiPalette, useOptionalHappierUiTypography } from '../../environment/context.js';
 import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import type { HappierUiTheme } from '../../environment/types.js';
 import { HappierPressable } from '../interaction/Pressable.js';
@@ -11,6 +11,7 @@ import { HAPPIER_TYPE_SCALE } from '../text/typeScale.js';
 import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
 import { HappierText } from '../text/Text.js';
 import { HAPPIER_DECISION_BLOCK_METRICS } from './DecisionBlock.js';
+import { HAPPIER_CHOICE_ROW_METRICS } from './RadioChoiceList.js';
 
 export type HappierInlineStateRowAction = Readonly<{
   label: string;
@@ -28,8 +29,10 @@ export type HappierInlineStateRowProps = Readonly<{
    * `nested` (default): inside a choice's detail, on the parent's text edge; the action sits on the title line.
    * `list`: a first-level row of a list (deploy-flow-final f-b4): a 20 px mark 8 px before the text, and the mark,
    * text and action centred on one axis across the whole row.
+   * `card`: a field's whole state on its own (machine-pick-1204 o-2none "Connect Vercel"): the row in the choice list's
+   * own box (its hairline, corner and insets), the mark in a choice row's 16 px column, centred on one axis.
    */
-  placement?: 'nested' | 'list';
+  placement?: 'nested' | 'list' | 'card';
   action?: HappierInlineStateRowAction & Readonly<{ variant?: 'primary' | 'secondary' }>;
   /** A quiet second operation, continuing the subtitle sentence. */
   linkAction?: HappierInlineStateRowAction;
@@ -41,6 +44,15 @@ export const HAPPIER_INLINE_STATE_ROW_METRICS = Object.freeze({
   listMarkPx: 20,
   listMarkGapPx: HAPPIER_SPACE_STEPS.s8,
 });
+
+const CARD_MARK_STYLE = Object.freeze({
+  width: HAPPIER_CHOICE_ROW_METRICS.leadingMarkPx,
+  height: HAPPIER_CHOICE_ROW_METRICS.leadingMarkPx,
+  alignItems: 'center',
+  justifyContent: 'center',
+  flexShrink: 0,
+  marginRight: HAPPIER_CHOICE_ROW_METRICS.columnGapPx,
+} as const);
 
 const LIST_MARK_STYLE = Object.freeze({
   width: HAPPIER_INLINE_STATE_ROW_METRICS.listMarkPx,
@@ -63,11 +75,15 @@ export function HappierInlineStateRow(props: HappierInlineStateRowProps) {
   const titleHeight = titleStyle.lineHeight ?? HAPPIER_TYPE_SCALE.label.lineHeight;
   const subtitleHeight = subtitleStyle.lineHeight ?? HAPPIER_TYPE_SCALE.meta.lineHeight;
   const id = (part: string) => props.testID === undefined ? undefined : `${props.testID}:${part}`;
-  const list = props.placement === 'list';
+  const card = props.placement === 'card';
+  const list = props.placement === 'list' || card;
+  const palette = useOptionalHappierUiPalette(props.theme) ?? resolveHappierUiPalette(props.theme);
   return (
-    <View testID={props.testID} style={{ flexDirection: 'row', alignItems: list ? 'center' : 'flex-start', columnGap: list ? 0 : HAPPIER_SPACE_STEPS.s12 }}>
+    <View testID={props.testID} style={{ flexDirection: 'row', alignItems: list ? 'center' : 'flex-start', columnGap: list ? 0 : HAPPIER_SPACE_STEPS.s12,
+      ...(card ? { borderWidth: StyleSheet.hairlineWidth, borderColor: palette.sheetBorder, borderRadius: HAPPIER_CHOICE_ROW_METRICS.radiusPx,
+        paddingVertical: HAPPIER_CHOICE_ROW_METRICS.paddingVerticalPx, paddingHorizontal: HAPPIER_CHOICE_ROW_METRICS.paddingHorizontalPx } : null) }}>
       {props.leading === undefined || props.leading === null ? null : list ? (
-        <View testID={id('leading')} style={LIST_MARK_STYLE} aria-hidden importantForAccessibility="no-hide-descendants">{props.leading}</View>
+        <View testID={id('leading')} style={card ? CARD_MARK_STYLE : LIST_MARK_STYLE} aria-hidden importantForAccessibility="no-hide-descendants">{props.leading}</View>
       ) : props.leading}
       <View style={{ flex: 1, minWidth: 0 }}>
         <HappierText testID={id('title')} style={{ ...titleStyle, color: props.theme.colors.text }}>{props.title}</HappierText>

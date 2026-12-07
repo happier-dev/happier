@@ -69,7 +69,6 @@ import { deriveActionInputHints } from '@happier-dev/protocol/actions/schemaInpu
 import { resolvePluginProjectedActionPresentation } from '@/sync/domains/plugins/ui/actionPresentation';
 import { createPluginUiProjectedActionResolver } from '@/sync/domains/plugins/ui/projection';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
-import { readDeclaredConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeSelectionV1';
 import { useProjectedConnectedServicesRegistry, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
 import { createMachinePresetCollectionClient } from './machinePresetCollectionClient';
@@ -351,7 +350,6 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const accountHostPending = needsAccountHost && accountHost === null;
     const accountHostUnreadable = needsAccountHost && accountHost === 'unavailable';
     const requiresControllerSelection = hostAvailability?.requiresController === true;
-    const unassignedPresetNeedsController = !!creationPreset && requiresControllerSelection;
     const needsApp = hostAvailability?.available === false && !hostAvailability.requiresController;
     const pageChip = accountAcquire || pooledDraft || props.presetOnly ? null : scope.chip;
     // A retained catalog remains readable while the selected controller answers, but cannot admit credential-bearing work.
@@ -373,8 +371,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         const setup: ConnectedAccountPurposeSetupHandoff = { request: { scope: binding.scope, ...(catalogController ? { machineId: catalogController.machineId } : {}), purpose }, lifetime,
             ...(catalogController ? { controller: catalogController } : {}), occurrenceId: catalogProvisioner.occurrenceId };
         const selection = accountAcquire ? undefined : scope.selection;
-        const services = readDeclaredConnectedAccountPurposeV1({ purpose, projection: presentation.projection,
-            machineProvisionersById: presentation.projection.machineProvisionersById })?.serviceRefs;
+        const services = presentation.purposeServiceRefs(purpose.purpose);
         setAccountSetup(setup);
         try {
             const result = await presentConnectSheet({ service: selected?.service ?? (services?.length === 1 ? services[0] : undefined),
@@ -430,10 +427,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // The account a purpose draws on is named by its service, never by the purpose id.
     const connectedServices = useProjectedConnectedServicesRegistry();
     const localizeServiceText = useProjectedPluginLocalizedTextResolver();
-    const purposeService = React.useCallback((purpose: string) => (provisioner && readDeclaredConnectedAccountPurposeV1({
-        purpose: { consumer: provisioner.contribution, purpose }, projection: presentation.projection,
-        machineProvisionersById: presentation.projection.machineProvisionersById })?.serviceRefs[0]) || undefined,
-    [provisioner, presentation.projection]);
+    const { purposeServiceRefs } = presentation;
+    const purposeService = React.useCallback((purpose: string) => purposeServiceRefs(purpose)?.[0], [purposeServiceRefs]);
     const purposeAccountTitle = React.useCallback((purpose: string) => {
         const service = purposeService(purpose);
         return service ? resolveQualifiedConnectedServiceRegistryDisplayName(connectedServices, service, t, localizeServiceText) : undefined;
@@ -643,7 +638,9 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         optionsAbort.current?.abort();
         const binding = catalog.binding;
         if (props.presetOnly || delegatedPreset || poolUnavailableAtReview || !catalogCurrent || !presetQuery.sameScope || !binding || !catalog.homeId || !catalog.client) return;
-        if (accountHostPending || accountHostUnreadable || needsApp || unassignedPresetNeedsController) return;
+        // A provider this device reaches only through a machine is asked nothing until that machine is chosen: a read
+        // sent without one can only fail (owner 2026-12-07: Boat's raw outcome_unknown, SSH's offline controller).
+        if (accountHostPending || accountHostUnreadable || needsApp || requiresControllerSelection) return;
         if (!catalogProvisioner || !catalogPlacementAvailable || !credentialsReady) {
             setDraft(current => current && current.optionStatus !== 'unavailable'
                 ? { ...current, optionStatus: 'unavailable', check: undefined } : current);
@@ -674,7 +671,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         });
     }, [props.presetOnly, catalogCurrent, presetQuery.sameScope, catalog.binding, catalog.homeId, catalog.client, catalogProvisioner, catalogController, catalogPlacementAvailable, controller?.machineId, controller?.installationId,
         draft?.credentials, draft?.provisioner, credentialsReady, optionsInput, readSelectorKey, delegatedPreset, pooledDraft, poolUnavailableAtReview,
-        accountHostPending, accountHostUnreadable, needsApp, unassignedPresetNeedsController]);
+        accountHostPending, accountHostUnreadable, needsApp, requiresControllerSelection]);
 
     React.useEffect(() => { readOptions(); return () => optionsAbort.current?.abort(); }, [readOptions]);
 
@@ -1118,12 +1115,14 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             ? t('managedMachines.receipt.createKind', { kind: localized(provisioner.contribution.pluginId, provisioner.descriptor.kindTitle) }) : t('managedMachines.add.create'),
             onPress: () => { if (props.presetOnly) void save(); else if (reviewsSetup) openCreationReview()
                 // "Also save as a preset" rides along with the flow's one primary: saved first, then used.
-                else if (props.onUse && flowSavesPreset && maySave) void save().then(saved => { if (saved) void commitUse(); });
+                else if (props.onUse && flowSavesPreset) void save().then(saved => { if (saved) void commitUse(); });
                 else if (props.onUse) void commitUse(); else void create(); },
-            disabled: props.presetOnly ? !maySave : !mayCreate || flowHostedPending, loading: busy, testID: props.onUse && !props.createOnUse && !props.presetOnly ? 'managed-config.use' : 'managed-config.create',
+            // Ticked, "Also save as a preset" is part of what Start does: Start waits until the preset can be saved too.
+            disabled: props.presetOnly ? !maySave : !mayCreate || flowHostedPending || flowSavesPreset && !maySave, loading: busy, testID: props.onUse && !props.createOnUse && !props.presetOnly ? 'managed-config.use' : 'managed-config.create',
             // Why the action is off, or who bills, under the action that starts the billing.
             ...(props.presetOnly ? saveUnavailableReason ? { footnote: saveUnavailableReason } : {}
                 : flowHostedPending ? { footnote: t('managedOneOff.cloudPending', { home: homeName }) }
+                : !creationUnavailableReason && flowSavesPreset && saveUnavailableReason ? { footnote: saveUnavailableReason }
                 : creationUnavailableReason ?? (billingFootnote || accountSignInLine)
                     ? { footnote: creationUnavailableReason ?? [billingFootnote, props.flowHeading ? null : accountSignInLine].filter(Boolean).join(' ') } : {}) },
         // A flow step saves its preset through the body's checkbox, not a second footer action.
@@ -1184,7 +1183,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             disabled={row.disabled || !!row.onPress && busy} onPress={row.onPress} />);
     };
     const failurePrerequisites = currentRefusal?.optionsRefusal?.prerequisites ?? [];
-    const errorNotice = error && !(poolUnavailableAtReview && error.during === 'read') ? <ItemGroup>
+    const errorContent = error && !(poolUnavailableAtReview && error.during === 'read') ? <>
         {/* A read retries its read; a refused Create or Save is retried from the receipt's own action, which stays in view. */}
         <SurfaceStateCard kind="error" size="line" title={error.reason ?? (error.code === 'conflict' ? t('machinePresets.conflict')
             : error.code === 'machine_setup_conflict' ? t('machinePresets.setup.itemConflict')
@@ -1194,7 +1193,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             {...(error.code === 'conflict' || error.during === 'read' ? { action: { label: t(error.code === 'conflict' ? 'managedMachines.actions.review'
                 : 'managedMachines.actions.tryAgain'), onPress: error.code === 'conflict' ? presetQuery.refresh : retry } } : {})} />
         {repairRows(failurePrerequisites, refusalTarget, openRepairAccount)}
-    </ItemGroup> : null;
+    </> : null;
+    const errorNotice = errorContent ? <ItemGroup>{errorContent}</ItemGroup> : null;
     const prewarmControl = (ready: boolean) => canPrewarm ? <ItemGroup>
         <Item title={t('managedMachines.prewarm.title')} subtitle={t('managedMachines.prewarm.description', { provider: title })}
             subtitleLines={0} showChevron={false}
@@ -1452,7 +1452,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         : facts?.optionStatus === 'unavailable' && !refusalOnField ? <SurfaceStateCard kind="warning" size="line" title={t('managedMachines.options.unavailable')} />
         // A re-read keeps the last answer in place: only a first read shows that choices are being checked.
         // Until the launch form is known, which choices it holds is unknown too: the checking line stands for both.
-        : draft.optionStatus === 'loading' && !draft.options || launchPresentationPending ? <SurfaceStateCard kind="loading" size="line" title={t('managedMachines.options.loading', { provider: title })} />
+        // Nothing is being checked while the machine to ask through is still to be chosen: the footer says to choose it.
+        : draft.optionStatus === 'loading' && !draft.options && !requiresControllerSelection || launchPresentationPending ? <SurfaceStateCard kind="loading" size="line" title={t('managedMachines.options.loading', { provider: title })} />
         : draft.optionStatus === 'current' && !draft.options?.base && !Object.values(draft.options?.dimensions ?? {}).some(rows => rows.length)
             // A reviewed preset fixes its choices: an empty live catalog says nothing about it.
             ? (awaitsRequiredInput || delegatedPreset ? null : <SurfaceStateCard kind="empty" size="line" title={t('managedMachines.options.empty', { provider: title })} />)
@@ -1615,8 +1616,10 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             {/* Checked, the hint names the preset it saves, under the name the step gives the machine (lab o-2more). */}
             <ManagedFlowCheckbox testID="managed-config.flow.save-preset" label={t('managedOneOff.savePreset')}
                 hint={flowSavesPreset && draft.name.trim() ? t('managedOneOff.savePresetHintChecked', { name: draft.name.trim() }) : t('managedOneOff.savePresetHint')}
-                checked={flowSavesPreset} onChange={setFlowSavesPreset} disabled={!maySave || busy} />
+                checked={flowSavesPreset} onChange={setFlowSavesPreset} disabled={busy} />
             {flowHosted && !accountAcquire ? <ManagedFlowHostedBilling homeName={homeName} /> : null}
+            {/* A failure stands under the fields, above the footer, on the step's own edge (lab o-fail); the footer keeps its actions. */}
+            {errorContent}
         </>;
     })() : null;
     return <ManagedMachineConfigurator title={pageTitle} description={props.presetOnly ? (props.presetId ? t('machinePresets.futureOnly')
@@ -1638,8 +1641,9 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             action={{ label: t('machinePresets.editSetup'), onPress: editSetupInputs }} /> : null}
         {/* The reason Create is off, as the preset's own page gives it. */}
         {!props.presetOnly && preset?.archivedAt !== undefined ? <AttentionBanner testID="managed-config.preset-archived" tone="neutral" title={t('machinePresets.archived')} /> : null}
-        {/* A failure leads the form column, where the choices would be: below a long page it would sit out of sight on a phone. */}
-        {errorNotice}
+        {/* A failure leads the form column, where the choices would be: below a long page it would sit out of sight on a phone.
+            A flow step says it under its fields instead (lab o-fail). */}
+        {flowStepBody ? null : errorNotice}
         {props.startFromPending ? <ItemGroup surface="none"><SurfaceStateCard kind="loading" size="line" testID="managed-config.start-from-pending"
             title={t('managedMachines.options.loading', { provider: title })} /></ItemGroup> : flowStepBody ?? <>
         {props.startFrom ? <ManagedStartFromSection testID="managed-config.start-from" presets={props.startFrom.presets}
@@ -1936,7 +1940,7 @@ function ManagedFlowConnectAccount(props: Readonly<{ provider: string; mark?: Re
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
     return <ManagedFlowField label={t('managedMachines.config.account')}>
-        <HappierInlineStateRow theme={pluginTheme} placement="list" testID={props.testID} leading={props.mark}
+        <HappierInlineStateRow theme={pluginTheme} placement="card" testID={props.testID} leading={props.mark}
             title={t('managedOneOff.connectFirst', { provider: props.provider })}
             subtitle={t('managedOneOff.connectFirstHint', { provider: props.provider })}
             action={{ label: t('managedOneOff.connectProvider', { provider: props.provider }), onPress: props.onConnect,

@@ -174,3 +174,28 @@ it('keeps the height a loading placeholder stood at when its answer is shorter, 
     await sheet.close();
   }
 });
+
+it('fits a top-placed flow sheet to its content again after a press, so closing a disclosure gives its room back (owner ruling 2026-12-06)', async () => {
+  const sheet = await renderCard(({ loading }) => (
+    <ModalCardFrame scrollHost="bounded" screenKey="step-2" topPlacementDepth={0} dimensions={{ maxHeightRatio: 0.9 }}
+      title="Start a Vercel sandbox">
+      <View testID={loading ? 'more-open' : 'more-closed'} />
+    </ModalCardFrame>
+  ));
+  try {
+    // More settings is open: the step stands taller.
+    layout.cardHeight = 620;
+    await sheet.render(true);
+    await sheet.deliverLayout();
+    // The person presses More settings again to close it, and the step lays out at its closed height.
+    await act(async () => {
+      document.querySelector('[data-testid="more-open"]')!.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    });
+    layout.cardHeight = 430;
+    await sheet.render(false);
+    await sheet.deliverLayout();
+    expect(sheet.card().style.minHeight).not.toBe('620px');
+  } finally {
+    await sheet.close();
+  }
+});
