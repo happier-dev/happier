@@ -48,6 +48,7 @@ import {
   useWorkbenchLocation,
   useWorkbenchStagedCell,
 } from '../hooks.js';
+import { sameWorkbenchRowQuery } from '../location.js';
 import type { WorkbenchChange, WorkbenchLocation } from '../models.js';
 import { CellText, presentCell } from './cells.js';
 import { gridRowKey, isIdentifierColumn, namingColumnIndex, useGridAnatomy } from './grid.js';
@@ -65,6 +66,7 @@ type PageRow = ReturnType<typeof useRelationPage>['rows'][number];
 const EMPTY_SET: ReadonlySet<string> = new Set();
 const NO_UNIQUE: readonly string[] = [];
 const NO_INCOMING: readonly DatabaseIncomingForeignKeyV1[] = Object.freeze([]);
+const NO_PREVIOUS_PAGES: readonly WorkbenchLocation[] = Object.freeze([]);
 
 
 const StagedCell = React.memo(function StagedCell(
@@ -568,10 +570,9 @@ export function RelationData(
     const column = columnKey ?? page.columns[0]?.name;
     if (column !== undefined) columnWidths.commit(column, width);
   }, [columnWidths.commit, page.columns]);
-  const [previous, setPrevious] = React.useState<
-    readonly WorkbenchLocation['page'][]
-  >([]);
-  React.useEffect(() => { setPrevious(pages => pages.length ? [] : pages); }, [location.conditions]);
+  const [pageHistory, setPageHistory] = React.useState(NO_PREVIOUS_PAGES);
+  const priorPage = pageHistory.at(-1);
+  const previous = priorPage && sameWorkbenchRowQuery(priorPage, location) ? pageHistory : NO_PREVIOUS_PAGES;
   const renderCell = React.useCallback((row: PageRow, column: PageColumn, index: number) => (
     <StagedCell reviewKey={reviewKey} row={row} column={column} index={index} translate={translate} />
   ), [reviewKey, translate]);
@@ -628,7 +629,7 @@ export function RelationData(
         ? completeness.continuation
         : undefined;
     if (!continuation) return;
-    setPrevious((held) => [...held, location.page]);
+    setPageHistory([...previous, location]);
     void location.navigate({
       page: {
         rows: location.page.rows,
@@ -636,12 +637,12 @@ export function RelationData(
         continuation,
       },
     });
-  }, [completeness, location, page.rows.length]);
+  }, [completeness, location, page.rows.length, previous]);
   const back = React.useCallback(() => {
     const last = previous[previous.length - 1];
     if (!last) return;
-    setPrevious((held) => held.slice(0, -1));
-    void location.navigate({ page: last });
+    setPageHistory(previous.slice(0, -1));
+    void location.navigate({ page: last.page });
   }, [location, previous]);
   if (page.status === 'unavailable') {
     return (

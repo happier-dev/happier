@@ -3732,6 +3732,61 @@ describe('Database workbench surfaces', () => {
       await fixture.dispose();
     }
   });
+  it('starts fresh pagination after sorting and goes back only within the new order', async () => {
+    const measured = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1440);
+    const daemon = daemonAnswers([descriptor]);
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'data-paging', mountNonce: 'data-paging' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'data/public/invoices',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID,
+      }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...connectionResourceHandlers(),
+        replacePageLocation: async ({ subPath }) => subPath,
+        executeAction: async request => {
+          const answer = await daemon(request);
+          if (request.action !== databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)) return answer;
+          const result = DatabaseOperationResultV1Schema.parse(answer);
+          if (!result.ok || result.operation !== 'rows.read') throw new Error('Expected rows');
+          const input = request.input as Record<string, JsonValue>;
+          const { target, relation, columns, order } = input;
+          const page = input.page as { continuation?: { offset: number } };
+          return projectNativeJsonValueForTransport({ ...result, result: { ...result.result,
+            completeness: { complete: false, reason: 'page', continuation: {
+              kind: 'offset', offset: (page.continuation?.offset ?? 0) + 1,
+              binding: { target, relation, columns, order },
+            } },
+          } });
+        },
+      },
+    });
+    try {
+      await settle(20);
+      const previous = () => fixture.getByRole('button', { name: 'Previous rows' });
+      const next = async () => {
+        await fixture.press(await fixture.getByRole('button', { name: 'Next rows' }));
+        await settle(20);
+      };
+      await next();
+      await next();
+      expect((await previous()).state?.disabled).not.toBe(true);
+      await fixture.press(await fixture.getByRole('button', { name: 'number' }));
+      await settle(20);
+      expect((await previous()).state?.disabled).toBe(true);
+      await next();
+      await fixture.press(await previous());
+      await settle(20);
+      expect((await previous()).state?.disabled).toBe(true);
+    } finally {
+      await fixture.dispose();
+      measured.mockRestore();
+    }
+  });
   it('names a narrow row by the column that tells rows apart, not by its key (lab dbBrowse/gridp)', async () => {
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'named-rows', mountNonce: 'named-rows' },
