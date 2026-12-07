@@ -8,6 +8,7 @@ import { db } from "@/storage/db";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import type { Prisma } from "@prisma/client";
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
+import { readRuntimeHomeBaseEnv } from "@/app/home/settings/startupHomeEnv";
 import { isSessionTranscriptShareable, SESSION_TRANSCRIPT_PUBLICATION_SELECT } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { buildSessionReadableAccountWhereInTx } from "./sessionAccessWhere";
 import type { SessionCollectiveAccessSnapshot } from "./sessionAccessWhere";
@@ -66,7 +67,8 @@ export const SESSION_ACCESS_SESSION_BATCH_SIZE = 200;
  * effective either way, so 0.2-created shares remain readable.
  */
 export function isSessionCollaborationEnabled(): boolean {
-    return isServerFeatureEnabledForRequest("sharing.session", process.env);
+    const frozenBase = readRuntimeHomeBaseEnv();
+    return isServerFeatureEnabledForRequest("sharing.session", frozenBase ?? process.env);
 }
 
 /** Lane 01 owns minting the cutoff; this owner alone interprets it. */
@@ -556,9 +558,31 @@ function sourceKey(source: SessionAccessSource): string {
     return "owner";
 }
 
+const OWNER_ONLY_SOURCES: readonly SessionAccessSource[] = Object.freeze([{ kind: "owner" }]);
+const EMPTY_RELATIONSHIP_KINDS: readonly ("direct" | "team" | "group")[] = Object.freeze([]);
+const EMPTY_TEAM_QUALIFICATIONS: SessionTeamQualifications = new Map();
+let cachedOwnerOnlyCapabilities: Readonly<Record<SessionCapability, boolean>> | null = null;
+function getOwnerOnlyCapabilities(): Readonly<Record<SessionCapability, boolean>> {
+    if (cachedOwnerOnlyCapabilities === null) {
+        cachedOwnerOnlyCapabilities = Object.freeze(projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }));
+    }
+    return cachedOwnerOnlyCapabilities;
+}
+
 /** Same-grant capability rules prevent combining Admin and delegated Edit into escalation. */
 function projectApplicableSessionGrants(accountId: string, sessionId: string, owner: boolean, grants: readonly ApplicableSessionGrant[]): EffectiveSessionAccess | null {
     if (!owner && grants.length === 0) return null;
+    if (owner && grants.length === 0) {
+        return {
+            accountId,
+            sessionId,
+            level: "owner",
+            relationshipKinds: EMPTY_RELATIONSHIP_KINDS,
+            audienceContext: null,
+            sources: OWNER_ONLY_SOURCES,
+            capabilities: getOwnerOnlyCapabilities(),
+        };
+    }
     const ordered = [...grants].sort((left, right) =>
         SESSION_ACCESS_LEVEL_ORDER.indexOf(right.accessLevel) - SESSION_ACCESS_LEVEL_ORDER.indexOf(left.accessLevel)
         || sourceKey(left.source).localeCompare(sourceKey(right.source)));
@@ -614,6 +638,7 @@ interface SessionGrantContribution {
 
 /** Storage filters supply current lifecycle facts; Session alone adds its strict history horizon. */
 function matchSessionGrantContributions(row: SessionAccessProjectionRow, accountId: string, collective: boolean): SessionGrantContribution[] {
+    if (row.grants.length === 0) return [];
     const projected = projectResourceGrantRows(row.grants);
     const facts: { principal: ResourceGrantPrincipalFacts; contribution: SessionGrantContribution }[] = projected.accountGrants.map(grant => ({
         principal: { kind: 'account', accountId: grant.accountId, active: isActiveHomeAccountStatus(grant.account.status) },
@@ -777,10 +802,21 @@ async function resolveSessionAccessCapabilityDecisionsFromRow(reader: Tx, actor:
     const independent = runtimeAccess ?? ((owner && isActiveHomeAccountStatus(row.account.status)) || (!owner && shareable)
         ? projectApplicableSessionGrants(actor.accountId, row.id, owner, contributions.filter(item => !item.team).map(item => item.grant)) : null);
     const independentAccess = independent ? { ...independent, primaryTeamId: row.primaryTeamId ?? null } : null;
-    const qualifications = teamQualifications ?? await qualifySessionTeamAuthenticationsInTx(reader, {
-        accountId: actor.accountId, authentication: actor.authentication,
-        teams: contributions.flatMap(({ team }) => team ? [team] : []),
-    });
+    let qualificationTeams: Array<Readonly<{ id: string; authenticationPolicy: unknown }>> | null = null;
+    if (teamQualifications === undefined && contributions.length > 0) {
+        for (let i = 0; i < contributions.length; i += 1) {
+            const team = contributions[i]!.team;
+            if (team) (qualificationTeams ??= []).push(team);
+        }
+    }
+    const qualifications = teamQualifications ?? (
+        qualificationTeams === null
+            ? EMPTY_TEAM_QUALIFICATIONS
+            : await qualifySessionTeamAuthenticationsInTx(reader, {
+                accountId: actor.accountId, authentication: actor.authentication,
+                teams: qualificationTeams,
+            })
+    );
     const grants: ApplicableSessionGrant[] = [];
     const unqualified: {
         capabilities: EffectiveSessionAccess['capabilities'];
@@ -921,7 +957,9 @@ export async function resolveSessionAccessCapabilitiesForRowsInTx(reader: Tx, ac
     const teams = principal || requests.every(request => request.accessMode === 'legacy_owner_or_direct') ? [] : rows
         .filter(row => row.accountId !== actor.accountId && isSessionTranscriptShareable(row))
         .flatMap(sessionGrantTeams);
-    const qualifications = await qualifySessionTeamAuthenticationsInTx(reader, { ...actor, teams });
+    const qualifications = teams.length === 0
+        ? EMPTY_TEAM_QUALIFICATIONS
+        : await qualifySessionTeamAuthenticationsInTx(reader, { ...actor, teams });
     for (const row of rows) {
         const decisions = await resolveSessionAccessCapabilityDecisionsFromRow(reader, { ...actor, sessionId: row.id }, requests, row, qualifications);
         decisions.forEach((decision, index) => results[index]!.set(row.id, decision));

@@ -12,8 +12,66 @@ import { resolveMachineAdmissionInTx, resolveMachineTargetAdmissionsInTx } from 
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import type { MachineAdmission } from '@happier-dev/protocol/machines/machineAccessV1';
+import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { getDbProviderFromEnv } from '@/storage/db';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
+
+let resolvedReceiptSchema: typeof SessionInputAdmissionReceiptV1Schema | null = null;
+function getReceiptSchema(): typeof SessionInputAdmissionReceiptV1Schema {
+    if (resolvedReceiptSchema === null) {
+        void SessionInputAdmissionReceiptV1Schema._zod;
+        resolvedReceiptSchema = getResolvedLazyDefinitionValue(
+            SessionInputAdmissionReceiptV1Schema,
+        ) as typeof SessionInputAdmissionReceiptV1Schema;
+    }
+    return resolvedReceiptSchema;
+}
+
+let resolvedStoredReceiptSchema: typeof SessionInputAdmissionReceiptV1Schema | null = null;
+function getStoredReceiptSchema(): typeof SessionInputAdmissionReceiptV1Schema {
+    if (resolvedStoredReceiptSchema === null) {
+        const stored = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema);
+        void stored._zod;
+        resolvedStoredReceiptSchema = getResolvedLazyDefinitionValue(
+            stored,
+        ) as typeof SessionInputAdmissionReceiptV1Schema;
+    }
+    return resolvedStoredReceiptSchema;
+}
+
+let resolvedMachineTargetSchema: typeof SessionInputMachineTargetV1Schema | null = null;
+function getMachineTargetSchema(): typeof SessionInputMachineTargetV1Schema {
+    if (resolvedMachineTargetSchema === null) {
+        void SessionInputMachineTargetV1Schema._zod;
+        resolvedMachineTargetSchema = getResolvedLazyDefinitionValue(
+            SessionInputMachineTargetV1Schema,
+        ) as typeof SessionInputMachineTargetV1Schema;
+    }
+    return resolvedMachineTargetSchema;
+}
+
+let resolvedStoredMachineTargetSchema: typeof SessionInputMachineTargetV1Schema | null = null;
+function getStoredMachineTargetSchema(): typeof SessionInputMachineTargetV1Schema {
+    if (resolvedStoredMachineTargetSchema === null) {
+        const stored = createStoredReadSchema(SessionInputMachineTargetV1Schema);
+        void stored._zod;
+        resolvedStoredMachineTargetSchema = getResolvedLazyDefinitionValue(
+            stored,
+        ) as typeof SessionInputMachineTargetV1Schema;
+    }
+    return resolvedStoredMachineTargetSchema;
+}
+
+let resolvedLifecycleReasonSchema: typeof MachineDeletedSessionLifecycleReasonSchema | null = null;
+function getLifecycleReasonSchema(): typeof MachineDeletedSessionLifecycleReasonSchema {
+    if (resolvedLifecycleReasonSchema === null) {
+        void MachineDeletedSessionLifecycleReasonSchema._zod;
+        resolvedLifecycleReasonSchema = getResolvedLazyDefinitionValue(
+            MachineDeletedSessionLifecycleReasonSchema,
+        ) as typeof MachineDeletedSessionLifecycleReasonSchema;
+    }
+    return resolvedLifecycleReasonSchema;
+}
 
 /** A Machine admission the caller already decided in this request for one exact actor and Machine. */
 type AdmittedMachine = Extract<MachineAdmission, { kind: 'admitted' }>;
@@ -62,7 +120,7 @@ async function resolveSessionInputMachineTargetInTx(tx: Tx, input: PlacementTupl
     }
     const homeId = await readCurrentServerIdentityId(process.env, tx);
     if (!homeId) return undefined;
-    return SessionInputMachineTargetV1Schema.parse({ ...binding, homeId, installationId });
+    return getMachineTargetSchema().parse({ ...binding, homeId, installationId });
 }
 
 /** Retained placement cannot follow a replacement installation or another Home. */
@@ -121,7 +179,7 @@ export async function areCurrentSessionInputMachineTargetsInTx(tx: Tx, targets: 
             ? !machine || machine.replacedByMachineId !== null || machine.installationId !== target.installationId
             : !bindings.has(bindingKey(target)) || admission?.kind !== 'admitted' || admission.installationId !== target.installationId) return false;
         if (session.runtimeMachineTarget == null) return true;
-        const committed = createStoredReadSchema(SessionInputMachineTargetV1Schema).safeParse(session.runtimeMachineTarget);
+        const committed = getStoredMachineTargetSchema().safeParse(session.runtimeMachineTarget);
         return committed.success && sameMachineTarget(committed.data, target);
     });
 }
@@ -136,7 +194,7 @@ export function readRetainedCommittedSessionInputMachineTarget(session: Readonly
     id: string; accountId: string; runtimeMachineTarget: unknown;
 }>): SessionInputMachineTargetV1 | undefined {
     if (session.runtimeMachineTarget == null) return undefined;
-    const stored = createStoredReadSchema(SessionInputMachineTargetV1Schema).safeParse(session.runtimeMachineTarget);
+    const stored = getStoredMachineTargetSchema().safeParse(session.runtimeMachineTarget);
     return stored.success && stored.data.sessionId === session.id && stored.data.accountId === session.accountId
         ? stored.data : undefined;
 }
@@ -146,7 +204,7 @@ export function readSessionPlacementLifecycleReason(session: Readonly<{
 }>) {
     const stored = session.runtimeMachineTarget;
     if (!stored || typeof stored !== 'object' || !('lifecycleStateReason' in stored)) return undefined;
-    const reason = MachineDeletedSessionLifecycleReasonSchema.safeParse(stored.lifecycleStateReason);
+    const reason = getLifecycleReasonSchema().safeParse(stored.lifecycleStateReason);
     return reason.success && readRetainedCommittedSessionInputMachineTarget(session) ? reason.data : undefined;
 }
 
@@ -186,7 +244,8 @@ export async function resolveCommittedSessionInputMachineTargetInTx(tx: Tx,
 }
 
 export function readStoredSessionInputAdmissionReceipt(value: unknown): SessionInputAdmissionReceiptV1 | undefined {
-    const parsed = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(value);
+    if (value === null || value === undefined) return undefined;
+    const parsed = getStoredReceiptSchema().safeParse(value);
     return parsed.success ? parsed.data : undefined;
 }
 
@@ -231,14 +290,14 @@ export function buildSessionInputAdmissionReceipt(input: (
     const constraints = models !== null || permissionModes !== null
         ? { callerInputConstraints: { models, permissionModes } } : {};
     if (input.issuer === "authenticatedMachine") {
-        return SessionInputAdmissionReceiptV1Schema.parse({ v: 1, issuer: input.issuer, ...constraints,
+        return getReceiptSchema().parse({ v: 1, issuer: input.issuer, ...constraints,
             ...(input.nextTurnNote ? { nextTurnNote: input.nextTurnNote } : {}),
             ...(input.admittedTarget ? { admittedTarget: input.admittedTarget } : {}) });
     }
     if (!input.access.capabilities.submitAgentInput || input.access.level === "view") {
         throw new TypeError("Session input admission requires current input capability");
     }
-    return SessionInputAdmissionReceiptV1Schema.parse({
+    return getReceiptSchema().parse({
         v: 1,
         issuer: input.issuer,
         actorAccountId: input.access.accountId,
@@ -261,7 +320,7 @@ export function projectSessionInputAdmissionReceipt(value: unknown): Readonly<{ 
         const { followSources: _privateFollowSources, followRelations: _privateFollowRelations, ...attribution } = value as Record<string, unknown>;
         publicReceipt = attribution;
     }
-    return { inputAdmissionReceipt: createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).parse(publicReceipt) };
+    return { inputAdmissionReceipt: getStoredReceiptSchema().parse(publicReceipt) };
 }
 
 /** Relationship changes never change the identity of an already admitted input. */

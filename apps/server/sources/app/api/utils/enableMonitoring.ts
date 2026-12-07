@@ -17,7 +17,7 @@ import {
     sendDatabaseReadinessResponse,
 } from "@/app/monitoring/readiness";
 import { isShutdown } from "@/utils/process/shutdown";
-import { recordWebLatencyPhase, withWebLatencyTrace } from '@/utils/webLatencyTrace';
+import { isWebLatencyTraceEnabled, recordWebLatencyPhase, withWebLatencyTrace } from '@/utils/webLatencyTrace';
 
 import { log } from "@/utils/logging/log";
 import {
@@ -67,7 +67,9 @@ export function enableMonitoring(app: Fastify, options: EnableMonitoringOptions 
         // share one label rather than retaining caller-controlled URL identities.
         const route = finishRuntimeHttpRequest(reply.raw) ?? (request.routeOptions?.url || 'unmatched');
         const status = reply.statusCode.toString();
-        recordWebLatencyPhase(`http.${method}.${route}`, duration * 1000);
+        if (isWebLatencyTraceEnabled()) {
+            recordWebLatencyPhase(`http.${method}.${route}`, duration * 1000);
+        }
 
         // Increment request counter
         httpRequestsCounter.inc({ method, route, status });

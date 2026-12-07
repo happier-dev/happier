@@ -34,7 +34,8 @@ import { reconcileAutonomousExchangeAcceptedTurnInTx } from "@/app/session/pendi
 import { observeCreateSessionMessageStage } from "@/app/monitoring/metrics/sessionWriteMetrics";
 import { db } from "@/storage/db";
 import { afterTx, inReadSnapshot, inTx, transactionResult, type TransactionResult, type Tx } from "@/storage/inTx";
-import { getDbProviderFromEnv, isPrismaErrorCode, prismaRuntime } from "@/storage/prisma";
+import { getDbProviderFromEnv, isPrismaErrorCode, isPrismaUniqueConstraintError, prismaRuntime } from "@/storage/prisma";
+import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { readPrismaUniqueConstraint } from "@/storage/prismaErrors";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import type { SessionTranscriptSurfaceItemReferenceInputV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
@@ -612,18 +613,57 @@ type SessionMessageWriteRowInput = Omit<
     rowRevision?: bigint;
 }>;
 
+let resolvedTranscriptProvenanceSchema: typeof SessionTranscriptObservationProvenanceV1Schema | null = null;
+function getTranscriptProvenanceSchema(): typeof SessionTranscriptObservationProvenanceV1Schema {
+    if (resolvedTranscriptProvenanceSchema === null) {
+        void SessionTranscriptObservationProvenanceV1Schema._zod;
+        resolvedTranscriptProvenanceSchema = getResolvedLazyDefinitionValue(
+            SessionTranscriptObservationProvenanceV1Schema,
+        ) as typeof SessionTranscriptObservationProvenanceV1Schema;
+    }
+    return resolvedTranscriptProvenanceSchema;
+}
+
+let resolvedStoredInputAdmissionReceiptSchema: typeof SessionInputAdmissionReceiptV1Schema | null = null;
+function getStoredInputAdmissionReceiptSchema(): typeof SessionInputAdmissionReceiptV1Schema {
+    if (resolvedStoredInputAdmissionReceiptSchema === null) {
+        const storedRead = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema);
+        void storedRead._zod;
+        resolvedStoredInputAdmissionReceiptSchema = getResolvedLazyDefinitionValue(
+            storedRead,
+        ) as typeof SessionInputAdmissionReceiptV1Schema;
+    }
+    return resolvedStoredInputAdmissionReceiptSchema;
+}
+
+let resolvedUsageTimingBoundsSchema: typeof UsageTimingBoundsV1Schema | null = null;
+function getUsageTimingBoundsSchema(): typeof UsageTimingBoundsV1Schema {
+    if (resolvedUsageTimingBoundsSchema === null) {
+        void UsageTimingBoundsV1Schema._zod;
+        resolvedUsageTimingBoundsSchema = getResolvedLazyDefinitionValue(
+            UsageTimingBoundsV1Schema,
+        ) as typeof UsageTimingBoundsV1Schema;
+    }
+    return resolvedUsageTimingBoundsSchema;
+}
+
 function toSessionMessageWriteRow(row: SessionMessageWriteRowInput): SessionMessageWriteRow {
     const {
         transcriptObservationProvenance: rawProvenance,
         rowRevision: _rowRevision,
         ...rest
     } = row;
-    const provenance = SessionTranscriptObservationProvenanceV1Schema.safeParse(rawProvenance);
+    const provenance = rawProvenance === null || rawProvenance === undefined
+        ? null
+        : getTranscriptProvenanceSchema().safeParse(rawProvenance);
+    const parsedReceipt = row.inputAdmissionReceipt === null || row.inputAdmissionReceipt === undefined
+        ? null
+        : getStoredInputAdmissionReceiptSchema().safeParse(row.inputAdmissionReceipt).data ?? null;
     return {
         ...rest,
         messageRole: parseSessionMessageRole(row.messageRole),
-        inputAdmissionReceipt: createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(row.inputAdmissionReceipt).data ?? null,
-        ...(provenance.success ? { transcriptObservationProvenance: provenance.data } : {}),
+        inputAdmissionReceipt: parsedReceipt,
+        ...(provenance?.success ? { transcriptObservationProvenance: provenance.data } : {}),
     };
 }
 
@@ -1422,7 +1462,7 @@ function readUniqueConstraintNames(error: unknown): string[] {
 /** A P2002 naming SessionMessage (sessionId, localId). A violation that names no constraint
  * stays a candidate; the create path's winner comparison adjudicates it from current rows. */
 function isSessionMessageLocalIdConflict(error: unknown): boolean {
-    if (!isPrismaErrorCode(error, "P2002")) return false;
+    if (!isPrismaErrorCode(error, "P2002") && !isPrismaUniqueConstraintError(error)) return false;
     const names = readUniqueConstraintNames(error).join(",");
     return names === "" || (names.includes("localId") && names.includes("sessionId"));
 }
@@ -1861,7 +1901,7 @@ async function createSessionMessageAttempt(
     params: CreateSessionMessageParams,
     retryOnRowRevisionRace: boolean,
 ): Promise<CreateSessionMessageResult> {
-    if (params.usageTimingV1 !== undefined && params.usageTimingV1 !== null && !UsageTimingBoundsV1Schema.safeParse(params.usageTimingV1).success) return { ok: false, error: 'invalid-params' };
+    if (params.usageTimingV1 !== undefined && params.usageTimingV1 !== null && !getUsageTimingBoundsSchema().safeParse(params.usageTimingV1).success) return { ok: false, error: 'invalid-params' };
     const totalStartedAt = Date.now();
     const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
     const actorUserId = typeof params.actorUserId === "string" ? params.actorUserId : "";

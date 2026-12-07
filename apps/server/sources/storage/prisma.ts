@@ -74,10 +74,25 @@ export function getActivePrismaRuntime(): typeof import("@prisma/client").Prisma
 }
 
 function forwardExtendedClient(client: PrismaClientType, extended: object): PrismaClientType {
+    const propertyCache = new Map<PropertyKey, unknown>();
     return new Proxy(client, {
         get(_target, property) {
+            const cached = propertyCache.get(property);
+            if (cached !== undefined) return cached;
             const value = Reflect.get(extended, property, extended);
-            return typeof value === "function" ? value.bind(extended) : value;
+            if (typeof value === "function") {
+                const bound = value.bind(extended);
+                propertyCache.set(property, bound);
+                return bound;
+            }
+            if (value !== null && typeof value === "object") {
+                propertyCache.set(property, value);
+            }
+            return value;
+        },
+        set(_target, property, value) {
+            propertyCache.delete(property);
+            return Reflect.set(extended, property, value, extended);
         },
     });
 }
@@ -85,10 +100,17 @@ function forwardExtendedClient(client: PrismaClientType, extended: object): Pris
 function withRuntimeQueryDiagnostics(client: PrismaClientType): PrismaClientType {
     const diagnosed = withSharedQaSchemaDiagnostics(client);
     if (!isSqlTelemetryEnabled()) return diagnosed;
+    let cachedRuntime: typeof import("@prisma/client").Prisma | null = null;
+    let cachedModels: typeof defaultPrismaRuntime.dmmf.datamodel.models | null = null;
     return forwardExtendedClient(diagnosed, diagnosed.$extends({
         query: {
             $allOperations({ args, query, model, operation }) {
-                const models = getActivePrismaRuntime().dmmf.datamodel.models;
+                const runtime = getActivePrismaRuntime();
+                if (runtime !== cachedRuntime || cachedModels === null) {
+                    cachedRuntime = runtime;
+                    cachedModels = runtime.dmmf.datamodel.models;
+                }
+                const models = cachedModels;
                 try {
                     recordSqlOrmOperation(model, operation, args, models);
                 } catch { /* Diagnostics cannot change the operation's result. */ }
@@ -181,6 +203,7 @@ function runtimeClientOptions(): Pick<PrismaClientConstructionOptions, "observeS
 }
 
 let _db: ReturnType<typeof withSharedQaSchemaDiagnostics> | null = null;
+let _dbPropertyCache: Map<PropertyKey, unknown> | null = null;
 let _pglite: PGlite | null = null;
 let _pgliteServer: FramedPgliteSocketServer | null = null;
 let _provider: DbProvider | null = null;
@@ -211,8 +234,18 @@ export const db: PrismaClientType = new Proxy({} as PrismaClientType, {
                 "Database client is not initialized. Call initDbPostgres(), initDbMysql(), initDbSqlite(), or initDbPglite() before using db.",
             );
         }
+        const cached = _dbPropertyCache?.get(prop);
+        if (cached !== undefined) return cached;
         const value = (_db as any)[prop];
-        return typeof value === "function" ? value.bind(_db) : value;
+        if (typeof value === "function") {
+            const bound = value.bind(_db);
+            _dbPropertyCache?.set(prop, bound);
+            return bound;
+        }
+        if (value !== null && typeof value === "object") {
+            _dbPropertyCache?.set(prop, value);
+        }
+        return value;
     },
     set(_target, prop, value) {
         if (!_db) {
@@ -220,6 +253,7 @@ export const db: PrismaClientType = new Proxy({} as PrismaClientType, {
                 "Database client is not initialized. Call initDbPostgres(), initDbMysql(), initDbSqlite(), or initDbPglite() before using db.",
             );
         }
+        _dbPropertyCache?.delete(prop);
         (_db as any)[prop] = value;
         return true;
     },
@@ -238,6 +272,7 @@ export function initDbPostgres(
         postgresApplicationName: resolvePostgresServerApplicationName(),
     });
     _db = withRuntimeQueryDiagnostics(client);
+    _dbPropertyCache = new Map();
     registerDatabasePoolStatsReader(poolStats);
     activePrismaRuntime = defaultPrismaRuntime;
     initializeConnectionPool("postgres");
@@ -252,6 +287,7 @@ async function initDbFromGeneratedClient(provider: "mysql" | "sqlite"): Promise<
     _db = withRuntimeQueryDiagnostics(
         provider === "sqlite" ? withSqliteCommittedWriteSignal(generated.client) : generated.client,
     );
+    _dbPropertyCache = new Map();
     registerDatabasePoolStatsReader(generated.poolStats);
     activePrismaRuntime = generated.prisma;
     initializeConnectionPool(provider);
@@ -393,6 +429,7 @@ export async function initDbPglite(): Promise<void> {
             _pgliteServer = server;
             _provider = "pglite";
             _db = withRuntimeQueryDiagnostics(prismaClient);
+            _dbPropertyCache = new Map();
             registerDatabasePoolStatsReader(poolStats);
             activePrismaRuntime = defaultPrismaRuntime;
             initializeConnectionPool("pglite");
@@ -624,6 +661,7 @@ export async function shutdownDbClient(): Promise<void> {
     }
     const client = _db;
     _db = null;
+    _dbPropertyCache = null;
     _provider = null;
     _connectionPool = null;
     activePrismaRuntime = null;
@@ -639,6 +677,7 @@ export async function shutdownDbPglite(): Promise<void> {
     }
     const client = _db;
     _db = null;
+    _dbPropertyCache = null;
     _provider = null;
     _connectionPool = null;
     activePrismaRuntime = null;

@@ -1,7 +1,24 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
+import { readRuntimeHomeBaseEnv } from '@/app/home/settings/startupHomeEnv';
 import { log, logger } from '@/utils/logging/log';
 import { readPrismaDriverErrorCause } from '@/storage/prismaErrors';
+
+let cachedFrozenTraceEnv: object | null = null;
+let cachedFrozenTraceEnabled = false;
+
+/** O(1) check against the frozen post-startup env snapshot; live `process.env` when unfrozen. */
+export function isWebLatencyTraceEnabled(): boolean {
+    const frozenBase = readRuntimeHomeBaseEnv();
+    if (frozenBase !== null) {
+        if (frozenBase !== cachedFrozenTraceEnv) {
+            cachedFrozenTraceEnv = frozenBase;
+            cachedFrozenTraceEnabled = frozenBase.HAPPIER_WEB_LATENCY_TRACE === '1';
+        }
+        return cachedFrozenTraceEnabled;
+    }
+    return process.env.HAPPIER_WEB_LATENCY_TRACE === '1';
+}
 
 import type { SqlTelemetryAccumulator } from '@/utils/sqlTelemetry';
 
@@ -132,25 +149,28 @@ export function recordWebLatencySqliteStatementAttempt(): void {
 
 /** Only explicitly selected owners emit driver detail in an existing request trace. */
 export function withWebLatencyDriverStatements<T>(operation: () => T): T {
+    if (!isWebLatencyTraceEnabled()) return operation();
     const current = context.getStore();
-    return process.env.HAPPIER_WEB_LATENCY_TRACE === '1' && current?.requestId && logger.isLevelEnabled('trace')
+    return current?.requestId && logger.isLevelEnabled('trace')
         ? context.run({ ...current, driverStatements: true }, operation) : operation();
 }
 
 export function hasWebLatencyDriverStatements(): boolean {
+    if (!isWebLatencyTraceEnabled()) return false;
     return context.getStore()?.driverStatements === true;
 }
 
 /** Only validated trace identities enter SQL; never copy input, Session ids or query values. */
 export function annotateWebLatencyQuery(sql: string): string {
+    if (!isWebLatencyTraceEnabled()) return sql;
     const current = context.getStore();
-    return process.env.HAPPIER_WEB_LATENCY_TRACE === '1' && current?.requestId && current.spanId !== undefined
+    return current?.requestId && current.spanId !== undefined
         ? `${sql}\n/* happier-web-latency:${current.requestId}:${current.spanId} */` : sql;
 }
 
 /** Identify dispatch and its asynchronous descendants; duration covers dispatch only. */
 export function withWebLatencyProducerTrace<T>(producer: string, operation: () => T): T {
-    if (process.env.HAPPIER_WEB_LATENCY_TRACE !== '1') return operation();
+    if (!isWebLatencyTraceEnabled()) return operation();
     // Timers inherit their arming context; a later pass is a new producer.
     return context.run({ requestId: randomUUID(), sequence: { next: 0 } }, () => {
         const started = performance.now();
@@ -162,9 +182,21 @@ export function withWebLatencyProducerTrace<T>(producer: string, operation: () =
     });
 }
 
-export async function timeWebLatencyPhase<T>(phase: string, operation: () => T | PromiseLike<T>, transactionClass?: string,
+export function timeWebLatencyPhase<T>(phase: string, operation: () => T | PromiseLike<T>, transactionClass?: string,
     attempt?: WebLatencyTransactionAttempt, describeResult?: (result: T) => WebLatencyPhaseDetails): Promise<T> {
-    if (process.env.HAPPIER_WEB_LATENCY_TRACE !== '1') return await operation();
+    if (!isWebLatencyTraceEnabled()) {
+        try {
+            const value = operation();
+            return value instanceof Promise ? value : Promise.resolve(value);
+        } catch (error) {
+            return Promise.reject(error);
+        }
+    }
+    return timeWebLatencyPhaseEnabled(phase, operation, transactionClass, attempt, describeResult);
+}
+
+async function timeWebLatencyPhaseEnabled<T>(phase: string, operation: () => T | PromiseLike<T>, transactionClass?: string,
+    attempt?: WebLatencyTransactionAttempt, describeResult?: (result: T) => WebLatencyPhaseDetails): Promise<T> {
     const started = performance.now();
     const parent: ReturnType<typeof context.getStore> = context.getStore()
         ?? (attempt ? { requestId: attempt.requestId, sequence: { next: attempt.attemptId } } : undefined);
@@ -198,27 +230,29 @@ export async function timeWebLatencyPhase<T>(phase: string, operation: () => T |
 
 /** Lifecycle hooks already own their stopwatch; keep their output and scope identical. */
 export function recordWebLatencyPhase(phase: string, elapsedMs: number, transactionClass?: string, details?: WebLatencyPhaseDetails): void {
-    emitWebLatencyPhase(phase, elapsedMs, transactionClass, undefined, undefined, undefined, details);
+    if (!isWebLatencyTraceEnabled()) return;
+    emitWebLatencyPhase(phase, elapsedMs, transactionClass, undefined, undefined, context.getStore(), details);
 }
 
 function emitWebLatencyPhase(phase: string, elapsedMs: number, transactionClass?: string,
-    status?: 'completed' | 'failed', outcome?: Readonly<{ code?: string; sqlState?: string }>, current = context.getStore(),
+    status?: 'completed' | 'failed', outcome?: Readonly<{ code?: string; sqlState?: string }>, current?: ReturnType<typeof context.getStore>,
     details?: WebLatencyPhaseDetails): void {
-    if (process.env.HAPPIER_WEB_LATENCY_TRACE !== '1') return;
+    if (!isWebLatencyTraceEnabled()) return;
+    const active = current === undefined ? context.getStore() : current;
     // Successful per-query/callback timings dominate long-lived diagnostic logs.
     // Keep request summaries and failed spans at debug; full SQL span detail is trace.
     const level = phase.startsWith('db.') && status !== 'failed' ? 'trace' : 'debug';
     try {
         if (!logger.isLevelEnabled(level)) return;
-        const sqliteStatementAttempts = phase.startsWith('http.') ? current?.sequence.sqliteStatementAttempts : undefined;
+        const sqliteStatementAttempts = phase.startsWith('http.') ? active?.sequence.sqliteStatementAttempts : undefined;
         log({ level, module: 'web-latency', phase, elapsedMs,
         ...(sqliteStatementAttempts === undefined ? {} : { sqliteStatementAttempts }),
         ...details,
         ...(transactionClass ? { transactionClass } : {}),
         ...(status ? { status, ...outcome } : {}),
-        ...(current ? { requestId: current.requestId, ...(current.sessionId ? { sessionId: current.sessionId } : {}),
-            ...(current.spanId === undefined ? {} : { spanId: current.spanId }),
-            ...(current.attempt ? { attemptId: current.attempt.attemptId } : {}),
-            ...(current.parentSpanId === undefined ? {} : { parentSpanId: current.parentSpanId }) } : {}),
+        ...(active ? { requestId: active.requestId, ...(active.sessionId ? { sessionId: active.sessionId } : {}),
+            ...(active.spanId === undefined ? {} : { spanId: active.spanId }),
+            ...(active.attempt ? { attemptId: active.attempt.attemptId } : {}),
+            ...(active.parentSpanId === undefined ? {} : { parentSpanId: active.parentSpanId }) } : {}),
     }, '[web-latency]'); } catch { /* Diagnostic only. */ }
 }

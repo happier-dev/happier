@@ -86,13 +86,26 @@ function deepFreezeAdmittedValue<T>(value: T): T {
     return Object.freeze(value);
 }
 
+const concreteAdmitSchemas = new WeakMap<object, { parse(value: unknown): unknown }>();
+
+function unwrapAdmitSchema<TSchema extends { parse(value: unknown): unknown }>(schema: TSchema): { parse(value: unknown): unknown } {
+    const cached = concreteAdmitSchemas.get(schema);
+    if (cached !== undefined) return cached;
+    const concrete = resolveConcreteZodSchema(schema);
+    const resolved = concrete !== null && typeof concrete === 'object' && typeof (concrete as { parse?: unknown }).parse === 'function'
+        ? (concrete as { parse(value: unknown): unknown })
+        : schema;
+    concreteAdmitSchemas.set(schema, resolved);
+    return resolved;
+}
+
 /**
  * Parse a response once at its producer. When `schema` is the route's declared schema for the
  * status sent, the response serializer emits this object without parsing it again. Any other
  * payload (unadmitted, admitted by another schema, or replaced by a hook) is still parsed there.
  */
 export function admitResponse<TSchema extends { parse(value: unknown): unknown }>(schema: TSchema, value: unknown): ReturnType<TSchema['parse']> {
-    const admitted = schema.parse(value);
+    const admitted = unwrapAdmitSchema(schema).parse(value);
     if (admitted !== null && typeof admitted === 'object') admittedResponses.set(admitted, schema);
     return admitted as ReturnType<TSchema['parse']>;
 }
@@ -107,7 +120,7 @@ export function admitImmutableResponse<TSchema extends { parse(value: unknown): 
     schema: TSchema,
     value: unknown,
 ): ReturnType<TSchema['parse']> {
-    const admitted = schema.parse(value);
+    const admitted = unwrapAdmitSchema(schema).parse(value);
     if (admitted !== null && typeof admitted === 'object') {
         const json = JSON.stringify(admitted);
         // Materialize a detached JSON copy before freezing so shared Zod `.default(...)`
@@ -144,6 +157,7 @@ type NestedMemberOrder = {
 };
 type DeclaredOrder = Readonly<{
     keys: readonly string[];
+    keyIndices: Readonly<Record<string, number>>;
     nested: readonly NestedMemberOrder[];
 }>;
 const declaredOrders = new WeakMap<object, DeclaredOrder | null>();
@@ -190,16 +204,18 @@ function declaredOrder(schema: object): DeclaredOrder | null {
         if (shape !== null && typeof shape === 'object') {
             const shapeRecord = shape as Record<string, unknown>;
             const keys = Object.keys(shapeRecord);
+            const keyIndices = Object.create(null) as Record<string, number>;
             const nested: NestedMemberOrder[] = [];
             for (let i = 0; i < keys.length; i += 1) {
                 const key = keys[i]!;
+                keyIndices[key] = i;
                 const member = shapeRecord[key];
                 if (member !== null && typeof member === 'object') {
                     const inner = innerObjectOrArraySchema(member);
                     if (inner !== null) nested.push({ key, kind: inner.kind, schema: inner.schema });
                 }
             }
-            order = { keys, nested };
+            order = { keys, keyIndices, nested };
         } else {
             order = null;
         }
@@ -226,13 +242,15 @@ function orderObjectWithOrder(order: DeclaredOrder, source: Record<string, unkno
     // Members already in declared order (and unchanged below) keep the producer's object.
     let changed = false;
     let values: Map<string, unknown> | undefined;
+    const proto = Object.getPrototypeOf(source);
+    const isPlain = proto === Object.prototype || proto === null;
     const nested = order.nested;
     for (let index = 0; index < nested.length; index++) {
         const entry = nested[index]!;
         const key = entry.key;
-        if (!Object.hasOwn(source, key)) continue;
         const current = source[key];
         if (current === null || typeof current !== 'object') continue;
+        if (!isPlain && !Object.hasOwn(source, key)) continue;
         let value: unknown;
         if (entry.kind === 'array') {
             if (Array.isArray(current)) {
@@ -259,37 +277,47 @@ function orderObjectWithOrder(order: DeclaredOrder, source: Record<string, unkno
     }
     const keys = order.keys;
     const keyCount = keys.length;
+    const keyIndices = order.keyIndices;
     let sourceKeys: string[] | undefined;
     if (!changed) {
         // Declared members must lead, in declaration order; pass-through members follow.
-        // Avoid allocating `Object.keys(source)` on the common already-ordered plain-object path.
-        const proto = Object.getPrototypeOf(source);
-        if (proto === Object.prototype || proto === null) {
+        // Avoid allocating `Object.keys(source)` or scanning skipped optional keys with `Object.hasOwn`.
+        if (isPlain) {
             let expected = 0;
+            let seenPassthrough = false;
             for (const key in source) {
                 if (expected < keyCount && key === keys[expected]) {
+                    if (seenPassthrough) { changed = true; break; }
                     expected++;
                     continue;
                 }
-                while (expected < keyCount && !Object.hasOwn(source, keys[expected]!)) expected++;
-                if (expected === keyCount) break;
-                if (key !== keys[expected]) { changed = true; break; }
-                expected++;
+                const idx = keyIndices[key];
+                if (idx === undefined) {
+                    seenPassthrough = true;
+                    continue;
+                }
+                if (seenPassthrough || idx < expected) { changed = true; break; }
+                expected = idx + 1;
             }
         } else {
             sourceKeys = Object.keys(source);
             const sourceCount = sourceKeys.length;
             let expected = 0;
+            let seenPassthrough = false;
             for (let index = 0; index < sourceCount; index++) {
                 const key = sourceKeys[index]!;
                 if (expected < keyCount && key === keys[expected]) {
+                    if (seenPassthrough) { changed = true; break; }
                     expected++;
                     continue;
                 }
-                while (expected < keyCount && !Object.hasOwn(source, keys[expected]!)) expected++;
-                if (expected === keyCount) break;
-                if (key !== keys[expected]) { changed = true; break; }
-                expected++;
+                const idx = keyIndices[key];
+                if (idx === undefined) {
+                    seenPassthrough = true;
+                    continue;
+                }
+                if (seenPassthrough || idx < expected) { changed = true; break; }
+                expected = idx + 1;
             }
         }
         if (!changed) return source;
@@ -370,7 +398,8 @@ function compileResponseParser(schema: unknown, declared?: unknown): ResponsePar
 const admittedResponseSerializerCompiler: typeof serializerCompiler = route => {
     const declared = route.schema !== null && typeof route.schema === 'object'
         ? declaredSchemas.get(route.schema) ?? route.schema : route.schema;
-    let validateAndSerialize: ReturnType<typeof serializerCompiler> | undefined;
+    let compiledParser: ResponseParser | null | undefined;
+    let fallbackSerializer: ReturnType<typeof serializerCompiler> | undefined;
     return data => {
         if (data !== null && typeof data === 'object') {
             const admitted = admittedResponses.get(data);
@@ -388,17 +417,19 @@ const admittedResponseSerializerCompiler: typeof serializerCompiler = route => {
                 }
             }
         }
-        validateAndSerialize ??= (() => {
-            const parse = compileResponseParser(route.schema, declared);
-            if (parse === null) return serializerCompiler(route);
-            return (value: unknown) => {
-                const result = parse(value);
-                if (result.error) {
-                    throw new ResponseSerializationError(route.method, route.url, { cause: result.error });
-                }
-                return JSON.stringify(result.data);
-            };
-        })();
-        return validateAndSerialize(data);
+        if (compiledParser === undefined) {
+            compiledParser = compileResponseParser(route.schema, declared);
+            if (compiledParser === null) {
+                fallbackSerializer = serializerCompiler(route);
+            }
+        }
+        if (compiledParser === null) {
+            return fallbackSerializer!(data);
+        }
+        const result = compiledParser(data);
+        if (result.error) {
+            throw new ResponseSerializationError(route.method, route.url, { cause: result.error });
+        }
+        return JSON.stringify(result.data);
     };
 };

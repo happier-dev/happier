@@ -77,6 +77,8 @@ export type TrackedEnvSnapshot = Readonly<{
     systemRecordsV1Active: boolean;
     signingKeyExpiresAtMs: number | null;
     signingKeyWasExpired: boolean;
+    /** True when `env` itself is a direct frozen object (`Object.isFrozen(env)`), enabling O(1) identity hits. */
+    frozenEnv?: NodeJS.ProcessEnv;
     /** Single-layer HomeConfigOverlay revision captured when this snapshot was built. */
     overlayRevision?: number;
     /** Backing base object of the captured single-layer overlay. */
@@ -206,6 +208,7 @@ export function createTrackedEnvProxy(env: NodeJS.ProcessEnv) {
                 dedupedHasValues.push(hasValues[i]!);
             }
             if (!unwrappedSingleLayer) {
+                const isDirectFrozenEnv = overlay === null && env !== process.env && Object.isFrozen(env);
                 return {
                     getKeys,
                     getValues,
@@ -214,6 +217,7 @@ export function createTrackedEnvProxy(env: NodeJS.ProcessEnv) {
                     systemRecordsV1Active,
                     signingKeyExpiresAtMs,
                     signingKeyWasExpired: signingKeyExpiresAtMs !== null && Date.now() >= signingKeyExpiresAtMs,
+                    ...(isDirectFrozenEnv ? { frozenEnv: env } : {}),
                 };
             }
             const overlayBaseFrozen = overlay.base !== process.env && Object.isFrozen(overlay.base);
@@ -274,6 +278,9 @@ export function matchesTrackedEnvSnapshot(
         && (Date.now() >= snapshot.signingKeyExpiresAtMs) !== snapshot.signingKeyWasExpired
     ) {
         return false;
+    }
+    if (snapshot.frozenEnv !== undefined && env === snapshot.frozenEnv) {
+        return true;
     }
     // Unwrap single-layer read-only HomeConfigOverlay views once so key checks read
     // directly from `overrides` / `base` without crossing Proxy traps on every key.

@@ -11,6 +11,7 @@ import { afterTx, type Tx } from '@/storage/inTx';
 import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
 import { afterAccountChangePublication } from '@/app/changes/markAccountChanged';
 import { log } from '@/utils/logging/log';
+import { admitResponse } from '@/app/api/utils/enableSchemaValidation';
 
 type AccountEncryptionCurrentnessRow = Readonly<{
     publicKey: string | null;
@@ -42,7 +43,7 @@ export function projectAccountEncryptionCurrentnessFromRow(
     const currentness = deriveAccountEncryptionCurrentnessFromRow(account);
     if (currentness.status !== 'ready') return null;
     const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account, currentness);
-    return AccountEncryptionCurrentnessResponseSchema.parse({
+    return admitResponse(AccountEncryptionCurrentnessResponseSchema, {
         mode: currentness.currentness.encryptionMode,
         version: account.seq,
         settingsVersion: account.settingsVersion,
