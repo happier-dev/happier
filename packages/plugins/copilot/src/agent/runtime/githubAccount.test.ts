@@ -1,3 +1,6 @@
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -88,6 +91,35 @@ describe('Copilot selected native GitHub account', () => {
     const runtime = await createCopilotAgentRuntime({} as never);
     await expect(runtime.sessions.open(request, context)).rejects.toBe(refusal);
     expect(await context.services.connectedAccounts.getBinding('github-copilot')).toMatchObject({ account });
+  });
+
+  it('selects a private empty providers file for a Provider route so a saved providers.json cannot outrank the admitted environment', async () => {
+    // Copilot documents that a providers.json declaring any provider takes precedence over legacy COPILOT_PROVIDER_* variables.
+    const { context } = fixture([]);
+    const userHome = await mkdtemp(join(tmpdir(), 'copilot-user-home-'));
+    try {
+      await writeFile(join(userHome, 'providers.json'), JSON.stringify({ providers: [{ name: 'user', type: 'openai',
+        baseUrl: 'http://127.0.0.1:18702/v1', apiKey: 'user-dummy-key' }], models: [{ id: 'user-model', provider: 'user' }] }));
+      const admitted = { COPILOT_PROVIDER_BASE_URL: 'http://127.0.0.1:18701/v1', COPILOT_PROVIDER_TYPE: 'openai',
+        COPILOT_MODEL: 'admitted-model', COPILOT_PROVIDER_BEARER_TOKEN: 'admitted-dummy-key' };
+      const prepared = await prepareCopilotConnectedAccount({ ...request, providerBinding: {} as never,
+        launchEnvironment: { values: { PATH: '/bin', COPILOT_HOME: userHome, ...admitted },
+          unset: ['COPILOT_PROVIDERS_CONFIG', 'COPILOT_PROVIDER_API_KEY'] } }, context, 'admitted-model');
+      try {
+        const { values, unset } = prepared.request.launchEnvironment;
+        expect(values).toMatchObject(admitted);
+        const selected = values.COPILOT_PROVIDERS_CONFIG;
+        expect(selected).toBeTruthy();
+        expect(selected!.startsWith(userHome)).toBe(false);
+        expect(unset).not.toContain('COPILOT_PROVIDERS_CONFIG');
+        const file = JSON.parse(await readFile(selected!, 'utf8')) as { providers: unknown[]; models: unknown[] };
+        expect([...file.providers, ...file.models]).toEqual([]);
+      } finally {
+        const selected = prepared.request.launchEnvironment.values.COPILOT_PROVIDERS_CONFIG;
+        prepared.dispose();
+        if (selected) await expect(stat(dirname(selected))).rejects.toMatchObject({ code: 'ENOENT' });
+      }
+    } finally { await rm(userHome, { recursive: true, force: true }); }
   });
 
   it('preserves native-default launch inputs when neither purpose is selected', async () => {

@@ -31,6 +31,27 @@ function withAccountEnvironment<T extends CopilotAccountRequest>(
   } };
 }
 
+/**
+ * Copilot gives a providers.json that declares any provider precedence over the legacy
+ * COPILOT_PROVIDER_* variables. The selected route is those variables, so an explicitly
+ * selected empty file keeps the user's saved registry from outranking them.
+ * https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference
+ */
+async function writePrivateEmptyProvidersFile(): Promise<Readonly<{ path: string; dispose(): void }>> {
+  const directory = createSecureTempDirectorySync({ prefix: 'copilot-provider' });
+  const path = join(directory.path, 'providers.json');
+  try {
+    await writeAtomicTextFile({ path, mode: 0o600, contents: JSON.stringify({ providers: [], models: [] }) });
+  } catch (error) { directory.cleanup(); throw error; }
+  return { path, dispose: directory.cleanup };
+}
+
+function withProvidersFile<T extends CopilotAccountRequest>(request: T, path: string): T {
+  const values = { ...request.launchEnvironment?.values, COPILOT_PROVIDERS_CONFIG: path };
+  return { ...request, launchEnvironment: { values,
+    unset: (request.launchEnvironment?.unset ?? []).filter(key => key !== 'COPILOT_PROVIDERS_CONFIG') } };
+}
+
 /** One static access-token snapshot per native process; the host owns renewal. */
 export async function prepareCopilotConnectedAccount<T extends CopilotAccountRequest>(
   request: T,
@@ -47,10 +68,14 @@ export async function prepareCopilotConnectedAccount<T extends CopilotAccountReq
     return binding ? { declaration, account: binding.account, admitted: admitted !== undefined } : null;
   }));
   const selected = selections.filter(selection => selection !== null);
-  if (selected.length === 0) return { request,
-    // Native BYOK choices also lack an exact-account catalog observation.
-    ...(request.providerBinding ? { models: { ...COPILOT_ACP_MODEL_CONTROLS, catalogConfidence: 'account_unverified' as const } } : {}),
-    dispose() {} };
+  if (selected.length === 0) {
+    if (!request.providerBinding) return { request, dispose() {} };
+    const providers = await writePrivateEmptyProvidersFile();
+    return { request: withProvidersFile(request, providers.path),
+      // Native BYOK choices also lack an exact-account catalog observation.
+      models: { ...COPILOT_ACP_MODEL_CONTROLS, catalogConfidence: 'account_unverified' as const },
+      dispose: providers.dispose };
+  }
   if (selected.length > 1 || request.providerBinding) throw new PluginError({
     code: 'copilot_account_provider_conflict',
     message: 'Choose one Connected Account or Provider connection for Copilot.',
