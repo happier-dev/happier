@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { createMachineFixture, flushHookEffects, renderHook } from '@/dev/testkit';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 const uiMocks = vi.hoisted(() => ({
     refreshMachineUpdateFacts: vi.fn(),
@@ -49,7 +50,8 @@ vi.mock('@/agents/machineAgents/useMachineAgents', () => ({
     selectMachineAgentUpdateFacts: () => [],
     useMachineAgentsByMachine: () => new Map(),
 }));
-vi.mock('@/sync/domains/state/storage', () => ({
+vi.mock('@/sync/domains/state/storage', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/sync/domains/state/storage')>()),
     useActiveMachineFacts: () => uiMocks.machines,
     useActiveServerAccountScope: () => ({ serverId: 'srv-1', accountId: 'acct-1' }),
 }));
@@ -74,6 +76,8 @@ vi.mock('@/components/approvals/useMountedActionExecution', () => ({
     }),
 }));
 vi.mock('./updatesActionRuntime', () => ({
+    createUpdatesAction: () => async () => ({ ok: true }),
+    readCurrentMachineUpdateItem: () => null,
     registerUpdatesActionOwner: (read: () => { check: () => Promise<void> }) => {
         uiMocks.registeredActionOwner = read;
         return () => { uiMocks.registeredActionOwner = null; };
@@ -94,8 +98,10 @@ vi.mock('./machineCapabilitySnapshots', () => ({
 }));
 vi.mock('./machineUpdateRuns', () => ({
     markUpdateCompletionsSeen: vi.fn(),
+    observeMachineToolItemUpdate: vi.fn(),
     refreshMachineUpdateFacts: uiMocks.refreshMachineUpdateFacts,
     runMachineItemUpdate: vi.fn(async () => {}),
+    startMachineAgentItemUpdate: vi.fn(),
     useMachineUpdateRuns: () => new Map(),
     useUnseenUpdateCompletions: () => 0,
     useUpdateBatch: () => ({ batch: null }),
@@ -114,6 +120,9 @@ vi.mock('./useThisComputerCliUpdate', () => ({
     useThisComputerCliUpdate: () => ({ machineId: null, item: null, run: vi.fn(async () => {}) }),
 }));
 
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+
 import { useUpdatesContentModel } from './useUpdatesContentModel';
 import { useMachineDoctorSnapshotCollection } from '@/components/machines/doctorSnapshot/useMachineDoctorSnapshotCollection';
 import { clearCachedMachineDoctorSnapshot } from '@/components/machines/doctorSnapshot/machineDoctorSnapshotCache';
@@ -121,16 +130,28 @@ import { clearCachedMachineDoctorSnapshot } from '@/components/machines/doctorSn
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 describe('UI machine updates & doctor pass 3 bounded RPC concurrency', () => {
-    beforeEach(() => {
+    let doctorServerId = 'srv-1';
+
+    beforeEach(async () => {
+        await homes.reset();
         vi.clearAllMocks();
         uiMocks.machines = [];
         uiMocks.registeredActionOwner = null;
+        doctorServerId = await homes.addHome({
+            name: 'Perf Doctor Home',
+            serverUrl: 'https://srv-1.perf-doctor.example.test',
+            serverIdentityId: 'srv-1',
+            accountId: 'acct-1',
+            currentAccount: true,
+        });
     });
 
-    afterEach(() => {
+    afterEach(async () => {
         for (let i = 0; i < 20; i++) {
             clearCachedMachineDoctorSnapshot({ serverId: 'srv-1', machineId: `doc-${i}` });
+            clearCachedMachineDoctorSnapshot({ serverId: doctorServerId, machineId: `doc-${i}` });
         }
+        await homes.reset();
     });
 
     it('bounds concurrent refreshMachineUpdateFacts RPCs in useUpdatesContentModel checkNow across 16 machines (16 -> <=4)', async () => {
@@ -173,7 +194,7 @@ describe('UI machine updates & doctor pass 3 bounded RPC concurrency', () => {
     it('bounds concurrent doctor snapshot RPCs and deduplicates targets in useMachineDoctorSnapshotCollection (20 -> 16 deduped, <=4 concurrent)', async () => {
         const distinctTargets = Array.from({ length: 16 }, (_, i) => ({
             machineId: `doc-${i}`,
-            serverId: 'srv-1',
+            serverId: doctorServerId,
         }));
         const targetsWithDuplicates = [...distinctTargets, ...distinctTargets.slice(0, 4)];
         let inFlight = 0;

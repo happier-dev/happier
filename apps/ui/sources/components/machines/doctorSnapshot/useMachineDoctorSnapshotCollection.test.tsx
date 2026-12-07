@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 
 import { flushHookEffects, renderHook } from '@/dev/testkit';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import {
     clearCachedMachineDoctorSnapshot,
     writeCachedMachineDoctorSnapshot,
@@ -19,13 +20,32 @@ vi.mock('@/text', async () => {
     return createTextModuleMock({ translate: (key: string) => key });
 });
 
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+
 await import('./useMachineDoctorSnapshotCollection');
 
 describe('useMachineDoctorSnapshotCollection', () => {
-    beforeEach(() => {
+    let srvAId: string;
+
+    beforeEach(async () => {
+        await homes.reset();
         machineCollectBugReportDiagnosticsMock.mockReset();
+        srvAId = await homes.addHome({
+            name: 'Doctor Collection Home A',
+            serverUrl: 'https://srv-a.doctor-collection.example.test',
+            serverIdentityId: 'srv_a',
+            accountId: 'acct_1',
+            currentAccount: true,
+        });
         clearCachedMachineDoctorSnapshot({ serverId: 'srv_a', machineId: 'machine_1' });
+        clearCachedMachineDoctorSnapshot({ serverId: srvAId, machineId: 'machine_1' });
         clearCachedMachineDoctorSnapshot({ serverId: 'srv_b', machineId: 'machine_1' });
+    });
+
+    afterEach(async () => {
+        clearCachedMachineDoctorSnapshot({ serverId: srvAId, machineId: 'machine_1' });
+        await homes.reset();
     });
 
     it('keeps duplicate machine ids from different servers isolated', async () => {
@@ -293,9 +313,9 @@ describe('useMachineDoctorSnapshotCollection', () => {
     it('coalesces loading and settled state updates across a batch of targets', async () => {
         const { useMachineDoctorSnapshotCollection } = await import('./useMachineDoctorSnapshotCollection');
         const targets = [
-            { machineId: 'machine_1', serverId: 'srv_a' },
-            { machineId: 'machine_2', serverId: 'srv_a' },
-            { machineId: 'machine_3', serverId: 'srv_a' },
+            { machineId: 'machine_1', serverId: srvAId },
+            { machineId: 'machine_2', serverId: srvAId },
+            { machineId: 'machine_3', serverId: srvAId },
         ] as const;
 
         const resolvers: Array<(value: unknown) => void> = [];

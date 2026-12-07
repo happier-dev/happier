@@ -2,6 +2,7 @@ import { UpdatesActionInputSchemas } from '@happier-dev/protocol/actions/updates
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { ManagedMachineActionOutputSchemasV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { buildManagedInstallationRetryInput } from '@/components/settings/machines/managed/managedCreationPresentation';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
@@ -14,6 +15,7 @@ import { getInstallablesRegistryEntries } from '@/capabilities/installablesRegis
 
 export type UpdatesActionOwner = Readonly<{
     scope: ServerAccountScope | null;
+    machineOnly?: boolean;
     groups: readonly UpdatesGroup[];
     check: () => Promise<void>;
     executeItem: (item: UpdateItem) => Promise<void>;
@@ -56,25 +58,65 @@ export function createUpdatesAction(
             return { status: 'requested' };
         }
         const currentOwners = [...owners].map(read => read()).reverse().filter(candidate => areServerAccountScopesEqual(candidate.scope, scope));
-        // The full Updates surface owns the Home-wide list and Check. A later
-        // Machine tab supplies its target's rows without narrowing that owner.
-        const owner = currentOwners.find(candidate => candidate.groups.some(group => group.kind === 'app')) ?? currentOwners[0];
-        if (!owner) return unavailable();
+        // The full Updates surface owns the Home-wide list, Check, and Batch.
+        // Single-Machine tabs (`machineOnly: true`) supply only their target's rows
+        // for `machines.cli.update` and never stand in for the Home-wide surface.
+        const homeOwner = currentOwners.find(candidate => !candidate.machineOnly && candidate.groups.some(group => group.kind === 'app'))
+            ?? currentOwners.find(candidate => !candidate.machineOnly);
         const executeItem = async (targetOwner: UpdatesActionOwner, group: UpdatesGroup, item: UpdateItem) => {
             context.signal?.throwIfAborted();
-            if (item.subject.kind !== 'happier-cli' || !group.managedMachineRef) return targetOwner.executeItem(item);
-
-            const read = await executeChild(actionId, MANAGED_GET_ACTION_ID_V1, group.managedMachineRef, context);
-            requireActionSuccess(read, MANAGED_GET_ACTION_ID_V1);
-            const machine = unwrapManagedMachineReadV1(ManagedMachineActionOutputSchemasV1[MANAGED_GET_ACTION_ID_V1].parse(read.result));
-            context.signal?.throwIfAborted();
-            const updated = await executeChild(actionId, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, buildManagedInstallationRetryInput(machine), context);
-            requireActionSuccess(updated, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1);
+            if (item.subject.kind === 'happier-cli') {
+                if (group.managedMachineRef) {
+                    const read = await executeChild(actionId, MANAGED_GET_ACTION_ID_V1, group.managedMachineRef, context);
+                    requireActionSuccess(read, MANAGED_GET_ACTION_ID_V1);
+                    const machine = unwrapManagedMachineReadV1(ManagedMachineActionOutputSchemasV1[MANAGED_GET_ACTION_ID_V1].parse(read.result));
+                    context.signal?.throwIfAborted();
+                    const updated = await executeChild(actionId, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, buildManagedInstallationRetryInput(machine), context);
+                    requireActionSuccess(updated, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1);
+                    return;
+                }
+                if (group.kind === 'machine' && item.machineId) {
+                    const updated = await executeChild(
+                        actionId,
+                        MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1,
+                        { serverId: scope.serverId, machineId: item.machineId },
+                        context,
+                    );
+                    requireActionSuccess(updated, MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1);
+                    return;
+                }
+                return targetOwner.executeItem(item);
+            }
+            if (item.subject.kind === 'agent-cli' && item.machineId) {
+                const started = await executeChild(
+                    actionId,
+                    'machines.agents.install',
+                    { machineId: item.machineId, agentId: item.subject.agentId, intent: 'update', consent: { vendorRecipe: true } },
+                    context,
+                );
+                requireActionSuccess(started, 'machines.agents.install');
+                return;
+            }
+            if (item.subject.kind === 'installable' && item.machineId) {
+                const key = item.subject.key;
+                const entry = getInstallablesRegistryEntries().find(candidate => candidate.key === key);
+                if (!entry) throw new Error('update_target_unavailable');
+                const installed = await executeChild(
+                    actionId,
+                    'machines.capabilities.install',
+                    { serverId: scope.serverId, machineId: item.machineId, capabilityId: entry.capabilityId, method: 'upgrade' },
+                    context,
+                );
+                requireActionSuccess(installed, 'machines.capabilities.install');
+                return;
+            }
+            return targetOwner.executeItem(item);
         };
         if (actionId === 'updates.get') {
+            if (!homeOwner) return unavailable();
             const installables = getInstallablesRegistryEntries();
             return {
-                groups: owner.groups.map(group => ({
+                groups: homeOwner.groups.map(group => ({
                 groupId: group.id, machineName: group.machineName, online: group.online === true,
                 target: group.kind === 'app' ? { kind: 'app' as const } : group.kind === 'thisComputer'
                     ? { kind: 'local' as const } : { kind: 'machine' as const, machineId: group.machineId },
@@ -94,7 +136,8 @@ export function createUpdatesAction(
             };
         }
         if (actionId === 'updates.check') {
-            await owner.check();
+            if (!homeOwner) return unavailable();
+            await homeOwner.check();
         } else if (actionId === 'machines.cli.update') {
             const { target } = UpdatesActionInputSchemas[actionId].parse(input);
             const matchesTarget = (candidate: UpdatesGroup) => target.kind === 'local'
@@ -108,10 +151,11 @@ export function createUpdatesAction(
             // channels for standalone installs; displayed versions never pin a recipe.
             await executeItem(targetOwner, group, item);
         } else {
+            if (!homeOwner) return unavailable();
             const request = UpdatesActionInputSchemas['updates.batch.start'].parse(input);
-            const group = request.groupId === null ? null : owner.groups.find(candidate => candidate.id === request.groupId);
+            const group = request.groupId === null ? null : homeOwner.groups.find(candidate => candidate.id === request.groupId);
             if (request.groupId !== null && !group) return unavailable();
-            const candidates = new Map((group ? [group] : owner.groups)
+            const candidates = new Map((group ? [group] : homeOwner.groups)
                 .flatMap(group => group.items.map(item => [item.id, { group, item }] as const)));
             const items: UpdateItem[] = [];
             for (const itemId of request.itemIds) {
@@ -120,7 +164,7 @@ export function createUpdatesAction(
                 items.push(candidate.item);
             }
             // Reuse the batch's custody, overlap checks, Stop intent and per-machine order.
-            await runUpdateBatch(scope, items, item => executeItem(owner, candidates.get(item.id)!.group, item), request.groupId);
+            await runUpdateBatch(scope, items, item => executeItem(homeOwner, candidates.get(item.id)!.group, item), request.groupId);
         }
         return { status: 'requested' };
     };

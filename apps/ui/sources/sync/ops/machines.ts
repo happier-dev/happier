@@ -413,6 +413,41 @@ export async function machineCollectBugReportDiagnostics(
     }
 }
 
+export async function machineCollectLegacyDoctorDiagnostics(
+    machineId: string,
+    options: MachineDiagnosticsRpcOptions & { serverId: string; timeoutMs: number },
+) {
+    // A legacy retry must use the original Account, even if the Home switches Accounts mid-read.
+    const accountId = options.accountId
+        ?? selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), options.serverId)?.accountId
+        ?? readCurrentServerCredentialAccountScopeLifetime(options.serverId)?.scope.accountId;
+    const requestOptions = { ...options, accountId };
+    const deadline = Date.now() + options.timeoutMs;
+    const legacyTimeoutMs = deadline - Date.now();
+    if (options.signal?.aborted || legacyTimeoutMs <= 0) return null;
+    let response: unknown;
+    let errorCode: unknown;
+    try {
+        response = await requestMachineDiagnostics(machineId, { scope: 'doctor' }, { ...requestOptions, timeoutMs: legacyTimeoutMs });
+        errorCode = response && typeof response === 'object' && 'errorCode' in response ? response.errorCode : undefined;
+    } catch (error) {
+        errorCode = readRpcErrorCode(error);
+    }
+    // Older daemons can ignore the scope (the projection accepts their full
+    // reply). If validation rejects it, retry the same read within its budget.
+    if (errorCode === 'invalid_parameters' || errorCode === 'invalid_action_transport_input') {
+        const remainingMs = deadline - Date.now();
+        if (!accountId || options.signal?.aborted || remainingMs <= 0) return null;
+        try {
+            response = await requestMachineDiagnostics(machineId, {}, { ...requestOptions, timeoutMs: remainingMs });
+        } catch {
+            return null;
+        }
+    }
+    const parsed = MachineDoctorDiagnosticsSnapshotSchema.safeParse(response);
+    return parsed.success ? parsed.data.doctorSnapshot : null;
+}
+
 export async function machineCollectDoctorDiagnostics(
     machineId: string,
     options: MachineDiagnosticsRpcOptions & { serverId: string; timeoutMs: number },
@@ -437,29 +472,9 @@ export async function machineCollectDoctorDiagnostics(
     } catch (error) {
         if (!isRpcMethodNotFoundError(error) && !isRpcMethodNotAvailableError(error) && !isMachineDoctorScopeUnsupported(error)) return null;
     }
-    const legacyTimeoutMs = deadline - Date.now();
-    if (options.signal?.aborted || legacyTimeoutMs <= 0) return null;
-    let response: unknown;
-    let errorCode: unknown;
-    try {
-        response = await requestMachineDiagnostics(machineId, { scope: 'doctor' }, { ...requestOptions, timeoutMs: legacyTimeoutMs });
-        errorCode = response && typeof response === 'object' && 'errorCode' in response ? response.errorCode : undefined;
-    } catch (error) {
-        errorCode = readRpcErrorCode(error);
-    }
-    // Older daemons can ignore the scope (the projection accepts their full
-    // reply). If validation rejects it, retry the same read within its budget.
-    if (errorCode === 'invalid_parameters' || errorCode === 'invalid_action_transport_input') {
-        const remainingMs = deadline - Date.now();
-        if (!accountId || options.signal?.aborted || remainingMs <= 0) return null;
-        try {
-            response = await requestMachineDiagnostics(machineId, {}, { ...requestOptions, timeoutMs: remainingMs });
-        } catch {
-            return null;
-        }
-    }
-    const parsed = MachineDoctorDiagnosticsSnapshotSchema.safeParse(response);
-    return parsed.success ? parsed.data.doctorSnapshot : null;
+    const remainingMs = deadline - Date.now();
+    if (options.signal?.aborted || remainingMs <= 0) return null;
+    return machineCollectLegacyDoctorDiagnostics(machineId, { ...requestOptions, timeoutMs: remainingMs });
 }
 
 export async function machineGetBugReportLogTail(

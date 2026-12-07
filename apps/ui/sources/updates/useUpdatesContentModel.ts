@@ -242,8 +242,8 @@ export function useUpdatesContentModel(options: Readonly<{
     const skipAppVersion = React.useCallback(() => {
         if (appItem.latestVersion) void executeAction('app.updates.skip', { version: appItem.latestVersion });
     }, [appItem.latestVersion, executeAction]);
-    const actionOwner = React.useRef<UpdatesActionOwner>({ scope: updateScope, groups, check: runCheck, executeItem });
-    actionOwner.current = { scope: updateScope, groups, check: runCheck, executeItem };
+    const actionOwner = React.useRef<UpdatesActionOwner>({ scope: updateScope, machineOnly: only !== null, groups, check: runCheck, executeItem });
+    actionOwner.current = { scope: updateScope, machineOnly: only !== null, groups, check: runCheck, executeItem };
     React.useEffect(() => registerUpdatesActionOwner(() => actionOwner.current), []);
 
     const sessionsRunningOn = useActiveSessionMachineIds();
