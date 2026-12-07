@@ -22,25 +22,19 @@ const StoredDeliveryContentV1Schema = createStoredReadSchema(PluginWebhookDelive
  */
 type ClaimTargetV1 = DeliveryClaimV1['target'];
 
-/**
- * A handler is always cancelled before the active server lease can expire. The
- * server remains the lease owner; this client-side ceiling only bounds one
- * invocation and turns expiry into a typed retry result.
- */
-export const PLUGIN_WEBHOOK_HANDLER_DEADLINE_MS_V1 = 90_000;
-
 function resolveHandlerDeadlineMsV1(params: Readonly<{
   configuredMs: number | undefined;
   leaseExpiresAtMs: number;
   nowMs: number;
 }>): number | null {
-  const configuredMs = params.configuredMs ?? PLUGIN_WEBHOOK_HANDLER_DEADLINE_MS_V1;
-  if (!Number.isSafeInteger(configuredMs) || configuredMs < 1) {
+  const configuredMs = params.configuredMs;
+  if (configuredMs !== undefined && (!Number.isSafeInteger(configuredMs) || configuredMs < 1)) {
     throw new TypeError('Plugin webhook handler deadline must be a positive safe integer');
   }
   const remainingLeaseMs = params.leaseExpiresAtMs - params.nowMs;
   if (!Number.isSafeInteger(remainingLeaseMs) || remainingLeaseMs <= 1) return null;
-  return Math.min(configuredMs, remainingLeaseMs - 1);
+  const lastLeaseMillisecond = remainingLeaseMs - 1;
+  return configuredMs === undefined ? lastLeaseMillisecond : Math.min(configuredMs, lastLeaseMillisecond);
 }
 
 export type PluginWebhookDeliveryWorkerTransportV1 = Readonly<{

@@ -540,15 +540,9 @@ type CompositionFollowOptions = Parameters<ExternalSessionsCompositionPort['foll
 type CompositionFollowListener = Parameters<ExternalSessionsCompositionPort['followTranscript']>[2];
 type CompositionFollowResult = Awaited<ReturnType<ExternalSessionsCompositionPort['followTranscript']>>;
 
-const HOST_ADAPTER_CURSOR_MAX_CODE_UNITS = 4_096;
-
-function isCanonicalAuthorBoundedString(
-  value: unknown,
-  maxCodeUnits: number,
-): value is string {
+function isCanonicalAuthorAdapterCursor(value: unknown): value is string {
   return typeof value === 'string'
     && value.length > 0
-    && value.length <= maxCodeUnits
     && value === value.trim();
 }
 
@@ -648,10 +642,7 @@ function readAuthorListQueryWithAdapterContinuation(
     ['agentId', 'sourceId', 'cursor', 'limit', 'maxBytes'],
     'plugin_external_list_query_invalid',
   );
-  const adapterCursor = isCanonicalAuthorBoundedString(
-    record.cursor,
-    HOST_ADAPTER_CURSOR_MAX_CODE_UNITS,
-  )
+  const adapterCursor = isCanonicalAuthorAdapterCursor(record.cursor)
     ? unwrapListCursor(record.cursor)
     : null;
   if (!adapterCursor) return readAuthorListQuery(record);
@@ -1110,7 +1101,7 @@ export async function createConfiguredPluginExternalSessionsAdapter(params: Read
       });
     },
     closeList: async (cursor: string, options?: PluginCancellationOptions) => {
-      if (!isCanonicalAuthorBoundedString(cursor, HOST_ADAPTER_CURSOR_MAX_CODE_UNITS)) {
+      if (!isCanonicalAuthorAdapterCursor(cursor)) {
         authorInputFailure('plugin_external_cursor_invalid');
       }
       await domain.authorService.closeList(cursor, readAuthorCancellationOptions(options));

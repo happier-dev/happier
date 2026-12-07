@@ -3173,6 +3173,8 @@ describe('configured external-session source materializer', () => {
     const ref = {
       agentId: 'codex', sourceId: 'codexHome:user:::', remoteSessionId: 'remote-1',
     } as const;
+    // Closing a retired/unknown continuation is idempotent, regardless of its length.
+    await expect(composition.authorService.closeList('q'.repeat(4_097))).resolves.toBeUndefined();
     const qualifiedPrefix = 'happier_external_cursor_v1:';
     const maximumQualifiedCursor = `${qualifiedPrefix}${'q'.repeat(4_096 - qualifiedPrefix.length)}`;
     const listener = vi.fn(async () => undefined);

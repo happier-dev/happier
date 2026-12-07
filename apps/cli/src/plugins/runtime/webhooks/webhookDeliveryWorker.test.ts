@@ -511,8 +511,9 @@ describe('plugin webhook claimed delivery worker', () => {
 
   it('settles an abort-ignoring canonical Action at its deadline, withdraws currentness, and records a typed retry', async () => {
     vi.useFakeTimers();
+    const leaseExpiresAtMs = 120_000;
     vi.setSystemTime(0);
-    const renew = vi.fn(async () => ({ kind: 'renewed' as const, revision: 8, expiresAtMs: 120_000 }));
+    const renew = vi.fn(async () => ({ kind: 'renewed' as const, revision: 8, expiresAtMs: leaseExpiresAtMs }));
     const fail = vi.fn(async () => ({ kind: 'settled' as const, state: 'queued' as const }));
     const complete = vi.fn();
     let referenceBeforeDeadline: ReturnType<typeof readCurrentPluginWebhookInvocationReferenceV1> = null;
@@ -556,17 +557,18 @@ describe('plugin webhook claimed delivery worker', () => {
         replay: 0,
         receivedAtMs: 1,
         envelope: { t: 'plain', v: content },
-        lease: { leaseId: 'lease-deadline', revision: 7, firstClaimAtMs: 0, expiresAtMs: 120_000, maxClaimUntilMs: 600_000 },
+        lease: { leaseId: 'lease-deadline', revision: 7, firstClaimAtMs: 0, expiresAtMs: leaseExpiresAtMs, maxClaimUntilMs: 600_000 },
         pluginVersion: '1.0.0',
         target,
       },
       credentials: { token: 'token', encryption: null },
       transport: { renew, complete, fail },
       execute,
-      handlerDeadlineMs: 10,
     });
 
-    await vi.advanceTimersByTimeAsync(10);
+    await vi.advanceTimersByTimeAsync(leaseExpiresAtMs - 2);
+    expect(fail).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
     await expect(processing).resolves.toEqual({ kind: 'settled', state: 'queued' });
     expect(referenceBeforeDeadline).toMatchObject({ deliveryId: 'delivery-deadline' });
     expect(referenceAfterDeadline).toBeNull();

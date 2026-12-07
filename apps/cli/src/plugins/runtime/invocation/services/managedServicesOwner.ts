@@ -19,7 +19,7 @@ import type { ProviderBrokerRetainedCurrentnessInvalidation } from '@/providers/
 import { logger } from '@/ui/logger';
 import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import type { MachineServiceDisclosureRequest } from '@/daemon/local/services/launch/machineServiceDisclosure';
-import { assertManagedServiceRequestBodySize, failManagedServiceRequestSize } from './managedServiceRequestSize';
+import { assertManagedServiceRequestBodySize } from './managedServiceRequestSize';
 import { invalidateProcessLaunchDiscovery } from '@/processes/launchNotification';
 import { LocalServiceEstablishmentFailureV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import type { DaemonLocalServiceLauncherStartRequestV1, LocalServiceLaunchTargetV1 } from '@happier-dev/protocol/local/services/launcher/v1';
@@ -340,13 +340,6 @@ const MANAGED_SERVICE_REQUEST_METHODS = new Set([
     'DELETE',
     'OPTIONS',
 ]);
-const MAX_MANAGED_SERVICE_REQUEST_HEADERS = 64;
-const MAX_MANAGED_SERVICE_REQUEST_HEADER_VALUE_CHARS = 8_192;
-const MAX_MANAGED_SERVICE_REQUEST_HEADER_BYTES = 64 * 1024;
-const MAX_MANAGED_SERVICE_RESPONSE_HEADERS = 128;
-const MAX_MANAGED_SERVICE_RESPONSE_HEADER_BYTES = 64 * 1024;
-const MAX_MANAGED_SERVICE_RESPONSE_CHUNK_BYTES = 64 * 1024;
-const MAX_MANAGED_SERVICE_REQUEST_TIMEOUT_MS = 300_000;
 // Like the incumbent ambient fetch pool, this pool lives with the process.
 // Individual caller/handle signals still own each request and response body.
 let managedServiceHttpDispatcher: Agent | undefined;
@@ -2074,14 +2067,6 @@ function requestUnavailable(message: string, cause?: unknown): never {
     return requestFailure(undefined, message, cause);
 }
 
-function requestHeaderSizeExceeded(
-    resource: 'header_count' | 'header_value' | 'header_bytes',
-    limit: number,
-    actual: number,
-): never {
-    return failManagedServiceRequestSize(resource, limit, actual);
-}
-
 /**
  * Cancellation provenance for one managed request.
  *
@@ -2150,12 +2135,8 @@ function normalizeManagedServiceRequest(
         return requestUnavailable('Managed-service request headers are invalid');
     }
     const headerEntries = Object.entries(rawHeaders);
-    if (headerEntries.length > MAX_MANAGED_SERVICE_REQUEST_HEADERS) {
-        return requestHeaderSizeExceeded('header_count', MAX_MANAGED_SERVICE_REQUEST_HEADERS, headerEntries.length);
-    }
     const headers = new Headers();
     const seenHeaders = new Set<string>();
-    let headerBytes = 0;
     for (const [rawName, value] of headerEntries) {
         const name = rawName.toLowerCase();
         let publicHeaderNameIsValid = true;
@@ -2166,7 +2147,6 @@ function normalizeManagedServiceRequest(
         }
         if (
             rawName.length < 1
-            || rawName.length > 128
             || rawName !== rawName.trim()
             || !HTTP_HEADER_NAME_PATTERN.test(rawName)
             || seenHeaders.has(name)
@@ -2177,13 +2157,6 @@ function normalizeManagedServiceRequest(
             return requestUnavailable(
                 'Managed-service request headers are invalid',
             );
-        }
-        if (value.length > MAX_MANAGED_SERVICE_REQUEST_HEADER_VALUE_CHARS) {
-            return requestHeaderSizeExceeded('header_value', MAX_MANAGED_SERVICE_REQUEST_HEADER_VALUE_CHARS, value.length);
-        }
-        headerBytes += Buffer.byteLength(rawName) + Buffer.byteLength(value);
-        if (headerBytes > MAX_MANAGED_SERVICE_REQUEST_HEADER_BYTES) {
-            return requestHeaderSizeExceeded('header_bytes', MAX_MANAGED_SERVICE_REQUEST_HEADER_BYTES, headerBytes);
         }
         seenHeaders.add(name);
         headers.set(name, value);
@@ -2203,7 +2176,8 @@ function normalizeManagedServiceRequest(
         timeoutMs !== undefined && (
             !Number.isSafeInteger(timeoutMs)
             || timeoutMs < 1
-            || timeoutMs > MAX_MANAGED_SERVICE_REQUEST_TIMEOUT_MS
+            // Node coerces larger delays to 1 ms.
+            || timeoutMs > 2_147_483_647
         )
     ) {
         return requestUnavailable('Managed-service request timeout is invalid');
@@ -2266,9 +2240,7 @@ function mergeManagedServiceRequestHeaders(
     for (const [name, value] of Object.entries(injected)) {
         if (
             name.length < 1
-            || name.length > 128
             || !HTTP_HEADER_NAME_PATTERN.test(name)
-            || value.length > MAX_MANAGED_SERVICE_REQUEST_HEADER_VALUE_CHARS
             || CONTROL_CHARACTER_PATTERN.test(value)
             || merged.has(name)
         ) {
@@ -2278,18 +2250,6 @@ function mergeManagedServiceRequestHeaders(
         }
         merged.set(name, value);
     }
-    let count = 0;
-    let bytes = 0;
-    merged.forEach((value, name) => {
-        count += 1;
-        bytes += Buffer.byteLength(name) + Buffer.byteLength(value);
-    });
-    if (count > MAX_MANAGED_SERVICE_REQUEST_HEADERS) {
-        return requestHeaderSizeExceeded('header_count', MAX_MANAGED_SERVICE_REQUEST_HEADERS, count);
-    }
-    if (bytes > MAX_MANAGED_SERVICE_REQUEST_HEADER_BYTES) {
-        return requestHeaderSizeExceeded('header_bytes', MAX_MANAGED_SERVICE_REQUEST_HEADER_BYTES, bytes);
-    }
     return merged;
 }
 
@@ -2297,8 +2257,6 @@ function readManagedServiceResponseHeaders(
     response: Response,
 ): Readonly<Record<string, string>> {
     const headers: Record<string, string> = Object.create(null);
-    let count = 0;
-    let bytes = 0;
     Object.entries(readDecodedFetchResponseHeaders(response)).forEach(([rawName, value]) => {
         const name = rawName.toLowerCase();
         if (
@@ -2307,16 +2265,10 @@ function readManagedServiceResponseHeaders(
             || name === 'set-cookie'
             || name === 'set-cookie2'
         ) return;
-        count += 1;
-        bytes += Buffer.byteLength(name) + Buffer.byteLength(value);
         if (
-            count > MAX_MANAGED_SERVICE_RESPONSE_HEADERS
-            || name.length < 1
-            || name.length > 128
+            name.length < 1
             || !HTTP_HEADER_NAME_PATTERN.test(name)
-            || value.length > 8_192
             || CONTROL_CHARACTER_PATTERN.test(value)
-            || bytes > MAX_MANAGED_SERVICE_RESPONSE_HEADER_BYTES
         ) {
             return requestUnavailable(
                 'Managed-service response headers are invalid',
@@ -2327,7 +2279,7 @@ function readManagedServiceResponseHeaders(
     return Object.freeze(headers);
 }
 
-function boundManagedServiceResponseBody(input: Readonly<{
+function trackManagedServiceResponseBody(input: Readonly<{
     body: ReadableStream<Uint8Array> | null;
     signal: AbortSignal;
     callerSignal?: AbortSignal | null;
@@ -2339,8 +2291,6 @@ function boundManagedServiceResponseBody(input: Readonly<{
         return null;
     }
     const reader = input.body.getReader();
-    let pending: Uint8Array | null = null;
-    let pendingOffset = 0;
     let settled = false;
     let reading = false;
     let outputController: ReadableStreamDefaultController<Uint8Array> | null =
@@ -2393,39 +2343,26 @@ function boundManagedServiceResponseBody(input: Readonly<{
                 return;
             }
             try {
-                if (!pending) {
-                    reading = true;
-                    const next = await reader.read();
-                    reading = false;
-                    if (next.done) {
-                        controller.close();
-                        settle();
-                        return;
-                    }
-                    if (!(next.value instanceof Uint8Array)) {
-                        cancelInput();
-                        controller.error(managedServiceUnavailable('response_body_invalid', 'Managed-service response body is invalid',
-                            { phase: 'managed_service.request' }));
-                        settle();
-                        return;
-                    }
-                    pending = next.value;
-                    pendingOffset = 0;
-                }
+                reading = true;
+                const next = await reader.read();
+                reading = false;
                 if (input.signal.aborted) {
                     abort();
                     return;
                 }
-                const end = Math.min(
-                    pendingOffset + MAX_MANAGED_SERVICE_RESPONSE_CHUNK_BYTES,
-                    pending.byteLength,
-                );
-                controller.enqueue(pending.subarray(pendingOffset, end));
-                pendingOffset = end;
-                if (pendingOffset === pending.byteLength) {
-                    pending = null;
-                    pendingOffset = 0;
+                if (next.done) {
+                    controller.close();
+                    settle();
+                    return;
                 }
+                if (!(next.value instanceof Uint8Array)) {
+                    cancelInput();
+                    controller.error(managedServiceUnavailable('response_body_invalid', 'Managed-service response body is invalid',
+                        { phase: 'managed_service.request' }));
+                    settle();
+                    return;
+                }
+                controller.enqueue(next.value);
             } catch (error) {
                 if (!settled) input.observeRequestFailure?.(error, input.callerSignal?.aborted === true);
                 controller.error(error);
@@ -2575,7 +2512,7 @@ async function executeManagedServiceFetch(input: Readonly<{
             'Managed-service response is unavailable',
         );
     }
-    const body = boundManagedServiceResponseBody({
+    const body = trackManagedServiceResponseBody({
         body: response.body,
         signal: lifetime.signal,
         ...(input.callerSignal ? { callerSignal: input.callerSignal } : {}),
