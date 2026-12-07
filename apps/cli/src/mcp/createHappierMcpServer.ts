@@ -47,7 +47,7 @@ import { createChangeTitleToolHandler } from '@/agent/tools/happierTools/createC
 import { dispatchBuiltInHappierTool, unknownBuiltInHappierToolFailure } from '@/agent/tools/happierTools/dispatchBuiltInHappierTool';
 import type { HappierBuiltInToolDispatchResult } from '@/agent/tools/happierTools/types';
 import { normalizeExecutionRunRpcPayload } from '@/session/services/executionRuns';
-import { registerHappierMcpBuiltInTools, formatHappierMcpToolFailure, type HappierMcpToolInventory } from '@/mcp/server/registerHappierMcpBuiltInTools';
+import { registerHappierMcpBuiltInTools, formatHappierMcpToolFailure, formatHappierMcpThrownToolFailure, type HappierMcpToolInventory } from '@/mcp/server/registerHappierMcpBuiltInTools';
 import { cacheMcpToolList } from '@/mcp/server/cacheMcpToolList';
 import { mergeRequiredDirectActionIds, resolveProjectComputeDirectActionIds } from '@/mcp/server/projectComputeToolExposure';
 import type { SessionMcpCustomToolsBridge } from '@/mcp/runtime/sessionMcpToolsBridge';
@@ -1256,11 +1256,7 @@ export function createHappierMcpServer(
         }
         return formatHappierMcpToolFailure(result, toolSurface === 'voice' ? { actionId: requestedActionId } : undefined);
       } catch (error) {
-        const errorCode = error instanceof SessionMediaUnavailableError ? error.code : 'tool_failed';
-        return {
-          content: [{ type: 'text', text: JSON.stringify({ errorCode, error: errorCode }) }],
-          isError: true as const,
-        };
+        return formatHappierMcpThrownToolFailure(error);
       } finally {
         stopProgressKeepalive();
       }

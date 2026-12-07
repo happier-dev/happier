@@ -8953,8 +8953,9 @@ the requester's narrow Agent-start policy through the existing Session-capabilit
 daemon channel, and consumes the Session's prepared Role context. The policy
 contains only the work-depth limit, Agent/Role allow-lists and spawn restrictions;
 the restricted runner receives no Account settings document. Missing requester
-authority refuses admission instead of substituting Account defaults or the
-daemon's Account. Session spawn, Workflow leaves and attached Runs consume the
+authority refuses admission. When the Session MCP server cannot read current
+requester policy, it returns `native_agent_privileged_effect_authority_unavailable`
+before forwarding the Action. Session spawn, Workflow leaves and attached Runs consume the
 same requester-owned policy. In unreleased 0.3, its `machineReach` allows any
 available Machine, only the authenticated caller's own Machine, or an explicit
 list of Machine ids. `machineReachByMachineId` selects a caller-Machine override

@@ -330,7 +330,9 @@ it.each(['account_depth', 'account_agent', 'account_ceiling', 'policy_read_unava
     if (scenario === 'policy_read_unavailable') {
       await setAccountPolicy({ sessionAgentSpawnPolicyV1: { v: 1, permissionCeiling: 'read-only' } });
       failNextPolicyRead = true;
-      expect.soft(await start({ ...request, intent: 'delegate', permissionMode: 'workspace_write' })).toMatchObject({ ok: false });
+      expect.soft(await start({ ...request, intent: 'delegate', permissionMode: 'workspace_write' })).toMatchObject({
+        ok: false, errorCode: 'native_agent_privileged_effect_authority_unavailable',
+      });
       expect.soft(manager?.listPublicForRequest({}, h.sessionId) ?? []).toHaveLength(0);
       return;
     }

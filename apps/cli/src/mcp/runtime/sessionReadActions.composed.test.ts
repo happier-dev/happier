@@ -11,6 +11,7 @@ import { createPlainSessionOwnerMetadataEnvelopeV1, SessionMetadataOwnerPatchV1S
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { createScopedRuntimeActionSettingsProvider } from '@/settings/scopedRuntimeActionSettingsProvider';
+import { projectRequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
@@ -27,9 +28,12 @@ vi.mock('@/daemon/controlClient', async importOriginal => ({
 }));
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
-it.each(['session.status.get', 'session.messages.recent.get', 'session.transcript.get', 'session.stop', 'session.archive',
-  'session.unarchive', 'session.fork', 'session.open'] as const)(
-  'executes through the real Session MCP envelope and credentialed owner: %s', async actionId => {
+it.each([
+  ...(['session.status.get', 'session.messages.recent.get', 'session.transcript.get', 'session.stop', 'session.archive',
+    'session.unarchive', 'session.fork', 'session.open'] as const).map(actionId => ({ actionId, policyAvailable: true })),
+  ...(['session.fork', 'session.open'] as const).map(actionId => ({ actionId, policyAvailable: false })),
+])(
+  'uses the real Session MCP envelope for $actionId (policy available: $policyAvailable)', async ({ actionId, policyAvailable }) => {
   const exactSource = actionId === 'session.transcript.get';
   const read = exactSource || actionId === 'session.status.get' || actionId === 'session.messages.recent.get';
   const ledLifecycle = actionId === 'session.stop' || actionId === 'session.archive' || actionId === 'session.unarchive';
@@ -167,16 +171,19 @@ it.each(['session.status.get', 'session.messages.recent.get', 'session.transcrip
     } },
   });
   const forwarded: string[] = [];
-  const daemonAuthority = await createSessionDaemonAuthorityFixture({ sessionId, execute: async operation => {
-    expect(getActionSpec(operation.actionId).inputSchema.safeParse(operation.input).success).toBe(true);
-    forwarded.push(operation.actionId);
-    const outcome = await daemon.execute(operation.actionId, operation.input, { surface: 'agent',
-      authority: 'account_automation', defaultSessionId: sessionId, actionCaller: operation.witness.agentStartCaller,
-      ...(exactSource ? { sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: operation.witness.turnId,
-        sourceInputId: operation.witness.inputId, via: 'action', discussionAddressing: operation.witness.discussionAddressing } } : {}),
-      serverId, agentStartContext: startContext, actionRequestId: operation.requestId });
-    return outcome;
-  } });
+  const daemonAuthority = await createSessionDaemonAuthorityFixture({ sessionId,
+    agentStartPolicy: policyAvailable ? projectRequesterAgentStartPolicyV1(settings) : undefined,
+    execute: async operation => {
+      expect(getActionSpec(operation.actionId).inputSchema.safeParse(operation.input).success).toBe(true);
+      forwarded.push(operation.actionId);
+      const outcome = await daemon.execute(operation.actionId, operation.input, { surface: 'agent',
+        authority: 'account_automation', defaultSessionId: sessionId, actionCaller: operation.witness.agentStartCaller,
+        ...(exactSource ? { sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: operation.witness.turnId,
+          sourceInputId: operation.witness.inputId, via: 'action', discussionAddressing: operation.witness.discussionAddressing } } : {}),
+        serverId, agentStartContext: startContext, actionRequestId: operation.requestId });
+      return outcome;
+    },
+  });
   const witness = { turnId: 'read-turn', inputId: 'read-input', userMessageSeq: 1, userMessageSeqs: [1],
     agentStartCaller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 }, ...(exactSource ? { discussionAddressing } : {}) };
   let admissionAvailable = true;
@@ -206,6 +213,16 @@ it.each(['session.status.get', 'session.messages.recent.get', 'session.transcrip
       const content = result.content.find(block => block.type === 'text');
       if (content?.type !== 'text') throw new Error('Missing MCP Action result');
       const value: unknown = JSON.parse(content.text);
+      if (!policyAvailable) {
+        expect(result.isError).toBe(true);
+        expect(value).toEqual({
+          errorCode: 'native_agent_privileged_effect_authority_unavailable',
+          error: 'native_agent_privileged_effect_authority_unavailable',
+        });
+        expect(daemonAuthority.actionRequestCount).toBe(0);
+        expect(machineRequests).toEqual([]);
+        return;
+      }
       expect(result.isError, JSON.stringify({ content, forwarded, httpReads, queryRequests, boundaryFailures })).not.toBe(true);
       expect(value).toMatchObject(actionId === 'session.status.get'
         ? { ok: true, session: { id: child }, awareness: { sessionId: child },

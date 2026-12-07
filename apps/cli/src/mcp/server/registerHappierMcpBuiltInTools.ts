@@ -17,6 +17,10 @@ import type { HappierBuiltInToolDefinition, HappierBuiltInToolDispatchResult } f
 import { projectActionExecuteFailure, projectActionFailureForAgentV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { z } from 'zod/mini';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
+import {
+    classifyNativeAgentSessionEffectBoundaryError,
+    createNativeAgentSessionEffectBoundaryError,
+} from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 import { logger } from '@/ui/logger';
 import { configuration } from '@/configuration';
 import { toMcpToolInputSchema } from './toolSchemas';
@@ -177,6 +181,14 @@ export function formatHappierMcpToolFailure(result: Extract<HappierBuiltInToolDi
         }) }],
         isError: true,
     };
+}
+
+/** Keep closed host refusal codes and leave arbitrary thrown text private. */
+export function formatHappierMcpThrownToolFailure(error: unknown): CallToolResult {
+    const nativeKind = classifyNativeAgentSessionEffectBoundaryError(error);
+    const errorCode = nativeKind ? createNativeAgentSessionEffectBoundaryError(nativeKind).code
+        : error instanceof SessionMediaUnavailableError ? error.code : 'tool_failed';
+    return formatHappierMcpToolFailure({ ok: false, errorCode, error: errorCode });
 }
 
 function readBrowserResultMedia(value: unknown): readonly BrowserScreenshotMediaReferenceV1[] {
@@ -427,13 +439,7 @@ export function registerHappierMcpBuiltInTools(
 
                     return formatHappierMcpToolFailure(result, params.surface === 'voice' ? { actionId: requestedActionId } : undefined);
                 } catch (error) {
-                    // A thrown message is unclassified text (paths, validator or vendor prose):
-                    // the Agent gets only the closed code, as projected failures do.
-                    const errorCode = error instanceof SessionMediaUnavailableError ? error.code : 'tool_failed';
-                    return {
-                        content: [{ type: 'text' as const, text: JSON.stringify({ errorCode, error: errorCode }) }],
-                        isError: true as const,
-                    };
+                    return formatHappierMcpThrownToolFailure(error);
                 } finally {
                     stopProgressKeepalive();
                 }
