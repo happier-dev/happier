@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
@@ -68,7 +70,8 @@ export function useSaveMessageAsPrompt(props: Readonly<{
                 { title: title.trim(), markdown: props.text, favorite },
                 { surface: 'ui', serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId, signal: controller.signal });
             if (!lifetime.isCurrent() || controller.signal.aborted) return;
-            if (!result.ok || !result.result || typeof result.result !== 'object'
+            requireActionSuccess(result);
+            if (!result.result || typeof result.result !== 'object'
                 || !('artifactId' in result.result) || typeof result.result.artifactId !== 'string') {
                 setError(t('promptLibrary.saveError'));
                 return;
@@ -81,19 +84,21 @@ export function useSaveMessageAsPrompt(props: Readonly<{
                         token: validation.token, title: title.trim(), target: { kind: 'doc', artifactId, serverId: lifetime.scope.serverId },
                         behavior: 'insert', allowArgs: false, availableIn: 'global',
                     }, { surface: 'ui', serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId, signal: controller.signal });
-                    if (!shortcutResult.ok || !shortcutResult.result || typeof shortcutResult.result !== 'object'
+                    requireActionSuccess(shortcutResult);
+                    if (!shortcutResult.result || typeof shortcutResult.result !== 'object'
                         || !('status' in shortcutResult.result) || shortcutResult.result.status !== 'updated') throw new Error('shortcut_unavailable');
-                } catch {
+                } catch (error) {
                     // Creation already succeeded. Do not offer a retry that creates a second doc.
                     if (lifetime.isCurrent() && !controller.signal.aborted) {
-                        Modal.alert(t('committedMessageActions.savedOpen'), t('committedMessageActions.shortcutNotSaved'));
+                        Modal.alert(t('committedMessageActions.savedOpen'),
+                            resolveActionExecutionErrorMessage(error, t('committedMessageActions.shortcutNotSaved')));
                     }
                 }
             }
             if (!lifetime.isCurrent() || controller.signal.aborted) return;
             props.onSaved({ artifactId, title: title.trim(), favorite });
-        } catch {
-            if (!controller.signal.aborted) setError(t('promptLibrary.saveError'));
+        } catch (error) {
+            if (!controller.signal.aborted) setError(resolveActionExecutionErrorMessage(error, t('promptLibrary.saveError')));
         } finally {
             saving.current = false;
             if (!controller.signal.aborted) setIsSaving(false);

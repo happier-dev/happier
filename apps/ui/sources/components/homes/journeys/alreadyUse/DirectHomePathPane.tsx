@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -117,7 +118,7 @@ export function DirectHomePathPane(props: Readonly<{
             if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) return;
             setAddressState({
                 kind: 'failed',
-                message: t('errors.operationFailed'),
+                message: resolveActionExecutionErrorMessage(error, t('errors.operationFailed')),
                 endpoint: requestedAddress,
                 remediation: null,
             });

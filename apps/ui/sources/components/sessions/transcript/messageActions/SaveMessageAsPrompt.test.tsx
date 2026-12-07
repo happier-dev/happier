@@ -77,6 +77,22 @@ describe('Save a committed message through the prompt library and Account writer
         expect(saved).toEqual([]);
         expect(harness.artifacts(serverId).list()).toEqual([]);
         expect(catalog.read('invocations').value).toMatchObject({ entries: [] });
+        expect(screen.getTextContent()).toContain('actionConfirmations.turnedOffUnnamedMessage');
+    });
+
+    it('keeps the saved document and presents the shortcut Action refusal', async () => {
+        const { screen, serverId, saved } = await mount();
+        const actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1,
+            actions: { 'prompts.invocation.create': { disabledSurfaces: ['ui'] } } });
+        act(() => storage.setState({ settings: { ...storage.getState().settings, actionsSettingsV1 } }));
+        await screen.pressByTestIdAsync('save-message-prompt-shortcut-toggle');
+        await act(async () => screen.changeTextByTestId('save-message-prompt-shortcut', 'release-notes'));
+        await screen.pressByTestIdAsync('save-message-prompt-save');
+        expect(saved).toHaveLength(1);
+        expect(harness.artifacts(serverId).list()).toHaveLength(1);
+        const { Modal } = await import('@/modal');
+        expect(Modal.alert).toHaveBeenCalledWith('committedMessageActions.savedOpen',
+            'actionConfirmations.turnedOffUnnamedMessage');
     });
 
     it('admits one Save across the name, shortcut and button while the Account boundary is pending', async () => {

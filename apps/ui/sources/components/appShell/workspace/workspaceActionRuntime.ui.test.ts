@@ -59,6 +59,17 @@ function mountWorkspace(serverId: string) {
 
 describe('workspace UI Action approval presentation', () => {
     beforeEach(async () => { await homes.reset(); });
+
+    it.each(['client_required', 'action_failed'])('presents the workspace refusal %s with its existing copy', async code => {
+        await activateApprovalHome(`workspace-failure-${code}`, 'alice');
+        unregister = registerMountedWorkspaceAction(async () => workspaceActionFailure(code));
+        const result = await executeWorkspaceUiAction({ actionId: 'workspace.tabs.open', input: { href: '/inbox' } }, () => {});
+        expect(result).toMatchObject({ ok: false, errorCode: code });
+        const { Modal } = await import('@/modal');
+        const { t } = await import('@/text');
+        expect(Modal.alertAsync).toHaveBeenCalledWith(t('common.error'),
+            t(code === 'client_required' ? 'errors.clientRequired' : 'common.unavailable'));
+    });
     afterEach(async () => {
         unregister?.(); unregister = undefined;
         standardCleanup();

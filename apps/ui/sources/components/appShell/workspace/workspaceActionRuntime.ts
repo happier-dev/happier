@@ -8,6 +8,7 @@ import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { presentActionTurnedOffNoticeIfOff } from '@/sync/ops/actions/actionTurnedOffNotice';
 import { Modal } from '@/modal';
 import { t } from '@/text';
+import { resolveActionExecutionFailureMessage, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 type MountedWorkspaceAction = (request: Readonly<{ actionId: WorkspaceActionId; input: unknown; signal?: AbortSignal;
     context?: AdmittedClientActionContext }>) => Promise<WorkspaceActionOutcome>;
@@ -58,11 +59,13 @@ export async function executeWorkspaceUiAction(request: Readonly<{ actionId: Wor
             const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
             if (pending.success && scope && lifetime.isCurrent()) openApproval(buildApprovalHref(pending.data.artifactId, scope.serverId));
         } else if (lifetime.isCurrent() && resolveWorkspaceUiActionOutcome(result) === false) {
-            if (!presentActionTurnedOffNoticeIfOff(result, request.actionId)) await Modal.alertAsync(t('common.error'), t('common.unavailable'));
+            if (!presentActionTurnedOffNoticeIfOff(result, request.actionId)) await Modal.alertAsync(t('common.error'),
+                resolveActionExecutionFailureMessage(result, t('common.unavailable')) ?? t('common.unavailable'));
         }
         return result;
-    } catch {
-        if (lifetime.isCurrent()) await Modal.alertAsync(t('common.error'), t('common.unavailable'));
+    } catch (error) {
+        if (lifetime.isCurrent()) await Modal.alertAsync(t('common.error'),
+            resolveActionExecutionErrorMessage(error, t('common.unavailable')));
         return { ok: false as const, errorCode: 'workspace_action_failed', error: 'workspace_action_failed' };
     }
 }
