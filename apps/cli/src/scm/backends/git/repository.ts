@@ -9,7 +9,7 @@ import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol';
 
 import { runScmCommand } from '../../runtime';
 import { buildGitSnapshot, resolveGitHostingProviderFromOutputs } from './statusSnapshot';
-import { resolveGitMainWorktreePath } from './checkoutIdentity';
+import { readGitWorktreeRoot, resolveGitMainWorktreePath } from './checkoutIdentity';
 import { readGitBranchOperationState } from './operations/branchOperationState';
 import { defaultPrStatusCache } from '../../hostingProviders/prStatusCache';
 import { resolveHostingAuthProfileKey } from './operations/pullRequestOperationHelpers';
@@ -34,16 +34,14 @@ export async function detectGitRepo(input: { cwd: string }): Promise<ScmRepoDete
         };
     }
 
-    const rootResult = await runScmCommand({
-        bin: 'git',
+    const rootResult = await readGitWorktreeRoot({
         cwd: input.cwd,
-        args: ['rev-parse', '--show-toplevel'],
         timeoutMs: 5000,
     });
 
     return {
         isRepo: true,
-        rootPath: rootResult.success ? rootResult.stdout.trim() : null,
+        rootPath: rootResult.success ? rootResult.path : null,
         mode: '.git',
     };
 }
