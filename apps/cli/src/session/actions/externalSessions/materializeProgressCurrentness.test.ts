@@ -45,6 +45,12 @@ vi.mock('@/api/client/connectedServiceCredentialApi', () => ({
     boundaryMocks.fetchAccountEncryptionCurrentness,
 }));
 
+vi.mock('@/api/client/accountEncryptionCurrentness', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/api/client/accountEncryptionCurrentness')>(),
+  // HTTP currentness boundary; read observations and write witnesses share this fixture.
+  fetchAccountEncryptionCurrentnessFromServer: boundaryMocks.fetchAccountEncryptionCurrentness,
+}));
+
 import {
   createExternalSessionMaterializeActionExecutor,
 } from './materializeAction';

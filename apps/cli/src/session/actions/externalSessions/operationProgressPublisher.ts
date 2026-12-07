@@ -29,6 +29,7 @@ import {
 } from './operationRecordStore';
 import { logExternalSessionsInternalError } from './responseErrors';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 
 type ExternalSessionOperationPublicationContext = Readonly<{
   credentials?: StoredCredentials;
@@ -1056,7 +1057,7 @@ export async function assertExternalSessionOperationProgressCanBeSelected(
       token: credentials.token,
       sessionId: input.sessionId,
     }),
-    fetchAccountEncryptionCurrentness({ credentials: credentials, token: credentials.token }),
+    readAccountEncryptionCurrentnessForRead({ credentials, token: credentials.token }),
   ]);
   if (!rawSession) throw new Error('external_session_operation_publish_session_not_found');
   const snapshot = readSessionMetadataTupleWriterSnapshot({
@@ -1190,7 +1191,7 @@ export async function readExternalSessionOperationSharedPresentation(
       token: credentials.token,
       sessionId,
     }),
-    fetchAccountEncryptionCurrentness({ credentials: credentials, token: credentials.token }),
+    readAccountEncryptionCurrentnessForRead({ credentials, token: credentials.token }),
   ]);
   if (!rawSession) return { kind: 'gone' };
   const snapshot = readSessionMetadataTupleWriterSnapshot({

@@ -14,6 +14,10 @@ import { startExternalSessionPassiveObservation } from '@/api/session/external/l
 import { executeExternalSessionFollowPolicySetAction } from './backgroundFollowAction';
 import { executePluginExternalSessionAction } from './pluginExternalSessionActionExecutor';
 import { registerActionSpecRpcHandlers } from '@/rpc/handlers/registerActionSpecRpcHandlers';
+import { createCredentialAccountEncryptionCurrentness, registerConnectedAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readExternalSessionOperationSharedPresentation, assertExternalSessionOperationProgressCanBeSelected } from './operationProgressPublisher';
+import { ExternalSessionOperationProgressV1Schema, EXTERNAL_SESSION_OPERATION_TIMELINES_V1 } from '@happier-dev/protocol/sessions/external/operationV1';
 
 const boundary = vi.hoisted(() => ({ get: vi.fn(), patch: vi.fn(), rpc: vi.fn() }));
 vi.mock('@/api/client/credentialAxios', async importOriginal => {
@@ -75,6 +79,30 @@ beforeEach(() => {
   boundary.rpc.mockResolvedValue({ ok: true, enabled: true, leaseActive: true, updatedAtMs: 42 });
 });
 describe('host External Session follow semantic continuation', () => {
+  it('borrows the connected Account witness for read-only operation presentation and admission', async () => {
+    const held = createCredentialAccountEncryptionCurrentness({ accountId: 'follow-account',
+      serverBaseUrl: 'https://follow.test', readToken: () => credentials.token });
+    held.connected({ refresh: false });
+    const unregister = registerConnectedAccountEncryptionCurrentness({ accountId: 'follow-account',
+      token: credentials.token, serverBaseUrl: 'https://follow.test' }, held);
+    try {
+      await held.readWitness();
+      boundary.get.mockClear();
+      await runWithServerHttpBaseUrl('https://follow.test', async () => {
+        expect(await readExternalSessionOperationSharedPresentation(sessionId, { credentials })).toEqual({ kind: 'absent' });
+        expect(await assertExternalSessionOperationProgressCanBeSelected({ sessionId, credentials,
+          progress: ExternalSessionOperationProgressV1Schema.parse({ v: 1, operationId: 'operation', revision: 1,
+            request: { plan: 'materialize', targetStorageMode: 'external-linked', targetRuntimeMode: null },
+            status: 'running', phase: 'publishing', timeline: EXTERNAL_SESSION_OPERATION_TIMELINES_V1.materialize,
+            updatedAtMs: 1, priorStableStorage: { state: 'machine_only' }, currentStorageState: 'machine_only',
+            checkpoint: { sourcePagesRead: 0, stagedItemCount: 0, importedItemCount: 0,
+              requiredItemFailures: { total: 0, record: 0, media: 0, conversion: 0, diagnosticsTruncated: false } },
+            fence: { kind: 'none' } }),
+        })).toBeUndefined();
+      });
+      expect(boundary.get.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v1/account/encryption/currentness')).toHaveLength(0);
+    } finally { unregister(); held.dispose(); }
+  });
   it('projects loose Machine output through the existing public follow result owner', async () => {
     boundary.rpc.mockResolvedValue({ ok: true, enabled: true, leaseActive: true, updatedAtMs: 42,
       privateNativeObservation: { path: '/private/native' } });
@@ -116,7 +144,7 @@ describe('host External Session follow semantic continuation', () => {
       followLeaseManager, startPaused: true, isRestoreEnabled: () => false });
     await passiveObservation.resume();
     const context = { followLeaseManager, observationProjection,
-      reconcilePassiveFollowSession: (id: string) => passiveObservation.reconcileSession(id) };
+      reconcilePassiveFollowSession: passiveObservation.reconcileSession };
     const handlers = new Map<string, (input: unknown) => Promise<unknown>>();
     registerActionSpecRpcHandlers({
       rpcHandlerManager: { registerHandler: (method, handler) => { handlers.set(method, handler); } },
@@ -133,6 +161,7 @@ describe('host External Session follow semantic continuation', () => {
     try {
       expect(await transport()({ actionId: 'sessions.external.backgroundFollow.set', input: { sessionId, enabled: false },
         context: { surface: 'cli' } })).toMatchObject({ ok: true, result: { ok: true, enabled: false, leaseActive: false } });
+      expect(boundary.get.mock.calls.filter(([url]) => new URL(String(url)).pathname === `/v2/sessions/${sessionId}`)).toHaveLength(2);
       const visible = await loadPersistedLinkedExternalSession({ credentials, sessionId });
       expect(visible).toMatchObject({ ok: true, session: { metadata: { externalSessionV1: {
         remoteSessionId, followPolicyV1: { policy: 'attached_only' } } } } });
@@ -153,6 +182,41 @@ describe('host External Session follow semantic continuation', () => {
     expect(boundary.rpc).toHaveBeenCalledWith(expect.objectContaining({ machineId,
       method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET,
       request: { sessionId, enabled: true } }));
+  });
+  it('reconciles an admitted active Follow without reloading its link or reacquiring its existing follower', async () => {
+    const persisted = await loadPersistedLinkedExternalSession({ credentials, sessionId });
+    if (!persisted.ok) throw new Error('Expected the real persisted link');
+    const linked = { ...persisted.session, sessionPath: null };
+    const resource = { linkGeneration: linked.linkGeneration, occurrenceId: 'follow-occurrence' };
+    const observation = {
+      resource: { pluginId: 'example.codex', agentLocalId: 'codex', occurrenceId: resource.occurrenceId, resourceKey: 'native-home' },
+      link: { sessionId, linkGeneration: linked.linkGeneration, linkKey: remoteSessionId,
+        linkedSource: { source: linked.source, remoteSessionId, linkData: {} }, changeObservation: 'observe_resource' as const },
+      target: { qualifiedLinkIdentity: { v: 1 as const, agent: { pluginId: 'example.codex', localId: 'codex' },
+        source: { kind: 'codexHome', contractVersion: 1 } }, linkGeneration: linked.linkGeneration },
+    };
+    const followLeaseManager = createExternalSessionFollowLeaseManager();
+    let acquisitions = 0;
+    await followLeaseManager.setBackgroundFollowEnabled({ sessionId, enabled: true, resource,
+      acquireFollowLease: async () => { acquisitions++; return { release: async () => {} }; } });
+    // The external observer subscription is the I/O boundary; the lifecycle,
+    // projection, reconciler and follow-lease owner below remain real.
+    const reconciler = createExternalSessionObservationReconciler({ acquireObserver: async () => ({ dispose: async () => {} }) });
+    const projection = createExternalSessionObservationProjection({ reconciler, publishField: async () => {} });
+    const passive = startExternalSessionPassiveObservation({ machineId, projection, followLeaseManager,
+      startPaused: true, isRestoreEnabled: () => false });
+    try {
+      await passive.resume();
+      boundary.get.mockClear();
+      expect(await passive.reconcileSession(sessionId, { state: 'active', linked, credentials, observation,
+        surface: { resource, providerOps: {
+          pageTranscript: async () => { throw new Error('An existing follower must not reread its transcript'); },
+          readAfterTranscript: async () => ({ outcome: 'already_current' }),
+        } } })).toEqual({ status: 'settled' });
+      expect(boundary.get).not.toHaveBeenCalled();
+      expect(acquisitions).toBe(1);
+      expect(followLeaseManager.hasBackgroundFollowLease(sessionId)).toBe(true);
+    } finally { await passive.dispose(); await projection.dispose(); await reconciler.dispose(); await followLeaseManager.dispose(); }
   });
   it('retains the exact-route fence before any effect', async () => {
     expect(await transport()({ actionId: 'sessions.external.backgroundFollow.set', input: { sessionId, enabled: true },

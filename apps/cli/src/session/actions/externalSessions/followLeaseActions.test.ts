@@ -832,6 +832,7 @@ describe('external-session follow lease actions', () => {
         ).not.toHaveBeenCalled();
         expect(reconcilePassiveFollowSession).toHaveBeenCalledExactlyOnceWith(
             'session-disable-agent-unavailable',
+            { state: 'disabled' },
         );
         await manager.dispose();
     });
@@ -901,6 +902,7 @@ describe('external-session follow lease actions', () => {
         })).toBe(true);
         expect(reconcilePassiveFollowSession).toHaveBeenCalledExactlyOnceWith(
             'session-archived-enable',
+            { state: 'archived', backgroundFollow: true },
         );
         await manager.dispose();
     });
@@ -1089,6 +1091,7 @@ describe('external-session follow lease actions', () => {
         await vi.waitFor(() => {
             expect(reconcilePassiveFollowSession).toHaveBeenCalledExactlyOnceWith(
                 'session-1',
+                { state: 'disabled' },
             );
         });
         expect(settled).toBe(false);

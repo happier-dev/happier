@@ -55,6 +55,12 @@ vi.mock('@/api/client/connectedServiceCredentialApi', () => ({
     admissionBoundaryMocks.fetchAccountEncryptionCurrentness,
 }));
 
+vi.mock('@/api/client/accountEncryptionCurrentness', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/api/client/accountEncryptionCurrentness')>(),
+  // HTTP currentness boundary; read observations and write witnesses share this fixture.
+  fetchAccountEncryptionCurrentnessFromServer: admissionBoundaryMocks.fetchAccountEncryptionCurrentness,
+}));
+
 vi.mock('@/session/metadata/updateSessionMetadataWithRetry', async (
   importOriginal,
 ) => {

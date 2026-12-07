@@ -873,8 +873,8 @@ export function registerMachineExternalSessionsRpcHandlers(params: Readonly<{
     observationProjection,
     ...(passiveObservation
       ? {
-          reconcilePassiveFollowSession: (sessionId: string) =>
-            passiveObservation.reconcileSession(sessionId),
+          reconcilePassiveFollowSession: (sessionId, admission) =>
+            passiveObservation.reconcileSession(sessionId, admission),
         }
       : {}),
     ...(params.getServerFeaturesSnapshot

@@ -18,6 +18,7 @@ import {
     loadLinkedExternalSession,
     loadLinkedExternalSessionFromRaw,
     loadPersistedLinkedExternalSession,
+    type LoadedLinkedExternalSession,
 } from '@/api/session/external/takeover/loadLinkedExternalSession';
 import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExternalSessionsInvocation';
 import { resolveOccurrenceBoundExternalSessionFollowSurface } from '@/session/actions/externalSessions/providerOpsResolution';
@@ -64,6 +65,19 @@ type CurrentExternalSessionPassivePolicy =
     | Readonly<{ state: 'disabled' }>
     | Readonly<{ state: 'missing' }>
     | Readonly<{ state: 'unavailable' }>;
+
+/** A finite Follow action hands its admitted result to the lifecycle owner.
+ * Reconnect and unarchive still load their own current policy. */
+export type ExternalSessionPassiveFollowAdmission =
+    | Readonly<{ state: 'disabled' }>
+    | Readonly<{ state: 'archived'; backgroundFollow: boolean }>
+    | Readonly<{
+        state: 'active';
+        observation: ExternalSessionObservationLinkInput;
+        linked: LoadedLinkedExternalSession;
+        credentials: Credentials;
+        surface: Pick<Awaited<ReturnType<typeof resolveOccurrenceBoundExternalSessionFollowSurface>>, 'providerOps' | 'resource'>;
+    }>;
 
 export type ExternalSessionPassiveReconcileResult = Readonly<{
     status: 'settled' | 'unavailable' | 'stale';
@@ -315,6 +329,7 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
 
     const restoreFollowPolicy: ((
         sessionId: string, signal: AbortSignal, expectedLinkGeneration?: string,
+        admission?: Extract<ExternalSessionPassiveFollowAdmission, { state: 'active' }>,
     ) => Promise<boolean | void>) | undefined = params.restoreFollowPolicy
         ? (sessionId, signal) => params.restoreFollowPolicy!(sessionId, signal)
         : (params.followLeaseManager
@@ -322,10 +337,11 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
                 sessionId: string,
                 signal: AbortSignal,
                 expectedLinkGeneration?: string,
+                admission?: Extract<ExternalSessionPassiveFollowAdmission, { state: 'active' }>,
             ): Promise<boolean> => {
-                const credentials = await readStoredCredentials();
+                const credentials = admission?.credentials ?? await readStoredCredentials();
                 if (!credentials || signal.aborted) return false;
-                const loaded = await loadLinkedExternalSession({
+                const loaded = admission ? { ok: true as const, session: admission.linked } : await loadLinkedExternalSession({
                     credentials,
                     sessionId,
                     machineId: params.machineId,
@@ -335,14 +351,14 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
                     !loaded.ok
                     || signal.aborted
                     || (expectedLinkGeneration !== undefined && loaded.session.linkGeneration !== expectedLinkGeneration)
-                    || !readOptedInExternalSessionLink(loaded.session.metadata)
+                    || !admission && !readOptedInExternalSessionLink(loaded.session.metadata)
                 ) return false;
                 const { providerOps, resource } =
-                    await resolveOccurrenceBoundExternalSessionFollowSurface(
+                    admission?.surface ?? await resolveOccurrenceBoundExternalSessionFollowSurface(
                         loaded.session.agentId,
                         loaded.session.linkGeneration,
                     );
-                const observation = await resolveExternalSessionObservationLinkInput({
+                const observation = admission?.observation ?? await resolveExternalSessionObservationLinkInput({
                     linked: loaded.session,
                     sessionId,
                     signal,
@@ -862,6 +878,7 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
 
     const reconcileSession = (
         sessionId: string,
+        admission?: ExternalSessionPassiveFollowAdmission,
     ): Promise<ExternalSessionPassiveReconcileResult> => {
         if (disposed) {
             return Promise.reject(
@@ -890,7 +907,7 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
             const controller = new AbortController();
             activeController = controller;
             try {
-                const current = await loadCurrentSessionPolicy({
+                const current = admission ?? await loadCurrentSessionPolicy({
                     machineId: params.machineId,
                     sessionId,
                     signal: controller.signal,
@@ -1006,7 +1023,8 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
                 }
 
                 const followEstablished =
-                    await restoreFollowPolicy?.(sessionId, controller.signal, observation.link.linkGeneration);
+                    await restoreFollowPolicy?.(sessionId, controller.signal, observation.link.linkGeneration,
+                        admission?.state === 'active' ? admission : undefined);
                 if (controller.signal.aborted || isStale()) {
                     if (observeBeforeFollow) {
                         await releaseStaleProjection(

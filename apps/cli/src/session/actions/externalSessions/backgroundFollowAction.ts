@@ -8,6 +8,7 @@ import { validateExternalMachineSource } from '@/api/session/external/security/v
 import { loadLinkedExternalSessionFromRaw, loadPersistedLinkedExternalSession } from '@/api/session/external/takeover/loadLinkedExternalSession';
 import { readStoredCredentials } from '@/persistence';
 import type { ExternalSessionActionContext } from './externalSessionActionContext';
+import type { ExternalSessionPassiveFollowAdmission } from '@/api/session/external/leases/startExternalSessionPassiveObservation';
 import { resolveOccurrenceBoundExternalSessionFollowSurface } from './providerOpsResolution';
 import { externalSessionsError, internalErrorResponse, logExternalSessionsInternalError, mapExternalSessionCorridorFailureToExternalSessionsError } from './responseErrors';
 
@@ -91,11 +92,12 @@ export async function executeExternalSessionFollowPolicySetAction(
                 ) satisfies ExternalSessionFollowPolicySetResponse;
             }
         };
-        const reconcilePassiveFollow = async (): Promise<
+        const reconcilePassiveFollow = async (admission: ExternalSessionPassiveFollowAdmission): Promise<
             ExternalSessionFollowPolicySetResponse | null
         > => {
             const result = await context.reconcilePassiveFollowSession?.(
                 request.sessionId,
+                admission,
             );
             if (result?.status === 'settled') return null;
             return externalSessionsError(
@@ -124,7 +126,9 @@ export async function executeExternalSessionFollowPolicySetAction(
         if (!request.enabled || archived) {
             const persistError = await persistFollowPolicy();
             if (persistError) return persistError;
-            const reconcileError = await reconcilePassiveFollow();
+            const reconcileError = await reconcilePassiveFollow(archived
+                ? { state: 'archived', backgroundFollow: request.enabled }
+                : { state: 'disabled' });
             return reconcileError ?? successResponse();
         }
 
@@ -170,11 +174,12 @@ export async function executeExternalSessionFollowPolicySetAction(
                 loaded.error,
             ) satisfies ExternalSessionFollowPolicySetResponse;
         }
-        const { providerOps, resource } =
+        const surface =
             await resolveOccurrenceBoundExternalSessionFollowSurface(
                 loaded.session.agentId,
                 loaded.session.linkGeneration,
             );
+        const { providerOps, resource } = surface;
         const observation = await resolveExternalSessionObservationLinkInput({
             linked: loaded.session,
             sessionId: request.sessionId,
@@ -185,7 +190,7 @@ export async function executeExternalSessionFollowPolicySetAction(
                 resource,
                 providerOps,
             });
-        if (!canObserveTranscript) {
+        if (!canObserveTranscript || !observation) {
             return externalSessionsError(
                 'agent_unavailable',
                 'background_follow_not_supported',
@@ -193,7 +198,8 @@ export async function executeExternalSessionFollowPolicySetAction(
         }
         const persistError = await persistFollowPolicy();
         if (persistError) return persistError;
-        const reconcileError = await reconcilePassiveFollow();
+        const reconcileError = await reconcilePassiveFollow({ state: 'active', observation,
+            linked: loaded.session, credentials, surface });
         return reconcileError ?? successResponse();
     } catch (error) {
         const typedFailure = mapExternalSessionCorridorFailureToExternalSessionsError(error);
