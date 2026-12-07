@@ -12,6 +12,7 @@ import {
 } from '@happier-dev/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import type { ExternalSessionPersistedTakeoverImportRecord } from './materializeAction';
 import {
   mutateExternalSessionOperationRecordAtRevision,
   readExternalSessionOperationRecord,
@@ -149,32 +150,32 @@ function persistedAdmissionCorrelation<T extends Readonly<{
   return { ...input, mode: 'persisted', publisherPrecondition };
 }
 
-function admissionReadyRecord(): ExternalSessionOperationRecordV1 {
+function admissionReadyRecord(): ExternalSessionPersistedTakeoverImportRecord {
   const publication = {
     materializationPublicationId: 'publication-1',
     materializedThroughSourceAt: 10,
     publishedThroughServerSeq: 3,
   };
-  const request: ExternalSessionOperationRecordV1['request'] = {
-    v: 1 as const,
+  const request: ExternalSessionPersistedTakeoverImportRecord['request'] = {
+    v: 1,
     idempotencyKey: 'takeover-request-1',
     sessionId: 'session-1',
     source: {
       machineId: 'machine-1',
       remoteSessionId: 'remote-1',
       qualifiedIdentity: {
-        v: 1 as const,
+        v: 1,
         agent: { pluginId: 'com.example.agent', localId: 'example' },
-        source: { kind: 'jsonl', contractVersion: 1 as const },
+        source: { kind: 'jsonl', contractVersion: 1 },
       },
       linkGeneration: 'link-1',
       sourceGeneration: 'source-1',
       sourceCustody: { kind: 'development', registeredRootId: 'contribution-1' },
     },
-    plan: 'takeover' as const,
-    targetStorageMode: 'persisted' as const,
+    plan: 'takeover',
+    targetStorageMode: 'persisted',
     targetDirectory: '/local/selected/workspace',
-    targetRuntimeMode: 'terminal' as const,
+    targetRuntimeMode: 'terminal',
   };
   return {
     v: 1,
@@ -2071,13 +2072,9 @@ describe('external-session persisted takeover admission action', () => {
       } else if (failureStage === 'prepare_spawn') {
         prepareSpawn.mockRejectedValueOnce(new Error('prepare failed'));
       } else if (failureStage === 'prepare_source_advanced') {
-        const request = initial.request;
-        if (request.plan !== 'takeover' || request.targetStorageMode !== 'persisted') {
-          throw new Error('Expected a persisted takeover fixture');
-        }
         prepareSpawn.mockImplementationOnce(async () => {
           await assertExternalSessionPersistedTakeoverSourceContinuity({
-            record: { ...initial, request, canonicalOwnerEvidence: {
+            record: { ...initial, canonicalOwnerEvidence: {
               ...initial.canonicalOwnerEvidence,
               sourceSnapshotEvidenceRef: sourceCursor,
             } },
