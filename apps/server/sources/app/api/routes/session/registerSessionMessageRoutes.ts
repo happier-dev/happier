@@ -28,12 +28,24 @@ import { parseSessionMessageSidechainId } from "@/app/session/parseSessionMessag
 import { resolveSessionMessageActionLookup } from "@/app/session/sessionMessageActionLookup";
 import { SESSION_TRANSCRIPT_PUBLICATION_SELECT } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { publishSessionReadyProjectionUpdate } from "@/app/session/ready/publishSessionReadyProjectionUpdate";
-import { readCurrentSessionAccessForOperation, resolveSessionAccessForOperation } from "@/app/session/access/sessionAccess";
-import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
+import {
+    isSessionCollaborationEnabled,
+    parsePostgresSessionAccessRawRow,
+    POSTGRES_SESSION_ACCESS_PROJECTION_SQL,
+    readCurrentSessionAccessForOperation,
+    readSessionAccessProjectionRowInTx,
+    resolveSessionAccessForOperation,
+    type PostgresSessionAccessRawRow,
+} from "@/app/session/access/sessionAccess";
+import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
+import { TEAM_PRINCIPAL_ROLES_V1 } from '@happier-dev/protocol/teams';
+import { resolveDbSqlDialect } from "@/config/databaseProvider";
+import { db } from "@/storage/db";
+import { getDbProviderFromEnv } from "@/storage/prisma";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import { type Fastify } from "../../types";
 import { PRESENT_USER_REQUIRED_ERROR } from "@/app/api/utils/apiTokenRouteAdmission";
@@ -47,6 +59,97 @@ import { readSessionMessagePage } from './readSessionMessagePage';
 export { readSessionMessagePage } from './readSessionMessagePage';
 import { SessionTranscriptMessagePageResponseSchema, SessionTranscriptStoredContentUnavailableResponseSchema } from './sessionMessagePageProjection';
 import { admitResponse } from '@/app/api/utils/enableSchemaValidation';
+
+type PostgresActionReferenceResolveRow = PostgresSessionAccessRawRow & Readonly<{
+    msg_id: string | null;
+    msg_sessionId: string | null;
+    msg_seq: number | bigint | null;
+    msg_messageRole: string | null;
+    msg_updatedAt: Date | string | null;
+}>;
+
+let postgresActionReferenceResolveSql: string | undefined;
+function getPostgresActionReferenceResolveSql(): string {
+    return postgresActionReferenceResolveSql ??= `WITH session_access AS (${POSTGRES_SESSION_ACCESS_PROJECTION_SQL})
+SELECT
+    sa.*,
+    m."id" AS "msg_id",
+    m."sessionId" AS "msg_sessionId",
+    m."seq" AS "msg_seq",
+    m."messageRole" AS "msg_messageRole",
+    m."updatedAt" AS "msg_updatedAt"
+FROM session_access sa
+LEFT JOIN "SessionMessage" m
+  ON m."sessionId" = sa."id" AND m."id" = $5`;
+}
+
+async function tryResolveSessionMessageActionReferencePostgres(params: Readonly<{
+    userId: string;
+    sessionId: string;
+    reference: z.infer<typeof MessageActionReferenceV1Schema>;
+    authentication: SessionAccessAuthentication;
+}>): Promise<Awaited<ReturnType<typeof resolveSessionMessageActionLookup>> | null> {
+    if (
+        resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) !== "postgres"
+        || params.authentication.sessionRuntimePrincipal
+        || params.authentication.contentDisclosureSessionId
+        || params.authentication.apiTokenGrant
+    ) {
+        return null;
+    }
+    const rows = await inReadSnapshot(async (tx: Tx) => {
+        if (typeof (tx as { $queryRawUnsafe?: unknown }).$queryRawUnsafe !== "function") {
+            return null;
+        }
+        return tx.$queryRawUnsafe<PostgresActionReferenceResolveRow[]>(
+            getPostgresActionReferenceResolveSql(),
+            [params.sessionId],
+            [params.userId],
+            isSessionCollaborationEnabled(),
+            [...TEAM_PRINCIPAL_ROLES_V1],
+            params.reference.messageId,
+        );
+    }, { singleStatementRead: true });
+    if (rows === null) return null;
+    const raw = rows[0];
+    if (!raw) return { status: "unavailable" };
+    const sessionRow = parsePostgresSessionAccessRawRow(raw);
+    const hasCollectiveGrants = sessionRow.accountId !== params.userId
+        && sessionRow.grants.some(grant => grant.principalKind === "team" || grant.principalKind === "group");
+    if (hasCollectiveGrants) {
+        return null;
+    }
+    const access = await resolveSessionAccessForOperation(db, {
+        accountId: params.userId,
+        sessionId: params.sessionId,
+        authentication: params.authentication,
+        capability: "readTranscript",
+        row: sessionRow,
+    });
+    if (access.status !== "allowed") return { status: "unavailable" };
+    const messageRow = raw.msg_id === null
+        ? null
+        : {
+            id: raw.msg_id,
+            sessionId: raw.msg_sessionId,
+            seq: raw.msg_seq === null ? null : Number(raw.msg_seq),
+            messageRole: raw.msg_messageRole,
+            updatedAt: raw.msg_updatedAt === null
+                ? null
+                : raw.msg_updatedAt instanceof Date
+                    ? raw.msg_updatedAt
+                    : new Date(raw.msg_updatedAt),
+        };
+    return await resolveSessionMessageActionLookup({
+        actorUserId: params.userId,
+        sessionId: params.sessionId,
+        messageId: params.reference.messageId,
+        reference: params.reference,
+        readAccess: async () => true,
+        readMessage: async () => messageRow,
+        readPublication: async () => sessionRow,
+    });
+}
 
 export function registerSessionMessageRoutes(app: Fastify) {
     app.post('/v1/sessions/:sessionId/messages/action-reference/resolve', {
@@ -77,10 +180,21 @@ export function registerSessionMessageRoutes(app: Fastify) {
             return reply.send({ status: "unavailable" });
         }
 
+        const fastResolution = await tryResolveSessionMessageActionReferencePostgres({
+            userId: request.userId,
+            sessionId,
+            reference,
+            authentication,
+        });
+        if (fastResolution !== null) {
+            return reply.send(fastResolution);
+        }
+
         const resolution = await captureReadSnapshot(async (tx) => {
+            const sessionRow = await readSessionAccessProjectionRowInTx(tx, sessionId, request.userId);
             const access = await resolveSessionAccessForOperation(tx, { accountId: request.userId,
-                sessionId, authentication, capability: 'readTranscript' });
-            if (access.status !== 'allowed') return { status: 'unavailable' as const };
+                sessionId, authentication, capability: 'readTranscript', row: sessionRow });
+            if (access.status !== 'allowed' || !sessionRow) return { status: 'unavailable' as const };
             return await resolveSessionMessageActionLookup({
                 actorUserId: request.userId,
                 sessionId,
@@ -100,10 +214,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
                         updatedAt: true,
                     },
                 }),
-                readPublication: async (ownedSessionId) => await tx.session.findUnique({
-                    where: { id: ownedSessionId },
-                    select: withSessionContentSelect(SESSION_TRANSCRIPT_PUBLICATION_SELECT),
-                }).then(decodeSessionStoredContent),
+                readPublication: async () => sessionRow,
             });
         });
         return reply.send(resolution);

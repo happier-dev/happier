@@ -1,3 +1,4 @@
+import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
 import { inTx, type Tx } from "@/storage/inTx";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 
@@ -15,6 +16,45 @@ type PendingStateInput = Readonly<{
     pendingVersion: number;
 }>;
 
+type PostgresReconcilePendingRow = Readonly<{
+    pendingCount: number | bigint;
+    pendingBlockedCount: number | bigint;
+    pendingVersion: number | bigint;
+    didRepair: boolean;
+}>;
+
+const POSTGRES_RECONCILE_PENDING_QUEUE_STATE_SQL = `WITH counts AS (
+    SELECT
+        COUNT(*)::int AS "pendingCount",
+        COUNT(*) FILTER (WHERE "deliveryState" = 'blocked')::int AS "pendingBlockedCount"
+    FROM "SessionPendingMessage"
+    WHERE "sessionId" = $1
+      AND "targetExecutionRunId" IS NULL
+      AND "status" = 'queued'
+),
+current_session AS (
+    SELECT s."id", s."pendingCount", s."pendingBlockedCount", s."pendingVersion"
+    FROM "Session" s
+    WHERE s."id" = $1
+),
+repaired AS (
+    UPDATE "Session" s
+    SET "pendingCount" = c."pendingCount",
+        "pendingBlockedCount" = c."pendingBlockedCount",
+        "pendingVersion" = s."pendingVersion" + 1
+    FROM counts c, current_session cur
+    WHERE s."id" = cur."id"
+      AND (cur."pendingCount" <> c."pendingCount" OR cur."pendingBlockedCount" <> c."pendingBlockedCount")
+    RETURNING s."pendingCount", s."pendingBlockedCount", s."pendingVersion"
+)
+SELECT
+    COALESCE(r."pendingCount", cur."pendingCount") AS "pendingCount",
+    COALESCE(r."pendingBlockedCount", cur."pendingBlockedCount") AS "pendingBlockedCount",
+    COALESCE(r."pendingVersion", cur."pendingVersion") AS "pendingVersion",
+    (r."pendingVersion" IS NOT NULL) AS "didRepair"
+FROM current_session cur
+LEFT JOIN repaired r ON TRUE`;
+
 export async function reconcileSessionPendingQueueState(
     params: PendingStateInput,
 ): Promise<ReconciledSessionPendingQueueState> {
@@ -26,6 +66,24 @@ export async function reconcileSessionPendingQueueStateInTx(
     sessionId: string,
 ): Promise<ReconciledSessionPendingQueueState> {
     await acquireSessionAccountCursorLocksInTx(tx, [sessionId]);
+    if (
+        resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "postgres"
+        && typeof (tx as { $queryRawUnsafe?: unknown }).$queryRawUnsafe === "function"
+    ) {
+        const rows = await tx.$queryRawUnsafe<PostgresReconcilePendingRow[]>(
+            POSTGRES_RECONCILE_PENDING_QUEUE_STATE_SQL,
+            sessionId,
+        );
+        const row = rows[0];
+        if (row) {
+            return {
+                pendingCount: Number(row.pendingCount),
+                pendingBlockedCount: Number(row.pendingBlockedCount),
+                pendingVersion: Number(row.pendingVersion),
+                didRepair: row.didRepair === true,
+            };
+        }
+    }
     const pendingCount = await tx.sessionPendingMessage.count({
         where: { sessionId, targetExecutionRunId: null, status: "queued" },
     });

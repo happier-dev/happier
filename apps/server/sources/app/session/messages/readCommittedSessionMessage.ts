@@ -1,8 +1,8 @@
 import { decodeStoredSessionMessage } from "@/storage/sessionMessageContent";
 import type { Tx } from '@/storage/inTx';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
-import { buildSessionMessagePublicationWhere, loadSessionTranscriptPublication, isExternalShareableSessionTurnVisible } from '@/app/session/sessionTranscriptPublicationPolicy';
+import { readSessionAccessProjectionRowInTx, resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
+import { buildSessionMessagePublicationWhere, isExternalShareableSessionTurnVisible } from '@/app/session/sessionTranscriptPublicationPolicy';
 import { parseStoredSessionTurn } from '@/app/session/turns/parseSessionTurnState';
 import { projectSessionMessageAccountActors } from './projectSessionMessageAccountActors';
 import { isUnclaimedUnavailableExecutionRunInput } from '@/app/session/pending/selectPendingProviderInvocation';
@@ -19,11 +19,15 @@ export async function readCommittedSessionMessageInTx(tx: Tx, input: Readonly<{
     /** Current publisher locality from the existing server owner, never client input. */
     targetMachineId?: string | null;
 }> & (Readonly<{ messageId: string }> | Readonly<{ localId: string }>)) {
+    // Load the canonical access + publication projection row once so admission
+    // and message-publication clamping never read the Session row twice.
+    const sessionRow = await readSessionAccessProjectionRowInTx(tx, input.sessionId, input.accountId);
     const accessDecision = await resolveSessionAccessForOperation(tx, { accountId: input.accountId,
         sessionId: input.sessionId, authentication: input.authentication, capability: 'readTranscript',
-        apiTokenAction: { actionId: 'session.transcript.get', targetMachineId: input.targetMachineId } });
-    if (accessDecision.status !== 'allowed') return { row: null, accessDecision, accountActor: null, inputDisposition: null, inputDeliveryIssue: null };
-    const publication = await loadSessionTranscriptPublication(tx, input.sessionId);
+        apiTokenAction: { actionId: 'session.transcript.get', targetMachineId: input.targetMachineId },
+        row: sessionRow });
+    if (accessDecision.status !== 'allowed' || !sessionRow) return { row: null, accessDecision, accountActor: null, inputDisposition: null, inputDeliveryIssue: null };
+    const publication = sessionRow;
     const row = await tx.sessionMessage.findFirst({
         where: buildSessionMessagePublicationWhere({
             where: {

@@ -4,9 +4,11 @@ import { createAccountRecipientEnvelopeReadinessReadScope } from "@/app/encrypti
 import type { Prisma } from "@prisma/client";
 
 import { decodeV2SessionListCursorV1, decodeV2SessionListCursorV2, encodeV2SessionListCursorV2, type V2SessionListCursorV2 } from '@happier-dev/protocol/sessions/control/contract';
+import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
+import { getDbProviderFromEnv } from "@/storage/prisma";
 import { buildSessionAccessWhere, resolveEffectiveSessionAccessWhere, type SessionCollectiveAccessSnapshot } from "@/app/session/access/sessionAccessWhere";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import {
@@ -429,6 +431,239 @@ export async function resolveV2SessionListCursorForVisibleRows(params: ResolveV2
     };
 }
 
+type SimpleOwnerActivityFilter = Readonly<{
+    accountId: string;
+    requireActiveAccount: boolean;
+    archivedFilter: "any" | "null" | "not_null";
+    metadataLayoutVersion?: number;
+    encryptionMode?: string;
+}>;
+
+type PostgresSessionListActivityRawRow = Readonly<{
+    id: string;
+    accountId: string;
+    seq: number | bigint;
+    createdAt: Date | string;
+    meaningfulActivityAt: Date | string | null;
+    currentStorageState: string;
+    acceptedThroughServerSeq: number | bigint | null;
+    materializationPublicationId: string | null;
+    materializedThroughSourceAt: bigint | number | string | null;
+    publishedThroughServerSeq: number | bigint | null;
+}>;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function collectSimpleWhereFilter(
+    where: Prisma.SessionWhereInput | undefined,
+    acc: {
+        archivedFilter: "any" | "null" | "not_null";
+        metadataLayoutVersion?: number;
+        encryptionMode?: string;
+    },
+): boolean {
+    if (!where) return true;
+    if (!isPlainRecord(where)) return false;
+    for (const [key, value] of Object.entries(where)) {
+        if (value === undefined) continue;
+        if (key === "AND") {
+            const list = Array.isArray(value) ? value : [value];
+            for (const entry of list) {
+                if (!collectSimpleWhereFilter(entry as Prisma.SessionWhereInput | undefined, acc)) return false;
+            }
+            continue;
+        }
+        if (key === "archivedAt") {
+            if (value === null) {
+                if (acc.archivedFilter === "not_null") return false;
+                acc.archivedFilter = "null";
+                continue;
+            }
+            if (isPlainRecord(value)) {
+                const valueRec: Record<string, unknown> = value;
+                if (Object.keys(valueRec).length === 1 && valueRec.not === null) {
+                    if (acc.archivedFilter === "null") return false;
+                    acc.archivedFilter = "not_null";
+                    continue;
+                }
+            }
+            return false;
+        }
+        if (key === "metadataLayoutVersion" && typeof value === "number" && Number.isSafeInteger(value)) {
+            if (acc.metadataLayoutVersion !== undefined && acc.metadataLayoutVersion !== value) return false;
+            acc.metadataLayoutVersion = value;
+            continue;
+        }
+        if (key === "encryptionMode" && typeof value === "string") {
+            if (acc.encryptionMode !== undefined && acc.encryptionMode !== value) return false;
+            acc.encryptionMode = value;
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
+function tryParseSimpleOwnerActivityFilter(
+    branchVisibility: Prisma.SessionWhereInput,
+    where: Prisma.SessionWhereInput | undefined,
+    userId: string,
+): SimpleOwnerActivityFilter | null {
+    if (!isPlainRecord(branchVisibility)) return null;
+    const branchRec: Record<string, unknown> = branchVisibility;
+    const keys = Object.keys(branchRec).filter(k => branchRec[k] !== undefined);
+    if (keys.length === 0 || keys.length > 2) return null;
+    if (branchRec.accountId !== userId) return null;
+    let requireActiveAccount = false;
+    for (const key of keys) {
+        if (key === "accountId") continue;
+        if (key === "account") {
+            const acc = branchRec.account;
+            if (!isPlainRecord(acc)) return null;
+            const accRec: Record<string, unknown> = acc;
+            const accKeys = Object.keys(accRec).filter(k => accRec[k] !== undefined);
+            if (accKeys.length !== 1 || accRec.status !== "active") return null;
+            requireActiveAccount = true;
+            continue;
+        }
+        return null;
+    }
+    const acc: {
+        archivedFilter: "any" | "null" | "not_null";
+        metadataLayoutVersion?: number;
+        encryptionMode?: string;
+    } = { archivedFilter: "any" };
+    if (!collectSimpleWhereFilter(where, acc)) return null;
+    return {
+        accountId: userId,
+        requireActiveAccount,
+        archivedFilter: acc.archivedFilter,
+        ...(acc.metadataLayoutVersion !== undefined ? { metadataLayoutVersion: acc.metadataLayoutVersion } : {}),
+        ...(acc.encryptionMode !== undefined ? { encryptionMode: acc.encryptionMode } : {}),
+    };
+}
+
+async function tryReadSimpleOwnerActivityBranchRowsPostgres(params: Readonly<{
+    reader: Pick<Tx, "session">;
+    filter: SimpleOwnerActivityFilter;
+    cursor?: V2SessionListMeaningfulActivityCursor;
+    branchTake?: number;
+}>): Promise<SessionListActivityRow[] | null> {
+    if (
+        resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) !== "postgres"
+        || typeof (params.reader as { $queryRawUnsafe?: unknown }).$queryRawUnsafe !== "function"
+    ) {
+        return null;
+    }
+    const rawReader = params.reader as unknown as Pick<Tx, "$queryRawUnsafe">;
+    const { filter, cursor, branchTake } = params;
+    if (branchTake !== undefined && (!Number.isSafeInteger(branchTake) || branchTake <= 0)) {
+        return [];
+    }
+    let cursorDate: Date | null = null;
+    let cursorMsBigInt: bigint | null = null;
+    if (cursor) {
+        if (!Number.isSafeInteger(cursor.meaningfulActivityAt) || cursor.meaningfulActivityAt < 0) {
+            return [];
+        }
+        const date = new Date(cursor.meaningfulActivityAt);
+        if (!Number.isFinite(date.getTime())) return [];
+        cursorDate = date;
+        cursorMsBigInt = BigInt(cursor.meaningfulActivityAt);
+    }
+
+    const sqlParams: unknown[] = [filter.accountId];
+    const bind = (val: unknown) => {
+        sqlParams.push(val);
+        return `$${sqlParams.length}`;
+    };
+
+    const joinSql = filter.requireActiveAccount
+        ? `INNER JOIN "Account" owner_acc ON owner_acc."id" = s."accountId" AND owner_acc."status" = 'active'`
+        : "";
+    const basePredicates = [`s."accountId" = $1`];
+    if (filter.archivedFilter === "null") {
+        basePredicates.push(`s."archivedAt" IS NULL`);
+    } else if (filter.archivedFilter === "not_null") {
+        basePredicates.push(`s."archivedAt" IS NOT NULL`);
+    }
+    if (filter.metadataLayoutVersion !== undefined) {
+        basePredicates.push(`s."metadataLayoutVersion" = ${bind(filter.metadataLayoutVersion)}`);
+    }
+    if (filter.encryptionMode !== undefined) {
+        basePredicates.push(`s."encryptionMode" = ${bind(filter.encryptionMode)}`);
+    }
+    const baseWhereSql = basePredicates.join(" AND ");
+    const limitSql = branchTake !== undefined ? `LIMIT ${bind(branchTake)}` : "";
+
+    let cursorDateRef = "";
+    let cursorMsRef = "";
+    let cursorIdRef = "";
+    if (cursor && cursorDate && cursorMsBigInt !== null) {
+        cursorDateRef = bind(cursorDate);
+        cursorMsRef = bind(cursorMsBigInt);
+        cursorIdRef = bind(cursor.sessionId);
+    }
+
+    const completeSnapshotPred = `s."currentStorageState" = 'snapshot_complete'
+        AND s."materializationPublicationId" IS NOT NULL
+        AND s."materializationPublicationId" <> ''
+        AND s."materializedThroughSourceAt" >= 0
+        AND s."materializedThroughSourceAt" <= 9007199254740991
+        AND s."publishedThroughServerSeq" >= 0
+        AND s."publishedThroughServerSeq" <= s."seq"`;
+
+    const selectCols = `s."id", s."accountId", s."seq", s."createdAt", s."meaningfulActivityAt",
+        s."currentStorageState", s."acceptedThroughServerSeq",
+        s."materializationPublicationId", s."materializedThroughSourceAt", s."publishedThroughServerSeq"`;
+
+    const hostedActCursor = cursor ? `AND (s."meaningfulActivityAt", s."id") < (${cursorDateRef}::timestamp, ${cursorIdRef})` : "";
+    const createdCursor = cursor ? `AND (s."createdAt", s."id") < (${cursorDateRef}::timestamp, ${cursorIdRef})` : "";
+    const snapshotCursor = cursor ? `AND (s."materializedThroughSourceAt", s."id") < (${cursorMsRef}::bigint, ${cursorIdRef})` : "";
+
+    const sql = `SELECT * FROM (
+        (SELECT ${selectCols} FROM "Session" s ${joinSql}
+         WHERE ${baseWhereSql} AND s."currentStorageState" = 'hosted' AND s."meaningfulActivityAt" IS NOT NULL ${hostedActCursor}
+         ORDER BY s."meaningfulActivityAt" DESC, s."id" DESC ${limitSql})
+        UNION ALL
+        (SELECT ${selectCols} FROM "Session" s ${joinSql}
+         WHERE ${baseWhereSql} AND s."currentStorageState" = 'hosted' AND s."meaningfulActivityAt" IS NULL ${createdCursor}
+         ORDER BY s."createdAt" DESC, s."id" DESC ${limitSql})
+        UNION ALL
+        (SELECT ${selectCols} FROM "Session" s ${joinSql}
+         WHERE ${baseWhereSql} AND (${completeSnapshotPred}) ${snapshotCursor}
+         ORDER BY s."materializedThroughSourceAt" DESC, s."id" DESC ${limitSql})
+        UNION ALL
+        (SELECT ${selectCols} FROM "Session" s ${joinSql}
+         WHERE ${baseWhereSql} AND s."currentStorageState" <> 'hosted' AND NOT (${completeSnapshotPred}) ${createdCursor}
+         ORDER BY s."createdAt" DESC, s."id" DESC ${limitSql})
+    ) AS activity_branches`;
+
+    const rawRows = await rawReader.$queryRawUnsafe<PostgresSessionListActivityRawRow[]>(sql, ...sqlParams);
+    return rawRows.map(row => ({
+        id: row.id,
+        accountId: row.accountId,
+        seq: Number(row.seq),
+        createdAt: row.createdAt instanceof Date ? row.createdAt : new Date(row.createdAt),
+        meaningfulActivityAt: row.meaningfulActivityAt === null
+            ? null
+            : row.meaningfulActivityAt instanceof Date
+                ? row.meaningfulActivityAt
+                : new Date(row.meaningfulActivityAt),
+        currentStorageState: row.currentStorageState,
+        acceptedThroughServerSeq: row.acceptedThroughServerSeq === null ? null : Number(row.acceptedThroughServerSeq),
+        materializationPublicationId: row.materializationPublicationId,
+        materializedThroughSourceAt: row.materializedThroughSourceAt === null
+            ? null
+            : typeof row.materializedThroughSourceAt === "bigint"
+                ? row.materializedThroughSourceAt
+                : BigInt(row.materializedThroughSourceAt),
+        publishedThroughServerSeq: row.publishedThroughServerSeq === null ? null : Number(row.publishedThroughServerSeq),
+    }));
+}
+
 async function findV2SessionListRowsByEffectiveActivity(params: Readonly<{
     reader: Pick<Tx, "session">;
     select: SessionListRowSelect;
@@ -444,32 +679,51 @@ async function findV2SessionListRowsByEffectiveActivity(params: Readonly<{
     // Queries inside one transaction share one connection, so run branches sequentially to
     // avoid queueing concurrent queries on one pg.PoolClient (and pg@9 deprecation warnings).
     const branchRows: SessionListActivityRow[][] = [];
-    for (const branch of createSessionTranscriptPublicationActivityQueryBranches(
-        cursor
-            ? {
-                sessionId: cursor.sessionId,
-                activityAt: cursor.meaningfulActivityAt,
+    const fallbackVisibilityBranches: Prisma.SessionWhereInput[] = [];
+    for (const branchVisibility of params.visibilityWhereBranches ?? [visibilityWhere]) {
+        const simpleOwnerFilter = tryParseSimpleOwnerActivityFilter(branchVisibility, where, userId);
+        if (simpleOwnerFilter) {
+            const collapsed = await tryReadSimpleOwnerActivityBranchRowsPostgres({
+                reader,
+                filter: simpleOwnerFilter,
+                cursor,
+                branchTake,
+            });
+            if (collapsed !== null) {
+                branchRows.push(collapsed);
+                continue;
             }
-            : cursor,
-    )) {
-        for (const branchVisibility of params.visibilityWhereBranches ?? [visibilityWhere]) {
-            branchRows.push(await collectSessionTranscriptVisibleRowsBeforeTake({
-                take: branchTake,
-                fetchPage: async (page) => await reader.session.findMany({
-                    where: conjoinSessionListWhereInputs(
-                        branchVisibility,
-                        where,
-                        branch.where,
-                        branch.cursorWhere,
-                    ),
-                    orderBy: [...branch.orderBy],
-                    ...(page.skip === undefined ? {} : { skip: page.skip }),
-                    ...(page.take === undefined ? {} : { take: page.take }),
-                    select: withSessionContentSelect(SESSION_LIST_ACTIVITY_SELECT),
-                }).then(decodeSessionStoredContent),
-                isOwner: (row) => row.accountId === userId,
-                readPublication: (row) => row,
-            }));
+        }
+        fallbackVisibilityBranches.push(branchVisibility);
+    }
+    if (fallbackVisibilityBranches.length > 0) {
+        for (const branch of createSessionTranscriptPublicationActivityQueryBranches(
+            cursor
+                ? {
+                    sessionId: cursor.sessionId,
+                    activityAt: cursor.meaningfulActivityAt,
+                }
+                : cursor,
+        )) {
+            for (const branchVisibility of fallbackVisibilityBranches) {
+                branchRows.push(await collectSessionTranscriptVisibleRowsBeforeTake({
+                    take: branchTake,
+                    fetchPage: async (page) => await reader.session.findMany({
+                        where: conjoinSessionListWhereInputs(
+                            branchVisibility,
+                            where,
+                            branch.where,
+                            branch.cursorWhere,
+                        ),
+                        orderBy: [...branch.orderBy],
+                        ...(page.skip === undefined ? {} : { skip: page.skip }),
+                        ...(page.take === undefined ? {} : { take: page.take }),
+                        select: withSessionContentSelect(SESSION_LIST_ACTIVITY_SELECT),
+                    }).then(decodeSessionStoredContent),
+                    isOwner: (row) => row.accountId === userId,
+                    readPublication: (row) => row,
+                }));
+            }
         }
     }
 

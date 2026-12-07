@@ -9,11 +9,21 @@ import { readAccountFollowRuleProjectionRowsInTx, type AccountFollowRuleProjecti
 import { readSessionMessageSeqBeforeInTx } from '@/app/session/messages/readSessionMessageSeqBeforeInTx';
 
 import { db } from "@/storage/db";
+import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { inReadSnapshot, inTx, transactionResult, type TransactionResult, type Tx } from "@/storage/inTx";
 import type { AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
-import { AccountStatus } from "@/storage/prisma";
-import { assertSessionCapabilityInTx } from "@/app/session/access/sessionAccess";
+import { AccountStatus, getDbProviderFromEnv } from "@/storage/prisma";
+import {
+    assertSessionCapabilityInTx,
+    buildSessionAccessProjectionSelect,
+    isSessionCollaborationEnabled,
+    parsePostgresSessionAccessRawRow,
+    POSTGRES_SESSION_ACCESS_PROJECTION_SQL,
+    readSessionAccessProjectionContextInTx,
+    type PostgresSessionAccessRawRow,
+} from "@/app/session/access/sessionAccess";
+import { TEAM_PRINCIPAL_ROLES_V1 } from '@happier-dev/protocol/teams';
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import type { SessionCollectiveAccessSnapshot } from "@/app/session/access/sessionAccessWhere";
 import {
@@ -36,6 +46,7 @@ import { markAccountChangesForSessionAccounts } from "@/app/session/changeTracki
 import {
     listActivelyFollowingAccountIdsBySessionInTx,
     listActivelyFollowingAccountIdsInTx,
+    projectSessionFollowFacts,
     resolveSessionFollowFactsInTx,
 } from "./followFacts";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
@@ -299,6 +310,35 @@ export async function beginViewerReadTrackingOnFollowEntryInTx(params: Readonly<
 }
 
 
+function getPostgresExecuteRawTx(tx: unknown): Pick<Tx, "$executeRawUnsafe"> | null {
+    return resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "postgres"
+        && typeof tx === "object"
+        && tx !== null
+        && typeof (tx as { $executeRawUnsafe?: unknown }).$executeRawUnsafe === "function"
+        ? tx as Pick<Tx, "$executeRawUnsafe">
+        : null;
+}
+
+const POSTGRES_ADVANCE_CAUGHT_UP_READ_CURSORS_SQL = `UPDATE "AccountSessionReadState" AS r
+SET "lastViewedSessionSeq" = $1, "unreadSince" = NULL
+FROM "Account" AS a
+WHERE r."sessionId" = $2
+  AND r."accountId" = ANY($3::text[])
+  AND r."lastViewedSessionSeq" >= $4
+  AND r."lastViewedSessionSeq" < $1
+  AND a."id" = r."accountId"
+  AND a."status" = 'active'`;
+
+const POSTGRES_STAMP_VIEWER_UNREAD_ENTRY_SQL = `UPDATE "AccountSessionReadState" AS r
+SET "unreadSince" = $1
+FROM "Account" AS a
+WHERE r."sessionId" = $2
+  AND r."unreadSince" IS NULL
+  AND r."accountId" = ANY($3::text[])
+  AND r."lastViewedSessionSeq" < $4
+  AND a."id" = r."accountId"
+  AND a."status" = 'active'`;
+
 /**
  * The guarded non-unread transition (§5.3). It moves only cursors that were
  * already caught up at the pre-write ceiling, so an ordinary new message never
@@ -313,10 +353,22 @@ export async function advanceCaughtUpViewerReadCursorsInTx(
     const previous = normalizeReadSeq(params.previousVisibleSeq) ?? 0;
     const next = normalizeReadSeq(params.nextVisibleSeq) ?? 0;
     if (next <= previous) return 0;
+    const accountIds = [...await listRelevantAccountIdsForSessionBadgeRefreshInTx(tx, params)];
+    if (accountIds.length === 0) return 0;
+    const pgTx = getPostgresExecuteRawTx(tx);
+    if (pgTx) {
+        return Number(await pgTx.$executeRawUnsafe(
+            POSTGRES_ADVANCE_CAUGHT_UP_READ_CURSORS_SQL,
+            next,
+            params.sessionId,
+            accountIds,
+            previous,
+        ));
+    }
     const { count } = await tx.accountSessionReadState.updateMany({
         where: {
             sessionId: params.sessionId,
-            accountId: { in: [...await listRelevantAccountIdsForSessionBadgeRefreshInTx(tx, params)] },
+            accountId: { in: accountIds },
             account: { status: "active" },
             lastViewedSessionSeq: { gte: previous, lt: next },
         },
@@ -337,11 +389,23 @@ export async function stampViewerUnreadEntryInTx(
 ): Promise<number> {
     const visible = normalizeReadSeq(params.visibleSessionSeq) ?? 0;
     if (visible <= 0) return 0;
+    const accountIds = [...await listRelevantAccountIdsForSessionBadgeRefreshInTx(tx, params)];
+    if (accountIds.length === 0) return 0;
+    const pgTx = getPostgresExecuteRawTx(tx);
+    if (pgTx) {
+        return Number(await pgTx.$executeRawUnsafe(
+            POSTGRES_STAMP_VIEWER_UNREAD_ENTRY_SQL,
+            params.at,
+            params.sessionId,
+            accountIds,
+            visible,
+        ));
+    }
     const { count } = await tx.accountSessionReadState.updateMany({
         where: {
             sessionId: params.sessionId,
             unreadSince: null,
-            accountId: { in: [...await listRelevantAccountIdsForSessionBadgeRefreshInTx(tx, params)] },
+            accountId: { in: accountIds },
             account: { status: "active" },
             lastViewedSessionSeq: { lt: visible },
         },
@@ -446,6 +510,144 @@ function isValidOperation(operation: SessionReadCursorOperation): boolean {
         && Number.isFinite(operation.lastViewedSessionSeq);
 }
 
+type PostgresViewerReadCursorAdmissionRow = Omit<PostgresSessionAccessRawRow, "id"> & Readonly<{
+    id: string | null;
+    viewerStatus: string;
+    session_latestReadyEventSeq: number | bigint | null;
+    session_latestTurnStatus: string | null;
+    follow_following: boolean | null;
+    follow_followPolicy: string | null;
+    follow_notifyOnce: string | null;
+    follow_hasPersistentFollow: boolean | null;
+    follow_exists: boolean;
+    read_lastViewedSessionSeq: number | bigint | null;
+    read_unreadSince: Date | string | null;
+    read_exists: boolean;
+}>;
+
+let postgresViewerReadCursorAdmissionSql: string | undefined;
+function getPostgresViewerReadCursorAdmissionSql(): string {
+    return postgresViewerReadCursorAdmissionSql ??= `WITH viewer_account AS (
+    SELECT a."id", CAST(a."status" AS TEXT) AS "viewerStatus"
+    FROM "Account" a
+    WHERE a."id" = $5
+),
+session_access AS (${POSTGRES_SESSION_ACCESS_PROJECTION_SQL})
+SELECT
+    va."viewerStatus",
+    sa.*,
+    s."latestReadyEventSeq" AS "session_latestReadyEventSeq",
+    s."latestTurnStatus" AS "session_latestTurnStatus",
+    f."following" AS "follow_following",
+    f."followPolicy" AS "follow_followPolicy",
+    f."notifyOnce" AS "follow_notifyOnce",
+    f."hasPersistentFollow" AS "follow_hasPersistentFollow",
+    (f."id" IS NOT NULL) AS "follow_exists",
+    rs."lastViewedSessionSeq" AS "read_lastViewedSessionSeq",
+    rs."unreadSince" AS "read_unreadSince",
+    (rs."accountId" IS NOT NULL) AS "read_exists"
+FROM viewer_account va
+LEFT JOIN session_access sa ON TRUE
+LEFT JOIN "Session" s ON s."id" = sa."id"
+LEFT JOIN "AccountSessionFollow" f ON f."accountId" = va."id" AND f."sessionId" = sa."id"
+LEFT JOIN "AccountSessionReadState" rs ON rs."accountId" = va."id" AND rs."sessionId" = sa."id"`;
+}
+
+function canUsePostgresViewerReadCursorFastPath(authentication: SessionAccessAuthentication): boolean {
+    return resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "postgres"
+        && !authentication.sessionRuntimePrincipal
+        && !authentication.contentDisclosureSessionId
+        && !authentication.apiTokenGrant;
+}
+
+async function resolveViewerReadCursorAdmissionFromPostgresRow(
+    tx: Tx,
+    params: Readonly<{ accountId: string; sessionId: string; authentication: SessionAccessAuthentication }>,
+    raw: PostgresViewerReadCursorAdmissionRow | undefined,
+    options?: Readonly<{ requireZeroExtraQueries?: boolean }>,
+): Promise<
+    | Readonly<{ ok: true; session: SessionReadCeilingRow; tracked: boolean; current: ViewerReadStateRow | null }>
+    | Readonly<{ ok: false; error: ViewerReadCursorOperationError }>
+    | null
+> {
+    if (!raw || raw.viewerStatus !== AccountStatus.active) return { ok: false, error: "forbidden" };
+    if (raw.id === null) return { ok: false, error: "forbidden" };
+    const accessRow = parsePostgresSessionAccessRawRow(raw as PostgresSessionAccessRawRow);
+    if (
+        options?.requireZeroExtraQueries
+        && accessRow.accountId !== params.accountId
+        && accessRow.grants.some(grant => grant.principalKind === "team" || grant.principalKind === "group")
+    ) {
+        return null;
+    }
+    const capability = await assertSessionCapabilityInTx({
+        tx,
+        accountId: params.accountId,
+        sessionId: params.sessionId,
+        capability: "readTranscript",
+        authentication: params.authentication,
+        row: accessRow,
+    });
+    if (!capability.ok) return { ok: false, error: "forbidden" };
+    const session: SessionReadCeilingRow = {
+        accountId: accessRow.accountId,
+        seq: accessRow.seq,
+        currentStorageState: accessRow.currentStorageState,
+        acceptedThroughServerSeq: accessRow.acceptedThroughServerSeq,
+        materializationPublicationId: accessRow.materializationPublicationId,
+        materializedThroughSourceAt: accessRow.materializedThroughSourceAt,
+        publishedThroughServerSeq: accessRow.publishedThroughServerSeq,
+        latestReadyEventSeq: raw.session_latestReadyEventSeq === null ? null : Number(raw.session_latestReadyEventSeq),
+        latestTurnStatus: raw.session_latestTurnStatus,
+    };
+    const tracked = session.accountId === params.accountId
+        ? true
+        : isSessionPersonallyTrackedV1({
+            ownerAccountId: session.accountId,
+            viewerAccountId: params.accountId,
+            followFacts: projectSessionFollowFacts(raw.follow_exists ? {
+                following: raw.follow_following === true,
+                followPolicy: raw.follow_followPolicy,
+                notifyOnce: raw.follow_notifyOnce,
+                hasPersistentFollow: raw.follow_hasPersistentFollow === true,
+            } : null),
+        });
+    const current: ViewerReadStateRow | null = raw.read_exists
+        ? {
+            lastViewedSessionSeq: Number(raw.read_lastViewedSessionSeq ?? 0),
+            unreadSince: raw.read_unreadSince === null
+                ? null
+                : raw.read_unreadSince instanceof Date
+                    ? raw.read_unreadSince
+                    : new Date(raw.read_unreadSince),
+        }
+        : null;
+    return { ok: true, session, tracked, current };
+}
+
+async function tryAdmitViewerReadCursorSingleStatementPostgres(
+    params: Readonly<{ accountId: string; sessionId: string; authentication: SessionAccessAuthentication }>,
+): Promise<
+    | Readonly<{ ok: true; session: SessionReadCeilingRow; tracked: boolean; current: ViewerReadStateRow | null }>
+    | Readonly<{ ok: false; error: ViewerReadCursorOperationError }>
+    | null
+> {
+    if (!canUsePostgresViewerReadCursorFastPath(params.authentication)) return null;
+    const rows = await inReadSnapshot(async (tx: Tx) => {
+        if (typeof (tx as { $queryRawUnsafe?: unknown }).$queryRawUnsafe !== "function") return null;
+        return tx.$queryRawUnsafe<PostgresViewerReadCursorAdmissionRow[]>(
+            getPostgresViewerReadCursorAdmissionSql(),
+            [params.sessionId],
+            [params.accountId],
+            isSessionCollaborationEnabled(),
+            [...TEAM_PRINCIPAL_ROLES_V1],
+            params.accountId,
+        );
+    }, { singleStatementRead: true });
+    if (rows === null) return null;
+    return resolveViewerReadCursorAdmissionFromPostgresRow(db, params, rows[0], { requireZeroExtraQueries: true });
+}
+
 /**
  * Reader admission shared by every cursor operation: an active Account holding
  * `readTranscript` on an existing Session. It reports the owner-or-Follow
@@ -459,6 +661,22 @@ async function admitViewerReadCursorOperation(
     | Readonly<{ ok: true; session: SessionReadCeilingRow; tracked: boolean; current: ViewerReadStateRow | null }>
     | Readonly<{ ok: false; error: ViewerReadCursorOperationError }>
 > {
+    if (
+        canUsePostgresViewerReadCursorFastPath(params.authentication)
+        && typeof (tx as { $queryRawUnsafe?: unknown }).$queryRawUnsafe === "function"
+    ) {
+        const rows = await tx.$queryRawUnsafe<PostgresViewerReadCursorAdmissionRow[]>(
+            getPostgresViewerReadCursorAdmissionSql(),
+            [params.sessionId],
+            [params.accountId],
+            isSessionCollaborationEnabled(),
+            [...TEAM_PRINCIPAL_ROLES_V1],
+            params.accountId,
+        );
+        const resolved = await resolveViewerReadCursorAdmissionFromPostgresRow(tx, params, rows[0]);
+        if (resolved !== null) return resolved;
+    }
+
     const account = await tx.account.findUnique({
         where: { id: params.accountId },
         select: { status: true },
@@ -466,28 +684,38 @@ async function admitViewerReadCursorOperation(
     if (!account) return { ok: false, error: "forbidden" };
     if (account.status !== AccountStatus.active) return { ok: false, error: "forbidden" };
 
+    // Load the canonical access + read-ceiling Session row once instead of reading Session twice.
+    const sessionRow = await tx.session.findUnique({
+        where: { id: params.sessionId },
+        select: withSessionContentSelect({
+            ...buildSessionAccessProjectionSelect(
+                params.accountId,
+                await readSessionAccessProjectionContextInTx(tx, [params.accountId]),
+            ),
+            latestReadyEventSeq: true,
+            latestTurnStatus: true,
+        }),
+    }).then(decodeSessionStoredContent);
+
+    if (!sessionRow) return { ok: false, error: "forbidden" };
+
     const capability = await assertSessionCapabilityInTx({
         tx,
         accountId: params.accountId,
         sessionId: params.sessionId,
         capability: "readTranscript",
         authentication: params.authentication,
+        row: sessionRow,
     });
     if (!capability.ok) return { ok: false, error: "forbidden" };
-
-    const session = await tx.session.findUnique({
-        where: { id: params.sessionId },
-        select: withSessionContentSelect(SESSION_READ_CEILING_SELECT),
-    }).then(decodeSessionStoredContent);
-    if (!session) return { ok: false, error: "session-not-found" };
 
     const tracked = await isSessionPersonallyTrackedInTx(tx, {
         accountId: params.accountId,
         sessionId: params.sessionId,
-        ownerAccountId: session.accountId,
+        ownerAccountId: sessionRow.accountId,
     });
     const current = await readViewerReadStateRowInTx(tx, { accountId: params.accountId, sessionId: params.sessionId });
-    return { ok: true, session, tracked, current };
+    return { ok: true, session: sessionRow, tracked, current };
 }
 
 /**
@@ -519,7 +747,11 @@ export async function applyViewerReadCursorOperation(params: Readonly<{
         let latestMainMessageSeq: number | null = null;
         let initialVisibleSeq: number | null = null;
         if (operation.kind === "mark-unread") {
-            const initial = await inReadSnapshot(async (tx) => await admitViewerReadCursorOperation(tx, { accountId, sessionId, authentication: params.authentication }));
+            const initial = await tryAdmitViewerReadCursorSingleStatementPostgres({
+                accountId,
+                sessionId,
+                authentication: params.authentication,
+            }) ?? await inReadSnapshot(async (tx) => await admitViewerReadCursorOperation(tx, { accountId, sessionId, authentication: params.authentication }));
             if (!initial.ok) return initial;
             initialVisibleSeq = resolveVisibleSessionSeq(initial.session);
             latestMainMessageSeq = await findLatestUnreadAffectingMainTranscriptMessageSeq(
