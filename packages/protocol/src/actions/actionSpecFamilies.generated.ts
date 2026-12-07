@@ -112,6 +112,7 @@ import { PROMPT_DOCUMENT_ACTION_SPECS, PROMPT_INVOCATION_ACTION_SPECS, PROMPT_LI
 import { PROVIDER_ACTION_SPECS_V1 } from './specs/providers.js';
 import { REGISTRY_ACTION_SPECS_V1 } from './specs/registries.js';
 import { REMOTE_HOST_ACTION_SPECS_V1 } from './specs/remoteHosts.js';
+import { REPORTS_ACTION_SPECS_V1 } from './specs/reports.js';
 import { createReviewCommentActionSpec } from './specs/reviewComments.js';
 import { REVIEW_ACTION_SPECS, REVIEW_ENGINE_DISCOVERY_ACTION_SPECS } from './specs/reviews.js';
 import { ROLE_ACTION_SPECS } from './specs/roles.js';
@@ -294,6 +295,7 @@ export const ACTION_SPEC_FAMILY_READERS: readonly (() => ActionSpecFamilyRows)[]
   () => ACTION_CATALOG_ACTION_SPECS,
   () => WAIT_ACTION_SPECS,
   () => NOTIFICATION_DELIVERY_ACTION_SPECS,
+  () => REPORTS_ACTION_SPECS_V1,
   () => ACTION_OPTIONS_ACTION_SPECS,
   () => REVIEW_ACTION_SPECS,
   () => SUBAGENT_ACTION_SPECS,
@@ -356,7 +358,7 @@ export const ACTION_SPEC_FAMILY_IDS: readonly (readonly string[])[] = [
   ["workspace.files.link.get", "workspace.tabs.list", "workspace.tabs.open", "workspace.tabs.activate", "workspace.tabs.close", "workspace.tabs.close_others", "workspace.tabs.close_left", "workspace.tabs.close_right", "workspace.tabs.close_all", "workspace.tabs.closed.list", "workspace.tabs.reopen", "workspace.tabs.pin", "workspace.tabs.move", "workspace.tabs.reorder", "workspace.groups.focus", "workspace.groups.maximize", "workspace.groups.restore", "workspace.split", "workspace.resize"],
   ["projects.worktree.ports.reassign", "projects.inspect", "projects.manifest.update"],
   ["workflow.authoring.conversation.bind", "workflow.authoring.draft.get", "workflow.authoring.draft.edit", "workflow.authoring.draft.undo", "workflow.authoring.draft.redo", "workflow.authoring.draft.save", "workflow.authoring.draft.discard", "workflow.run.review.draft.set"],
-  ["workflow.trigger.test", "workflow.starters.list", "workflow.starters.resolve"],
+  ["workflow.anomaly.backtest", "workflow.trigger.test", "workflow.starters.list", "workflow.starters.resolve"],
   ["composer.transaction.apply", "composer.attachments.pick", "repository.upload.pick"],
   ["media.annotation.read", "media.annotation.apply"],
   ["session.organization.move", "session.organization.pin.set", "session.organization.appearance.set", "projects.organization.color.set"],
@@ -478,6 +480,7 @@ export const ACTION_SPEC_FAMILY_IDS: readonly (readonly string[])[] = [
   ["action.spec.search", "action.spec.get"],
   ["wait"],
   ["notifications.notify_me"],
+  ["reports.board.digest"],
   ["action.options.resolve", "action.invoke"],
   ["review.human.get", "review.reviewers.set", "review.verdict.submit", "review.prepare_round", "review.settle_round", "review.new_round", "reviews.list", "review.get", "review.history.list", "review.start", "review.apply", "review.walkthrough", "review.explain_findings"],
   ["subagents.side_question.start", "subagents.plan.start", "subagents.delegate.start", "voice_agent.start", "sessions.subagents.list", "sessions.subagents.get", "sessions.subagents.watch", "sessions.subagents.upsert", "sessions.subagents.updateStatus", "sessions.subagents.complete"],
@@ -595,6 +598,7 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["workflow_authoring_draft_save", "workflow.authoring.draft.save"],
   ["workflow_authoring_draft_discard", "workflow.authoring.draft.discard"],
   ["workflow_run_review_draft_set", "workflow.run.review.draft.set"],
+  ["workflow_anomaly_backtest", "workflow.anomaly.backtest"],
   ["workflow_trigger_test", "workflow.trigger.test"],
   ["workflow_starters_list", "workflow.starters.list"],
   ["workflow_starters_resolve", "workflow.starters.resolve"],

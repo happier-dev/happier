@@ -65,6 +65,7 @@ import { createCliRolesActionDeps } from './cliActionDeps/roles';
 import { RoleActionRefusalV1, type RawRoleSettingsMutationV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { createCliAdmittedProjectRowsReader } from './cliActionDeps/projectAdmission';
 import { createCliWidgetActionDeps } from './cliActionDeps/widgets';
+import { createCliWidgetDefinitionActionDepsV1 } from './widgetDefinitionActionDeps';
 import { createCliExecutionRunActionDeps } from './cliActionDeps/executionRuns';
 import { createCliMachineResourceActionDeps } from './cliActionDeps/machineResources';
 import { createCliProjectActionDeps } from './cliActionDeps/projects';
@@ -112,6 +113,7 @@ import type { resolveCurrentAccountMachineTarget } from '@/api/machine/resolveCu
 import type { fetchSessionsQueryPage } from '@/session/transport/http/sessionsHttp';
 import { deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
 import { createCliNotificationActionDeps } from './cliActionDeps/notifications';
+import { createCliReportBoardDigestAction } from '@/daemon/workflows/createReportBoardDigestAction';
 import { createCliSubagentActionDeps } from './cliActionDeps/subagents';
 export { projectSessionInitialAccessEnvelopeHostErrorResult } from './cliActionDeps/sessionSpawnErrors';
 
@@ -1196,6 +1198,50 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const widgetDeps = createCliWidgetActionDeps(params, { callMachineAction, exactHome, homeAccountId, isSameActionHomeId, normalizeStringValue, readTransportSessionOwnerMetadata, requireLocalPromptActionMachine, resolveCurrentSessionValue, resolveProjectHomeIdentity, readAdmittedProjectRows, resolveServerRequestHeaders, resolveTransportForSession, resolveWorkspacePublishCaller, roleArtifactStore, sessionContentCredentials, todoHomeBaseUrl, todoHomeServerId, widgetHomeId },
     () => readEffectiveDeps?.() ?? actionDeps, () => actionDeps);
   const readHomeWidgets = widgetDeps.readHomeWidgets;
+  type ReportDigestArtifactStore = NonNullable<typeof roleArtifactStore>;
+  const createReportDigestHost = (input: Readonly<{
+    accountId: string;
+    artifactStore: ReportDigestArtifactStore;
+    artifactServerHttpBaseUrl?: string;
+    renderServerHttpBaseUrl: string;
+    widgetDefinitionArtifacts: NonNullable<typeof widgetDeps.definition.widgetDefinitionArtifacts>;
+  }>) => {
+    const boardArtifacts = createWorkBoardArtifactPortV1(input.artifactStore);
+    const runArtifactOperation = <T>(operation: () => Promise<T>) => input.artifactServerHttpBaseUrl
+      ? runWithServerHttpBaseUrl(input.artifactServerHttpBaseUrl, operation) : operation();
+    return {
+      accountId: input.accountId,
+      serverHttpBaseUrl: input.renderServerHttpBaseUrl,
+      boardArtifacts: { readBoardAccess: (boardId: string, signal?: AbortSignal) =>
+        runArtifactOperation(() => boardArtifacts.readBoardAccess(boardId, signal)) },
+      widgetDefinitionArtifacts: input.widgetDefinitionArtifacts,
+      artifactStore: { create: (request: Parameters<ReportDigestArtifactStore['create']>[0]) =>
+        runArtifactOperation(() => input.artifactStore.create(request)) },
+      resolveAuthorizationHeaders: resolveAccountStorageHeaders,
+    };
+  };
+  const reportBoardDigest = roleArtifactStore && homeAccountId && widgetDeps.definition.widgetDefinitionArtifacts
+    ? createCliReportBoardDigestAction({
+      ...createReportDigestHost({ accountId: homeAccountId, artifactStore: roleArtifactStore,
+        artifactServerHttpBaseUrl: params.serverHttpBaseUrl, renderServerHttpBaseUrl: todoHomeBaseUrl,
+        widgetDefinitionArtifacts: widgetDeps.definition.widgetDefinitionArtifacts }),
+      resolveRequesterHost: context => {
+        const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
+        if (!requester) return null;
+        const requesterArtifactStore = createCredentialedAccountArtifactStore(requester.credentials);
+        const requesterWidgetDefinitionArtifacts = createCliWidgetDefinitionActionDepsV1({
+          transport: requesterArtifactStore, accountId: requester.authorization.binding.accountId,
+          serverHttpBaseUrl: requester.serverHttpBaseUrl, getDeps: () => readEffectiveDeps?.() ?? actionDeps,
+          // The digest reads immutable definition Artifacts only; it never resolves catalog candidates.
+          readCandidates: async () => [],
+        }).widgetDefinitionArtifacts;
+        return createReportDigestHost({ accountId: requester.authorization.binding.accountId,
+          artifactStore: requesterArtifactStore, artifactServerHttpBaseUrl: requester.serverHttpBaseUrl,
+          renderServerHttpBaseUrl: requester.serverHttpBaseUrl,
+          widgetDefinitionArtifacts: requesterWidgetDefinitionArtifacts });
+      },
+    })
+    : undefined;
   const rolesDeps = createCliRolesActionDeps(params, { artifactCallerContext, callSessionActionRpc, prepareAccountRoleOverrides, readRawRoleSettings, mutateRawAccountSettings, readReadyAccountRoleOverrides, readRoleSources, resolveActionCallerSession, resolveAgentStartContext, resolveServerRequestHeaders, resolveTransportForSession, roleAccountLifetimeToken, roleAccountScopeKey, roleArtifactStore, sessionList, sessionRead, readAccountRoleOverrides }, () => readEffectiveDeps?.() ?? actionDeps);
   const { sessionUsageLimitWaitResumeEnable, sessionUsageLimitWaitResumeCancel, sessionUsageLimitCheckNow, sessionUsageLimitSwitchAccountNow, sessionUsageLimitConsumeResetCredit } = createCliUsageLimitRecoveryActionDeps(params, { callSessionRpcForTransport, normalizeStringValue, readTransportSessionOwnerMetadata, resolveTransportForSession });
   const promptsDeps = createCliPromptsActionDeps(params, { approvalsStore, callMachineAction, callSessionActionRpc, notSupported, projectHomeId, promptLibraryStoreForContext, skillRulesForContext, readCurrentMachineControlIdentity, requireLocalPromptActionMachine, resolveServerRequestHeaders, resolveTransportForSession,
@@ -1903,6 +1949,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     resolveSessionSpawnAgentInventorySelection,
 
     ...createCliNotificationActionDeps(params, workflowAction),
+    ...(reportBoardDigest ? { reportsBoardDigest: reportBoardDigest } : {}),
     machineCommandRun: machineDeps.machineCommandRun,
     getCurrentWorkspaceWrites: rolesDeps.getCurrentWorkspaceWrites,
     roleActionExecute: rolesDeps.roleActionExecute,

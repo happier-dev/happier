@@ -12,6 +12,7 @@ import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { Disposable, JsonValue, PluginApi, PluginContributionRef } from '@happier-dev/plugin-sdk';
 import {
     type NotificationPreferences as PluginNotificationPreferences,
+    type NotificationAttachment,
     type NotificationsService as PluginNotificationsService,
 } from '@happier-dev/plugin-sdk/notifications';
 
@@ -215,6 +216,25 @@ function readChannelIds(value: unknown): readonly string[] | undefined {
     return Object.freeze([...value]);
 }
 
+function readNotificationAttachments(value: unknown): readonly NotificationAttachment[] | undefined {
+    if (value === undefined) return undefined;
+    if (!Array.isArray(value)) throw notificationError('plugin_notification_invalid_request', 'Notification attachments are invalid');
+    return Object.freeze(value.map((attachment) => {
+        if (!attachment || typeof attachment !== 'object' || Array.isArray(attachment)
+            || typeof attachment.filename !== 'string' || !attachment.filename
+            || typeof attachment.mime !== 'string' || !attachment.mime
+            || (attachment.cid !== undefined && (typeof attachment.cid !== 'string' || !attachment.cid))
+            || /[\r\n\x00]/u.test(attachment.filename)
+            || /[\r\n\x00]/u.test(attachment.mime)
+            || (attachment.cid !== undefined && /[\r\n\x00]/u.test(attachment.cid))
+            || !(attachment.bytes instanceof Uint8Array)) {
+            throw notificationError('plugin_notification_invalid_request', 'Notification attachment is invalid');
+        }
+        return Object.freeze({ ...(attachment.cid === undefined ? {} : { cid: attachment.cid }),
+            filename: attachment.filename, mime: attachment.mime, bytes: Uint8Array.from(attachment.bytes) });
+    }));
+}
+
 function readRequest(request: Parameters<PluginNotificationsService['send']>[0]): Readonly<{
     clientRequestId: string;
     categoryId: string;
@@ -243,23 +263,7 @@ function readRequest(request: Parameters<PluginNotificationsService['send']>[0])
             throw notificationError('plugin_notification_invalid_request', 'Notification request contains unknown fields');
         }
         const { clientRequestId, categoryId, title, body, html } = request;
-        const attachments = request.attachments === undefined ? undefined : (() => {
-            if (!Array.isArray(request.attachments)) throw notificationError('plugin_notification_invalid_request', 'Notification attachments are invalid');
-            return request.attachments.map((attachment) => {
-                if (!attachment || typeof attachment !== 'object' || Array.isArray(attachment)
-                    || typeof attachment.filename !== 'string' || !attachment.filename
-                    || typeof attachment.mime !== 'string' || !attachment.mime
-                    || (attachment.cid !== undefined && (typeof attachment.cid !== 'string' || !attachment.cid))
-                    || /[\r\n\x00]/u.test(attachment.filename)
-                    || /[\r\n\x00]/u.test(attachment.mime)
-                    || (attachment.cid !== undefined && /[\r\n\x00]/u.test(attachment.cid))
-                    || !(attachment.bytes instanceof Uint8Array)) {
-                    throw notificationError('plugin_notification_invalid_request', 'Notification attachment is invalid');
-                }
-                return Object.freeze({ ...(attachment.cid === undefined ? {} : { cid: attachment.cid }),
-                    filename: attachment.filename, mime: attachment.mime, bytes: Uint8Array.from(attachment.bytes) });
-            });
-        })();
+        const attachments = readNotificationAttachments(request.attachments);
         const channelIds = readChannelIds(request.channelIds);
         const rawData = request.data;
         const buttonInputs = request.buttonInputs === undefined ? undefined : clonePluginPlainData(request.buttonInputs, {
@@ -427,6 +431,8 @@ export type StablePluginNotificationsOwner = Readonly<{
         channelId: string;
         title: string;
         body?: string;
+        html?: string;
+        attachments?: readonly NotificationAttachment[];
         data?: unknown;
         destination?: unknown;
         /** Host Account custody is rechecked after plugin activation, before delivery. */
@@ -522,6 +528,7 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                 path: 'notification destination',
                 invalid: (message) => notificationError('plugin_notification_invalid_request', message),
             }) as JsonValue;
+            const attachments = readNotificationAttachments(request.attachments);
             const clientRequestId = randomUUID();
             const deliveryId = `notification_${clientRequestId}`;
             const signal = available.binding.retirementSignal ?? new AbortController().signal;
@@ -530,6 +537,8 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                 const result = await waitForNotificationSender(available.binding, Object.freeze({
                     clientRequestId, deliveryId, channelId: request.channelId, title: request.title,
                     ...(request.body === undefined ? {} : { body: request.body }),
+                    ...(request.html === undefined ? {} : { html: request.html }),
+                    ...(attachments === undefined ? {} : { attachments }),
                     ...(data === undefined ? {} : { data }),
                     ...(destination === undefined ? {} : { destination }),
                 }), signal);

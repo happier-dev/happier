@@ -124,5 +124,18 @@ describe('hosted analytics Data View source', () => {
         cancelInitialization.abort();
         expect(await pendingInitialization).toMatchObject({ status: 409, body: { ok: false, code: 'data_view_cancelled' } });
         expect(initializationSignal?.aborted).toBe(true);
+
+        let timedOutSignal: AbortSignal | undefined;
+        vi.stubGlobal('fetch', async (_url: URL, init: RequestInit) => {
+            timedOutSignal = init.signal ?? undefined;
+            return new Promise<Response>((_resolve, reject) => {
+                init.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+            });
+        });
+        const timedOut = await runHostedAnalyticsViewSource({ view, expectedRevision: 3,
+            requesterAccountId: owner.id, env: process.env,
+            signal: new AbortController().signal, leaseExpiresAt: new Date(Date.now() + 30) });
+        expect(timedOut).toMatchObject({ status: 504, body: { ok: false, code: 'data_view_query_timeout' } });
+        expect(timedOutSignal?.aborted).toBe(true);
     });
 });

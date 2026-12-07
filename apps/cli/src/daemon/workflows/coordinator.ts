@@ -2,7 +2,7 @@ import { classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, projectWorkflowL
 import type { WorkflowAcceptedSnapshotV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { prepareWorkflowExecutionSeed, WorkflowExecutionSeedError } from './executionSeed';
 import { projectWorkflowWaitMetadataV1, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import { readWorkflowActionFieldTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
+import { listWorkflowActionFieldReferencesV1, readWorkflowActionFieldTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
 import { readWorkflowActionOutputSchemaV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { freezeWorkflowLoopLimitsV1, projectWorkflowFiniteActionInputV1, readWorkflowAcceptedActionStartDepthV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { resolveWorkflowAcceptedStepSelectionV1, workflowActionSelectionOverridesEngineV1, WorkflowStepSelectionErrorV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
@@ -16,6 +16,10 @@ import type { WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowBloc
 import { workflowBlockOrdinalV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
+import { NotificationsNotifyMeResultV1Schema } from '@happier-dev/protocol/account/notifications/notifyMeV1';
+import type { WorkflowAlertConditionStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { prepareActionCompletionV1, resumeActionCompletionV1, type ActionCompletionResult, type ActionCompletionWorkflow } from '@happier-dev/protocol/actions/actionCompletion';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectTargetActionApprovalInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
@@ -48,6 +52,7 @@ import type { WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflow
 
 import {
   evaluateWorkflowCondition,
+  evaluateWorkflowAnomalyCondition,
   bindAutomationWorkflowInputs,
   evaluateWorkflowStopCondition,
   selectWorkflowResultPath,
@@ -104,6 +109,7 @@ export type WorkflowCoordinatorInvocation = Readonly<{
   blockKind?: WorkflowProgressEnvelopeV1['blockKind'];
   review?: WorkflowProgressEnvelopeV1['review'];
   resultProvenance?: WorkflowProgressEnvelopeV1['resultProvenance'];
+  alertConditionStates?: WorkflowProgressEnvelopeV1['alertConditionStates'];
   lifecycle: WorkflowInvocationLifecycleV1;
   result?: WorkflowJsonValue;
   replyOutcome?: WorkflowProgressEnvelopeV1['replyOutcome'];
@@ -169,6 +175,7 @@ export type WorkflowCoordinatorStore = Readonly<{
     advanceFrontierTo?: number;
     review?: WorkflowProgressEnvelopeV1['review'];
     resultProvenance?: WorkflowProgressEnvelopeV1['resultProvenance'];
+    alertConditionStates?: WorkflowProgressEnvelopeV1['alertConditionStates'];
     result?: WorkflowJsonValue;
     replyOutcome?: WorkflowProgressEnvelopeV1['replyOutcome'];
     usage?: WorkflowUsageV1;
@@ -1871,10 +1878,45 @@ async function executeBlock(
     ...(parentKey ? { parentKey } : {}) });
   if (current?.lifecycle === 'skipped' || (current?.lifecycle === 'completed' && current.containerResult)) return;
   const runtime = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext);
+  let deliveredAlertState: WorkflowAlertConditionStateV1 | undefined;
   const isSelectedTest = context.seed?.kind === 'test_step' && context.seed.classify({ blockId: block.id, scope }) === 'selected';
   if (!isSelectedTest && needsWorkflowConditionEvaluation(current) && 'onlyWhen' in block && block.onlyWhen) {
-    const matched = await evaluateWorkflowCondition(block.onlyWhen, runtime);
-    if (block.kind === 'action' && block.actionId === 'notifications.notify_me') {
+    let matched: boolean;
+    if (block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID
+      && block.onlyWhen.kind === 'anomaly') {
+      const condition = block.onlyWhen;
+      const observation = await evaluateWorkflowAnomalyCondition(condition, runtime);
+      const durable = context.automationCause?.kind === 'trigger';
+      const root = durable ? await context.deps.store.read(workflowInvocationKey({ runId: context.runId,
+        blockId: '$root', scope: [], attempt: 0 })) : undefined;
+      if (durable && !root) throw new WorkflowInputResolutionError('invalid_condition');
+      const fingerprint = createHash('sha256').update(createCanonicalJsonSigningInput(condition)).digest('hex');
+      const prior = root?.alertConditionStates?.[block.id] ?? null;
+      const sameCondition = prior?.conditionFingerprint === fingerprint ? prior : null;
+      const periodTo = observation.periodTo;
+      const alreadyObserved = periodTo !== undefined && sameCondition !== null
+        && sameCondition.lastObservedPeriodTo >= periodTo;
+      if (observation.evaluation.kind === 'normal' && durable && periodTo !== undefined && !alreadyObserved) {
+        await context.deps.store.commitFact({ key: root!.key, lifecycle: root!.lifecycle, alertConditionStates: { [block.id]: {
+          conditionFingerprint: fingerprint, signal: 'recovered',
+          lastDeliveredAt: sameCondition?.lastDeliveredAt ?? null, lastObservedPeriodTo: periodTo,
+        } } });
+      }
+      matched = observation.evaluation.kind === 'anomaly' && !alreadyObserved
+        && (!durable || sameCondition?.signal !== 'active'
+          || sameCondition.lastDeliveredAt === null
+          || Date.now() - sameCondition.lastDeliveredAt >= condition.cooldownMs);
+      if (durable && observation.evaluation.kind === 'anomaly' && !matched && !alreadyObserved
+        && sameCondition && periodTo !== undefined) {
+        await context.deps.store.commitFact({ key: root!.key, lifecycle: root!.lifecycle,
+          alertConditionStates: { [block.id]: { ...sameCondition, lastObservedPeriodTo: periodTo } } });
+      }
+      if (matched && durable && periodTo !== undefined) deliveredAlertState = {
+        conditionFingerprint: fingerprint, signal: 'active', lastDeliveredAt: null,
+        lastObservedPeriodTo: periodTo,
+      };
+    } else matched = await evaluateWorkflowCondition(block.onlyWhen, runtime);
+    if (block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID) {
       const message = block.input.message;
       if (message?.kind === 'result' && message.path.length === 0) {
         const source = await createWorkflowProducerBinding({ runId: context.runId, frame, store: context.deps.store }).resolve(message.producer);
@@ -1900,6 +1942,18 @@ async function executeBlock(
       else if (block.kind === 'workflow') await executeWorkflowBlock(block, scope, frame, context, parentKey, memberOrdinal);
       else await executePublishedLeaf(block, scope, frame, context, parentKey, memberOrdinal);
     });
+    if (block.kind === 'action' && deliveredAlertState && current?.lifecycle !== 'completed') {
+      const completed = await context.deps.store.readCurrent({ runId: context.runId, blockId: block.id, scope, memberOrdinal,
+        ...(parentKey ? { parentKey } : {}) });
+      const receipt = NotificationsNotifyMeResultV1Schema.safeParse(completed?.result);
+      if (completed?.lifecycle === 'completed' && receipt.success && receipt.data.deliveredChannels > 0) {
+        const root = await context.deps.store.read(workflowInvocationKey({ runId: context.runId,
+          blockId: '$root', scope: [], attempt: 0 }));
+        if (!root) throw new WorkflowInputResolutionError('invalid_condition');
+        await context.deps.store.commitFact({ key: root.key, lifecycle: root.lifecycle,
+          alertConditionStates: { [block.id]: { ...deliveredAlertState, lastDeliveredAt: Date.now() } } });
+      }
+    }
     return;
   }
   if (block.kind === 'group') {
@@ -2400,7 +2454,15 @@ async function executeActionBlock(
     }
   };
   if (row.lifecycle === 'pending' || setupConsentHold) {
-    const runtime = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext);
+    const needsMetricSeriesRange = Object.values(leaf.input).some(binding =>
+      listWorkflowActionFieldReferencesV1(binding).some(reference => reference.kind === 'metric_series_range'));
+    const metricSeriesAnchorMs = needsMetricSeriesRange
+      ? context.automationCause?.kind === 'trigger' && context.automationCause.triggerKind === 'schedule'
+        ? context.automationCause.evidence.scheduledFor
+        : (await context.deps.store.read(workflowInvocationKey({ runId: context.runId, blockId: '$root', scope: [], attempt: 0 })))?.acceptedAtMs
+      : undefined;
+    const runtime = { ...createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext),
+      ...(metricSeriesAnchorMs === undefined ? {} : { metricSeriesAnchorMs }) };
     // Only this producer's explicit no-effect consent hold permits re-admission.
     // Preserve the original invocation's input and accepted Machine; no retry
     // attempt, reviewer decision or freshly resolved binding can change them.

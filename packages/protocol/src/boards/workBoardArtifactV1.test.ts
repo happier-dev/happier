@@ -8,6 +8,14 @@ import { deriveArtifactCoarseKindV1 } from '../artifacts/artifactKindV1.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../actions/actionExecutor.js';
 
 describe('one Artifact per Board', () => {
+    it('returns the admitted Artifact revision with a Board access read', async () => {
+        const boundary = createWorkBoardArtifactBoundary([createWorkBoardV1({ id: 'one', name: 'One' })]);
+        boundary.rows.set('one', { ...boundary.rows.get('one')!, revision: { headerVersion: 4, bodyVersion: 7 } });
+
+        await expect(createWorkBoardArtifactPortV1(boundary.transport).readBoardAccess('one'))
+            .resolves.toMatchObject({ board: { id: 'one' }, revision: { headerVersion: 4, bodyVersion: 7 } });
+    });
+
     it('reads only canonical Board header summary and preview fields', () => {
         const known = createWorkBoardV1({ id: 'one', name: 'One' });
         const preview = buildWorkBoardPreviewLayoutV1(known);

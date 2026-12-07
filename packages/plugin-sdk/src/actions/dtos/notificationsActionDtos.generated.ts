@@ -10,6 +10,13 @@ export type NotificationsActionInputById = {
     readonly "notifications.notify_me": {
         message: string;
         title?: string | undefined;
+        html?: string | undefined;
+        attachments?: undefined | {
+            filename: string;
+            mime: string;
+            bytesBase64: string;
+            cid?: string | undefined;
+        }[];
         open?: undefined | ActionDtoShape_07cf7febdec961ca | ActionDtoShape_76600ef31f2b415c;
         channels?: string[] | undefined;
     };

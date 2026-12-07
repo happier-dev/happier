@@ -49,6 +49,7 @@ import { parseWorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
 import { resolveBuiltinWorkflowDefinitionV1 } from './builtins/catalog.js';
 import { projectActionWorkflowSelectionInputV1, readActionWorkflowTargetInputFieldV1 } from '../actions/executor/agentStartAdmission.js';
 import { reviewStartDeferredFieldsV1 } from '../reviews/reviewStart.js';
+import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '../actions/notificationConfigurationActionIds.js';
 
 /**
  * Normalization and semantic validation for the canonical workflow definition.
@@ -475,13 +476,17 @@ function validateValueReference(
   reference: WorkflowValueReference,
   path: string,
   blockId: string,
-  options?: Readonly<{ allowOptionalResult?: boolean; allowSessionContext?: boolean; conditionOperand?: boolean; allowStructuredTriggerEvent?: boolean }>,
+  options?: Readonly<{ allowOptionalResult?: boolean; allowSessionContext?: boolean; conditionOperand?: boolean; allowStructuredTriggerEvent?: boolean; allowMetricSeriesRange?: boolean }>,
 ): void {
   if (reference.kind === 'result' && reference.optional === true && !options?.allowOptionalResult) {
     state.issues.push(issue('invalid_reference_scope', path, 'Optional results are only allowed in step input lists.', blockId));
     return;
   }
   switch (reference.kind) {
+    case 'metric_series_range':
+      if (!options?.allowMetricSeriesRange) state.issues.push(issue('invalid_reference_scope', path,
+        'Metric series ranges are available only in Action input bindings.', blockId));
+      return;
     case 'discussion_context':
     case 'session_context':
       if (!options?.allowSessionContext) state.issues.push(issue('invalid_reference_scope', path,
@@ -606,6 +611,7 @@ function validateCondition(
   path: string,
   blockId: string,
   allowSessionContextFields = false,
+  allowDirectNotificationAnomaly = false,
 ): void {
   for (const reference of collectWorkflowConditionValueReferences(condition)) {
     validateValueReference(state, reference, path, blockId, { conditionOperand: allowSessionContextFields });
@@ -613,7 +619,10 @@ function validateCondition(
   const pending: WorkflowCondition[] = [condition];
   while (pending.length > 0) {
     const current = pending.pop()!;
-    if (current.kind === 'compare' && current.operator !== 'eq' && current.operator !== 'neq') {
+    if (current.kind === 'anomaly' && (!allowDirectNotificationAnomaly || current !== condition)) {
+      state.issues.push(issue('invalid_condition', path,
+        'An anomaly must directly guard a notification Action.', blockId));
+    } else if (current.kind === 'compare' && current.operator !== 'eq' && current.operator !== 'neq') {
       const left = current.left;
       const right = current.right;
       const operandType = (reference: WorkflowValueReference) => reference.kind === 'loop_trailing_count' || reference.kind === 'session_context_field'
@@ -820,7 +829,8 @@ function validateNonAgentLeaf(
       joinPath(path, 'execution', field), 'Agent launch configuration belongs to an Agent step.', leaf.id));
   }
   if (leaf.onlyWhen !== undefined) {
-    validateCondition(state, leaf.onlyWhen, joinPath(path, 'onlyWhen'), leaf.id, allowAggregateCondition);
+    validateCondition(state, leaf.onlyWhen, joinPath(path, 'onlyWhen'), leaf.id, allowAggregateCondition,
+      leaf.kind === 'action' && leaf.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID);
   }
   if (leaf.kind === 'wait') {
     validateDocumentInputs(state, leaf, path);
@@ -838,7 +848,8 @@ function validateNonAgentLeaf(
       if (reference.kind !== 'origin_session_id') {
         validateValueReference(state, reference,
           joinPath(path, 'input', field, ...(key === null ? [] : [binding.kind === 'object' ? 'fields' : 'items', key])), leaf.id,
-          { allowSessionContext: leaf.kind === 'action', allowStructuredTriggerEvent: leaf.kind === 'action' });
+          { allowSessionContext: leaf.kind === 'action', allowStructuredTriggerEvent: leaf.kind === 'action',
+            allowMetricSeriesRange: leaf.kind === 'action' });
       }
     });
   }

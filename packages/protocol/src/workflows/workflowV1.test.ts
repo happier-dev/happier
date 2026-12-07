@@ -322,6 +322,42 @@ describe('workflow definition normalization', () => {
       .toEqual({ kind: 'not', condition: { kind: 'exists', value: { kind: 'literal', value: true } } });
   });
 
+  it('admits a metric-series anomaly condition with a user-supplied robust-score cutoff', () => {
+    const condition = { kind: 'anomaly', series: { kind: 'result',
+      producer: { blockId: 'metricSeries', scope: { kind: 'current' } }, path: [] },
+      robustScoreThreshold: 3.5, minAbsoluteChange: 5, minPercentChange: 10,
+      seasonality: 'weekday', cooldownMs: 86_400_000 };
+    expect(WorkflowConditionSchema.safeParse(condition).success).toBe(true);
+    expect(WorkflowConditionSchema.safeParse({ ...condition, robustScoreThreshold: -1 }).success).toBe(false);
+    expect(WorkflowConditionSchema.safeParse({ ...condition, series: { kind: 'literal', value: 7 } }).success).toBe(false);
+  });
+
+  it('requires an anomaly to directly guard its notification Action', () => {
+    const anomaly = { kind: 'anomaly', series: { kind: 'result', producer: { blockId: 'metricSeries' } },
+      robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10,
+      seasonality: 'weekday', cooldownMs: 86_400_000 };
+    const source = textStep('metricSeries', 'Read series');
+    const notify = { kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
+      input: { message: { kind: 'literal', value: 'Metric changed' } }, onlyWhen: anomaly };
+    const validate = (guarded: unknown) => validateWorkflowDefinition({
+      defaults: { agentTarget: CLAUDE_AGENT_TARGET }, blocks: [source, guarded],
+    });
+    expect(codesOf(validate(notify))).not.toContain('invalid_condition');
+    expect(codesOf(validate({ ...notify, onlyWhen: { kind: 'all', conditions: [anomaly] } }))).toContain('invalid_condition');
+    expect(codesOf(validate({ ...notify, actionId: 'workflow.trigger.list' }))).toContain('invalid_condition');
+    expect(codesOf(validate(textStep('other', 'Respond', { onlyWhen: anomaly })))).toContain('invalid_condition');
+  });
+
+  it('admits a recurring metric-series range as an Action input binding', () => {
+    const binding = { kind: 'metric_series_range', granularity: 'week', seasonality: 'weekday', previewDays: 30 };
+    const action = { kind: 'action', id: 'series', actionId: 'happier.analytics-views/actions/read-series',
+      input: { range: binding } };
+    expect(WorkflowDefinitionSchema.safeParse({ version: 1, defaults: { agentTarget: CLAUDE_AGENT_TARGET },
+      blocks: [action] }).success).toBe(true);
+    expect(WorkflowDefinitionSchema.safeParse({ version: 1, defaults: { agentTarget: CLAUDE_AGENT_TARGET },
+      blocks: [{ ...action, input: { range: { ...binding, granularity: undefined } } }] }).success).toBe(false);
+  });
+
   it('keeps item counter references path-free and reports their lexical scope', () => {
     const outOfScope = validateWorkflowDefinition({ defaults: { agentTarget: CLAUDE_AGENT_TARGET },
       blocks: [textStep('root', 'Work', { input: [{ kind: 'item', field: 'count' }] })] });

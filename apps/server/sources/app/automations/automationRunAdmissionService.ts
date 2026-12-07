@@ -240,7 +240,6 @@ const automationAdmissionDefinitionSelect = {
     id: true,
     accountId: true,
     cloudSiteId: true, cloudJobKind: true, cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true, cloudGscTarget: true,
-    cloudSiteId: true, cloudJobKind: true, cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true,
     cloudDataViewId: true, cloudDataViewRevision: true,
     enabled: true,
     scopeSessionId: true,

@@ -1,0 +1,31 @@
+import { z } from '../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
+import { WorkflowMetricSeriesV1Schema, WorkflowMetricSeriesUnavailableReasonV1Schema } from './workflowMetricSeriesV1.js';
+
+const extent = z.strictObject({ from: z.number().check(z.int(), z.nonnegative()), to: z.number().check(z.int(), z.nonnegative()) });
+const policy = {
+  granularity: z.enum(['hour', 'day', 'week']),
+  seasonality: z.enum(['none', 'weekday', 'hour', 'weekday_hour']),
+  robustScoreThreshold: z.number().check(z.nonnegative()),
+  minAbsoluteChange: z.number().check(z.nonnegative()),
+  minPercentChange: z.number().check(z.nonnegative()),
+};
+
+export const WorkflowAnomalyBacktestInputV1Schema = lazyZodSchema(() => z.strictObject({
+  viewRef: StrictJsonValueSchema,
+  previewTo: z.number().check(z.int(), z.nonnegative()),
+  ...policy,
+}));
+export type WorkflowAnomalyBacktestInputV1 = z.infer<typeof WorkflowAnomalyBacktestInputV1Schema>;
+
+export const WorkflowAnomalyBacktestResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('available'), previewRange: extent,
+    points: z.array(z.strictObject({ period: extent, evaluation: z.strictObject({
+      kind: z.enum(['anomaly', 'normal', 'insufficient_history', 'incomplete']),
+      score: z.optional(z.union([z.number(), z.literal('infinite')])),
+      comparableSamples: z.optional(z.number().check(z.int(), z.nonnegative())),
+    }) })),
+    source: WorkflowMetricSeriesV1Schema }),
+  z.strictObject({ kind: z.literal('unavailable'), reason: WorkflowMetricSeriesUnavailableReasonV1Schema }),
+]));

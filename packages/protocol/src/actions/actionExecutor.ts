@@ -36,7 +36,7 @@ import { createTodoLinkedEvidenceReaderV1 } from './executor/taskLinkedEvidence.
 import { buildApprovalOriginFailure } from '../approvals/approvalStaleReason.js';
 import type { StampedStartV1 } from '../account/settings/admitAgentStartV1.js';
 import { isPluginActionInvokeConfirmationV1 } from './invocationAuthority.js';
-import { ACTION_INVOKE_ACTION_ID_V1, isApprovalRequestObservationActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, isApprovalRequestObservationActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from './actionIds.js';
 import { isProjectSourceActionIdV1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
 import { FILESYSTEM_BROWSER_ACTION_IDS_V1 } from './filesystemActionIdsV1.js';
 import { COMPUTER_RECORDING_ACTION_IDS_V1 } from './recordingActionIds.js';
@@ -198,6 +198,9 @@ import { LOCAL_DAEMON_SERVICE_ACTION_IDS, LOCAL_DAEMON_SERVICE_INPUT_SCHEMAS, ty
 import { AutomationEventTestInputV1Schema, testAutomationEventV1 } from '../automations/automationEventTestV1.js';
 import { getWorkflowStarterExamplesV1, materializeWorkflowStarterExample } from '../workflows/builtins/examples.js';
 import { WorkflowStartersResolveInputV1Schema } from '../workflows/builtins/starterActionsV1.js';
+import { WorkflowAnomalyBacktestInputV1Schema } from '../workflows/workflowAnomalyBacktestV1.js';
+import { WorkflowMetricSeriesV1Schema, WorkflowMetricSeriesUnavailableV1Schema } from '../workflows/workflowMetricSeriesV1.js';
+import { backtestMetricAnomaly, deriveMetricSeriesRange } from '../workflows/workflowMetricAnomalyV1.js';
 import { resolveReviewEngineInventoryTarget } from './executor/reviewEngineInventoryTarget.js';
 import { MemoryWindowRequestV1Schema } from '../memory/memoryWindow.js';
 import { isWorkflowAuthoringActionId, WORKFLOW_AUTHORING_ACTION_ID } from './workflowAuthoringActionIds.js';
@@ -331,6 +334,7 @@ import { MachineAgentIsolationActionIdSchema } from './specs/machine/agentIsolat
 import { MachineAdminAccessActionIdSchema, MACHINE_ADMIN_ACCESS_ACTION_INPUT_SCHEMAS } from './specs/machine/adminAccess.js';
 import { MachineGuardActionIdSchema, MACHINE_GUARD_ACTION_INPUT_SCHEMAS } from './specs/machineGuard.js';
 import { NotificationsNotifyMeInputV1Schema } from '../account/notifications/notifyMeV1.js';
+import { REPORTS_BOARD_DIGEST_ACTION_ID_V1, ReportsBoardDigestInputV1Schema, ReportsBoardDigestResultV1Schema } from '../reports/reportDigestActionV1.js';
 import { WorkflowWebhookInputV1Schema, WorkflowMachineCommandInputV1Schema } from '../workflows/stepActionsV1.js';
 import { MachinesAgentsSignInStartInputSchema, MachinesAgentsSignInStatusInputSchema, MachinesAgentsSignInCancelInputSchema } from '../daemon/agentSignIn.js';
 import { isRoleActionIdV1 } from '../prompts/roles/roleActionIdsV1.js';
@@ -5641,6 +5645,24 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         return readActionFailureEnvelope(result) ?? { ok: true, result };
       }
 
+      if ((actionId as string) === REPORTS_BOARD_DIGEST_ACTION_ID_V1) {
+        if (!deps.reportsBoardDigest || !deps.notificationsNotifyMe) {
+          return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+        }
+        const prepared = await deps.reportsBoardDigest(parsed.data as z.infer<typeof ReportsBoardDigestInputV1Schema>, ctx);
+        if ('ok' in prepared) return prepared;
+        const caller = ctx.actionCaller;
+        const delivery = await deps.notificationsNotifyMe(
+          prepared.notification.open === undefined && caller?.kind === 'workflowRun'
+            ? { ...prepared.notification, open: { kind: 'workflow_run', runId: caller.runId } }
+            : prepared.notification,
+          ctx,
+        );
+        const deliveryFailure = readActionFailureEnvelope(delivery);
+        if (deliveryFailure) return deliveryFailure;
+        return { ok: true, result: ReportsBoardDigestResultV1Schema.parse({ artifactId: prepared.artifactId, ...delivery }) };
+      }
+
       if (actionId === 'workflow.discussion.round.project') return await executeWorkflowDiscussionRoundProjectV1(parsed.data, ctx, deps);
       if (actionId === 'webhooks.call' || actionId === 'machines.command.run') {
         const result = actionId === 'webhooks.call'
@@ -7526,6 +7548,30 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         }
         const dispatchProjectsDispatch1Result = await dispatchProjectsDispatch1({ actionId, deps, parsed, ctx, executeHostChild, admittedClientContext });
         if (dispatchProjectsDispatch1Result !== null) return dispatchProjectsDispatch1Result;
+
+        if (actionId === WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1) {
+          const input = WorkflowAnomalyBacktestInputV1Schema.parse(parsed.data);
+          const previewRange = { from: input.previewTo - 30 * 86_400_000, to: input.previewTo };
+          const range = deriveMetricSeriesRange(input.previewTo, input.granularity, input.seasonality);
+          const source = await executeHostChild(ACTION_INVOKE_ACTION_ID_V1,
+            { action: WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1, input: { viewRef: input.viewRef, range } },
+            { ...ctx, requiredContributedActionDangerLevel: 'safe' });
+          if (!source.ok) return source;
+          const unavailable = WorkflowMetricSeriesUnavailableV1Schema.safeParse(source.result);
+          if (unavailable.success) return completeActionResult({ kind: 'unavailable', reason: unavailable.data.unavailable });
+          const series = WorkflowMetricSeriesV1Schema.safeParse(source.result);
+          if (!series.success) return { ok: false, errorCode: 'invalid_action_result', error: 'invalid_action_result' };
+          const policy = { seasonality: input.seasonality, robustScoreThreshold: input.robustScoreThreshold,
+            minAbsoluteChange: input.minAbsoluteChange, minPercentChange: input.minPercentChange };
+          const points = backtestMetricAnomaly(series.data.periods, policy, previewRange).map(point => ({
+            ...point,
+            evaluation: !series.data.provenance.completeness.complete
+              || series.data.missingPeriods?.some(missing => missing.from < point.period.to)
+              || (series.data.truncatedTail && series.data.truncatedTail.from < point.period.to)
+              ? { kind: 'incomplete' as const } : point.evaluation,
+          }));
+          return completeActionResult({ kind: 'available', previewRange, points, source: series.data });
+        }
 
         if (actionId === 'workflow.trigger.test') {
           return completeActionResult(testAutomationEventV1((parsed.data as z.infer<typeof AutomationEventTestInputV1Schema>)));

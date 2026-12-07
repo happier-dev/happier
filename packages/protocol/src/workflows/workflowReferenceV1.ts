@@ -158,7 +158,9 @@ export type WorkflowValueReference =
   | Readonly<{ kind: 'session_context'; recentTurns: number }>
   | Readonly<{ kind: 'session_context_field'; field: 'usage.tokensUsed' | 'goal.tokenBudget' }>
   | Readonly<{ kind: 'item'; field: 'value' | 'index' | 'position' | 'count'; path?: (string | number)[] }>
-  | Readonly<{ kind: 'iteration'; field: 'index' | 'position' | 'count' | 'stopReason' }>;
+  | Readonly<{ kind: 'iteration'; field: 'index' | 'position' | 'count' | 'stopReason' }>
+  | Readonly<{ kind: 'metric_series_range'; granularity: 'hour' | 'day' | 'week';
+    seasonality: 'none' | 'weekday' | 'hour' | 'weekday_hour'; previewDays: 30 }>;
 
 /** Shared path selection for frozen admission facts and invocation-time inputs. */
 export function readWorkflowValuePathV1(value: JsonValue, path: readonly (string | number)[]): JsonValue | undefined {
@@ -194,6 +196,8 @@ export const WorkflowValueReferenceSchema: z.ZodMiniType<WorkflowValueReference>
       }
     })),
   z.strictObject({ kind: z.literal('iteration'), field: z.enum(['index', 'position', 'count', 'stopReason']) }),
+  z.strictObject({ kind: z.literal('metric_series_range'), granularity: z.enum(['hour', 'day', 'week']),
+    seasonality: z.enum(['none', 'weekday', 'hour', 'weekday_hour']), previewDays: z.literal(30) }),
 ]) as unknown as z.ZodMiniType<WorkflowValueReference>));
 
 export const WORKFLOW_COMPARE_OPERATORS = ['eq', 'neq', 'lt', 'lte', 'gt', 'gte'] as const;
@@ -207,6 +211,9 @@ export type WorkflowCondition =
     left: WorkflowValueReference;
     right: WorkflowValueReference;
   }>
+  | Readonly<{ kind: 'anomaly'; series: WorkflowAuthoredResultReference;
+    robustScoreThreshold: number; minAbsoluteChange: number; minPercentChange: number;
+    seasonality: 'none' | 'weekday' | 'hour' | 'weekday_hour'; cooldownMs: number }>
   | Readonly<{ kind: 'all'; conditions: readonly WorkflowCondition[] }>
   | Readonly<{ kind: 'any'; conditions: readonly WorkflowCondition[] }>
   | Readonly<{ kind: 'not'; condition: WorkflowCondition }>;
@@ -219,10 +226,18 @@ function createWorkflowConditionSchema(stored = false): z.ZodMiniType<WorkflowCo
     left: WorkflowValueReferenceSchema,
     right: WorkflowValueReferenceSchema,
   });
+  const anomaly = z.strictObject({
+    kind: z.literal('anomaly'), series: WorkflowAuthoredResultReferenceSchema,
+    robustScoreThreshold: z.number().check(z.nonnegative()),
+    minAbsoluteChange: z.number().check(z.nonnegative()),
+    minPercentChange: z.number().check(z.nonnegative()),
+    seasonality: z.enum(['none', 'weekday', 'hour', 'weekday_hour']),
+    cooldownMs: z.number().check(z.int(), z.nonnegative()),
+  });
   const all = z.strictObject({ kind: z.literal('all'), conditions: z.array(z.unknown()).check(z.minLength(1)) });
   const any = z.strictObject({ kind: z.literal('any'), conditions: z.array(z.unknown()).check(z.minLength(1)) });
   const not = z.strictObject({ kind: z.literal('not'), condition: z.unknown() });
-  const canonicalShallow = z.discriminatedUnion('kind', [exists, compare, all, any, not]);
+  const canonicalShallow = z.discriminatedUnion('kind', [exists, compare, anomaly, all, any, not]);
   const shallow = stored ? createStoredReadSchema(canonicalShallow) : canonicalShallow;
   // Conditions have no authored depth cap. Parse their recursive edges with an
   // explicit stack, retaining paths lazily so a valid deep chain stays linear.
@@ -274,7 +289,7 @@ function createWorkflowConditionSchema(stored = false): z.ZodMiniType<WorkflowCo
   }));
   // Export the same recursive declaration graph to Action/SDK JSON Schema
   // consumers, without making it a competing recursive runtime parser.
-  const projection: z.ZodMiniType<WorkflowCondition> = z.lazy(() => z.discriminatedUnion('kind', [exists, compare,
+  const projection: z.ZodMiniType<WorkflowCondition> = z.lazy(() => z.discriminatedUnion('kind', [exists, compare, anomaly,
     z.extend(all, { conditions: z.array(schema).check(z.minLength(1)) }),
     z.extend(any, { conditions: z.array(schema).check(z.minLength(1)) }),
     z.extend(not, { condition: schema }),
@@ -323,6 +338,9 @@ export function collectWorkflowConditionValueReferences(
         break;
       case 'compare':
         collected.push(current.left, current.right);
+        break;
+      case 'anomaly':
+        collected.push(current.series);
         break;
       case 'all':
       case 'any':

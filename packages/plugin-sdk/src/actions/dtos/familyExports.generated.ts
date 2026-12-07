@@ -125,6 +125,7 @@ export type { PromptPickerActionInputById, PromptPickerActionResultById } from '
 export type { ProvidersActionInputById, ProvidersActionResultById } from './providersActionDtos.generated.js';
 export type { RegistriesActionInputById, RegistriesActionResultById } from './registriesActionDtos.generated.js';
 export type { RemoteHostsActionInputById, RemoteHostsActionResultById } from './remoteHostsActionDtos.generated.js';
+export type { ReportsActionInputById, ReportsActionResultById } from './reportsActionDtos.generated.js';
 export type { ReviewCommentsActionInputById, ReviewCommentsActionResultById } from './reviewCommentsActionDtos.generated.js';
 export type { ReviewReadsActionInputById, ReviewReadsActionResultById } from './reviewReadsActionDtos.generated.js';
 export type { RolesActionInputById, RolesActionResultById } from './rolesActionDtos.generated.js';

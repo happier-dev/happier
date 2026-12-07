@@ -27,6 +27,35 @@ function workflowWithIngressBoundary(resolveIngressContext: NonNullable<Paramete
 }
 
 describe('createActionExecutor (Workflow family)', () => {
+  it('backtests thirty days with one admitted Data View series Action and six earlier samples', async () => {
+    const day = 86_400_000;
+    const previewTo = 80 * day;
+    const viewRef = { artifactId: 'view-1', revision: { headerVersion: 1, bodyVersion: 2 } };
+    const periods = Array.from({ length: 36 }, (_, index) => ({ period: {
+      from: (44 + index) * day, to: (45 + index) * day }, value: index === 35 ? 40 : 10 }));
+    const calls: Parameters<NonNullable<ActionExecutorDeps['invokeContributedAction']>>[0][] = [];
+    const executor = createActionExecutor({ invokeContributedAction: async request => {
+      calls.push(request);
+      return { ok: true, result: { periods, provenance: { queryRef: { rowId: 'query-1' },
+        completeness: { complete: true } } } };
+    } });
+    const context = { surface: 'cli' as const, authority: 'account_automation' as const,
+      runtimeAccountId: 'requester', serverId: 'home', actionCaller: { kind: 'host' as const }, bypassApprovals: true };
+    const result = await executor.execute('workflow.anomaly.backtest', { viewRef, previewTo,
+      granularity: 'day', seasonality: 'none', robustScoreThreshold: 3,
+      minAbsoluteChange: 5, minPercentChange: 10 }, context);
+    expect(result).toMatchObject({ ok: true, result: { kind: 'available',
+      previewRange: { from: 50 * day, to: previewTo } } });
+    expect(result.ok && (result.result as { points: unknown[] }).points).toHaveLength(30);
+    expect(result.ok && (result.result as { points: unknown[] }).points[0]).toMatchObject({
+      period: { from: 50 * day, to: 51 * day }, evaluation: { kind: 'normal' },
+    });
+    expect(result.ok && (result.result as { points: { evaluation: { kind: string } }[] }).points.at(-1)?.evaluation.kind).toBe('anomaly');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ action: { pluginId: 'happier.analytics-views', localId: 'read-series' },
+      input: { viewRef, range: { from: 44 * day, to: previewTo } },
+      context: { runtimeAccountId: 'requester', actionCaller: { kind: 'host' } } });
+  });
   it('discovers the bundled Workflow roster without accessing the Account library', async () => {
     const workflowAction = workflowWithIngressBoundary(() => { throw new Error('bundled_roster_needs_no_account'); });
     const executor = createActionExecutor({ workflowAction } as ActionExecutorDeps);

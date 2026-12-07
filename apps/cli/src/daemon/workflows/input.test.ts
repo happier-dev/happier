@@ -38,6 +38,13 @@ const runtime: WorkflowValueResolutionRuntime = {
   }),
 };
 
+it('binds a recurring metric series Action range from its accepted schedule point', async () => {
+  const binding = WorkflowActionFieldBindingV1Schema.parse({ kind: 'metric_series_range',
+    granularity: 'day', seasonality: 'weekday', previewDays: 30 });
+  await expect(resolveWorkflowActionFieldBinding(binding, { ...runtime, metricSeriesAnchorMs: 80 * 86_400_000 }))
+    .resolves.toEqual({ from: 8 * 86_400_000, to: 80 * 86_400_000 });
+});
+
 const contextGoal = { id: 'goal', kind: 'goal' as const, origin: 'happier' as const, status: 'active' as const,
   title: 'Finish', updatedAt: 1, tokenBudget: 100 };
 

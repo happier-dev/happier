@@ -3,6 +3,8 @@ import type { CliActionDepsParams } from './types';
 import type { postWebhookJsonAsync, WebhookDestinationAdmissionError } from '@/notifications/activity/sendWebhookActivityNotification';
 import { randomUUID } from 'node:crypto';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import type { NotificationAttachment } from '@happier-dev/plugin-sdk/notifications';
 import { resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { configuration } from '@/configuration';
@@ -205,6 +207,10 @@ function createCliNotificationActionDepsForHost(
       try {
       const { PushNotificationClient } = await import("@/api/pushNotifications");
       const { dispatchActivityNotificationAsync } = await import("@/notifications/activity/dispatchActivityNotification");
+      const attachments: readonly NotificationAttachment[] | undefined = input.attachments?.map(attachment => ({
+        ...(attachment.cid === undefined ? {} : { cid: attachment.cid }),
+        filename: attachment.filename, mime: attachment.mime, bytes: decodeBase64(attachment.bytesBase64),
+      }));
       const delivery = await dispatchActivityNotificationAsync({
         ...await readNotificationContext(context.signal),
         expoPushSender: new PushNotificationClient(params.credentials.token,
@@ -214,6 +220,8 @@ function createCliNotificationActionDepsForHost(
         ...(input.channels ? { channels: input.channels } : {}),
         event: { topic: 'notify_me', message: input.message,
           ...(input.title !== undefined ? { title: input.title } : {}),
+          ...(input.html !== undefined ? { html: input.html } : {}),
+          ...(attachments === undefined ? {} : { attachments }),
           ...(input.open ? { open: input.open } : {}),
           ...(context.actionRequestId ? { actionRequestId: context.actionRequestId } : {}) },
       });

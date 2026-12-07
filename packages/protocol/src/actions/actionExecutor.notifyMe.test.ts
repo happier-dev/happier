@@ -113,6 +113,35 @@ describe('Notify me Action', () => {
     }, { surface: 'agent' })).toMatchObject({ ok: true, result: { options: [{ value: 'builtin:expo_push', label: 'Push notifications' }] } });
   });
 
+  it('passes HTML and canonical CID attachments through the same Workflow notification owner', async () => {
+    const deliveries: unknown[] = [];
+    const executor = createActionExecutor({ notificationsNotifyMe: async (input: unknown) => {
+      deliveries.push(input);
+      return { attemptedChannels: 1, deliveredChannels: 1 };
+    } } as unknown as ActionExecutorDeps);
+    const attachment = {
+      cid: 'board-report-chart', filename: 'board-report-chart.png', mime: 'image/png', bytesBase64: 'AQID',
+    };
+
+    await expect(executor.execute('notifications.notify_me', {
+      title: 'Board digest', message: 'Board digest is ready.', html: '<p>Board digest</p><img src="cid:board-report-chart">',
+      attachments: [attachment], channels: ['acme.email/digest'],
+    }, {
+      surface: 'agent', actionCaller: { kind: 'workflowRun', runId: 'workflow-1', authorization: {
+        principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only',
+      } },
+    })).resolves.toEqual({ ok: true, result: { attemptedChannels: 1, deliveredChannels: 1 } });
+
+    expect(deliveries).toEqual([{
+      title: 'Board digest', message: 'Board digest is ready.', html: '<p>Board digest</p><img src="cid:board-report-chart">',
+      attachments: [attachment], channels: ['acme.email/digest'],
+      open: { kind: 'workflow_run', runId: 'workflow-1' },
+    }]);
+    expect(getActionSpec('notifications.notify_me').inputSchema.safeParse({
+      message: 'Board digest', attachments: [{ ...attachment, bytesBase64: 'not canonical' }],
+    }).success).toBe(false);
+  });
+
   it('refuses duplicate channels and another Account selector before delivery', async () => {
     let delivered = false;
     // Only the notification delivery boundary is substituted.

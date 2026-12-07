@@ -28,6 +28,8 @@ function createNotificationDeliveryActionSpecs() {
       fields: [
         { path: 'message', title: 'Message', widget: 'textarea', required: true },
         { path: 'title', title: 'Title', widget: 'text' },
+        { path: 'html', title: 'HTML body', widget: 'textarea' },
+        { path: 'attachments', title: 'Attachments', widget: 'json' },
         { path: 'open', title: 'Open', description: 'Optional Session or Workflow run link.', widget: 'json' },
         { path: 'channels', title: 'Send to', unsetLabel: 'Your delivery default', widget: 'multiselect', optionsSourceId: 'notifications.channels.available' },
       ],

@@ -23,7 +23,6 @@ import type { ApiMachineClient } from '@/api/apiMachine';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { projectMachineRecipeReadTarget } from '@/machines/setup/machineRecipeActionDeps';
 import { buildActionExecutorContextForRpc } from './_actionDispatchAdapter';
-import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerContext';
 import { isDelegatedActionRequesterV1 } from '@happier-dev/protocol/actions/delegatedRequesterV1';
 import { createDaemonHostResourceRead, readDaemonHostResourceActionFailure } from './daemonHostResourceRead';
 import { openDaemonActionReadWatch } from './actionReadWatch';
@@ -132,6 +131,7 @@ import { GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH } from '@/plugins/inst
 import { PluginContextServiceError } from '@/plugins/runtime/context/errors';
 import type { DeclaredDaemonPluginSecretAdministrationPort } from '@/plugins/runtime/context/secrets';
 import { createPluginInvocationLifetime } from '@/plugins/runtime/invocation/lifetime';
+import { projectPluginResourceRequesterContext } from '@/plugins/runtime/invocation/services/resourceRequesterContext';
 import { admitMountedSelectedActionInput, deriveMountedPluginInvocationCaller, type MountedAccountPluginExecutionSelectionResolver } from '@/plugins/runtime/invocation/mountedPluginInvocationCaller';
 import {
     assertLocalSettingsDeclarationsAccessible,
@@ -474,11 +474,8 @@ function createProjectionOutputContext(input: ProjectionOutputContext) {
 export function projectResourceRequesterContext(context?: RpcHandlerContext) {
     if (!context) return undefined;
     const executorContext = buildActionExecutorContextForRpc({ ...context, actionId: 'action.invoke' });
-    return Object.freeze({ agentCaller: isAgentCaller(executorContext),
-        ...(executorContext.authority ? { authority: executorContext.authority } : {}),
-        ...(context.originalActionEnvelope && context.callerInputAuthorization && context.localActionContext
-            ? { approvalContext: context.localActionContext } : {}),
-    });
+    return projectPluginResourceRequesterContext(executorContext,
+        context.originalActionEnvelope && context.callerInputAuthorization ? context.localActionContext : undefined);
 }
 
 function projectTargetActivationFactsForCacheKey(

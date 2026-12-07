@@ -421,6 +421,7 @@ export function rewriteWorkflowBlockReferences(block: WorkflowBlock, rewrite: Wo
     switch (value.kind) {
       case 'exists': return { ...value, value: reference(value.value) };
       case 'compare': return { ...value, left: reference(value.left), right: reference(value.right) };
+      case 'anomaly': return { ...value, series: reference(value.series) as typeof value.series };
       case 'all':
       case 'any': return { ...value, conditions: value.conditions.map(condition) };
       case 'not': return { ...value, condition: condition(value.condition) };

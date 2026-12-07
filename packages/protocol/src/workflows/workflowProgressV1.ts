@@ -622,6 +622,16 @@ export const WorkflowResultProvenanceV1Schema = lazyZodSchema(() => z.record(Wor
   z.strictObject({ notificationCondition: WorkflowNotificationConditionV1Schema })));
 export type WorkflowResultProvenanceV1 = z.infer<typeof WorkflowResultProvenanceV1Schema>;
 
+/** Private cooldown observation carried by the latest retained successful trigger Run. */
+export const WorkflowAlertConditionStateV1Schema = lazyZodSchema(() => z.strictObject({
+  conditionFingerprint: z.string().check(z.minLength(1)),
+  signal: z.enum(['active', 'recovered']),
+  lastDeliveredAt: z.nullable(z.number().check(z.int(), z.nonnegative())),
+  lastObservedPeriodTo: z.number().check(z.int(), z.nonnegative()),
+}));
+export type WorkflowAlertConditionStateV1 = z.infer<typeof WorkflowAlertConditionStateV1Schema>;
+export const WorkflowAlertConditionStatesV1Schema = lazyZodSchema(() => z.record(z.string().check(z.minLength(1)), WorkflowAlertConditionStateV1Schema));
+
 export function mergeWorkflowNotificationConditionV1(
   current: WorkflowNotificationConditionV1 | undefined, incoming: WorkflowNotificationConditionV1 | undefined,
 ): WorkflowNotificationConditionV1 | undefined {
@@ -666,6 +676,8 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   destinationSnapshotDigest: z.optional(z.string().check(z.regex(/^[0-9a-f]{64}$/))),
   /** Evaluated Notify me conditions keyed by the exact physical result, retained only on the mutable root. */
   resultProvenance: z.optional(WorkflowResultProvenanceV1Schema),
+  /** Private condition state copied from the preceding retained successful Run and updated on this root. */
+  alertConditionStates: z.optional(WorkflowAlertConditionStatesV1Schema),
   container: z.optional(WorkflowContainerProgressV1Schema),
   /** Producer-observed occurrence timing; review holds remain open and later content writes do not move a terminal finish. */
   timing: z.optional(z.strictObject({ startedAt: z.string().check(z.iso.datetime()), finishedAt: z.optional(z.string().check(z.iso.datetime())) })),
@@ -718,6 +730,10 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   if (value.resultProvenance !== undefined && !isRoot) {
     context.addIssue({ code: "custom", path: ['resultProvenance'],
       message: 'Result condition provenance belongs only to the root frame' });
+  }
+  if (value.alertConditionStates !== undefined && !isRoot) {
+    context.addIssue({ code: 'custom', path: ['alertConditionStates'],
+      message: 'Alert condition state belongs only to the root frame' });
   }
   if (value.stepProgress !== undefined && !isRoot) {
     context.addIssue({ code: "custom", path: ['stepProgress'],
@@ -843,6 +859,7 @@ export const WorkflowInvocationFactV1Schema = lazyZodSchema(() => z.strictObject
   discussionReplyTo: z.optional(WorkflowDiscussionOriginV1Schema),
   wait: z.optional(WorkflowWaitMetadataV1Schema),
   resultProvenance: z.optional(WorkflowResultProvenanceV1Schema),
+  alertConditionStates: z.optional(WorkflowAlertConditionStatesV1Schema),
   validationIssues: z.optional(WorkflowResultValidationIssuesV1Schema),
   result: zMini.optional(StrictJsonValueSchema),
   replyOutcome: z.optional(SessionMessageReplyOutcomeV1Schema),
@@ -877,7 +894,7 @@ export function applyWorkflowInvocationFactV1(
   }>,
 ): WorkflowProgressEnvelopeV1 {
   const owned = WorkflowInvocationFactV1Schema.parse(fact);
-  const { result, reason, reasonMessage, reasonDetails, failureCause, runtimeIssueV1, sharedConversationInvocationRecordId, workspace, resultProvenance, ...fields } = owned;
+  const { result, reason, reasonMessage, reasonDetails, failureCause, runtimeIssueV1, sharedConversationInvocationRecordId, workspace, resultProvenance, alertConditionStates, ...fields } = owned;
   // An approval hold is provisional; its lifecycle owner supplies the native
   // failure when the approved execution settles. Other retained reasons stay immutable.
   const retiresApprovalHold = observation?.previousLifecycle === 'waiting_for_approval'
@@ -904,6 +921,7 @@ export function applyWorkflowInvocationFactV1(
     ...(timing ? { timing: { ...timing, ...(observedAt !== undefined && terminal && !wasTerminal && timing.finishedAt === undefined
       ? { finishedAt: observedAt } : {}) } } : {}),
     ...(resultProvenance !== undefined ? { resultProvenance: mergeWorkflowResultProvenanceV1(currentProgress.resultProvenance, resultProvenance) } : {}),
+    ...(alertConditionStates !== undefined ? { alertConditionStates: { ...currentProgress.alertConditionStates, ...alertConditionStates } } : {}),
     ...(currentProgress.result === undefined && result !== undefined ? { result } : {}),
     ...(failureReason ? { reason: { ...failureReason,
       ...(failureReason.failureCause === undefined && failureCause !== undefined ? { failureCause } : {}),

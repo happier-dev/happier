@@ -115,7 +115,7 @@ export type WorkBoardArtifactPortV1 = Readonly<{
     read(signal?: AbortSignal): Promise<WorkBoardsV1>;
     list(signal?: AbortSignal): Promise<readonly WorkBoardArtifactSummaryV1[]>;
     readBoard(boardId: string, signal?: AbortSignal): Promise<WorkBoardV1 | null>;
-    readBoardAccess(boardId: string, signal?: AbortSignal): Promise<Readonly<{ board: WorkBoardV1; canEdit: boolean; isShared: boolean; othersCanWrite: boolean; ownerAccountId?: string }> | null>;
+    readBoardAccess(boardId: string, signal?: AbortSignal): Promise<Readonly<{ board: WorkBoardV1; revision: WorkBoardArtifactRevisionV1; canEdit: boolean; isShared: boolean; othersCanWrite: boolean; ownerAccountId?: string }> | null>;
     apply(intent: WorkBoardIntentV1, signal?: AbortSignal, context?: ActionExecutorContext): Promise<WorkBoardsV1>;
 }>;
 
@@ -180,7 +180,7 @@ export function createWorkBoardArtifactPortV1(transport: WorkBoardArtifactTransp
             if (!artifact) return null;
             const board = readWorkBoardArtifactV1(artifact);
             if (!board) throw new WorkBoardMutationErrorV1('invalid_board_record');
-            return { board, ...boardAccess(artifact), ...(artifact.ownerAccountId ? { ownerAccountId: artifact.ownerAccountId } : {}) };
+            return { board, revision: artifact.revision, ...boardAccess(artifact), ...(artifact.ownerAccountId ? { ownerAccountId: artifact.ownerAccountId } : {}) };
         },
         async read(signal) {
             const boards: WorkBoardV1[] = [];

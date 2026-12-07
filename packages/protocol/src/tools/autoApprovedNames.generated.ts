@@ -719,6 +719,7 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "widgets_item_list",
   "widgets_item_refresh",
   "workflow_activity_list",
+  "workflow_anomaly_backtest",
   "workflow_authoring_conversation_bind",
   "workflow_authoring_draft_edit",
   "workflow_authoring_draft_get",

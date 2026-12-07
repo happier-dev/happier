@@ -1,4 +1,5 @@
 import { SCM_WORKTREE_CREATE_ACTION_ID_V1, SCM_WORKTREE_REMOVE_ACTION_ID_V1 } from './scmActionIdsV1.js';
+import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '../reports/reportDigestActionV1.js';
 import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_V1 } from '../plugins/data/collectionSharingActionIdsV1.js';
 import { PROJECT_STARTER_ACTION_IDS_V1 } from './specs/projectStartersActionIdsV1.js';
 import { ORGANIZATION_POLICY_ACTION_IDS } from './specs/organizationPolicyActionIdsV1.js';
@@ -53,6 +54,7 @@ export const SESSION_TOOLS_ACTION_IDS_V1 = [
   SESSION_TOOLS_SEARCH_ACTION_ID_V1, SESSION_TOOLS_DESCRIBE_ACTION_ID_V1, SESSION_TOOLS_CALL_ACTION_ID_V1,
 ] as const;
 export const ACTION_INVOKE_ACTION_ID_V1 = 'action.invoke' as const;
+export const WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 = 'workflow.anomaly.backtest' as const;
 export const WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 = { pluginId: 'happier.analytics-views', localId: 'read-series' } as const;
 /** Both public invocation spellings retain the contributed Action's signed root. */
 export function isContributedActionRoot(actionId: string): boolean {
@@ -577,7 +579,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   workflows: WORKFLOW_ACTION_IDS_V1,
   workflow_effects: WORKFLOW_EFFECT_ACTION_IDS_V1,
   workflow_authoring: WORKFLOW_AUTHORING_ACTION_IDS,
-  workflow_diagnostics: ['workflow.trigger.test', 'workflow.starters.list', 'workflow.starters.resolve'],
+  workflow_diagnostics: ['workflow.trigger.test', 'workflow.starters.list', 'workflow.starters.resolve', WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1],
   session_authoring: ['session.authoring.open', SESSION_INPUT_HANDOFF_ACTION_ID_V1],
   artifact_access: ARTIFACT_ACCESS_ACTION_IDS_V1,
   artifacts: ARTIFACT_ACTION_IDS_V1,
@@ -587,6 +589,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   settings_declarations: [...SETTINGS_DECLARATION_ACTION_IDS_V1, ...ACTION_POLICY_ACTION_IDS],
   app_shell: APP_SHELL_ACTION_IDS,
   notifications: [NOTIFICATION_NOTIFY_ME_ACTION_ID],
+  reports: [REPORTS_BOARD_DIGEST_ACTION_ID_V1],
   notification_configuration: NOTIFICATION_CONFIGURATION_ACTION_IDS,
   app_updates: APP_UPDATE_ACTION_IDS,
   updates: UPDATES_ACTION_IDS,

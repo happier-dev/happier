@@ -1,1 +1,1 @@
-export { renderPublicProfileBody, type PublicProfileBodyInput } from './publicProfileRenderer.js';
+export { renderPublicProfileBody, renderReportSnapshotBody, type PublicProfileBodyInput, type ReportSnapshotBodyInput } from './publicProfileRenderer.js';

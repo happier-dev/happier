@@ -57,7 +57,6 @@ export const automationTriggerListItemSelect = {
 export const automationListItemSelect = {
     id: true, accountId: true, name: true, description: true, enabled: true,
     cloudSiteId: true, cloudJobKind: true, cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true, cloudGscTarget: true,
-    cloudSiteId: true, cloudJobKind: true, cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true,
     cloudDataViewId: true, cloudDataViewRevision: true,
     priority: true, maxConcurrentRuns: true,
     workflowDefinitionId: true, scopeSessionId: true,

@@ -40,6 +40,7 @@ import { voiceRoutes } from "./routes/voice/voiceRoutes";
 import { startVoiceBridgeInternalApi } from "./voiceBridgeInternalApi";
 import { startHostedVoiceLeaseSweeper } from "@/app/voice/hostedVoiceLeaseSweeper";
 import { artifactsRoutes } from "./routes/artifacts/artifactsRoutes";
+import { registerReportRoutes } from "@/app/reports/registerReportRoutes";
 import { registerGrowthMediaDeliveryRoute } from "./routes/growthMediaDelivery";
 import { growthPlacementRoutes } from "./routes/growthPlacementRoutes";
 import { registerCloudScheduledSocialPostRoutes } from '@/app/growth/cloudScheduledSocialPostRoutes';
@@ -276,6 +277,7 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     connectRoutes(typed);
     machinesRoutes(typed);
     artifactsRoutes(typed);
+    registerReportRoutes(typed);
     growthPlacementRoutes(typed);
     registerCloudScheduledSocialPostRoutes(typed);
     const mediaDelivery = startHostedGrowthMediaDelivery();

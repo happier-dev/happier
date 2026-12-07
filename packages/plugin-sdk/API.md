@@ -813,6 +813,8 @@
 | `./actions` | `RegistriesActionResultById` | type | any |
 | `./actions` | `RemoteHostsActionInputById` | type | any |
 | `./actions` | `RemoteHostsActionResultById` | type | any |
+| `./actions` | `ReportsActionInputById` | type | any |
+| `./actions` | `ReportsActionResultById` | type | any |
 | `./actions` | `ReviewCommentsActionInputById` | type | any |
 | `./actions` | `ReviewCommentsActionResultById` | type | any |
 | `./actions` | `ReviewReadsActionInputById` | type | any |

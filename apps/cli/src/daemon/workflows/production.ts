@@ -32,7 +32,6 @@ import { readWorkflowInvocationMembersV1, readWorkflowInvocationRootV1 } from '@
 import { resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
 import { deriveWorkflowDestinationsV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
 import { countWorkflowStepsV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import { workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { readTriggerTargetV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, prepareWorkflowDestinationPublicationV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -41,6 +40,9 @@ import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRe
 import { renderSessionRoleBlockV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
 import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { WorkflowRunListResultV1Schema, WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { workflowDefinitionInvocationBlocksV1, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowV1';
+import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import type { WorkflowRunEncryptionV1, WorkflowRunRecipientCensusResponseV1, WorkflowCheckpointEnvelopeV1, WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1, WorkflowRunSummaryV1, WorkflowRunStepProgressV1, TriggerTargetV1, WorkflowDefinitionV1, MaterializeWorkflowAcceptedSnapshotV1Input } from '@happier-dev/protocol';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
@@ -445,6 +447,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       key, recordId: index.id, sequence: index.sequence, contentRevision: index.contentRevision, blockKind: progress.blockKind,
       ...(progress.review ? { review: progress.review } : {}), logicalInvocationRecordId: progress.logicalInvocationRecordId,
       ...(progress.resultProvenance ? { resultProvenance: progress.resultProvenance } : {}),
+      ...(progress.alertConditionStates ? { alertConditionStates: progress.alertConditionStates } : {}),
       runId: index.runId, blockId: progress.invocationPath.blockId,
       memberOrdinal: index.memberOrdinal,
       ...(index.parentRecordId ? { parentKey: this.recordsById.get(index.parentRecordId)?.key } : {}),
@@ -961,7 +964,9 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       && (stepProgress !== undefined || loopProgress !== undefined
         || (fact.resultProvenance !== undefined || fact.workspace !== undefined || fact.sharedConversationInvocationRecordId !== undefined)
           && Object.keys(fact).every(key => key === 'key' || key === 'lifecycle' || key === 'resultProvenance'
-            || key === 'workspace' || key === 'sharedConversationInvocationRecordId'));
+            || key === 'workspace' || key === 'sharedConversationInvocationRecordId')
+        || (fact.alertConditionStates !== undefined && Object.keys(fact).every(key => key === 'key'
+          || key === 'lifecycle' || key === 'alertConditionStates')));
     if (preservesRootLifecycle) fact = { ...fact, lifecycle: current.lifecycle };
     const updatesInteraction = fact.interaction !== undefined;
     const observesDetachedExecution = fact.lifecycle === 'running' && fact.execution?.kind === 'detached_run';
@@ -2649,6 +2654,30 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     const startsOnInitialize = initial.checkpointEnvelope === null && !recoveryFailure;
     if (startsOnInitialize) await prepareRecipients(claim.signal, initial.keyCensus);
     if (initial.checkpointEnvelope === null) {
+      // Each successful scheduled Run carries its private alert observation into
+      // the next root. Retention or explicit deletion resets this history.
+      let priorAlertConditionStates: WorkflowProgressEnvelopeV1['alertConditionStates'];
+      if (claim.automationId && claim.automationCause?.kind === 'trigger'
+        && walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(accepted.authoredDefinition)).some(block =>
+          block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID
+          && block.onlyWhen?.kind === 'anomaly')) {
+        const actionContext = buildWorkflowActionContext({ ...accepted, runId: claim.runId }, params.requesterWorkAttributionV1);
+        const listed = await params.execution.detachedRun.actionExecutor.execute('workflow.run.list', {
+          origin: 'automation', automationId: claim.automationId, triggerId: claim.automationCause.triggerId,
+          states: ['succeeded'], projection: 'membership', limit: 1,
+        }, { ...actionContext, ...(claim.signal ? { signal: claim.signal } : {}) });
+        if (!listed.ok) throw Object.assign(new Error(listed.errorCode), { code: listed.errorCode });
+        const priorRun = WorkflowRunListResultV1Schema.parse(listed.result).runs[0];
+        if (priorRun) {
+          const opened = await params.execution.detachedRun.actionExecutor.execute('workflow.run.invocations.list', {
+            runId: priorRun.id, parentRecordId: null, memberOrdinal: '0', includeContent: true, limit: 1,
+          }, { ...actionContext, ...(claim.signal ? { signal: claim.signal } : {}) });
+          if (!opened.ok) throw Object.assign(new Error(opened.errorCode), { code: opened.errorCode });
+          const priorRoot = WorkflowInvocationListResultV1Schema.parse(opened.result).invocationDetails?.find(detail =>
+            detail.progress.blockKind === 'root');
+          priorAlertConditionStates = priorRoot?.progress.alertConditionStates;
+        }
+      }
       rootRecordId = randomUUID();
       checkpoint = WorkflowCheckpointEnvelopeV1Schema.parse({
         kind: 'happier.workflow-checkpoint.v1', rootRecordId, nextSequence: '1',
@@ -2658,6 +2687,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         stepProgress: { completed: 0, skipped: 0, total: countWorkflowStepsV1(workflowDefinitionInvocationBlocksV1(accepted.authoredDefinition)), destinations },
         kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
         blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootRecordId,
+        ...(priorAlertConditionStates ? { alertConditionStates: priorAlertConditionStates } : {}),
       });
       const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
         ...sealMode(encryption), binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: claim.runId }, checkpoint,

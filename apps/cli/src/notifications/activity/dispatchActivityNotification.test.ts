@@ -356,6 +356,32 @@ describe('dispatchActivityNotificationAsync', () => {
     expect(JSON.stringify(outcomes)).not.toContain('PRIVATE_');
   });
 
+  it('carries Notify HTML and CID bytes through the host owner while preserving an attachment refusal', async () => {
+    const sent: unknown[] = [];
+    const pluginNotifications = createStablePluginNotificationsOwner({ categories: [],
+      channels: [{ provenance: 'external', source: { kind: 'path' }, pluginId: 'acme.delivery',
+        definition: { id: 'email', kind: 'plugin', title: 'Email', defaultEnabled: true } }],
+      activateChannel: async () => {}, readChannel: () => ({ occurrenceId: 'current', isCurrent: () => true,
+        send: async request => {
+          sent.push(request);
+          return { deliveryId: request.deliveryId, channelId: request.channelId,
+            status: 'failed' as const, code: 'notification_attachments_unsupported', retryable: false };
+        } }),
+    });
+    const attachment = { cid: 'board-report-chart', filename: 'board-report-chart.png', mime: 'image/png', bytes: Uint8Array.of(1, 2, 3) };
+
+    await expect(dispatchActivityNotificationAsync({ settings: accountSettingsParse({
+      attentionDeliveryPolicyV1: { privacy: { defaultPreviewBehavior: 'include_preview' } },
+    }), pluginNotifications,
+      channels: ['acme.delivery/email'], event: { topic: 'notify_me', message: 'Board digest',
+        html: '<p>Board digest</p><img src="cid:board-report-chart">', attachments: [attachment] },
+    })).rejects.toMatchObject({ code: 'notification_attachments_unsupported' });
+
+    expect(sent).toEqual([expect.objectContaining({
+      html: '<p>Board digest</p><img src="cid:board-report-chart">', attachments: [attachment],
+    })]);
+  });
+
   it('records one typed outcome when channel preparation refuses before outward delivery', async () => {
     await expect(dispatchActivityNotificationAsync({ settings: accountSettingsParse({}), pluginNotifications: null,
       notificationChannelCatalog: { status: 'loading' }, event: { topic: 'notify_me', message: 'PRIVATE_BODY' },

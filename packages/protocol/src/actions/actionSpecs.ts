@@ -395,6 +395,7 @@ import { PROFILE_PUBLICATION_ACTION_SPECS } from './specs/profiles.js';
 import { CAPTURE_VIEW_ACTION_SPECS } from './specs/plugin/capture.js';
 import { WAIT_ACTION_SPECS } from './specs/wait.js';
 import { NOTIFICATION_DELIVERY_ACTION_SPECS } from './specs/notifications.js';
+import { REPORTS_ACTION_SPECS_V1 } from './specs/reports.js';
 import { SESSION_AUTHORING_ACTION_SPECS } from './specs/session/authoring.js';
 import { SESSION_SPAWN_ACTION_SPECS } from './specs/session/lifecycle.js';
 import { MACHINE_DISCOVERY_ACTION_SPECS } from './specs/machine/discovery.js';
@@ -769,6 +770,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_OPENING: ReturnType<typeof defineActi
   typeof ACTION_CATALOG_ACTION_SPECS,
   typeof WAIT_ACTION_SPECS,
   typeof NOTIFICATION_DELIVERY_ACTION_SPECS,
+  typeof REPORTS_ACTION_SPECS_V1,
   typeof ACTION_OPTIONS_ACTION_SPECS,
   typeof REVIEW_ACTION_SPECS,
   typeof SUBAGENT_ACTION_SPECS,
@@ -783,6 +785,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_OPENING: ReturnType<typeof defineActi
   ...(ACTION_CATALOG_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(WAIT_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(NOTIFICATION_DELIVERY_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
+  ...(REPORTS_ACTION_SPECS_V1 satisfies readonly PreNormalizedActionSpec[]),
   ...(ACTION_OPTIONS_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(REVIEW_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(SUBAGENT_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),

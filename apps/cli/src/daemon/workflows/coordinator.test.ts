@@ -3,6 +3,8 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
+import { createCommittedContributedActionSchemaReader } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { updateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -366,6 +368,149 @@ describe('workflow coordinator', () => {
     expect(root).not.toHaveProperty(`resultProvenance.${last.recordId}`);
     expect(await coordinator.run(input)).toMatchObject({ state: 'succeeded' });
     expect(store.list().find(row => row.blockId === '$root')).toMatchObject({ resultProvenance: { [source.recordId]: { notificationCondition: report !== '' && enabled ? 'matched' : 'suppressed' } } });
+  });
+  it('starts cooldown after delivery, records recovery, and leaves manual Runs without durable alert state', async () => {
+    const day = 86_400_000;
+    const anomaly = { kind: 'anomaly' as const, series: { kind: 'result' as const,
+      producer: { blockId: 'metricSeries', scope: { kind: 'current' as const } }, path: [] }, robustScoreThreshold: 3,
+      minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'none' as const, cooldownMs: 7 * day };
+    const workflow = definition([{ ...step('metricSeries'), result: { kind: 'json' as const, schema: { type: 'object' as const } } },
+      { kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
+        input: { message: { kind: 'literal', value: 'Metric changed' } }, onlyWhen: anomaly }]);
+    const values = [10, 10, 10, 10, 10, 10, 40];
+    let alertState: { conditionFingerprint: string; signal: 'active' | 'recovered';
+      lastDeliveredAt: number | null; lastObservedPeriodTo: number } | null = null;
+    let delivered = 0;
+    let deliveryOutcome = 1;
+    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId: 'trigger-1',
+      triggerRevision: 1, occurredAt: 8 * day, evidence: { scheduledFor: 8 * day }, occurrenceKey: 'A'.repeat(43) });
+    const run = async (runId: string, value: number, currentPeriodIndex: number, automationCause: typeof cause | undefined) => {
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const rootKey = workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 });
+      store.records.set(rootKey, { key: rootKey, recordId: rootKey, runId, blockId: '$root',
+        path: { blockId: '$root', scope: [] }, memberOrdinal: '0', attempt: 0,
+        acceptedAtMs: 8 * day, lifecycle: 'running',
+        ...(alertState ? { alertConditionStates: { notice: alertState } } : {}) });
+      const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
+        executeStep: async () => ({ kind: 'completed', resultEncoding: 'typed', result: {
+          periods: [...values.slice(0, -1), value].map((point, index) => ({ period: { from: (index === 6 ? currentPeriodIndex : index) * day,
+            to: (index === 6 ? currentPeriodIndex + 1 : index + 1) * day }, value: point })),
+          provenance: { queryRef: { rowId: 'query-1' }, completeness: { complete: true } },
+        } }),
+        action: { executor: createActionExecutor({ ...createUnavailableActionTransportDeps(),
+          notificationsNotifyMe: async () => { delivered += deliveryOutcome; return { attemptedChannels: 1, deliveredChannels: deliveryOutcome }; } }),
+          buildContext: async () => ({ surface: 'agent', actionCaller: { kind: 'workflowRun', runId, authorization } }),
+          observeRun: async () => { throw new Error('No detached Run expected'); } },
+      });
+      const result = await coordinator.run({ runId, definition: workflow, inputs: {}, executionTarget, authorization,
+        automationCause });
+      expect(result.state, JSON.stringify(result)).toBe('succeeded');
+      if (automationCause) alertState = store.records.get(rootKey)?.alertConditionStates?.notice ?? null;
+    };
+    await run('alert-first', 40, 6, cause);
+    expect(delivered).toBe(1);
+    expect(alertState).toMatchObject({ signal: 'active', lastObservedPeriodTo: 7 * day });
+    await run('alert-repeat', 40, 6, cause);
+    expect(delivered).toBe(1);
+    await run('alert-cooldown', 40, 7, cause);
+    expect(delivered).toBe(1);
+    expect(alertState).toMatchObject({ signal: 'active', lastObservedPeriodTo: 8 * day });
+    await run('alert-recovery', 10, 8, cause);
+    expect(alertState).toMatchObject({ signal: 'recovered' });
+    await run('alert-second-episode', 40, 9, cause);
+    expect(delivered).toBe(2);
+    await run('alert-second-recovery', 10, 10, cause);
+    deliveryOutcome = 0;
+    await run('alert-undelivered', 40, 11, cause);
+    expect(alertState?.signal).toBe('recovered');
+    deliveryOutcome = 1;
+    const beforeManualState = alertState;
+    await run('alert-manual', 40, 12, undefined);
+    expect(delivered).toBe(3);
+    expect(alertState).toEqual(beforeManualState);
+  });
+  it('binds one VIEW series Action per scheduled Run and carries cooldown across complete and incomplete observations', async () => {
+    const day = 86_400_000;
+    const viewRef = { artifactId: 'view-requester', revision: { headerVersion: 1, bodyVersion: 2 } };
+    const authorization = { admittedPermissionCeiling: 'default' as const, principal: {
+      kind: 'api' as const, accountId: 'requester-account', principalId: 'requester-principal', credentialId: 'requester-credential',
+    } };
+    const sourceActionId = 'happier.analytics-views/actions/read-series';
+    const workflow = definition([
+      { kind: 'action', id: 'series', actionId: sourceActionId, input: {
+        viewRef: { kind: 'literal', value: viewRef },
+        range: { kind: 'metric_series_range', granularity: 'week', seasonality: 'weekday', previewDays: 30 },
+      } },
+      { kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
+        input: { message: { kind: 'literal', value: 'Metric changed' } },
+        onlyWhen: { kind: 'anomaly', series: { kind: 'result', producer: {
+          blockId: 'series', scope: { kind: 'current' } }, path: [] },
+          robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10,
+          seasonality: 'weekday', cooldownMs: 14 * day },
+      },
+    ]);
+    const actionContract = { inputSchema: { type: 'object' }, outputSchema: { type: 'object' } };
+    const sourceDefinition = ActionDefinitionV1Schema.parse({ kindVersion: 1, id: sourceActionId,
+      title: 'Read metric series', description: null, safety: 'safe', sideEffectClass: 'read',
+      placements: [], slash: null, bindings: null, examples: null, surfaces: { agent: true },
+      inputHints: null, ...actionContract });
+    const listDefinitions = () => [sourceDefinition];
+    const materializedLeaves = workflow.blocks.map(block => ({
+      sourceKey: '$root', blockId: block.id, kind: 'action' as const,
+      selection: {}, authoredWorkspace: { kind: 'inherit' as const }, executionTarget,
+      actionId: block.kind === 'action' ? block.actionId : '', actionContract,
+    }));
+    const sourceRequests: Array<{ input: unknown; requester: unknown }> = [];
+    let deliveries = 0;
+    let previousState: WorkflowProgressEnvelopeV1['alertConditionStates'];
+    const run = async (runId: string, scheduledDay: number, complete: boolean) => {
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const rootKey = workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 });
+      store.records.set(rootKey, { key: rootKey, recordId: rootKey, runId, blockId: '$root',
+        path: { blockId: '$root', scope: [] }, memberOrdinal: '0', attempt: 0,
+        acceptedAtMs: scheduledDay * day, lifecycle: 'running',
+        ...(previousState ? { alertConditionStates: previousState } : {}) });
+      const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId: 'trigger-1',
+        triggerRevision: 1, occurredAt: scheduledDay * day,
+        evidence: { scheduledFor: scheduledDay * day }, occurrenceKey: 'A'.repeat(43) });
+      const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+        listContributedActionDefinitions: listDefinitions,
+        readContributedActionSchemas: createCommittedContributedActionSchemaReader(listDefinitions),
+        invokeContributedAction: async request => {
+          sourceRequests.push({ input: request.input, requester: request.context.runtimeAccountId });
+          const periods = Array.from({ length: 7 }, (_, index) => ({ period: {
+            from: (scheduledDay - (7 - index) * 7) * day,
+            to: (scheduledDay - (6 - index) * 7) * day }, value: index === 6 ? 40 : 10 }));
+          return { ok: true, result: { periods,
+            ...(complete ? {} : { incompleteCurrentPeriod: { from: scheduledDay * day, to: (scheduledDay + 7) * day } }),
+            provenance: { queryRef: { rowId: 'query-1' }, completeness: { complete } },
+          } };
+        },
+        notificationsNotifyMe: async () => { deliveries += 1; return { attemptedChannels: 1, deliveredChannels: 1 }; },
+      });
+      const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,
+        executeStep: async () => { throw new Error('No Session step expected'); },
+        action: { executor, buildContext: async () => ({ surface: 'agent', authority: 'account_automation',
+          runtimeAccountId: 'requester-account', actionCaller: { kind: 'workflowRun', runId, authorization },
+          bypassApprovals: true }),
+          observeRun: async () => { throw new Error('No detached Run expected'); } },
+      });
+      const result = await coordinator.run({ runId, definition: workflow, inputs: {}, executionTarget,
+        authorization, automationCause: cause, materializedLeaves });
+      expect(result.state, JSON.stringify(result)).toBe('succeeded');
+      previousState = store.records.get(rootKey)?.alertConditionStates;
+    };
+    await run('scheduled-first', 80, true);
+    expect(deliveries).toBe(1);
+    expect(previousState?.notice?.signal).toBe('active');
+    await run('scheduled-cooldown', 87, true);
+    expect(deliveries).toBe(1);
+    await run('scheduled-incomplete', 94, false);
+    expect(deliveries).toBe(1);
+    expect(previousState?.notice?.signal).toBe('active');
+    expect(sourceRequests).toHaveLength(3);
+    expect(sourceRequests[0]).toMatchObject({ input: { viewRef, range: { from: 8 * day, to: 80 * day } },
+      requester: 'requester-account' });
   });
   it('keeps Notify me classification separate for physical results in successive loop iterations', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();

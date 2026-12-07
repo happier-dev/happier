@@ -3,6 +3,8 @@ import type { ActionSpecProjectionMetadata, PreNormalizedActionSpec } from './ac
 import { AutomationEventTestInputV1Schema, AutomationEventTestResultV1Schema } from '../automations/automationEventTestV1.js';
 import { WorkflowStartersListInputV1Schema, WorkflowStartersListResultV1Schema,
   WorkflowStartersResolveInputV1Schema, WorkflowStartersResolveResultV1Schema } from '../workflows/builtins/starterActionsV1.js';
+import { WorkflowAnomalyBacktestInputV1Schema, WorkflowAnomalyBacktestResultV1Schema } from '../workflows/workflowAnomalyBacktestV1.js';
+import { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 } from './actionIds.js';
 
 const readMetadata = {
   safety: 'safe', sideEffectClass: 'read', requiredAuthority: 'account_automation', executionPlacement: 'account', placements: [],
@@ -11,6 +13,7 @@ const readMetadata = {
 } as const;
 
 type WorkflowDiagnosticActionSchemas = {
+  [WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1]: { inputSchema: typeof WorkflowAnomalyBacktestInputV1Schema; outputSchema: typeof WorkflowAnomalyBacktestResultV1Schema };
   'workflow.trigger.test': { inputSchema: typeof AutomationEventTestInputV1Schema; outputSchema: typeof AutomationEventTestResultV1Schema };
   'workflow.starters.list': { inputSchema: typeof WorkflowStartersListInputV1Schema; outputSchema: typeof WorkflowStartersListResultV1Schema };
   'workflow.starters.resolve': { inputSchema: typeof WorkflowStartersResolveInputV1Schema; outputSchema: typeof WorkflowStartersResolveResultV1Schema };
@@ -22,6 +25,19 @@ type WorkflowDiagnosticActionSpec = {
   }>;
 }[keyof WorkflowDiagnosticActionSchemas];
 export const WORKFLOW_DIAGNOSTIC_ACTION_SPECS: readonly WorkflowDiagnosticActionSpec[] = lazyActionSpecArray(() => [{
+  ...readMetadata, id: WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, approval: { result: 'required' },
+  title: 'Backtest metric anomaly', description: 'Evaluate thirty days of complete Data View periods using the Workflow anomaly policy.',
+  bindings: { mcpToolName: 'workflow_anomaly_backtest', voiceClientToolName: 'workflow_anomaly_backtest' },
+  inputSchema: WorkflowAnomalyBacktestInputV1Schema, outputSchema: WorkflowAnomalyBacktestResultV1Schema,
+  inputHints: { fields: [{ path: 'viewRef', title: 'Pinned Data View', widget: 'json', required: true },
+    { path: 'previewTo', title: 'Preview end (UTC milliseconds)', widget: 'number', required: true },
+    { path: 'granularity', title: 'Period granularity', widget: 'text', required: true },
+    { path: 'seasonality', title: 'Seasonality', widget: 'text', required: true },
+    { path: 'robustScoreThreshold', title: 'Robust score threshold', widget: 'number', required: true },
+    { path: 'minAbsoluteChange', title: 'Minimum absolute change', widget: 'number', required: true },
+    { path: 'minPercentChange', title: 'Minimum percent change', widget: 'number', required: true }] },
+  cli: { commands: [{ path: ['workflow', 'anomaly', 'backtest'], visibility: 'canonical' }] },
+}, {
   ...readMetadata, id: 'workflow.trigger.test', approval: {result: 'required'}, title: 'Test workflow trigger',
   description: 'Compare supplied Event facts with a trigger using the canonical source, age and filter evaluators. This diagnostic does not admit an Event or attest retained occurrence custody.',
   bindings: { mcpToolName: 'workflow_trigger_test', voiceClientToolName: 'workflow_trigger_test' },

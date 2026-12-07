@@ -3,6 +3,7 @@ import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protoco
 import { readWorkflowValuePathV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { WorkflowSessionContextV1Schema } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
+import { WorkflowMetricSeriesV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import type { WorkflowSessionContextV1, WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowCondition, WorkflowDefinitionV1, WorkflowStepComposerDocument, WorkflowValueReference } from '@happier-dev/protocol/workflows';
 import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import { AutomationConversationOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
@@ -13,6 +14,7 @@ import type { WorkflowActionFieldBindingV1, WorkflowActionValueReferenceV1 } fro
 import { listWorkflowActionTextInputIndexesV1, renderWorkflowActionTextV1, type WorkflowActionTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
 import { compactWorkflowPromptContext, projectWorkflowPromptContext, renderWorkflowPromptContext } from './workflowPromptContext';
 import { isWorkflowJsonObject, type WorkflowJsonValue } from './workflowValues';
+import { deriveMetricSeriesRange, evaluateMetricAnomaly, type MetricAnomalyEvaluation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 
 export { isWorkflowJsonObject } from './workflowValues';
 export type { WorkflowJsonValue } from './workflowValues';
@@ -121,6 +123,7 @@ export function bindAutomationWorkflowInputs(params: Readonly<{
 
 export type WorkflowValueResolutionRuntime = Readonly<{
   inputs: Readonly<Record<string, WorkflowJsonValue>>;
+  metricSeriesAnchorMs?: number;
   triggerEventValues?: readonly WorkflowTriggerEventValueV1[];
   item?: Readonly<{ value: WorkflowJsonValue; index: number; position: number; count: number }>;
   iteration?: Readonly<{
@@ -216,6 +219,9 @@ export async function resolveWorkflowValueReference(
   runtime: WorkflowValueResolutionRuntime,
 ): Promise<WorkflowJsonValue> {
   switch (reference.kind) {
+    case 'metric_series_range':
+      if (runtime.metricSeriesAnchorMs === undefined) throw new WorkflowInputResolutionError('invalid_reference_scope');
+      return deriveMetricSeriesRange(runtime.metricSeriesAnchorMs, reference.granularity, reference.seasonality);
     case 'literal':
       return reference.value;
     case 'discussion_context': {
@@ -371,6 +377,9 @@ async function evaluateWorkflowConditionLeaf(
   switch (condition.kind) {
     case 'exists':
       return await referenceExists(condition.value, runtime);
+    case 'anomaly': {
+      return (await evaluateWorkflowAnomalyCondition(condition, runtime)).evaluation.kind === 'anomaly';
+    }
     case 'compare': {
       const left = await resolveConditionValue(condition.left, runtime);
       const right = await resolveConditionValue(condition.right, runtime);
@@ -393,6 +402,20 @@ async function evaluateWorkflowConditionLeaf(
       throw new WorkflowInputResolutionError('invalid_condition');
     }
   }
+}
+
+/** The notification leaf consumes this typed result and its exact observed period. */
+export async function evaluateWorkflowAnomalyCondition(
+  condition: Extract<WorkflowCondition, { kind: 'anomaly' }>,
+  runtime: WorkflowValueResolutionRuntime,
+): Promise<Readonly<{ evaluation: MetricAnomalyEvaluation; periodTo?: number }>> {
+  const source = await resolveConditionValue(condition.series, runtime);
+  const series = WorkflowMetricSeriesV1Schema.safeParse(source);
+  if (!series.success) throw new WorkflowInputResolutionError('invalid_condition');
+  const periodTo = series.data.periods.at(-1)?.period.to;
+  if (!series.data.provenance.completeness.complete || series.data.truncatedTail || series.data.missingPeriods?.some(period =>
+    periodTo === undefined || period.to > periodTo)) return { evaluation: { kind: 'incomplete' }, periodTo };
+  return { evaluation: evaluateMetricAnomaly(series.data.periods, condition, series.data.incompleteCurrentPeriod), periodTo };
 }
 
 /** Uses ordinary short-circuit semantics and retains only the top-level winning arm. */

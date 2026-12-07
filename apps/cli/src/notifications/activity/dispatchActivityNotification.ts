@@ -713,6 +713,7 @@ async function dispatchActivityNotification(params: Readonly<{
       if (event === null) return;
       preparationSignal = undefined;
       let catalogUnavailableError: NotificationChannelCatalogUnavailableError | null = null;
+      let attachmentUnsupportedError: unknown;
       await Promise.all(eligiblePluginDeliveries.map(async ({ channel, decision, destination }) => {
         outcome.attemptedChannels += 1;
         try {
@@ -724,6 +725,8 @@ async function dispatchActivityNotification(params: Readonly<{
           });
           const accepted = await pluginNotifications.sendHostNotification({
             channelId: channel.value, title: content.title, body: content.body, data: content.data,
+            ...(content.html === undefined ? {} : { html: content.html }),
+            ...(content.attachments === undefined ? {} : { attachments: content.attachments }),
             destination: destination as Parameters<typeof pluginNotifications.sendHostNotification>[0]['destination'],
             beforeSend: assertCurrent,
           });
@@ -735,10 +738,15 @@ async function dispatchActivityNotification(params: Readonly<{
             catalogUnavailableError ??= error;
             return;
           }
+          if (isPluginError(error) && readActionErrorCodeV1(error) === 'notification_attachments_unsupported') {
+            attachmentUnsupportedError ??= error;
+            return;
+          }
           logger.debug('[activityNotifications] Failed to dispatch plugin notification', serializeAxiosErrorForLog(error));
         }
       }));
       if (catalogUnavailableError) throw catalogUnavailableError;
+      if (attachmentUnsupportedError) throw attachmentUnsupportedError;
     }
   }
 

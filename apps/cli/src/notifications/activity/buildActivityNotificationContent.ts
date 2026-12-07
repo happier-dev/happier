@@ -10,6 +10,7 @@ import { MachineVitalsNotificationV1Schema, MachineVitalsPushRoutingDataV1Schema
 import { resolveMachineVitalsNextStepsV1 } from '@happier-dev/protocol/machines/vitals/resolveMachineVitalsNextStepsV1';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation/formatBytes';
 import { ServiceHealthNoticeNotificationV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import type { NotificationAttachment } from '@happier-dev/plugin-sdk/notifications';
 
 import type { ActivityNotificationEvent } from './activityNotificationEvent';
 
@@ -120,6 +121,8 @@ export function buildActivityNotificationContent(
   title: string;
   body: string;
   data: Record<string, unknown>;
+  html?: string;
+  attachments?: readonly NotificationAttachment[];
   toolDetails?: string | null;
 }> {
   const sessionTitle = options.previewBehavior === 'status_only' || !('sessionTitle' in event)
@@ -251,6 +254,8 @@ export function buildActivityNotificationContent(
     return {
       title: options.previewBehavior === 'status_only' ? 'You have a new notification' : redactNotificationText(event.title ?? 'Workflow update'),
       body: includePreview ? redactNotificationText(event.message) : '',
+      ...(includePreview && event.html !== undefined ? { html: event.html } : {}),
+      ...(includePreview && event.attachments !== undefined ? { attachments: event.attachments } : {}),
       data: {
         topic: event.topic,
         ...(event.open?.kind === 'session' ? { sessionId: event.open.sessionId } : {}),
