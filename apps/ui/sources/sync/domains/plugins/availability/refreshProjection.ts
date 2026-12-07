@@ -1,5 +1,6 @@
 import type { ActivePluginAccountAvailabilityProjectionHydrator } from '@/sync/api/plugins/availability/pluginAvailabilityProjection';
 
+import type { PluginHostBundledUiDeclaration } from './bundledPluginUiArtifactInventory';
 import {
     applyPluginAccountAvailabilityProjectionRefresh,
     canMergePluginAccountAvailabilityRows,
@@ -8,15 +9,31 @@ import {
 } from './projection';
 import { isPluginAvailabilityResponseFailure } from './responseFailure';
 
+/**
+ * A named target's contributions come from other bundled plugins. Name those
+ * suppliers too: their own intent decides whether they contribute.
+ */
+function withBundledTargetSuppliers(
+    pluginIds: readonly string[],
+    bundled: readonly PluginHostBundledUiDeclaration[],
+): readonly string[] {
+    const named = new Set(pluginIds);
+    const suppliers = bundled.filter(bundle => !named.has(bundle.pluginId)
+        && bundle.targetedPluginIds?.some(targetId => named.has(targetId)) === true);
+    return suppliers.length === 0 ? pluginIds : [...pluginIds, ...suppliers.map(bundle => bundle.pluginId)];
+}
+
 /** One Sync attempt publishes readiness and preserves the owner's retry classification. */
 export async function refreshPluginAccountAvailabilityProjection(
     hydrator: ActivePluginAccountAvailabilityProjectionHydrator,
     options: Readonly<{ onlyPending?: boolean; pluginIds?: readonly string[] }> = {},
 ): Promise<void> {
     try {
+        const bundled = ensureBundledPluginUiDeclarationsLoaded();
+        const pluginIds = options.pluginIds && withBundledTargetSuppliers(options.pluginIds, await bundled);
         const [projection] = await Promise.all([
-            hydrator.refresh({ ...options, canMergePlugins: canMergePluginAccountAvailabilityRows }),
-            ensureBundledPluginUiDeclarationsLoaded(),
+            hydrator.refresh({ ...options, ...(pluginIds ? { pluginIds } : {}), canMergePlugins: canMergePluginAccountAvailabilityRows }),
+            bundled,
         ]);
         if (options.pluginIds === undefined && projection?.pluginIds && !canMergePluginAccountAvailabilityRows(projection.scope)) {
             // The held projection changed while the row-level read was in
