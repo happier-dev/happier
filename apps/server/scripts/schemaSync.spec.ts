@@ -9,12 +9,24 @@ describe("schemaSync", () => {
     it('keeps Collection grant and key-envelope foreign keys compatible with the MySQL row identity', () => {
         const postgres = readFileSync(join(serverRoot, 'prisma/schema.prisma'), 'utf8');
         const mysql = generateMySqlSchemaFromPostgres(postgres);
-        const migration = readFileSync(join(serverRoot, 'prisma/mysql/migrations/20261102153000_plugin_collection_resource_grants/migration.sql'), 'utf8');
-        for (const name of ['PluginCollectionAccountGrant', 'PluginCollectionTeamGrant', 'PluginCollectionGroupGrant', 'PluginCollectionKeyEnvelope']) {
+        const row = mysql.match(/model PluginCollectionRow\s*\{([\s\S]*?)^\}/mu)?.[1] ?? '';
+        expect(row).toMatch(/^\s*id\s+String\s+@db\.VarChar\(25\)\s+@id\b/mu);
+
+        for (const [name, migrationName] of [
+            ['PluginCollectionGrant', '20261113163000_grant_model_b6_consolidation'],
+            ['PluginCollectionKeyEnvelope', '20261102153000_plugin_collection_resource_grants'],
+        ]) {
             const model = mysql.match(new RegExp(`model ${name}\\s*\\{([\\s\\S]*?)^\\}`, 'mu'))?.[1] ?? '';
             expect(model).toMatch(/^\s*rowDbId\s+String\s+@db\.VarChar\(25\)\s*$/mu);
+            expect(model).toMatch(/PluginCollectionRow @relation\(fields: \[rowDbId\], references: \[id\], onDelete: Cascade\)/u);
+
+            const migration = readFileSync(join(serverRoot, 'prisma/mysql/migrations', migrationName, 'migration.sql'), 'utf8');
             const table = migration.match(new RegExp('CREATE TABLE `' + name + '` \\(([\\s\\S]*?)\\) DEFAULT', 'u'))?.[1] ?? '';
             expect(table).toMatch(/`rowDbId` VARCHAR\(25\) CHARACTER SET ascii COLLATE ascii_bin NOT NULL/u);
+            expect(migration).toMatch(new RegExp(
+                'CONSTRAINT `' + name + '_rowDbId_fkey` FOREIGN KEY \\(`rowDbId`\\) REFERENCES `PluginCollectionRow`\\s*\\(`id`\\) ON DELETE CASCADE',
+                'u',
+            ));
         }
     });
     it('keeps derived Usage projection hashes indexable and its JSON payload unbounded across providers', () => {
@@ -281,20 +293,19 @@ describe("schemaSync", () => {
             "prisma/mysql/schema.prisma",
         ]) {
             const schema = readFileSync(join(serverRoot, schemaPath), "utf8");
-            const teamGrant = schema.match(/model SessionTeamGrant\s*\{([\s\S]*?)^\}/mu)?.[1] ?? "";
-            const groupGrant = schema.match(/model SessionGroupGrant\s*\{([\s\S]*?)^\}/mu)?.[1] ?? "";
+            const grant = schema.match(/model SessionGrant\s*\{([\s\S]*?)^\}/mu)?.[1] ?? "";
             const session = schema.match(/model Session\s*\{([\s\S]*?)^\}/mu)?.[1] ?? "";
 
-            expect(teamGrant).toMatch(/@@id\(\[sessionId, teamId\]\)/u);
-            expect(teamGrant).toMatch(/@relation\(fields: \[sessionId\], references: \[id\], onDelete: Cascade\)/u);
-            expect(teamGrant).toMatch(/@relation\(fields: \[teamId\], references: \[id\], onDelete: Cascade\)/u);
-            expect(teamGrant).toMatch(/^\s*requiredByTeamPolicy\s+Boolean\s+@default\(false\)\s*$/mu);
-            expect(teamGrant).toMatch(/^\s*effectiveAt\s+DateTime\s*$/mu);
-
-            expect(groupGrant).toMatch(/@@id\(\[sessionId, teamGroupId\]\)/u);
-            expect(groupGrant).toMatch(/@relation\(fields: \[sessionId\], references: \[id\], onDelete: Cascade\)/u);
-            expect(groupGrant).toMatch(/@relation\(fields: \[teamGroupId\], references: \[id\], onDelete: Cascade\)/u);
-            expect(groupGrant).toMatch(/^\s*effectiveAt\s+DateTime\s*$/mu);
+            expect(grant).toMatch(/^\s*id\s+String\s+@id\b/mu);
+            expect(grant).toContain('@@map("SessionShare")');
+            for (const principalId of ["accountId", "teamId", "teamGroupId"]) {
+                expect(grant).toContain(`@@unique([sessionId, ${principalId}]`);
+            }
+            for (const field of ["sessionId", "teamId", "teamGroupId"]) {
+                expect(grant).toContain(`@relation(fields: [${field}], references: [id], onDelete: Cascade)`);
+            }
+            expect(grant).toMatch(/^\s*requiredByTeamPolicy\s+Boolean\s+@default\(false\)\s*$/mu);
+            expect(grant).toMatch(/^\s*effectiveAt\s+DateTime\?\s*$/mu);
 
             expect(session).toMatch(/primaryTeam\s+Team\?\s+@relation\("SessionPrimaryTeam", fields: \[primaryTeamId\], references: \[id\], onDelete: SetNull\)/u);
             expect(session).toMatch(/responsibleAccount\s+Account\?\s+@relation\("SessionResponsibleAccount", fields: \[responsibleAccountId\], references: \[id\], onDelete: SetNull\)/u);
