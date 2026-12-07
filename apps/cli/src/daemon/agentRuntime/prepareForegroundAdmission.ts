@@ -38,10 +38,7 @@ import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSessi
 import { projectChildEnvironmentLaunchError } from '../spawn/projectChildEnvironmentFailure';
 import { createRuntimeProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
-import {
-  getActiveAccountSettingsSnapshot,
-  subscribeActiveAccountSettingsKeys,
-} from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { refreshSavedSecretCatalogForOperation } from "@/settings/secrets/hydrateSavedSecretCatalog";
 import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { loadAccountLaunchProfileArtifacts, ProfileCatalogUnavailableError, readProfilesFromAccountSettings, readProfileSettingsFromAccountSnapshot } from '@/settings/profiles/readProfilesFromAccountSettings';
@@ -542,8 +539,6 @@ async function prepareForegroundProviderLaunch(input: Readonly<{
       lease,
       getAccountSettingsSnapshot: () => readForegroundAccountSnapshot(dependencies),
       ...(dependencies.readModelProjection ? { readModelProjection: dependencies.readModelProjection } : {}),
-      subscribeAccountSettingsSnapshot: dependencies.subscribeAccountSettingsSnapshot
-        ?? (requester ? undefined : (listener, keys) => subscribeActiveAccountSettingsKeys(keys, () => listener())),
       ...(requester ? { savedSecretOperationContext: requester.savedSecretOperationContext } : {}),
       ...(dependencies.resolveManagedPurposeBindingIntent
         ? { resolveManagedPurposeBindingIntent: dependencies.resolveManagedPurposeBindingIntent } : {}),

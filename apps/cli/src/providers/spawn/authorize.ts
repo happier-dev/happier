@@ -13,7 +13,7 @@ import type {
 
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { materializeLeasedAgentProviderBinding, readLeasedAgentProviderBindingAdapter, readLeasedAgentProviderNativeHome } from '@/plugins/runtime/providerBindings/adapter';
-import type { ActiveAccountSettingsSnapshot, ActiveAccountSettingsKeys } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { ProviderRuntimeStateStore } from '../runtimeState';
 import { evaluateProviderModelLoadPreflight } from '../modelManagement/load';
 import { resolveProviderRuntimeCatalogSelectionObservation } from './runtimeCatalog';
@@ -154,7 +154,6 @@ export type ProviderSpawnMaterializationResult =
 
 type ProviderSpawnAuthorizationAttemptCommon<TAuthorization extends ProviderSpawnAuthorization> = Readonly<{
   authorization: TAuthorization;
-  isAuthorizationCurrent: () => boolean;
   isRetainedAuthorizationCurrent: (
     input: RetainedManagedProviderAuthorizationCurrentnessCheck,
   ) => boolean;
@@ -198,9 +197,7 @@ type ProviderSpawnAuthorizationAttemptInput<TAuthorization extends ProviderSpawn
   materializationBaseDir: string;
   sessionId?: string;
   scope?: PluginExecutionScopeV1;
-  isCurrent?: () => boolean;
   isRetainedPolicyCurrent?: () => boolean;
-  subscribeCurrentness?: (listener: () => void) => () => void;
   createRedactionLease?: typeof createProviderRedactionLease;
   nativeHome?: ProviderBindingNativeHomeContext;
 }>;
@@ -224,18 +221,6 @@ export function createProviderSpawnAuthorizationAttempt<
   let redactionLease: ProviderRedactionLease | null = null;
   let cleaned = false;
   let transferred = false;
-  let authorizationCurrent = input.isCurrent?.() ?? true;
-  let unsubscribeCurrentness: (() => void) | null = input.subscribeCurrentness
-    ? input.subscribeCurrentness(() => {
-        const current = input.isCurrent?.() ?? true;
-        authorizationCurrent = authorizationCurrent && current;
-      })
-    : null;
-
-  const isAuthorizationCurrent = () => {
-    authorizationCurrent = authorizationCurrent && (input.isCurrent?.() ?? true);
-    return authorizationCurrent;
-  };
 
   const isRetainedAuthorizationCurrent =
     createRetainedManagedProviderAuthorizationCurrentness({
@@ -248,10 +233,8 @@ export function createProviderSpawnAuthorizationAttempt<
     const failures: unknown[] = [];
     try { composed?.cleanup?.(); } catch (error) { failures.push(error); }
     try { redactionLease?.close(); } catch (error) { failures.push(error); }
-    try { unsubscribeCurrentness?.(); } catch (error) { failures.push(error); }
     composed = null;
     redactionLease = null;
-    unsubscribeCurrentness = null;
     if (failures.length === 1) throw failures[0];
     if (failures.length > 1) throw Object.assign(
       new AggregateError(failures, 'Provider binding cleanup failed', { cause: failures[0] }),
@@ -264,17 +247,10 @@ export function createProviderSpawnAuthorizationAttempt<
     catch (error) { logProviderUnexpectedFailure('launch', error); }
   };
 
-  const revalidate = async (signal?: AbortSignal) => {
+  // Admission decided authorization once. Later effect and commit points only
+  // stop on the local cancel signal; a revocation applies to the next launch.
+  const revalidate = async (signal?: AbortSignal): Promise<Readonly<{ ok: true } | { ok: false; error: ProviderErrorV1 }>> => {
     if (input.signal?.aborted || signal?.aborted) throw new ProviderOperationAbandonedError('cancelled');
-    if (!isAuthorizationCurrent()) {
-      return {
-        ok: false as const,
-        error: createProviderErrorV1('provider_authorization_changed', {
-          connectionId: input.initial.ticket.connectionId,
-          machineId: input.initial.ticket.machineId,
-        }),
-      };
-    }
     return { ok: true as const };
   };
 
@@ -336,28 +312,21 @@ export function createProviderSpawnAuthorizationAttempt<
   };
 
   const common = {
-    isAuthorizationCurrent,
     isRetainedAuthorizationCurrent,
     revalidateBeforeEffect: revalidate,
-    revalidateBeforeCommit: async (signal?: AbortSignal) => {
-      const current = await revalidate(signal);
-      if (!current.ok) cleanupAfterFailure();
-      return current;
-    },
+    revalidateBeforeCommit: revalidate,
     cleanupOnFailure: cleanup,
     transferLaunchMaterializationCleanupOwnership: () => {
       (composed ?? exitComposed)?.takeCleanupOwnership();
     },
     takeCleanupOnExit: () => {
-      if (cleaned || transferred || (!composed && !redactionLease && !unsubscribeCurrentness)) return null;
+      if (cleaned || transferred || (!composed && !redactionLease)) return null;
       transferred = true;
       const transferredComposed = composed;
       exitComposed = transferredComposed;
       const transferredRedaction = redactionLease;
-      const transferredUnsubscribe = unsubscribeCurrentness;
       composed = null;
       redactionLease = null;
-      unsubscribeCurrentness = null;
       let exitCleaned = false;
       return () => {
         if (exitCleaned) return;
@@ -366,7 +335,6 @@ export function createProviderSpawnAuthorizationAttempt<
         try { transferredComposed?.cleanup?.(); } catch (error) { failures.push(error); }
         exitComposed = null;
         try { transferredRedaction?.close(); } catch (error) { failures.push(error); }
-        try { transferredUnsubscribe?.(); } catch (error) { failures.push(error); }
         if (failures.length === 1) throw failures[0];
         if (failures.length > 1) throw Object.assign(
           new AggregateError(failures, 'Provider binding cleanup failed', { cause: failures[0] }),
@@ -494,7 +462,6 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
   /** Explicit binding recovery admits against the catalog reviewed since the previous launch. */
   reobserveProviderCatalog?: boolean;
   backgroundTaskDirect?: true;
-  subscribeAccountSettingsSnapshot?: (listener: () => void, keys: ActiveAccountSettingsKeys) => () => void;
   localCandidateUrlsByConnectionId?: ResolveProviderSpawnAuthorizationInput['localCandidateUrlsByConnectionId'];
   runtimeModelDescriptor?:
     ResolveProviderSpawnAuthorizationInput['runtimeModelDescriptor'];
@@ -898,7 +865,6 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
       runtimeBindingBasis: retainedManagedRuntimeBindingBasis,
     });
   };
-  const subscribeAccountSettingsSnapshot = input.subscribeAccountSettingsSnapshot;
   return {
     ok: true,
     attempt: createProviderSpawnAuthorizationAttempt({
@@ -952,13 +918,7 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
       }),
       materializationBaseDir: input.materializationBaseDir,
       ...(input.scope ? { scope: input.scope } : { sessionId: input.sessionId }),
-      isCurrent: () => getAccountSettingsSnapshot()?.scopeKey === initialScopeKey && !admissionLifetime.signal?.aborted,
       isRetainedPolicyCurrent: isManagedRetainedAuthorizationCurrent,
-      ...(subscribeAccountSettingsSnapshot
-        // This observer reads Account lifetime only. Retained Provider policy
-        // is read separately at its point of effect above.
-        ? { subscribeCurrentness: (listener: () => void) => subscribeAccountSettingsSnapshot(listener, {}) }
-        : {}),
     }),
   };
 }

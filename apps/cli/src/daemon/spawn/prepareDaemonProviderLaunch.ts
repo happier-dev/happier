@@ -26,7 +26,6 @@ import { createRuntimeProviderSpawnAuthorizationAttempt } from '@/providers/spaw
 import { resolveAgentNativeSpawnDefinitiveRejection } from '@/providers/spawn/currentDefinitiveRejection';
 import {
     getActiveAccountSettingsSnapshot,
-    subscribeActiveAccountSettingsKeys,
     type ActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { validateSpawnProfileEnvironment } from '@/settings/profiles/validateSpawnProfile';
@@ -224,9 +223,6 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
                 lease: appliedPluginRuntimeLease,
                 getAccountSettingsSnapshot: input.readAccountSettingsSnapshot ?? (input.accountSettingsSnapshot
                     ? () => input.accountSettingsSnapshot ?? null : getActiveAccountSettingsSnapshot),
-                subscribeAccountSettingsSnapshot: input.accountSettingsSnapshot || input.readAccountSettingsSnapshot
-                    ? () => () => undefined
-                    : (listener, keys) => subscribeActiveAccountSettingsKeys(keys, () => listener()),
                 runtimeStateStore: createProviderRuntimeStateStore({
                     happyHomeDir: input.providerRuntimeHomeDir ?? configuration.happyHomeDir,
                     machineId,

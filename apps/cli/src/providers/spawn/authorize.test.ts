@@ -39,6 +39,7 @@ import {
 } from './authorize';
 import { createAuthoritativeProviderSnapshotReader } from '../lifecycle/currentAccountSettingsSnapshot';
 import { createProviderRedactionLease } from './redaction';
+import { ProviderOperationAbandonedError } from '../operationLifetime';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { readPersistedProviderResumeState } from '../lifecycle/readPersistedResumeSelection';
 import { resolveSpawnBindingContinuity } from '../sessions/resolveSpawnBindingContinuity';
@@ -125,10 +126,6 @@ function authorization(): ExternalProviderSpawnAuthorization {
   };
 }
 
-const changedError = createProviderErrorV1('provider_authorization_changed', {
-  connectionId,
-  machineId: 'machine-a',
-});
 
 
 
@@ -166,7 +163,6 @@ describe('provider spawn authorization lifecycle', () => {
     }
   });
   it('does not latch a pre-adoption retained check and ignores desired Q after exact custody binds', () => {
-    let desiredCurrent = true;
     let retainedPolicyCurrent = true;
     let exactRetainedRuntimeCurrent = true;
     const attempt = createProviderSpawnAuthorizationAttempt({
@@ -178,23 +174,14 @@ describe('provider spawn authorization lifecycle', () => {
       materialize: async () => ({ v: 1, kind: 'spawnEnv', env: [] }),
       materializationBaseDir: '/unused',
       sessionId: 'session-retained-p',
-      isCurrent: () => desiredCurrent && retainedPolicyCurrent,
       isRetainedPolicyCurrent: () => retainedPolicyCurrent,
     });
 
-    expect(attempt.isAuthorizationCurrent()).toBe(true);
     expect(attempt.isRetainedAuthorizationCurrent({})).toBe(false);
-
-    desiredCurrent = false;
-    expect(attempt.isAuthorizationCurrent()).toBe(false);
     expect(attempt.isRetainedAuthorizationCurrent({
       isExactRetainedRuntimeCurrent: () => exactRetainedRuntimeCurrent,
     })).toBe(true);
-
-    desiredCurrent = true;
     expect(attempt.isRetainedAuthorizationCurrent({})).toBe(true);
-
-    expect(attempt.isAuthorizationCurrent()).toBe(false);
     expect(exactRetainedRuntimeCurrent).toBe(true);
   });
 
@@ -225,7 +212,6 @@ describe('provider spawn authorization lifecycle', () => {
       materialize: async () => ({ v: 1, kind: 'spawnEnv', env: [] }),
       materializationBaseDir: '/unused',
       sessionId: 'session-retained-p',
-      isCurrent: () => true,
       isRetainedPolicyCurrent: () => state.retainedPolicyCurrent,
     });
     const isExactRetainedRuntimeCurrent = () => state.exactCurrent;
@@ -255,7 +241,6 @@ describe('provider spawn authorization lifecycle', () => {
       materialize: async () => ({ v: 1, kind: 'spawnEnv', env: [] }),
       materializationBaseDir: '/unused',
       sessionId: 'session-retained-p',
-      isCurrent: () => true,
       isRetainedPolicyCurrent: () => true,
     });
     const isExactRetainedRuntimeCurrent = () => {
@@ -276,7 +261,7 @@ describe('provider spawn authorization lifecycle', () => {
 
 
 
-  it.each(['apiKey', 'none'] as const)('admits and materializes a %s Provider through the real Agent adapter', async (credentialKind) => {
+  async function createAdmittedSpawnFixture(credentialKind: 'apiKey' | 'none') {
     const pluginId = 'example.spawn-count';
     const contributionKey = `${pluginId}/gateway`;
     const definition = ProviderContributionV1Schema.parse({
@@ -337,6 +322,11 @@ describe('provider spawn authorization lifecycle', () => {
       } }] : [] }), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [new Uint8Array(32).fill(5)], scopeKey: 'spawn-count-account',
       providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(settings).catalog },
     };
+    return { runtime, snapshot };
+  }
+
+  it.each(['apiKey', 'none'] as const)('admits and materializes a %s Provider through the real Agent adapter', async (credentialKind) => {
+    const { runtime, snapshot } = await createAdmittedSpawnFixture(credentialKind);
     vi.mocked(resolveProviderSpawnDefinitiveRejection).mockClear();
     vi.mocked(prepareProviderSpawnAuthorization).mockClear();
     const result = await createRuntimeProviderSpawnAuthorizationAttempt({
@@ -389,6 +379,55 @@ describe('provider spawn authorization lifecycle', () => {
         resumed.attempt.cleanupOnFailure();
       }
     }
+  });
+
+  it('lets an admitted launch finish across an Account switch and never materializes the old Account secret after it', async () => {
+    const { runtime, snapshot } = await createAdmittedSpawnFixture('apiKey');
+    let current: ActiveAccountSettingsSnapshot = snapshot;
+    const admit = () => createRuntimeProviderSpawnAuthorizationAttempt({
+      selection: SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: 1, ref: {
+        agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId: 'model-a',
+      } }), machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex',
+      lease: runtime.lease, getAccountSettingsSnapshot: () => current,
+      materializationBaseDir: '/unused', sessionId: 'account-switch', resolveAddresses: async () => ['8.8.8.8'],
+    });
+    const otherAccount: ActiveAccountSettingsSnapshot = { ...snapshot, scopeKey: 'other-account' };
+
+    // Admitted work finishes: an Account switch after materialization does not abort the launch.
+    const finishing = await admit();
+    if (!finishing.ok || !('materializeAfterHooks' in finishing.attempt)) throw new Error('Expected admitted external attempt');
+    try {
+      await expect(finishing.attempt.materializeAfterHooks()).resolves.toMatchObject({ ok: true });
+      current = otherAccount;
+      await expect(finishing.attempt.revalidateBeforeEffect()).resolves.toEqual({ ok: true });
+      await expect(finishing.attempt.revalidateBeforeCommit()).resolves.toEqual({ ok: true });
+    } finally { finishing.attempt.cleanupOnFailure(); }
+
+    // Cross-person negative: once another Account is active, the admitted Account's secret is not acquired.
+    current = snapshot;
+    const switched = await admit();
+    if (!switched.ok || !('materializeAfterHooks' in switched.attempt)) throw new Error('Expected admitted external attempt');
+    try {
+      current = otherAccount;
+      await expect(switched.attempt.materializeAfterHooks()).resolves.toEqual({ ok: false,
+        error: expect.objectContaining({ code: 'provider_authorization_changed' }) });
+    } finally { switched.attempt.cleanupOnFailure(); }
+
+    // The local cancel signal still stops an admitted launch.
+    current = snapshot;
+    const controller = new AbortController();
+    const cancelled = await createRuntimeProviderSpawnAuthorizationAttempt({
+      selection: SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: 1, ref: {
+        agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId: 'model-a',
+      } }), machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex',
+      lease: runtime.lease, getAccountSettingsSnapshot: () => current, signal: controller.signal,
+      materializationBaseDir: '/unused', sessionId: 'account-switch-cancel', resolveAddresses: async () => ['8.8.8.8'],
+    });
+    if (!cancelled.ok) throw new Error(cancelled.error.code);
+    try {
+      controller.abort();
+      await expect(cancelled.attempt.revalidateBeforeCommit()).rejects.toBeInstanceOf(ProviderOperationAbandonedError);
+    } finally { cancelled.attempt.cleanupOnFailure(); }
   });
 
   it('rejects a missing Provider connection before Agent activation', async () => {
@@ -639,36 +678,6 @@ describe('provider spawn authorization lifecycle', () => {
     attempt.cleanupOnFailure();
   });
 
-  it('commits no materialization and cleans transient state when its Account custody ends', async () => {
-    const materialize = vi.fn(async (): Promise<AgentProviderBindingMaterializationV1> => ({
-      v: 1, kind: 'engineConfig', env: [{ name: 'PROVIDER_KEY', value: 'secret-value', source: 'provider' }], engineConfig: {},
-    }));
-    const firstGap = createProviderSpawnAuthorizationAttempt({
-      initial: authorization(),
-      isCurrent: () => false,
-      resolveCredential: vi.fn(() => ({ ok: true as const, credential: { kind: 'apiKey' as const, value: 'secret-value' } })),
-      materialize,
-      materializationBaseDir: '/unused', sessionId: 'session-a',
-    });
-    await expect(firstGap.materializeAfterHooks()).resolves.toEqual({ ok: false, error: changedError });
-    expect(materialize).not.toHaveBeenCalled();
-
-    let accountCurrent = true;
-    const secondGap = createProviderSpawnAuthorizationAttempt({
-      initial: authorization(),
-      isCurrent: () => accountCurrent,
-      resolveCredential: vi.fn(() => ({ ok: true as const, credential: { kind: 'apiKey' as const, value: 'secret-value' } })),
-      materialize,
-      materializationBaseDir: '/unused', sessionId: 'session-b',
-    });
-    await expect(secondGap.materializeAfterHooks()).resolves.toMatchObject({ ok: true });
-    accountCurrent = false;
-    await expect(secondGap.revalidateBeforeCommit()).resolves.toEqual({ ok: false, error: changedError });
-    expect(materialize).toHaveBeenCalledTimes(1);
-    secondGap.cleanupOnFailure();
-    secondGap.cleanupOnFailure();
-  });
-
   it('keeps captured authorization when only the connection revision changes', async () => {
     const makeSnapshot = (settingsVersion: number, connectionRevision: number): ActiveAccountSettingsSnapshot => ({
       source: 'network',
@@ -707,45 +716,6 @@ describe('provider spawn authorization lifecycle', () => {
     await expect(attempt.revalidateBeforeCommit()).resolves.toEqual({ ok: true });
     expect(close).not.toHaveBeenCalled();
     attempt.cleanupOnFailure();
-    expect(close).toHaveBeenCalledTimes(1);
-    expect(attempt.takeCleanupOnExit()).toBeNull();
-  });
-
-  it.each(['disappears', 'switches Account'] as const)(
-    'fails closed and releases materialized secrets when the live account snapshot %s before commit', async (change) => {
-    const initialSnapshot: ActiveAccountSettingsSnapshot = {
-      source: 'network',
-      settings: {} as never,
-      settingsVersion: 1,
-      loadedAtMs: 1,
-      settingsSecretsReadKeys: [],
-      scopeKey: 'account-a',
-    };
-    let currentSnapshot: ActiveAccountSettingsSnapshot | null = initialSnapshot;
-    const readSnapshot = createAuthoritativeProviderSnapshotReader({
-      initial: initialSnapshot,
-      mode: 'live',
-      readCurrent: () => currentSnapshot,
-    });
-    const close = vi.fn();
-    const attempt = createProviderSpawnAuthorizationAttempt({
-      initial: authorization(),
-      isCurrent: () => readSnapshot() !== null,
-      resolveCredential: () => ({
-        ok: true as const,
-        credential: { kind: 'apiKey' as const, value: 'secret-value' },
-      }),
-      materialize: async () => ({ v: 1, kind: 'engineConfig', env: [], engineConfig: {} }),
-      materializationBaseDir: '/unused',
-      sessionId: 'session-account-scope-change',
-      createRedactionLease: ({ values }) => createProviderRedactionLease({ values, onClose: close }),
-    });
-
-    await expect(attempt.materializeAfterHooks()).resolves.toMatchObject({ ok: true });
-    currentSnapshot = change === 'disappears'
-      ? null
-      : { ...initialSnapshot, scopeKey: 'account-b' };
-    await expect(attempt.revalidateBeforeCommit()).resolves.toEqual({ ok: false, error: changedError });
     expect(close).toHaveBeenCalledTimes(1);
     expect(attempt.takeCleanupOnExit()).toBeNull();
   });
@@ -862,7 +832,7 @@ it('retains the real Agent materialization failure when redaction teardown also 
 });
 
 
-it.each(['generation', 'retained', 'refused'] as const)('reports ordered cleanup failures for a %s Agent materialization', async owner => {
+it.each(['generation', 'retained'] as const)('reports ordered cleanup failures for a %s Agent materialization', async owner => {
   const fixture = await createManagedRunLaunchFixture({ materializationFiles: [{ relativePath: 'config.json', utf8: '{}' }] });
   onTestFinished(() => fixture.cleanup());
   const registered = readLeasedAgentProviderBindingAdapter({ lease: fixture.lease, agentId: fixture.agentId });
@@ -872,12 +842,9 @@ it.each(['generation', 'retained', 'refused'] as const)('reports ordered cleanup
     prepared: { v: 1, materialization: 'configFile' }, support: registered.support };
   const physicalError = Object.assign(new Error('private physical cleanup fixture'), { code: 'EACCES' });
   const redactionError = Object.assign(new Error('private redaction cleanup fixture'), { code: 'EBUSY' });
-  const subscriptionError = Object.assign(new Error('private subscription cleanup fixture'), { code: 'EIO' });
   const order: string[] = [];
-  let authorizationCurrent = true;
   const attempt = createProviderSpawnAuthorizationAttempt({
     initial,
-    isCurrent: () => authorizationCurrent,
     resolveCredential: () => ({ ok: true, credential: { kind: 'apiKey', value: 'fixture-private' } }),
     materialize: ({ authorization: admitted, binding, credential }) => materializeLeasedAgentProviderBinding({
       lease: fixture.lease, agentId: fixture.agentId, binding, prepared: admitted.prepared, credential,
@@ -885,7 +852,6 @@ it.each(['generation', 'retained', 'refused'] as const)('reports ordered cleanup
     materializationBaseDir: fixture.happyHomeDir,
     createRedactionLease: ({ values }) => createProviderRedactionLease({ values,
       onClose: () => { order.push('redaction'); throw redactionError; } }),
-    subscribeCurrentness: () => () => { order.push('subscription'); throw subscriptionError; },
   });
   const materialized = await attempt.materializeAfterHooks();
   expect(materialized.ok).toBe(true);
@@ -897,28 +863,15 @@ it.each(['generation', 'retained', 'refused'] as const)('reports ordered cleanup
     return actualFs.rmSync(path, options);
   });
   try {
-    if (owner === 'refused') {
-      const diagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
-      onTestFinished(() => diagnostic.mockRestore());
-      authorizationCurrent = false;
-      await expect(attempt.revalidateBeforeCommit()).resolves.toEqual({ ok: false, error: changedError });
-      expect(diagnostic).toHaveBeenCalledWith('[PROVIDER] Unexpected failure', expect.objectContaining({
-        failureCause: expect.objectContaining({ errorCode: 'EACCES' }),
-      }));
-      expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('private');
-      expect(order).toEqual(['physical', 'redaction', 'subscription']);
-      expect(attempt.takeCleanupOnExit()).toBeNull();
-      return;
-    }
     const cleanup = owner === 'retained' ? attempt.takeCleanupOnExit() : attempt.cleanupOnFailure;
     if (!cleanup) throw new Error('Missing cleanup custody');
     let failure: unknown;
     try { cleanup(); } catch (error) { failure = error; }
     expect(failure).toBeInstanceOf(AggregateError);
     if (!(failure instanceof AggregateError)) throw failure;
-    expect(failure.errors).toEqual([physicalError, redactionError, subscriptionError]);
+    expect(failure.errors).toEqual([physicalError, redactionError]);
     expect(failure.cause).toBe(physicalError);
-    expect(order).toEqual(['physical', 'redaction', 'subscription']);
+    expect(order).toEqual(['physical', 'redaction']);
     expect(projectActionFailureCauseV1(failure)).toMatchObject({ errorClass: 'Error', errorCode: 'EACCES' });
     expect(JSON.stringify(projectActionFailureCauseV1(failure))).not.toContain('private');
   } finally { vi.mocked(rmSync).mockImplementation(actualFs.rmSync); }
@@ -929,7 +882,6 @@ it('preserves AbortError identity and diagnoses failed materialization teardown'
   const cancelled = new Error('private cancellation fixture');
   cancelled.name = 'AbortError';
   const cleanupError = Object.assign(new Error('private cancelled cleanup fixture'), { code: 'EBUSY' });
-  const subscriptionError = Object.assign(new Error('private cancelled subscription fixture'), { code: 'EIO' });
   const diagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
   onTestFinished(() => diagnostic.mockRestore());
   const attempt = createProviderSpawnAuthorizationAttempt({
@@ -941,16 +893,12 @@ it('preserves AbortError identity and diagnoses failed materialization teardown'
       return { v: 1, kind: 'spawnEnv', env: [] };
     },
     materializationBaseDir: '/unused',
-    subscribeCurrentness: () => () => { throw subscriptionError; },
     createRedactionLease: ({ values }) => createProviderRedactionLease({ values,
       onClose: () => { throw cleanupError; } }),
   });
   await expect(attempt.materializeAfterHooks()).rejects.toBe(cancelled);
   expect(diagnostic).toHaveBeenCalledWith('[PROVIDER] Unexpected failure', expect.objectContaining({
     failureCause: expect.objectContaining({ errorClass: 'Error', errorCode: 'EBUSY' }),
-  }));
-  expect(diagnostic).toHaveBeenCalledWith('[PROVIDER] Unexpected failure', expect.objectContaining({
-    failureCause: expect.objectContaining({ errorClass: 'Error', errorCode: 'EIO' }),
   }));
   expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('private cancelled cleanup fixture');
 });

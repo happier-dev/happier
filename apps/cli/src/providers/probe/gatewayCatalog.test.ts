@@ -620,7 +620,6 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
         expect(admitted, JSON.stringify(admitted)).toMatchObject({ ok: true });
         expect(transport.call).toHaveBeenCalledTimes(1);
         if (admitted.ok) {
-          expect(admitted.attempt.isAuthorizationCurrent()).toBe(true);
           const authorization = admitted.attempt.authorization;
           // Runner preparation reauthorizes the admitted selection through the
           // same owner as a live same-binding model change. It must reach the

@@ -2727,7 +2727,6 @@ describe('provider spawn authorization resolver', () => {
     expect(resolveBindingIntent).toHaveBeenCalledTimes(1);
 
     currentSnapshot = snapshot(unconfirmedSettings, 2);
-    expect(result.attempt.isAuthorizationCurrent()).toBe(true);
     await expect(result.attempt.revalidateBeforeCommit()).resolves.toEqual({ ok: true });
     expect(resolveBindingIntent).toHaveBeenCalledTimes(1);
 
@@ -2735,7 +2734,6 @@ describe('provider spawn authorization resolver', () => {
       ...unconfirmedSettings,
       machineGrants: [],
     }), 3);
-    expect(result.attempt.isAuthorizationCurrent()).toBe(true);
     expect(result.attempt.isRetainedAuthorizationCurrent({ isExactRetainedRuntimeCurrent: () => true })).toBe(false);
 
     currentSnapshot = snapshot(confirmedSettings, 4);
@@ -2754,7 +2752,6 @@ describe('provider spawn authorization resolver', () => {
       agentId: 'codex',
       lease: runtimeLease,
       getAccountSettingsSnapshot: () => currentSnapshot,
-      subscribeAccountSettingsSnapshot: () => () => undefined,
       resolveManagedPurposeBindingIntent: resolveBindingIntent,
       materializationBaseDir: '/unused',
       sessionId: 'managed-revision-currentness',
@@ -2764,8 +2761,9 @@ describe('provider spawn authorization resolver', () => {
     await expect(revisionAttempt.attempt.revalidateBeforeCommit()).resolves.toMatchObject({
       ok: true,
     });
+    // Nothing was materialized, so there is no exit cleanup to transfer.
     const transferredCleanup = revisionAttempt.attempt.takeCleanupOnExit();
-    expect(transferredCleanup).toBeTypeOf('function');
+    expect(transferredCleanup).toBeNull();
     currentSnapshot = snapshot(ProviderSettingsV1Schema.parse({
       ...confirmedSettings,
       connections: confirmedSettings.connections.map((connection) => (
@@ -2779,7 +2777,6 @@ describe('provider spawn authorization resolver', () => {
           : connection
       )),
     }), 5);
-    expect(revisionAttempt.attempt.isAuthorizationCurrent()).toBe(true);
     await expect(revisionAttempt.attempt.revalidateBeforeEffect()).resolves.toEqual({ ok: true });
     await expect(revisionAttempt.attempt.revalidateBeforeCommit()).resolves.toEqual({ ok: true });
     transferredCleanup?.();
@@ -2807,7 +2804,6 @@ describe('provider spawn authorization resolver', () => {
     expect(generationAttempt.ok).toBe(true);
     if (!generationAttempt.ok) throw new Error(generationAttempt.error.code);
     const isExactRetainedRuntimeCurrent = () => true;
-    expect(generationAttempt.attempt.isAuthorizationCurrent()).toBe(true);
     expect(generationAttempt.attempt.isRetainedAuthorizationCurrent({
       isExactRetainedRuntimeCurrent,
     })).toBe(true);
