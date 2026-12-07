@@ -186,15 +186,20 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
     enabled: teamCredentialResourcesEnabled,
   });
 
-  const accountCount = indexModel.sheets.reduce((total, sheet) => total + sheet.accounts.length, 0);
-  const needsYouCount = indexModel.sheets.reduce((total, sheet) => total
-    + sheet.accounts.filter((account) => isConnectedAccountSignedOut(parseDisplayableCredentialHealthStatus(account.status))).length, 0);
+  const needsYouCount = React.useMemo(() => {
+    let count = 0;
+    for (const sheet of indexModel.sheets) {
+      for (const account of sheet.accounts) {
+        if (isConnectedAccountSignedOut(parseDisplayableCredentialHealthStatus(account.status))) count += 1;
+      }
+    }
+    return count;
+  }, [indexModel.sheets]);
   const projectionLoading = registrySnapshot.status === 'loading';
   const projectionFailed = registrySnapshot.status === 'error';
   const { registryReadFailure } = index;
-  const agentConnectable = indexModel.connectable.filter((service) => service.section === 'agents');
   const hasSharedConnectedServices = teamCredentialCatalog.resources.some((resource) => resource.sourcePresentation?.kind === 'connected_service');
-  const firstRun = accountCount === 0 && indexModel.sheets.length === 0 && !hasSharedConnectedServices;
+  const firstRun = indexModel.sheets.length === 0 && !hasSharedConnectedServices;
 
   // Saved accounts keep working, so the read failure is one quiet line with Retry, not an amber box (lab `s2svc:home`).
   const banner = registryReadFailure ? (
@@ -233,7 +238,7 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
 
   if (firstRun) {
     // First run (P0): no rail, the promise and the set-up blocks; nothing to add says why.
-    const canAdd = agentConnectable.length > 0 || projectionLoading;
+    const canAdd = projectionLoading || indexModel.connectable.some((service) => service.section === 'agents');
     return (
       <ItemList>
         <ConnectedAccountActionApprovalNotice execution={purposeExecution} testID="connected-services-default-approval-pending" />

@@ -144,25 +144,31 @@ function PoolModelPicker(props: Readonly<{
 }>) {
     const facts = useSessionAuthoringControlFacts({ serverId: props.serverId, machineId: props.machineId, profilesDemanded: false });
     const serviceKey = buildQualifiedPluginContributionKey(props.leg.group.service);
-    const matchesLeg = (target: NonNullable<typeof facts.agentTargets>[number]) =>
-        target.connectedAccounts?.some(account => buildQualifiedPluginContributionKey(account.service) === serviceKey) === true;
-    const retainedAgentTargets = facts.retainedAgentTargets?.filter(matchesLeg);
-    const { model } = props;
-    const values: WorkflowStepExecutionSelection = {
+    const legFacts = React.useMemo(() => {
+        const matchesLeg = (target: NonNullable<typeof facts.agentTargets>[number]) =>
+            target.connectedAccounts?.some(account => buildQualifiedPluginContributionKey(account.service) === serviceKey) === true;
+        return {
+            ...facts,
+            agentTargets: facts.agentTargets?.filter(matchesLeg),
+            retainedAgentTargets: facts.retainedAgentTargets?.filter(matchesLeg),
+        };
+    }, [facts, serviceKey]);
+    const { model, leg: { group: { groupId } } } = props;
+    const values = React.useMemo<WorkflowStepExecutionSelection>(() => ({
         agentTarget: model?.agentTarget,
         modelSelection: model ? buildSessionModelSelectionForAgentTarget({ agentTarget: model.agentTarget, modelId: model.modelId, updatedAt: 0 }) ?? undefined : undefined,
         sessionConfigOptionOverrides: model?.effort ? buildAcpConfigOptionOverridesV1({
             updatedAt: 0, overrides: { [model.effort.optionId]: { value: model.effort.valueId, updatedAt: 0 } },
         }) : undefined,
         connectedServices: { v: 2, bindingsByServiceId: {
-            [serviceKey]: { source: 'connected', selection: 'group', groupId: props.leg.group.groupId },
+            [serviceKey]: { source: 'connected', selection: 'group', groupId },
         } },
-    };
+    }), [model, serviceKey, groupId]);
     return <SessionAuthoringControls
         testIDPrefix={props.testID}
         presentation="fields"
         fields={ENGINE_FIELDS}
-        facts={{ ...facts, agentTargets: facts.agentTargets?.filter(matchesLeg), retainedAgentTargets }}
+        facts={legFacts}
         values={values}
         onChangeField={() => {}}
         onChangeFields={(selection) => {
