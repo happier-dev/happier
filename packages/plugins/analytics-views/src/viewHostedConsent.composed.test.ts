@@ -64,7 +64,7 @@ async function createConsentFixture(options: {
             expect(input).toEqual(sourceRef);
             return SavedDatabaseQueryReadResultV1Schema.parse({
                 ...sourceRef, queryId: 'orders', label: 'Recent orders', status: options.trustStatus ?? 'verified',
-                visibility: 'shared', parameters: parameterDefinitions, connectionRef, contentDigest,
+                visibility: 'shared', access: 'view', parameters: parameterDefinitions, connectionRef, contentDigest,
                 ...(options.omitSql ? {} : { sql }),
             });
         }

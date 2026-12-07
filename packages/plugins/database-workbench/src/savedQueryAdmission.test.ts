@@ -11,8 +11,10 @@ import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage'
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { describe, expect, it, vi } from 'vitest';
 import {
+    SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1,
     SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1,
     SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1,
+    SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1,
 } from './actionIdsSavedQueries.js';
 import { databaseConnections } from './databaseConnections.js';
 import { createMemoryDaemonStorageFixture } from './daemonStorage.testkit.js';
@@ -21,6 +23,7 @@ import { savedDatabaseQueries } from './savedQueries.js';
 
 const installedAccountId = 'installed';
 const viewerAccountId = 'team-viewer';
+const editorAccountId = 'team-editor';
 const teamId = 'analytics';
 const chosenMachine = { machineId: 'machine', installationId: 'installation' };
 const savedQuery = { ownerAccountId: installedAccountId, rowId: 'analysis:1', revision: 1 };
@@ -31,11 +34,12 @@ const listTargets = databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1);
 const run = databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
 const grantRefusal = () => new PluginError({ code: 'collection_unavailable' });
 const person = { requesterAccount: { accountId: viewerAccountId }, authority: 'present_user', agentCaller: false, chosenMachine } as const;
+const editor = { ...person, requesterAccount: { accountId: editorAccountId } } as const;
 const session = { ...person, agentCaller: true, sessionId: 'viewer-session' } as const;
 
 async function fixture(options: {
-    queryGrant: boolean;
-    connectionGrant: boolean;
+    queryGrant: false | 'view' | 'edit';
+    connectionGrant: false | 'view' | 'edit';
     agentAccess?: 'read' | 'none';
     status?: 'verified' | 'deprecated';
     contentOwner?: string;
@@ -69,15 +73,22 @@ async function fixture(options: {
         }, { expectedRevision: 'absent' });
     }
     const admissionOrder: string[] = [];
-    // The test Home owns these separate view grants and supplies the attested address independently of decoded content.
+    // The test Home owns these separate grants and supplies the attested address independently of decoded content.
     const sharedQuery = async (address: { ownerAccountId: string; rowId: string }) => {
         admissionOrder.push('query');
         if (!options.queryGrant || address.ownerAccountId !== installedAccountId) throw grantRefusal();
         const row = await queryRows.get(address.rowId);
         if (!row) throw grantRefusal();
-        return { ...row, ownerAccountId: installedAccountId, access: 'view' as const };
+        return { ...row, ownerAccountId: installedAccountId, access: options.queryGrant };
     };
-    const queries = { ...queryRows, sharing: { ...queryRows.sharing, get: sharedQuery,
+    const queries: typeof queryRows = { ...queryRows, sharing: { ...queryRows.sharing, get: sharedQuery,
+        async put(request, writeOptions) {
+            if (options.queryGrant !== 'edit' || request.ownerAccountId !== installedAccountId) throw grantRefusal();
+            await queryRows.put(request.value, { expectedRevision: request.expectedRevision, signal: writeOptions?.signal });
+            const row = await queryRows.get(request.value.rowId);
+            if (!row) throw grantRefusal();
+            return { ...row, ownerAccountId: installedAccountId, access: options.queryGrant };
+        },
         async sharedWithMe() {
             const refs = options.contentOwner ? [savedQuery, goodQuery] : [savedQuery];
             return {
@@ -91,7 +102,7 @@ async function fixture(options: {
         if (!options.connectionGrant || address.ownerAccountId !== installedAccountId) throw grantRefusal();
         const row = await connectionRows.get(address.rowId);
         if (!row) throw grantRefusal();
-        return { ...row, ownerAccountId: installedAccountId, access: 'view' as const };
+        return { ...row, ownerAccountId: installedAccountId, access: options.connectionGrant };
     };
     const connections = { ...connectionRows, sharing: { ...connectionRows.sharing, get: sharedConnection,
         async sharedWithMe() {
@@ -123,12 +134,12 @@ async function fixture(options: {
         logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), diagnostic },
         storage, secrets: { readSavedSecret, saveShared: unexpected, status: unexpected, get: unexpected, set: unexpected, delete: unexpected },
     } });
-    return { kit, admissionOrder, readSavedSecret, diagnostic };
+    return { kit, admissionOrder, readSavedSecret, diagnostic, queryRows };
 }
 
 describe('saved-query execution through the registered database Action', () => {
     it('refuses a mismatched exact read and omits that row from the shared query page', async () => {
-        const { kit, diagnostic } = await fixture({ queryGrant: true, connectionGrant: true, status: 'verified', contentOwner: 'forged-owner', certifier: 'forged-owner' });
+        const { kit, diagnostic } = await fixture({ queryGrant: 'view', connectionGrant: 'view', status: 'verified', contentOwner: 'forged-owner', certifier: 'forged-owner' });
         try {
             await expect(kit.invokeAction(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, savedQuery, person))
                 .rejects.toMatchObject({ code: 'database_saved_query_revision_unavailable' });
@@ -142,7 +153,7 @@ describe('saved-query execution through the registered database Action', () => {
     });
 
     it.each(['missing-origin', 'owner-mismatch'] as const)('omits a shared connection with %s and lists the valid sibling', async malformedConnection => {
-        const { kit, diagnostic } = await fixture({ queryGrant: true, connectionGrant: true, malformedConnection });
+        const { kit, diagnostic } = await fixture({ queryGrant: 'view', connectionGrant: 'view', malformedConnection });
         try {
             await expect(kit.invokeAction(listTargets, { scope: { kind: 'catalog', teamId, projectKey: 'project' } }, person))
                 .resolves.toMatchObject({
@@ -157,7 +168,7 @@ describe('saved-query execution through the registered database Action', () => {
     });
 
     it('projects verification on the Home-attested owner record without a certifier identity', async () => {
-        const { kit } = await fixture({ queryGrant: true, connectionGrant: true, status: 'verified' });
+        const { kit } = await fixture({ queryGrant: 'view', connectionGrant: 'view', status: 'verified' });
         try {
             const result = await kit.invokeAction(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, savedQuery, session);
             expect(result).toMatchObject({ status: 'verified', ownerAccountId: installedAccountId });
@@ -166,17 +177,54 @@ describe('saved-query execution through the registered database Action', () => {
         } finally { await kit.dispose(); }
     });
 
-    it('ignores a certification event attributed to anyone other than the attested owner', async () => {
-        const { kit } = await fixture({ queryGrant: true, connectionGrant: true, status: 'verified', certifier: viewerAccountId });
+    it('lets an admitted editor Verify and Deprecate, binding each event to the executable content and requester', async () => {
+        const { kit, queryRows, admissionOrder } = await fixture({ queryGrant: 'edit', connectionGrant: 'edit' });
         try {
-            await expect(kit.invokeAction(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, savedQuery, session))
-                .resolves.toMatchObject({ status: 'draft', ownerAccountId: installedAccountId });
+            await expect(kit.invokeAction(SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1, savedQuery, editor))
+                .resolves.toMatchObject({ ...savedQuery, access: 'edit', status: 'verified' });
+            expect(admissionOrder).toEqual(['query', 'connection']);
+            const verified = await queryRows.get(savedQuery.rowId);
+            if (!verified) throw new Error('Expected the verified revision');
+            expect(verified.value.events).toEqual([{
+                kind: 'verified', contentDigest: computeSavedDatabaseQueryContentDigestV1(verified.value.body),
+                byAccountId: editorAccountId, at: expect.any(Number),
+            }]);
+            await expect(kit.invokeAction(SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1, { teamId }, editor))
+                .resolves.toMatchObject({ queries: [{ ...savedQuery, access: 'edit', status: 'verified' }] });
+            const amended = { ...verified.value.body, sql: 'SELECT 17 AS value' };
+            await queryRows.put({ ...verified.value, body: amended }, { expectedRevision: verified.revision });
+            await expect(kit.invokeAction(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, savedQuery, editor))
+                .resolves.toMatchObject({ ...savedQuery, access: 'edit', status: 'draft', sql: amended.sql });
+
+            await expect(kit.invokeAction(SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1, savedQuery, editor))
+                .resolves.toMatchObject({ ...savedQuery, access: 'edit', status: 'deprecated' });
+            const deprecated = await queryRows.get(savedQuery.rowId);
+            expect(deprecated?.value).toMatchObject({
+                body: amended, events: [...verified.value.events, {
+                    kind: 'deprecated', contentDigest: computeSavedDatabaseQueryContentDigestV1(amended),
+                    byAccountId: editorAccountId, at: expect.any(Number),
+                }],
+            });
+        } finally { await kit.dispose(); }
+    });
+
+    it('shows a viewer their read access and refuses Verify and Deprecate even with an editable connection', async () => {
+        const { kit, queryRows, admissionOrder } = await fixture({ queryGrant: 'view', connectionGrant: 'edit' });
+        try {
+            await expect(kit.invokeAction(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, savedQuery, person))
+                .resolves.toMatchObject({ ...savedQuery, access: 'view', status: 'draft' });
+            await expect(kit.invokeAction(SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1, savedQuery, person))
+                .rejects.toMatchObject({ code: 'collection_unavailable' });
+            await expect(kit.invokeAction(SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1, savedQuery, person))
+                .rejects.toMatchObject({ code: 'collection_unavailable' });
+            expect(admissionOrder).toEqual(['query', 'query', 'query']);
+            expect((await queryRows.get(savedQuery.rowId))?.value.events).toEqual([]);
         } finally { await kit.dispose(); }
     });
 
     it.each(['draft', 'verified', 'deprecated'] as const)('preserves P3 refusal for a different Account Session with a %s query grant', async status => {
         const { kit, admissionOrder, readSavedSecret } = await fixture({
-            queryGrant: true, connectionGrant: true, agentAccess: 'none', status: status === 'draft' ? undefined : status,
+            queryGrant: 'view', connectionGrant: 'view', agentAccess: 'none', status: status === 'draft' ? undefined : status,
         });
         try {
             await expect(kit.invokeAction(run, statement, session)).rejects.toMatchObject({ code: 'database_agent_access_none' });
@@ -186,7 +234,7 @@ describe('saved-query execution through the registered database Action', () => {
     });
 
     it('refuses a person with a query grant and no connection grant before acquiring a secret', async () => {
-        const { kit, admissionOrder, readSavedSecret } = await fixture({ queryGrant: true, connectionGrant: false, status: 'verified' });
+        const { kit, admissionOrder, readSavedSecret } = await fixture({ queryGrant: 'view', connectionGrant: false, status: 'verified' });
         try {
             await expect(kit.invokeAction(run, statement, person)).rejects.toMatchObject({ code: 'collection_unavailable' });
             expect(admissionOrder).toEqual(['query', 'connection']);
@@ -195,7 +243,7 @@ describe('saved-query execution through the registered database Action', () => {
     });
 
     it.each([person, session])('refuses a viewer with only a connection grant before any connection work', async invocation => {
-        const { kit, admissionOrder, readSavedSecret } = await fixture({ queryGrant: false, connectionGrant: true, status: 'verified' });
+        const { kit, admissionOrder, readSavedSecret } = await fixture({ queryGrant: false, connectionGrant: 'view', status: 'verified' });
         try {
             await expect(kit.invokeAction(run, statement, invocation)).rejects.toMatchObject({ code: 'collection_unavailable' });
             expect(admissionOrder).toEqual(['query']);
@@ -207,7 +255,7 @@ describe('saved-query execution through the registered database Action', () => {
         const directory = await mkdtemp(join(tmpdir(), 'dbw-shared-query-'));
         const path = join(directory, 'connection.sqlite');
         openSqliteDatabaseSync(path).close();
-        const { kit, readSavedSecret } = await fixture({ queryGrant: true, connectionGrant: true, secretValue: pathToFileURL(path).href });
+        const { kit, readSavedSecret } = await fixture({ queryGrant: 'view', connectionGrant: 'view', secretValue: pathToFileURL(path).href });
         try {
             await expect(kit.invokeAction(run, statement, session)).resolves.toMatchObject({
                 ok: true, provenance: { savedQuery, status: 'draft' },

@@ -13,7 +13,7 @@ import {
 } from '../actionIdsSavedQueries.js';
 
 export type SavedQuery = SavedDatabaseQueryReadResultV1;
-/** What the badge says: the owner's trust status, or `edited` once the Console text is no longer that revision. */
+/** What the badge says: the revision's trust status, or `edited` once the Console text is no longer that revision. */
 export type SavedQueryBadge = SavedQuery['status'] | 'edited';
 
 export function savedQueryRef(
@@ -32,7 +32,7 @@ export function normalizeSavedQuerySql(sql: string): string {
 }
 
 /**
- * Trust follows the exact revision: the owner's status stands only while the Console still holds that revision's SQL.
+ * Trust follows the exact revision: the saved status stands only while the Console still holds that revision's SQL.
  * Any edit is a new draft until it is saved, so an edited query is never shown as Verified.
  */
 export function savedQueryBadge(
@@ -46,13 +46,17 @@ export function savedQueryBadge(
 }
 
 /**
- * The read projection tells the requester whose revision it is: a revision read through a share always says `shared`,
- * the owner's own read says what the owner saved. Verify, Deprecate and Share are the owner's (DBW U1 ruling).
+ * Verify and Deprecate belong to the owner and to edit grantees (owner decision 12-07). The read projection says the
+ * requester's access to the row; the Workbench admits the Action on the same fact.
  */
+export function canAttestSavedQuery(query: Pick<SavedQuery, 'access'>): boolean {
+  return query.access === 'owner' || query.access === 'edit';
+}
+
 export function isOwnSavedQuery(
-  query: Pick<SavedQuery, 'visibility'>,
+  query: Pick<SavedQuery, 'access'>,
 ): boolean {
-  return query.visibility === 'private';
+  return query.access === 'owner';
 }
 
 /** The list Action returns every revision row; a catalogue shows each query once, at its latest revision. */

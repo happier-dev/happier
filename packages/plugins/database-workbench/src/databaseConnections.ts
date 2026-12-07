@@ -1,4 +1,3 @@
-import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { createHash } from 'node:crypto';
 import { createCanonicalJsonSigningInput, PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { decideDatabaseAccessV1, resolveDatabaseRequesterKindV1, summarizeDatabaseAccessV1 } from '@happier-dev/databases';
@@ -18,7 +17,7 @@ import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { DATABASE_ACCOUNT_STORAGE_ACCESS_ID } from './storageAccess.js';
 import { DATABASE_CONNECTION_SHARED_SECRET_ID, DATABASE_CONNECTION_SHARED_SECRET_PURPOSE } from './actionIdsDatabaseConnections.js';
-import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, parseSavedSecretRefV1 } from '@happier-dev/plugin-sdk/protocol';
 
 const text = defineProtocolString({ minLength: 1 });
 const closed = { policy: 'closed' } as const;

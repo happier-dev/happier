@@ -224,7 +224,7 @@ describe('saved database query read Action', () => {
             });
         };
         try {
-            await expect(invoke('viewer')).rejects.toMatchObject({ code: 'database_saved_query_revision_unavailable' });
+            await expect(invoke('viewer')).rejects.toMatchObject({ code: 'unavailable' });
             expect(admissions).toEqual([]);
             await expect(invoke('owner')).rejects.toMatchObject({ code: 'database_not_an_editor' });
             expect(admissions).toEqual(['owner']);
@@ -237,7 +237,7 @@ describe('saved database query read Action', () => {
                 body: definition, events: [{ kind: 'verified', byAccountId: 'owner', at: expect.any(Number), contentDigest: expect.any(String) }],
             } });
             await expect(invoke('owner', SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1))
-                .resolves.toMatchObject({ ...ref, status: 'verified', sql: definition.sql });
+                .resolves.toMatchObject({ ...ref, access: 'owner', status: 'verified', sql: definition.sql });
         } finally {
             await kit.dispose();
         }

@@ -39,6 +39,7 @@ import {
 import { readConsoleParameter } from '../consoleParameters.js';
 import { readConsoleStatementLayout } from '../consoleSelection.js';
 import {
+  canAttestSavedQuery,
   isOwnSavedQuery,
   latestSavedQueries,
   listSavedQueries,
@@ -295,7 +296,7 @@ export function SaveQueryFlow(
 function shareConsequence(t: PluginTranslate, team: string) {
   return t(
     'plugins.database.savedQuery.shareConsequence',
-    'People in {team} can see this SQL and run it with their own access to the database. Only you can change or verify it.',
+    'People in {team} get view access to this SQL. They can run it using their own access to the database.',
     { team },
   );
 }
@@ -435,8 +436,8 @@ export function ShareSavedQuery(
 }
 
 /**
- * The saved query's own verbs beside the Console title, in its "…": Verify and Deprecate are the owner's, on the exact
- * revision the Console holds, so they are hidden for a viewer and for edited SQL rather than shown disabled.
+ * Owners and editors can Verify or Deprecate the exact saved revision open in the Console.
+ * The menu hides these actions for viewers and while the SQL has unsaved edits.
  */
 export function SavedQueryMenu(
   props: Readonly<{ targetKey: string; onShare(): void; onNew(): void }>,
@@ -450,6 +451,7 @@ export function SavedQueryMenu(
   });
   if (!saved) return null;
   const own = isOwnSavedQuery(saved);
+  const attests = canAttestSavedQuery(saved);
   const exact = badge !== 'edited';
   const input = projectNativeJsonValueForTransport(savedQueryRef(saved));
   const settle = (value: PluginUiActionControlExecution) => {
@@ -476,7 +478,7 @@ export function SavedQueryMenu(
       sheet={{ title: saved.label }}
     >
       <Stack gap="small">
-        {own && exact && saved.status === 'draft' ? (
+        {attests && exact && saved.status === 'draft' ? (
           <Action.Control
             action={SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1}
             variant="plain"
@@ -489,7 +491,7 @@ export function SavedQueryMenu(
             controller={{ prepare: () => ({ input }), onSettled: settle }}
           />
         ) : null}
-        {own && exact && saved.status !== 'deprecated' ? (
+        {attests && exact && saved.status !== 'deprecated' ? (
           <Action.Control
             action={SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1}
             variant="plain"

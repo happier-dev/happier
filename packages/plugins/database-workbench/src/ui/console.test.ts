@@ -49,7 +49,7 @@ it('runs a reopened saved revision without borrowing demand or parameters from t
     await console.openSaved({
         ownerAccountId: 'owner', rowId: 'query:1', revision: 1, queryId: 'query',
         label: 'Saved query', connectionRef: { ownerAccountId: 'owner', connectionId: 'connection' },
-        status: 'verified', visibility: 'private', contentDigest: 'a'.repeat(64),
+        status: 'verified', visibility: 'private', access: 'owner', contentDigest: 'a'.repeat(64),
         sql: 'select $1', parameters: [{ name: '$1', defaultValue: { type: 'text', value: 'saved default' } }],
     });
 
@@ -76,7 +76,7 @@ it('runs the highlighted SQL fragment instead of the full saved revision', async
     await console.openSaved({
         ownerAccountId: 'owner', rowId: 'query:1', revision: 1, queryId: 'query',
         label: 'Saved query', connectionRef: { ownerAccountId: 'owner', connectionId: 'connection' },
-        status: 'verified', visibility: 'private', contentDigest: 'a'.repeat(64),
+        status: 'verified', visibility: 'private', access: 'owner', contentDigest: 'a'.repeat(64),
         sql: fragment + ' union all select 2', parameters: [],
     });
     console.setSelection({ start: 0, end: fragment.length });

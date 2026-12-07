@@ -22,6 +22,7 @@ export const SavedDatabaseQueryV1Schema = z.extend(SavedDatabaseQueryRevisionCon
 });
 export const SavedDatabaseQueryReadResultV1Schema = z.extend(definitionMetadata, {
     status: SavedDatabaseQueryTrustStatusV1Schema, sql: z.optional(id),
+    access: z.enum(['owner', 'edit', 'view']),
     contentDigest: z.string().check(z.regex(/^[0-9a-f]{64}$/u)),
 });
 export const SavedDatabaseQueryStatementOperandV1Schema = z.strictObject({

@@ -595,7 +595,7 @@ export default {
           time: 'Step 4',
           station: 'SQL & EXPLAIN',
           title: 'SQL Console &amp; EXPLAIN ANALYZE',
-          text: 'Schema-aware autocomplete, query history, and read-only EXPLAIN / EXPLAIN ANALYZE plans. Parameters go in their own fields and are sent separately. Saved queries preserve exact revisions, and the query owner can verify a revision with editor access to its database.',
+          text: 'Schema-aware autocomplete, query history, and read-only EXPLAIN / EXPLAIN ANALYZE plans. Parameters go in their own fields and are sent separately. Saved queries preserve exact revisions. Query owners and editors can verify a revision when they also have editor access to its database.',
           pic: { ...WB_CONSOLE, alt: 'Console for billing_dev: a query for open invoices with $1 as a separate text parameter, Read selected because editing is off for this database, then Run and Explain.' },
         },
         {

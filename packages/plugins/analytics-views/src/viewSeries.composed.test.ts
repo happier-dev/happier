@@ -64,7 +64,7 @@ async function seriesFixture({
             expect(input).toEqual(queryRef);
             return {
                 ...queryRef, queryId: 'orders', label: 'Weekly orders', connectionRef: { ownerAccountId: queryRef.ownerAccountId, connectionId: 'orders' },
-                status: 'verified', visibility: 'shared', parameters: selectedParameters, contentDigest: 'a'.repeat(64),
+                status: 'verified', visibility: 'shared', access: 'view', parameters: selectedParameters, contentDigest: 'a'.repeat(64),
             };
         }
         expect(action).toEqual(statement);

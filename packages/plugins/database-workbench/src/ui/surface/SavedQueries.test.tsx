@@ -418,7 +418,21 @@ describe('saved queries in the Console', () => {
     ).toMatchObject({ statement: { sql: 'SELECT 43 AS value' } });
   });
 
-  it('hides Verify and Deprecate for a revision the reader does not own', async () => {
+  it.each([['edit', true], ['view', false]] as const)('shows Verify and Deprecate to a %s grantee: %s', async (access, shown) => {
+    const { page, control, instance, targetKey } = await mountConsole({ sql: '' });
+    const shared = { ownerAccountId: 'someone-else', rowId: 'q:1', revision: 1, queryId: 'q', label: 'Team revenue', connectionRef,
+      parameters: [], visibility: 'shared' as const, access, status: 'draft' as const, sql: 'SELECT 1', contentDigest: 'a'.repeat(64) };
+    await act(async () => { await instance.console(targetKey).openSaved(shared); });
+    await settle();
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await settle();
+    expect(control.presentation('Mark revision 1 Verified') !== undefined).toBe(shown);
+    expect(control.presentation('Deprecate revision 1') !== undefined).toBe(shown);
+    // Share stays the owner's.
+    expect(await page.queryByRole('button', { name: 'Share for viewing…' })).toBeUndefined();
+  });
+
+  it('hides Verify and Deprecate for a verified revision the reader can only view', async () => {
     const { page, control, instance, targetKey } = await mountConsole({
       sql: '',
     });
@@ -430,7 +444,7 @@ describe('saved queries in the Console', () => {
       label: 'Team revenue',
       connectionRef,
       parameters: [],
-      visibility: 'shared' as const,
+      visibility: 'shared' as const, access: 'view' as const,
       status: 'verified' as const,
       sql: 'SELECT 1',
       contentDigest: 'a'.repeat(64),
@@ -465,7 +479,7 @@ describe('saved queries in the Console', () => {
     await act(async () => page.press(await page.getByRole('menuitemradio', { name: 'Analytics, view only' })));
     await settle();
     expect(
-      await page.getByText('People in Analytics can see this SQL and run it with their own access to the database. Only you can change or verify it.'),
+      await page.getByText('People in Analytics get view access to this SQL. They can run it using their own access to the database.'),
     ).toBeTruthy();
     await act(async () => control.press('Save query'));
     await settle();
@@ -527,7 +541,7 @@ describe('saved queries in the Databases catalogue', () => {
             const query = SavedDatabaseQueryReadResultV1Schema.parse({
               ownerAccountId: teamConnection.ownerAccountId, rowId: 'team-query:1', revision: 1,
               queryId: 'team-query', label: 'Team revenue', connectionRef: teamConnection,
-              visibility: 'shared', status: 'verified', parameters: [], contentDigest: 'a'.repeat(64),
+              visibility: 'shared', status: 'verified', access: 'view', parameters: [], contentDigest: 'a'.repeat(64),
             });
             return { queries: [query] };
           }
