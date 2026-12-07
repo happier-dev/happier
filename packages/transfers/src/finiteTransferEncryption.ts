@@ -191,11 +191,9 @@ export function createFiniteTransferEncryption(runtime: Readonly<{
       expectedSizeBytes: number;
       chunkSizeBytes: number;
       recipientPublicKeyBase64: string;
-    }>, admission?: FiniteCarrierAdmission) {
-      if (!isFiniteTransferRecipientPublicKeyBase64(prepared.recipientPublicKeyBase64)) return null;
+    }>, admission: FiniteCarrierAdmission) {
       let start: ReturnType<typeof encryption.startFiniteTransfer> | undefined;
       const readStart = () => {
-        if (!admission) throw new Error('Finite upload carrier admission is unavailable');
         start ??= encryption.startFiniteTransfer({
           context: { ...admission, transferId: prepared.uploadId, direction: 'upload' },
           manifest: { transferId: prepared.uploadId, sizeBytes: prepared.expectedSizeBytes,

@@ -5,8 +5,7 @@ import type { DaemonPluginUiArtifactBytesReadRequest } from '@happier-dev/protoc
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { isMachineRpcTimeoutError, MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import { FilesystemDownloadOutputSchema, type FilesystemDownloadOutput } from '@happier-dev/protocol/actions/filesystemActionFamily';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
-import { FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH, type FiniteCarrierAdmission } from '@happier-dev/transfers';
+import { bindTransferEnvelope, FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH, selectTransferEnvelopeFormat, type TransferEnvelope, type TransferEnvelopeFormat } from '@happier-dev/transfers';
 import { randomUUID } from '@/platform/randomUUID';
 import { callFilesystemTransferAction } from './filesystemTransferActionClient';
 
@@ -36,7 +35,6 @@ import {
     MACHINE_CARRIER_INTERRUPTED_TRANSFER_ERROR,
     MACHINE_CARRIER_REQUIRED_TRANSFER_ERROR,
     MACHINE_CARRIER_TRANSPORT_FAILED_ERROR_CODE,
-    MACHINE_CARRIER_UNAVAILABLE_ERROR_CODE,
     rebaseMachineCarrierHttpEndpoint,
     type MachineCarrierHttpLease,
     type MachineCarrierHttpRequester,
@@ -170,9 +168,8 @@ function isDirectTransferOpenResponse(value: unknown): value is DirectTransferOp
         );
 }
 
-async function createDirectExportChunkReader(transferId: string, admission: FiniteCarrierAdmission | undefined) {
-    if (!admission) {
-        if (pqcWriterActivationEnabled) return null;
+async function createDirectExportChunkReader(transferId: string, envelope: TransferEnvelope) {
+    if (envelope.format === 'chunk_envelope_v1') {
         const recipient = createTransferRecipientKeyPair();
         return {
             recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
@@ -187,6 +184,7 @@ async function createDirectExportChunkReader(transferId: string, admission: Fini
             },
         };
     }
+    const { admission } = envelope;
     const recipient = await createFiniteTransferRecipient();
     let active: Awaited<ReturnType<typeof openFiniteTransfer>> | undefined;
     const chunkRecipientHeaders: Record<string, string> = {};
@@ -374,7 +372,7 @@ type DirectTransferCarrierRouteResult =
         endpointCandidates: readonly TransferEndpointCandidate[];
         request?: MachineCarrierHttpRequester;
         carrierKind?: MachineCarrierHttpLease['kind'];
-        finiteAdmission?: FiniteCarrierAdmission;
+        envelope: ReturnType<typeof bindTransferEnvelope>;
         releaseCarrier?: (() => Promise<void> | void) | null;
     }>
     | Readonly<{ ok: false; error: string; errorCode?: string }>;
@@ -384,6 +382,7 @@ async function acquirePreparedDirectTransferRoute(params: Readonly<{
     httpOriginOverride?: string | null;
     acquirePreparedCarrier?: ((prepared: Readonly<{ operationId: string }>) => Promise<MachineCarrierHttpLease | null>) | null;
     preacquiredCarrier?: MachineCarrierHttpLease | null;
+    envelopeFormat?: TransferEnvelopeFormat;
 }>): Promise<DirectTransferCarrierRouteResult> {
     let carrier: MachineCarrierHttpLease | null = params.preacquiredCarrier ?? null;
     try {
@@ -426,12 +425,17 @@ async function acquirePreparedDirectTransferRoute(params: Readonly<{
                 }
                 : { ok: false, error: 'Direct export endpoints unavailable' };
         }
+        const admission = carrier?.finiteAdmission;
+        const format = params.envelopeFormat ?? selectTransferEnvelopeFormat({
+            protectedWrite: true,
+            preferFinite: admission !== undefined,
+        });
         return {
             ok: true,
             endpointCandidates,
             ...(carrier && carrier.kind !== 'native_http' ? { request: carrier.request } : {}),
             ...(carrier ? { carrierKind: carrier.kind } : {}),
-            ...(carrier?.finiteAdmission ? { finiteAdmission: carrier.finiteAdmission } : {}),
+            envelope: bindTransferEnvelope(format, admission),
             ...(carrier ? { releaseCarrier: carrier.release } : {}),
         };
     } catch (error) {
@@ -531,6 +535,7 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
     onProgress?: ((progress: ChunkDownloadProgress) => void) | null;
     signal?: AbortSignal | null;
     httpOriginOverride?: string | null;
+    envelopeFormat?: TransferEnvelopeFormat;
     acquirePreparedCarrier?: ((prepared: Readonly<{ operationId: string }>) => Promise<MachineCarrierHttpLease | null>) | null;
     /** Original Account custody, independent of the cancelled byte lease. */
     acquireCleanupCarrier?: ((prepared: Readonly<{ operationId: string }>) => Promise<MachineCarrierHttpLease | null>) | null;
@@ -656,6 +661,7 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
             ? toDirectTransferExportPrepareFailure(outcome.reason)
             : await acquirePreparedDirectTransferRoute({
                 prepare,
+                envelopeFormat: params.envelopeFormat,
                 ...(params.httpOriginOverride === undefined ? {} : { httpOriginOverride: params.httpOriginOverride }),
                 ...(params.acquirePreparedCarrier === undefined ? {} : { acquirePreparedCarrier: params.acquirePreparedCarrier }),
                 preacquiredCarrier: outcome.value,
@@ -663,6 +669,7 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
     } else {
         acquiredRoute = await acquirePreparedDirectTransferRoute({
             prepare,
+            envelopeFormat: params.envelopeFormat,
             ...(params.httpOriginOverride === undefined ? {} : { httpOriginOverride: params.httpOriginOverride }),
             ...(params.acquirePreparedCarrier === undefined ? {} : { acquirePreparedCarrier: params.acquirePreparedCarrier }),
         });
@@ -677,12 +684,12 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
         };
     }
     carrierRoute = acquiredRoute;
-    const chunkReader = await createDirectExportChunkReader(prepare.transferId, carrierRoute.finiteAdmission);
-    if (!chunkReader) {
-        failure = { error: MACHINE_CARRIER_REQUIRED_TRANSFER_ERROR, errorCode: MACHINE_CARRIER_UNAVAILABLE_ERROR_CODE };
+    if (carrierRoute.envelope.format === 'unavailable') {
+        failure = { error: MACHINE_CARRIER_REQUIRED_TRANSFER_ERROR, errorCode: carrierRoute.envelope.errorCode };
         await cleanupFailedDestination(new Error(failure.error));
         return { ok: false, ...failure };
     }
+    const chunkReader = await createDirectExportChunkReader(prepare.transferId, carrierRoute.envelope);
     const requestTimeoutMs = resolveMachineCarrierRequestTimeoutMs(params.timeoutMs, carrierRoute.carrierKind);
     const carrierRequest = carrierRoute.request;
 
@@ -990,10 +997,10 @@ export async function downloadBulkJsonPayloadViaDirectExport<TPayload>(params: R
         };
     }
     carrierRoute = acquiredRoute;
-    const chunkReader = await createDirectExportChunkReader(prepare.transferId, carrierRoute.finiteAdmission);
-    if (!chunkReader) {
-        return { ok: false, error: MACHINE_CARRIER_REQUIRED_TRANSFER_ERROR, errorCode: MACHINE_CARRIER_UNAVAILABLE_ERROR_CODE };
+    if (carrierRoute.envelope.format === 'unavailable') {
+        return { ok: false, error: MACHINE_CARRIER_REQUIRED_TRANSFER_ERROR, errorCode: carrierRoute.envelope.errorCode };
     }
+    const chunkReader = await createDirectExportChunkReader(prepare.transferId, carrierRoute.envelope);
     const requestTimeoutMs = resolveMachineCarrierRequestTimeoutMs(params.timeoutMs, carrierRoute.carrierKind);
 
     let failure: Readonly<{ error: string; errorCode?: string }> = { error: 'Direct export download unavailable' };

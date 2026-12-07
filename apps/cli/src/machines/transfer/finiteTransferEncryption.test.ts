@@ -23,6 +23,19 @@ const manifest = {
 describe('finite transfer manifest and symmetric chunks', () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it.each([{ name: 'Node', reader: node }, { name: 'UI', reader: ui }])('opens the released 0.2 chunk format on $name', async ({ reader }) => {
+    vi.stubGlobal('crypto', webcrypto);
+    // Emitted by cli-v0.2.26 (59cc5917bcf) with fixed randomness and recipient seed.
+    const bytes = await reader.decryptEncryptedTransferChunkEnvelope({
+      transferId: 'predecessor-transfer',
+      sequence: 2,
+      payloadBase64: 'AAwMDAwMDAwMDAwMDG/XYP4ksEZ7R1VZ7avCY6KxHFDJ',
+      encryptedDataKeyEnvelopeBase64: 'AAZFP82c71ofU6zE+UIQTAyOnifVx7N/VQfNzRYoEFljGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYVHi43NlrODsEgbJ5+JtrqayruySbmbY0E/mmTBsX0OeA/k2i6XmVgknYm34AO+zq',
+      recipientSecretKeySeed: new Uint8Array(32).fill(7),
+    });
+    expect(Buffer.from(bytes)).toEqual(Buffer.from([0, 255, 42, 128]));
+  });
+
   it.each([
     { name: 'Node to UI', sender: node, receiver: ui },
     { name: 'UI to Node', sender: ui, receiver: node },

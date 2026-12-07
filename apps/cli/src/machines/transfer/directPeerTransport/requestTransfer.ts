@@ -1,5 +1,5 @@
 import { createFiniteTransferRecipient, createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope, openFiniteTransfer } from '@happier-dev/transfers/node';
-import { FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH, type FiniteCarrierAdmission } from '@happier-dev/transfers';
+import { FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH, predecessorTransferEnvelope, type TransferEnvelope } from '@happier-dev/transfers';
 import { createTransferPayloadFileSink, type TransferPayloadFileResult } from '../transferPayloadFileSink';
 import {
   resolveDirectPeerTransferChunkBytes,
@@ -511,7 +511,7 @@ function createDirectPeerOpenRequestBodyTransmission(params: Readonly<{
 
 async function requestDirectPeerTransfer<TPayload>(params: Readonly<{
   transferId: string;
-  finiteAdmission?: FiniteCarrierAdmission;
+  envelope: TransferEnvelope;
   endpointCandidates: readonly TransferEndpointCandidate[];
   expectedSizeBytes?: number;
   expectedManifestHash?: string;
@@ -558,8 +558,8 @@ async function requestDirectPeerTransfer<TPayload>(params: Readonly<{
   const now = params.now ?? Date.now;
   const expirySkewMs = readDirectPeerExpirySkewMs();
   const requestTimeoutMs = resolveDirectPeerRequestTimeoutOverrideMs(params.timeoutMs);
-  const finite = params.finiteAdmission ? {
-    context: { ...params.finiteAdmission, transferId: params.transferId, direction: 'download' as const },
+  const finite = params.envelope.format === 'finite_manifest_v1' ? {
+    context: { ...params.envelope.admission, transferId: params.transferId, direction: 'download' as const },
     recipient: await createFiniteTransferRecipient(),
   } : null;
   const legacyRecipient = finite ? null : createTransferRecipientKeyPair();
@@ -786,7 +786,7 @@ async function requestDirectPeerTransfer<TPayload>(params: Readonly<{
 
 export async function requestDirectPeerTransferToFile(params: Readonly<{
   transferId: string;
-  finiteAdmission?: FiniteCarrierAdmission;
+  envelope?: TransferEnvelope;
   endpointCandidates: readonly TransferEndpointCandidate[];
   destinationPath: string;
   expectedSizeBytes?: number;
@@ -816,6 +816,7 @@ export async function requestDirectPeerTransferToFile(params: Readonly<{
   try {
     return await requestDirectPeerTransfer({
       ...params,
+      envelope: params.envelope ?? predecessorTransferEnvelope,
       maxInMemoryPayloadBytes: readDirectPeerChunkBytes(),
       onChunk: async (chunk) => {
         await sink.appendChunk(chunk);

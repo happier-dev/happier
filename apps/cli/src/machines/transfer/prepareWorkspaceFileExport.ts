@@ -113,6 +113,7 @@ export async function prepareWorkspaceFileExport(params: Readonly<{
     await params.filesystemScope?.assertCurrentAuthority?.();
     const published = await params.lifecycle.publishTransferWhenReady({
       transferId: `workspace-file-download:${randomUUID()}`, payloadSource: { ...payloadSource, manifestHash },
+      requiresAdmittedEnvelope: true,
       ...(params.filesystemScope ? { filesystemScope: params.filesystemScope } : {}),
     });
     return { transferId: published.transferId, endpointCandidates: published.endpointCandidates,

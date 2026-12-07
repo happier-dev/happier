@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createActionOperationRunner } from '@/daemon/actionOperations/actionOperationRunner';
 import { createActionOperationStore } from '@/daemon/actionOperations/actionOperationStore';
 import { createActionOperationRpcHandlers } from '@/daemon/actionOperations/actionOperationRpcHandlers';
+import { startAdmittedTransferTcpProxy } from './admittedTransferTcpProxy.testkit';
 import { createDirectTransferServerLifecycle } from './directTransferServerLifecycle';
 import { createPreparedFilesystemTransferActionExecutor, projectPreparedFilesystemActionResult } from './createPreparedFilesystemTransferActionExecutor';
 import { createPreparedFilesystemTransferClient } from './preparedFilesystemTransferClient';
@@ -19,6 +20,15 @@ import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/execut
 
 const writerSeam = vi.hoisted(() => ({ enabled: false }));
 vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({ get pqcWriterActivationEnabled() { return writerSeam.enabled; } }));
+
+const sourceReadBoundary = vi.hoisted(() => ({ stream: vi.fn() }));
+vi.mock('node:fs', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, createReadStream: (...args: Parameters<typeof actual.createReadStream>) => {
+    sourceReadBoundary.stream(args[0]);
+    return actual.createReadStream(...args);
+  } };
+});
 
 const nativeProcessBoundary = vi.hoisted(() => ({ spawn: vi.fn() }));
 vi.mock('node:child_process', async importOriginal => {
@@ -70,6 +80,32 @@ describe('headless prepared filesystem client', () => {
       destination: { serverId: 'home', machineId: 'receiver', rootPath: '/deployments', path: 'image.tar' },
       overwrite: false, recursive: false })).resolves.toMatchObject({ success: false, status: 'failed', errorCode });
   });
+
+  it.each([Buffer.from([0, 255]), Buffer.alloc(0)])(
+    'refuses a protected upload without carrier context before reading or preparing the source (%j)',
+    async bytes => {
+      const rootPath = await mkdtemp(join(tmpdir(), 'happier-upload-carrier-required-'));
+      const sourcePath = join(rootPath, 'source.bin');
+      const close = vi.fn(async () => {});
+      const executeAction = vi.fn(async () => ({ ok: false as const, error: 'Unexpected Action request', errorCode: 'action_forbidden' }));
+      const client = createPreparedFilesystemTransferClient({
+        openMachineTunnel: async () => ({ localPort: 48123, observedPath: 'direct', close }),
+        executeAction,
+      });
+      writerSeam.enabled = true;
+      try {
+        await writeFile(sourcePath, bytes);
+        await expect(client.upload({ targetMachineId: 'machine', rootPath, sourcePath, path: 'target.bin', overwrite: false }))
+          .resolves.toMatchObject({ success: false, status: 'failed', errorCode: 'machine_carrier_unavailable' });
+        expect(sourceReadBoundary.stream).not.toHaveBeenCalledWith(sourcePath);
+        expect(executeAction).not.toHaveBeenCalled();
+        expect(close).toHaveBeenCalledOnce();
+      } finally {
+        writerSeam.enabled = false;
+        await rm(rootPath, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('refuses a protected download before requesting bytes from an unadmitted carrier', async () => {
     const rootPath = await mkdtemp(join(tmpdir(), 'happier-transfer-carrier-required-'));
@@ -294,7 +330,12 @@ describe('headless prepared filesystem client', () => {
       .resolves.toMatchObject({ success: false, status: 'failed', errorCode: 'filesystem_transfer_custody_required' });
     expect(executeAction).not.toHaveBeenCalled(); expect(openMachineTunnel).not.toHaveBeenCalled();
   });
-  it.each(['file', 'entry_tree'] as const)('copies actual %s custody between qualified Machines through the copy operation', async kind => {
+  it.each([
+    { kind: 'file', format: 'predecessor' },
+    { kind: 'entry_tree', format: 'predecessor' },
+    { kind: 'file', format: 'finite' },
+    { kind: 'entry_tree', format: 'finite' },
+  ] as const)('copies actual $kind custody between qualified Machines using the $format format', async ({ kind, format }) => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-cross-copy-'));
     const sourceRoot = join(directory, 'source');
     const destinationRoot = join(directory, 'destination');
@@ -314,7 +355,12 @@ describe('headless prepared filesystem client', () => {
       resolveAction: actionId => ({ actionId, title: 'File transfer', operation: { version: 1, visibility: 'activity',
         progress: 'reported', presentation: { onStart: 'activity' } } }) });
     const client = createPreparedFilesystemTransferClient({
-      openMachineTunnel: async () => ({ localPort: await lifecycle.ensureListening(), observedPath: 'direct' as const, close: async () => {} }),
+      openMachineTunnel: async ({ targetMachineId }) => {
+        if (format === 'predecessor') return { localPort: await lifecycle.ensureListening(), observedPath: 'direct' as const, close: async () => {} };
+        const admission = { homeId: 'home-one', accountId: 'account-one', grantId: `${targetMachineId}-copy` };
+        const proxy = await startAdmittedTransferTcpProxy(() => lifecycle.resolveFiniteTransferApplicationTarget(admission.grantId, new AbortController().signal, admission));
+        return { ...proxy, finiteAdmission: admission };
+      },
       executeAction: async (actionId, input, context) => {
         if (actionId === 'action.operations.get') return { ok: true, result: await createActionOperationRpcHandlers({ store, runner,
           machineId: context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.machineId : '', resolveAccountId: async () => 'account-one' }).get({ operationId: 'operationId' in Object(input) ? (input as { operationId: string }).operationId : '', waitForTerminal: true }) };
@@ -323,6 +369,14 @@ describe('headless prepared filesystem client', () => {
         execute: async ({ operationAcceptance, signal }) => projectPreparedFilesystemActionResult(await owner({ actionId, input,
           context: { ...context, runtimeAccountId: 'account-one', operationAcceptance, signal } })) }); },
     });
+    const nativeFetch = globalThis.fetch;
+    const downloadManifests: unknown[] = [];
+    const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async (...args) => {
+      const response = await nativeFetch(...args);
+      if (response.ok && String(args[0]).endsWith('/open')) downloadManifests.push(await response.clone().json());
+      return response;
+    });
+    writerSeam.enabled = format === 'finite';
     try {
       const bytes = Buffer.from([0, 255, 128, 42]);
       await writeFile(join(sourceRoot, 'source.dat'), bytes);
@@ -338,6 +392,11 @@ describe('headless prepared filesystem client', () => {
         destination: { serverId: 'home-one', machineId: 'machine-destination', rootPath: destinationRoot, path: kind === 'file' ? 'copied.dat' : 'tree' }, overwrite: false, recursive: kind === 'entry_tree' });
       expect(copied, JSON.stringify(copied)).toMatchObject(kind === 'file' ? { success: true, status: 'completed', sourceId: 'copy-source', sizeBytes: bytes.length }
         : { success: true, status: 'completed', expectation: { kind: 'directory' } });
+      expect(downloadManifests.length).toBeGreaterThan(0);
+      for (const manifest of downloadManifests) {
+        if (format === 'finite') expect(manifest).toHaveProperty('encryptedDataKeyEnvelopeBase64', expect.any(String));
+        else expect(manifest).not.toHaveProperty('encryptedDataKeyEnvelopeBase64');
+      }
       if (kind === 'file') expect(await readFile(join(destinationRoot, 'copied.dat'))).toEqual(bytes);
       else {
         for (const name of ['.git', 'node_modules', '.hidden', '~']) expect(await readFile(join(destinationRoot, 'tree', name, 'literal.bin'))).toEqual(bytes);
@@ -346,7 +405,7 @@ describe('headless prepared filesystem client', () => {
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(store.get({ accountId: 'account-one', machineId: 'machine-destination' }, 'copy-operation-2')).toMatchObject({
         state: 'succeeded', actionId: 'daemon.filesystem.copy' });
-    } finally { await lifecycle.stop(); await rm(directory, { recursive: true, force: true }); }
+    } finally { writerSeam.enabled = false; fetchBoundary.mockRestore(); await lifecycle.stop(); await rm(directory, { recursive: true, force: true }); }
   });
   it('preserves deferred approval without opening a byte carrier', async () => {
     const rootPath = await mkdtemp(join(tmpdir(), 'happier-file-approval-'));
@@ -364,7 +423,11 @@ describe('headless prepared filesystem client', () => {
       expect(openMachineTunnel).not.toHaveBeenCalled();
     } finally { await rm(rootPath, { recursive: true, force: true }); }
   });
-  it.each([false, true])('moves binary files through real prepared HTTP imports and exports and settles both Actions (lost finalize response: %s)', async (lostFinalizeResponse) => {
+  it.each([
+    { format: 'predecessor', lostFinalizeResponse: false },
+    { format: 'predecessor', lostFinalizeResponse: true },
+    { format: 'finite', lostFinalizeResponse: false },
+  ])('moves binary files through $format prepared imports and exports (lost finalize: $lostFinalizeResponse)', async ({ format, lostFinalizeResponse }) => {
     const rootPath = await mkdtemp(join(tmpdir(), 'happier-headless-files-'));
     const reservation = createServer();
     await new Promise<void>((resolve, reject) => { reservation.once('error', reject); reservation.listen(0, '127.0.0.1', resolve); });
@@ -378,13 +441,18 @@ describe('headless prepared filesystem client', () => {
     const store = createActionOperationStore();
     let sequence = 0;
     const scope = { accountId: 'account-one', machineId: 'target-machine' };
+    const admission = { homeId: 'home', accountId: scope.accountId, grantId: 'file-transfer-grant' };
     const runner = createActionOperationRunner({ store, generateOperationId: () => `operation-${++sequence}`,
       resolveAction: actionId => ({ actionId, title: 'File transfer', operation: { version: 1, visibility: 'activity',
         progress: 'reported', presentation: { onStart: 'activity' } } }) });
     // Native tunnel establishment is the transport boundary. The test uses its
     // actual loopback HTTP listener; the production opener verifies machine/1.
     const client = createPreparedFilesystemTransferClient({
-      openMachineTunnel: async () => ({ localPort: await lifecycle.ensureListening(), observedPath: 'direct' as const, close: async () => {} }),
+      openMachineTunnel: async () => {
+        if (format === 'predecessor') return { localPort: await lifecycle.ensureListening(), observedPath: 'direct' as const, close: async () => {} };
+        const proxy = await startAdmittedTransferTcpProxy(() => lifecycle.resolveFiniteTransferApplicationTarget(admission.grantId, new AbortController().signal, admission));
+        return { ...proxy, finiteAdmission: admission };
+      },
       executeAction: async (actionId, input, context) => {
         if (actionId === 'action.operations.get') throw new Error('No tree copy in this fixture');
         return await runner.observe({ actionId, scope,
@@ -396,14 +464,17 @@ describe('headless prepared filesystem client', () => {
     const remoteName = process.platform === 'win32' ? 'remote file.dat' : ' remote\n.dat ';
     const destinationName = process.platform === 'win32' ? 'local destination.dat' : ' local-destination\n.dat ';
     const nativeFetch = globalThis.fetch;
+    let downloadManifest: unknown;
     const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async (...args) => {
       const response = await nativeFetch(...args);
+      if (response.ok && String(args[0]).endsWith('/open')) downloadManifest = await response.clone().json();
       if (lostFinalizeResponse && String(args[0]).endsWith('/finalize')) {
         await response.body?.cancel();
         throw new TypeError('Connection lost after committed finalize');
       }
       return response;
     });
+    writerSeam.enabled = format === 'finite';
     try {
       await writeFile(join(rootPath, sourceName), payload);
       const upload = await client.upload({ targetMachineId: scope.machineId, rootPath, path: remoteName,
@@ -417,10 +488,12 @@ describe('headless prepared filesystem client', () => {
       const download = await client.download({ targetMachineId: scope.machineId, rootPath, path: remoteName,
         destinationPath: join(rootPath, destinationName), destinationId: 'actual-cli-destination', asZip: false });
       expect(download).toMatchObject({ success: true, status: 'completed', destinationId: 'actual-cli-destination', sizeBytes: payload.length });
+      if (format === 'finite') expect(downloadManifest).toHaveProperty('encryptedDataKeyEnvelopeBase64', expect.any(String));
+      else expect(downloadManifest).not.toHaveProperty('encryptedDataKeyEnvelopeBase64');
       expect(await readFile(join(rootPath, destinationName))).toEqual(payload);
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(store.get(scope, 'operation-1')).toMatchObject({ state: 'succeeded' });
       expect(store.get(scope, 'operation-2')).toMatchObject({ state: 'succeeded' });
-    } finally { fetchBoundary.mockRestore(); await lifecycle.stop(); await rm(rootPath, { recursive: true, force: true }); }
+    } finally { writerSeam.enabled = false; fetchBoundary.mockRestore(); await lifecycle.stop(); await rm(rootPath, { recursive: true, force: true }); }
   });
 });

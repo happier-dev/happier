@@ -5,8 +5,9 @@ import { readMachineTargetedActionRpcInputV1 } from '@happier-dev/protocol/actio
 import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actions/specs/session/lifecycle';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { RuntimeDescriptorV1, SessionHandoffResumePlan, SessionHandoffStatus } from '@happier-dev/protocol';
+import { selectTransferEnvelopeFormat } from '@happier-dev/transfers';
 import {
-  registerServerRoutedTransferResponder,
+  registerServerRoutedTransferResponder, ServerRoutedAbortTransferError,
   type MachineTransferChannel,
 } from '../../../machines/transfer/serverRoutedTransport';
 import {
@@ -322,6 +323,7 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
   }));
 
   if (params.machineTransferChannel) {
+    const handoffEnvelopeFormat = selectTransferEnvelopeFormat({ protectedWrite: true });
     registerServerRoutedTransferResponder({
       machineTransferChannel: params.machineTransferChannel,
       loadTransferPayloadSource: async (request) => {
@@ -334,6 +336,9 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
           || persisted.targetMachineId !== request.requesterMachineId) return null;
         const root = persisted.acceptedHandoffAuthorization?.binding;
         if (root && root.accountId !== root.custodianAccountId) return null;
+        if (handoffEnvelopeFormat !== 'chunk_envelope_v1') {
+          throw new ServerRoutedAbortTransferError('transport_unavailable');
+        }
         if (workspaceSeedTransfer) {
           const files = persisted.workspaceSeed?.files;
           const file = files && Object.hasOwn(files, request.transferId) ? files[request.transferId] : undefined;

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 const prepareImportSessionMock = vi.hoisted(() => vi.fn());
 const resolveMachineCarrierRouteMock = vi.hoisted(() => vi.fn());
@@ -52,6 +53,7 @@ import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch'
 import { isTransferFinalizeRecoveryFailure } from './directTransferFinalizeRecovery';
 import { uploadBulkPayloadFromFileViaMachineCarrier } from './uploadBulkPayloadFromFileViaMachineCarrier';
 import { callAdmittedFilesystemTransferActionRpc } from './filesystemTransferActionClient';
+import { createFiniteTransferRecipient, openFiniteTransfer } from './transferChunkEncryption';
 
 type FileUploadResponse = Readonly<{
     success: true;
@@ -68,12 +70,22 @@ describe('uploadBulkPayloadFromFileViaMachineCarrier', () => {
         writerActivation.enabled = false;
     });
 
-    it.each([0, 1])('refuses a protected %i-byte filesystem upload without finite admission', async sizeBytes => {
+    it.each([
+        { kind: 'filesystem', sizeBytes: 0, admitted: false },
+        { kind: 'filesystem', sizeBytes: 1, admitted: false },
+        { kind: 'filesystem', sizeBytes: 1, admitted: true },
+        { kind: 'attachment', sizeBytes: 1, admitted: true },
+    ])('refuses a protected $sizeBytes-byte $kind upload with a predecessor recipient (admitted: $admitted)', async ({ kind, sizeBytes, admitted }) => {
         writerActivation.enabled = true;
         let sessionActive = false;
         const effects: string[] = [];
-        prepareImportSessionMock.mockImplementation(async ({ method }) => {
-            if (method === 'daemon.filesystem.upload') {
+        prepareImportSessionMock.mockImplementation(async ({ method, payload }) => {
+            if (kind === 'attachment' && method === RPC_METHODS.DAEMON_DIRECT_TRANSFER_IMPORT_ABORT && payload.uploadId === 'protected-upload') {
+                effects.push('abort-via-rpc');
+                sessionActive = false;
+                return { success: true, aborted: true };
+            }
+            if (method === (kind === 'filesystem' ? RPC_METHODS.DAEMON_FILESYSTEM_UPLOAD : RPC_METHODS.DAEMON_DIRECT_TRANSFER_IMPORT_PREPARE)) {
                 sessionActive = true;
                 return {
                     success: true, uploadId: 'protected-upload', destDisplayPath: '/repo/protected.bin',
@@ -88,6 +100,7 @@ describe('uploadBulkPayloadFromFileViaMachineCarrier', () => {
             kind: 'iroh_peer', serverId: 'server-1', carrierKind: 'browser_stream',
             acquire: async () => ({
                 kind: 'browser_stream' as const,
+                ...(admitted ? { finiteAdmission: { homeId: 'server-1', accountId: 'account-original', grantId: 'upload' } } : {}),
                 request: async (target: RequestInfo | URL) => {
                     const path = new URL(String(target)).pathname;
                     effects.push(path);
@@ -111,17 +124,82 @@ describe('uploadBulkPayloadFromFileViaMachineCarrier', () => {
                 readBytes: async () => { effects.push('read-bytes'); return Uint8Array.of(7); },
                 close: async () => { effects.push('close-reader'); },
             },
-            directImportRequest: {
+            directImportRequest: kind === 'filesystem' ? {
                 t: 'session_file_upload_v1', workingDirectory: '/repo',
                 path: 'protected.bin', sizeBytes, overwrite: false,
+            } : {
+                t: 'session_attachment_upload_v1', workingDirectory: '/repo', sessionId: 'session-1',
+                messageLocalId: 'message-1', fileName: 'protected.bin', sizeBytes,
+                uploadLocation: 'workspace', workspaceRelativeDir: '.happier/attachments',
+                vcsIgnoreStrategy: 'none', vcsIgnoreWritesEnabled: false,
             },
         });
 
         expect.soft(result).toMatchObject({ success: false, errorCode: 'machine_carrier_unavailable' });
         expect.soft(effects).toEqual([
-            '/machine-transfers/direct/imports/protected-upload/abort', 'release-carrier', 'close-reader',
+            kind === 'filesystem' ? '/machine-transfers/direct/imports/protected-upload/abort' : 'abort-via-rpc',
+            'release-carrier', 'close-reader',
         ]);
         expect(sessionActive).toBe(false);
+    });
+
+    it('serves and consumes the protected prepared import in the negotiated format', async () => {
+        writerActivation.enabled = true;
+        const uploadId = 'finite-browser-import';
+        const admission = { homeId: 'server-1', accountId: 'account-original', grantId: 'browser-grant' };
+        const recipient = await createFiniteTransferRecipient();
+        const bytes = Uint8Array.of(0, 255, 13);
+        const forwarded: Uint8Array[] = [];
+        let reader: Awaited<ReturnType<typeof openFiniteTransfer>> | undefined;
+        prepareImportSessionMock.mockResolvedValue({
+            success: true, uploadId, destDisplayPath: '/repo/protected.bin', expectedSizeBytes: bytes.length, chunkSizeBytes: 2,
+            recipientPublicKeyBase64: recipient.recipientPublicKeyBase64, expiresAt: 5_000,
+            endpointCandidates: [{ kind: 'http', url: `http://127.0.0.1:46001/machine-transfers/direct/imports/${uploadId}`, expiresAt: 5_000 }],
+        });
+        resolveMachineCarrierRouteMock.mockResolvedValue({
+            kind: 'iroh_peer', serverId: 'server-1', carrierKind: 'browser_stream',
+            acquire: async () => ({
+                kind: 'browser_stream' as const,
+                finiteAdmission: admission,
+                request: async (target: RequestInfo | URL, init: RequestInit) => {
+                    const path = new URL(String(target)).pathname;
+                    if (path.endsWith('/finalize')) {
+                        expect(Buffer.concat(forwarded)).toEqual(Buffer.from(bytes));
+                        return Response.json({ success: true, sha256: 'sha256:accepted',
+                            finalized: { success: true, path: '/repo/protected.bin', sizeBytes: bytes.length } });
+                    }
+                    const sequence = Number(path.split('/').at(-1));
+                    const chunk = JSON.parse(String(init.body));
+                    if (sequence === 0) {
+                        reader = await openFiniteTransfer({
+                            context: { ...admission, transferId: uploadId, direction: 'upload' },
+                            manifest: { transferId: uploadId, totalChunks: 2, sizeBytes: bytes.length,
+                                encryptedDataKeyEnvelopeBase64: chunk.encryptedDataKeyEnvelopeBase64 },
+                            recipient,
+                        });
+                    } else {
+                        expect(chunk.encryptedDataKeyEnvelopeBase64).toBeUndefined();
+                    }
+                    if (!reader) throw new Error('The finite manifest must precede its chunks');
+                    forwarded.push(await reader.openChunk(sequence, chunk.payloadBase64));
+                    return Response.json({ success: true });
+                },
+                release: async () => {},
+            }),
+        });
+        const result = await uploadBulkPayloadFromFileViaMachineCarrier<FileUploadResponse>({
+            callAdmittedAction: callAdmittedFilesystemTransferActionRpc,
+            machineId: 'machine-1', serverId: 'server-1',
+            fileReader: {
+                sizeBytes: bytes.length,
+                readBytes: async (offset, length) => bytes.subarray(offset, offset + length),
+                close: async () => {},
+            },
+            directImportRequest: { t: 'session_file_upload_v1', workingDirectory: '/repo',
+                path: 'protected.bin', sizeBytes: bytes.length, overwrite: false },
+        });
+        expect(result).toMatchObject({ success: true, path: '/repo/protected.bin', sizeBytes: bytes.length });
+        expect(forwarded).toHaveLength(2);
     });
 
     it('scopes the finalize-recovery carrier acquisition to the recovery instead of the completed upload', async () => {

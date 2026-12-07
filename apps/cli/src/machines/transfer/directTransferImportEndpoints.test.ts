@@ -63,7 +63,8 @@ describe('direct transfer import endpoints', () => {
     let activeAdmission = { ...admission, grantId: 'different-grant' };
     const manager = createDirectTransferImportSessionManager({});
     const app = createDirectPeerTransferApp({ readPublishedTransfer: () => null,
-      readFiniteCarrierAdmission: () => activeAdmission, importSessionManager: manager });
+      readTransferEnvelope: () => activeAdmission ? { format: 'finite_manifest_v1', admission: activeAdmission } : undefined,
+      importSessionManager: manager });
     try {
       const prepared = await manager.openTrustedImportSession({ t: 'session_file_upload_v1', workingDirectory: directory,
         path: 'empty.bin', sizeBytes: 0, overwrite: false }, { rootPath: directory, requesterAccountId: admission.accountId }, undefined, true);

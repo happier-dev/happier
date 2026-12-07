@@ -5632,8 +5632,10 @@ The frontier does not infer Account mode from keys or create encryption material
 
 ### Finite Machine transfers
 
-With the existing PQC writer seam enabled, the UI requires finite admission
-before a direct export reads bytes. Exported file-review Undo uses the admitted
+Transfer setup selects the envelope format under the existing PQC writer
+seam. The prepared operation or admitted carrier carries that choice through
+the byte phases. The existing prepared recipient and manifest encodings
+identify the format on the wire. Exported file-review Undo uses the admitted
 workspace download and retains the preimage locally before offering Undo.
 
 The 0.3 finite transfer profile puts one X-Wing draft-11 envelope for the
@@ -5644,26 +5646,30 @@ Account, transfer ID and direction. Chunks authenticate their sequence and
 whether they end the transfer. Resume retains the same admitted manifest and
 stream key. Restart uses a new transfer context and key.
 
-With the protected writer profile active, the daemon serves prepared
-filesystem export manifests and chunks only through an admitted finite
+With the protected writer profile active, the daemon serves protected
+prepared export manifests and chunks only through an admitted finite
 carrier. The filesystem publication remains releasable when admission fails.
 
 With the protected writer profile active, the prepared filesystem upload
 owner advertises a finite recipient for the Action's staged import, including
 native filesystem custody. An admitted carrier is required to send data and
-finalize the import, including empty uploads.
+finalize the import, including empty uploads. The CLI acquires finite admission
+before opening a local source to calculate its digest.
+
 With the protected writer profile active, Session handoff returns
-`transport_unavailable` when the admitted carrier cannot open. Same-Account
-classical relay remains available under the predecessor profile. The direct
-Session handoff format cutover is tracked separately.
+`transport_unavailable` when the admitted carrier cannot open. The admitted
+direct carrier serves that format for the agent bundle and managed seed.
+Same-Account classical relay and per-chunk envelope readers remain available
+under the predecessor profile.
 
 The headless filesystem client requires finite admission for downloads and
 copy source reads when the protected writer profile is active. It reports the
 refusal and uses the existing completion path to release the prepared export.
 
-The UI uses the same finite admission for prepared filesystem uploads and
-copy destinations while the protected writer profile is active. If admission
-is unavailable, the UI aborts the staged import before reading or sending data.
+The UI uses the same finite admission for remote prepared filesystem
+uploads, copy destinations, Composer media and Session attachments while
+the protected writer profile is active. If admission is unavailable, the UI
+aborts the staged import before reading or sending data.
 
 ### Machine metadata + daemon state
 

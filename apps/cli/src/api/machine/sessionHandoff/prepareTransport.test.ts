@@ -6,6 +6,7 @@ import { HANDOFF_FINITE_EXPORT_SERVER_ORIGIN, type HandoffFiniteExportPrepareV1 
 import { describe, expect, it, vi } from 'vitest';
 
 import { machineCarrierUnavailableError } from '@/daemon/peer/iroh/machineCarrier';
+import { startAdmittedTransferTcpProxy } from '@/machines/transfer/admittedTransferTcpProxy.testkit';
 import { createDirectTransferServerLifecycle } from '@/machines/transfer/directTransferServerLifecycle';
 import { registerServerRoutedTransferResponder, type MachineTransferChannel } from '@/machines/transfer/serverRoutedTransport';
 import { createBufferTransferPayloadSource, resolveTransferPayloadManifestHash } from '@/machines/transfer/transferPayloadSource';
@@ -100,11 +101,22 @@ describe('handoff finite payload transport', () => {
     }
   });
 
-  it('prefers the admitted Iroh tunnel to an eligible V1 relay for both exports', async () => {
+  it.each(['predecessor', 'finite'] as const)('serves and consumes the %s format for the agent bundle and managed seed', async format => {
     const relay = relayFixture();
     const listener = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+    const admission = { homeId: 'home', accountId: 'owner', grantId: 'admitted-handoff-grant' };
+    const openManifests: unknown[] = [];
+    writerActivation.enabled = format === 'finite';
+    const fetchHttp = globalThis.fetch;
+    const httpBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async (request, init) => {
+      const response = await fetchHttp(request, init);
+      if (response.ok && new URL(String(request)).pathname.endsWith('/open')) openManifests.push(await response.clone().json());
+      return response;
+    });
+    let tunnel: Awaited<ReturnType<typeof startAdmittedTransferTcpProxy>> | undefined;
     try {
       const publication = await listener.publishTransferWhenReady({ transferId: bundleId, payloadSource: bundle,
+        finiteCarrierGrantId: admission.grantId,
         onDemandScope: { maxResolvedTransfers: 1, allowTransferId: id => id === managedSeedId, resolvePayloadSourceOnOpen: async () => seed },
       });
       // The native TCP tunnel and Home request are the transport boundaries. The actual HTTP
@@ -113,7 +125,9 @@ describe('handoff finite payload transport', () => {
         openCarrier: async input => {
           if (input.flow !== 'file_transfer') throw new Error('Expected finite transfer');
           await input.prepareAdmittedFiniteTransfer?.('receiver-proof-key');
-          return { localPort: listener.getState().port!, observedPath: 'direct', close: async () => undefined };
+          tunnel = await startAdmittedTransferTcpProxy(() => listener.resolveFiniteTransferApplicationTarget(admission.grantId, new AbortController().signal, admission));
+          const lease = { ...tunnel, finiteAdmission: admission };
+          return lease;
         },
         prepare: async carrierPublicKey => {
           expect(carrierPublicKey).toBe('receiver-proof-key');
@@ -124,8 +138,17 @@ describe('handoff finite payload transport', () => {
       });
       expect(transport.strategy).toBe('direct_peer');
       await expectPayloads(transport);
+      expect(openManifests).toHaveLength(2);
+      for (const [manifest, transferId] of [[openManifests[0], bundleId], [openManifests[1], managedSeedId]] as const) {
+        expect(manifest).toMatchObject({ transferId });
+        if (format === 'finite') expect(manifest).toHaveProperty('encryptedDataKeyEnvelopeBase64', expect.any(String));
+        else expect(manifest).not.toHaveProperty('encryptedDataKeyEnvelopeBase64');
+      }
       expect(relay.frames).toEqual([]);
     } finally {
+      writerActivation.enabled = false;
+      httpBoundary.mockRestore();
+      await tunnel?.close();
       relay.stop();
       await listener.stop();
     }

@@ -1,7 +1,7 @@
 import type {
   SessionHandoffPrepareTargetRequest,
 } from '@happier-dev/protocol';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
+import { bindTransferEnvelope, selectTransferEnvelopeFormat } from '@happier-dev/transfers';
 import { copyFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { withPinnedUnixDirectory, type PinnedUnixDirectoryAccess } from '@/utils/fs/unixPathAccess';
@@ -57,12 +57,14 @@ export async function acquireHandoffPayloadTransport(input: Readonly<{
   prepare(carrierPublicKey: string): ReturnType<typeof prepareAdmittedExternalActionHandoffCarrier>;
 }>): Promise<HandoffPayloadTransport> {
   const { request, machineTransferChannel, transferTimeoutMs, signal } = input;
+  const format = selectTransferEnvelopeFormat({ protectedWrite: true });
   let admission: Awaited<ReturnType<typeof input.prepare>> | undefined;
   const invalidExport = (message: string) => Object.assign(new Error(message), { code: 'handoff_admission_mismatch' });
   let prepared: ReturnType<typeof parsePreparedDirectTransferExport> | undefined;
   try {
     const tunnel = await input.openCarrier({
       flow: 'file_transfer', sourceMachineId: request.targetMachineId, targetMachineId: request.sourceMachineId,
+      envelopeFormat: format,
       ...(signal ? { signal } : {}),
       prepareAdmittedFiniteTransfer: async publicKey => {
         admission = await input.prepare(publicKey);
@@ -82,6 +84,11 @@ export async function acquireHandoffPayloadTransport(input: Readonly<{
       await tunnel.close();
       throw invalidExport('Handoff carrier has no admitted source export');
     }
+    const envelope = bindTransferEnvelope(format, tunnel.finiteAdmission);
+    if (envelope.format === 'unavailable') {
+      await tunnel.close();
+      throw handoffTransportUnavailable();
+    }
     return {
       strategy: 'direct_peer',
       requestPayload: async ({ onProgress, signal: payloadSignal, ...payload }) => {
@@ -92,7 +99,7 @@ export async function acquireHandoffPayloadTransport(input: Readonly<{
             localMachineId: request.targetMachineId, sourceMachineId: request.sourceMachineId,
             requireCommitment: true, createInvalidCommitmentError: invalidExport,
             ...(transferSignal ? { signal: transferSignal } : {}),
-            fetchPayloadFile: request => requestDirectPeerTransferToFile({ ...request,
+            fetchPayloadFile: request => requestDirectPeerTransferToFile({ ...request, envelope,
               ...(transferTimeoutMs === undefined ? {} : { timeoutMs: transferTimeoutMs }),
               ...(onProgress ? { onProgress } : {}),
             }),
@@ -113,7 +120,7 @@ export async function acquireHandoffPayloadTransport(input: Readonly<{
     signal?.throwIfAborted();
     const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
     if (code !== MACHINE_CARRIER_UNAVAILABLE_CODE && code !== 'transport' && code !== 'transport_timeout' && code !== 'transport_closed' && code !== 'unavailable') throw error;
-    if (pqcWriterActivationEnabled || admission?.allowServerRelay !== true || !machineTransferChannel) {
+    if (format !== 'chunk_envelope_v1' || admission?.allowServerRelay !== true || !machineTransferChannel) {
       throw handoffTransportUnavailable();
     }
     return {

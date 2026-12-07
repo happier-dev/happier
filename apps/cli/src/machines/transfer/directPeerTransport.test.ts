@@ -81,13 +81,20 @@ async function requestAdmittedDirectPeer(target: Readonly<{ port: number; localC
 }
 
 describe('direct peer machine transfer', () => {
-  it('pins the finite manifest to the admitted direct carrier across open and chunk retries', async () => {
+  it.each([
+    { kind: 'direct export', bindsGrant: false },
+    { kind: 'grant-bound Session handoff publication', bindsGrant: true },
+  ])('serves and opens the finite manifest for $kind across carrier retries', async ({ kind, bindsGrant }) => {
+    writerActivation.enabled = true;
     const bytes = Buffer.alloc(512 * 1024 + 1, 21);
-    const transferId = 'finite-transfer';
+    const transferId = kind;
     const admission = { homeId: 'admitted-home', accountId: 'admitted-account', grantId: 'admitted-grant' };
     const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
     try {
-      const publication = await lifecycle.publishTransferWhenReady({ transferId, payload: bytes });
+      const publication = await lifecycle.publishTransferWhenReady({
+        transferId, payload: bytes,
+        ...(bindsGrant ? { finiteCarrierGrantId: admission.grantId } : {}),
+      });
       const recipient = await createFiniteTransferRecipient();
       const signal = new AbortController().signal;
       const target = async (grantId: string) => await lifecycle.resolveFiniteTransferApplicationTarget(grantId, signal,
@@ -116,6 +123,7 @@ describe('direct peer machine transfer', () => {
       expect((await start('other-grant')).statusCode).toBe(401);
       expect((await readChunk(0, 'other-grant')).statusCode).toBe(401);
     } finally {
+      writerActivation.enabled = false;
       await lifecycle.stop();
     }
   });
@@ -310,7 +318,7 @@ describe('direct peer machine transfer', () => {
     } finally { release({ destinationPath: '/received', sizeBytes: 0, manifestHash: 'sha256:empty' }); unsubscribe(); await registry.dispose(); }
   });
 
-  it('requires finite admission to open and read a protected filesystem export', async () => {
+  it.each(['filesystem', 'prepared payload'] as const)('requires finite admission to open and read a protected %s export', async kind => {
     writerActivation.enabled = true;
     const registry = createDirectPeerTransferRegistry({ advertisedPort: 46001 });
     const admission = { homeId: 'home', accountId: 'requester', grantId: 'grant' };
@@ -318,11 +326,13 @@ describe('direct peer machine transfer', () => {
     const bytes = Buffer.from([0, 255, 128, 10]);
     const published = registry.publishTransfer({
       transferId: 'protected-export', payload: bytes,
-      filesystemScope: { rootPath: '/repo', requesterAccountId: admission.accountId },
+      ...(kind === 'filesystem'
+        ? { filesystemScope: { rootPath: '/repo', requesterAccountId: admission.accountId } }
+        : { requiresAdmittedEnvelope: true as const }),
     });
     const app = createDirectPeerTransferApp({
       readPublishedTransfer: registry.readPublishedTransfer,
-      readFiniteCarrierAdmission: () => admitted,
+      readTransferEnvelope: () => admitted ? { format: 'finite_manifest_v1', admission: admitted } : undefined,
     });
     try {
       const transferId = published.transferId;

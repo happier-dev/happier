@@ -3,6 +3,7 @@ import type { FilesystemEffectFailureDetailsV1 } from '@happier-dev/protocol/act
 
 import { userRequestLeaseOwner } from '@/sync/runtime/connectivity/userRequestLease';
 import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
+import { selectTransferEnvelopeFormat } from '@happier-dev/transfers';
 
 import { uploadBulkPayloadFromFileViaMachineCarrier } from '../plumbing/uploadBulkPayloadFromFileViaMachineCarrier';
 import type { TransferFinalizeRecoveryFailure } from '../plumbing/directTransferFinalizeRecovery';
@@ -191,12 +192,15 @@ async function downloadWorkspaceFileToDestination(params: Readonly<{
         ...(params.confinedToWorkingDirectory ? { confinedToWorkingDirectory: true } : {}),
     } as const;
 
-    if (params.signal?.aborted) {
-        if (params.preparedExport) return await downloadBulkPayloadViaDirectExportToDestination({
+    const envelopeFormat = params.preparedExport ? selectTransferEnvelopeFormat({ protectedWrite: true }) : undefined;
+    if (params.preparedExport && (envelopeFormat === 'chunk_envelope_v1' || params.signal?.aborted)) {
+        return await downloadBulkPayloadViaDirectExportToDestination({
             machineId: params.machineId, serverId: params.serverId, request: directExportRequest,
             preparedExport: params.preparedExport, releasePreparedExport: true,
-            destination: params.destination, signal: params.signal,
+            destination: params.destination, signal: params.signal, envelopeFormat,
         });
+    }
+    if (params.signal?.aborted) {
         await params.destination.cleanup();
         return { ok: false, error: 'Download canceled' };
     }
@@ -231,6 +235,7 @@ async function downloadWorkspaceFileToDestination(params: Readonly<{
             request: directExportRequest,
             destination: params.destination,
             ...(params.preparedExport ? { preparedExport: params.preparedExport, releasePreparedExport: true } : {}),
+            envelopeFormat,
             callAdmittedAction: params.callAdmittedAction,
             onInit: params.onInit ?? null,
             signal: captured.signal,

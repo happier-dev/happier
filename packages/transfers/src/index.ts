@@ -7,6 +7,14 @@ export {
 } from './cache/createTransferRouteViabilityCache.js';
 export { uploadInChunks, type ChunkUploadProgress } from './uploadInChunks.js';
 export {
+    bindPreparedUploadEnvelope,
+    bindTransferEnvelope,
+    predecessorTransferEnvelope,
+    selectTransferEnvelopeFormat,
+    type TransferEnvelope,
+    type TransferEnvelopeFormat,
+} from './policy/transferEnvelope.js';
+export {
     createFiniteTransferEncryption,
     FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH,
     FINITE_TRANSFER_RECIPIENT_PUBLIC_KEY_BASE64_LENGTH,

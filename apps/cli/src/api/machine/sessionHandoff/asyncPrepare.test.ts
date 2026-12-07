@@ -10,6 +10,9 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 import { requestServerRoutedTransferToFile, type MachineTransferChannel } from '@/machines/transfer/serverRoutedTransport';
 import type { HandoffPayloadTransport } from './prepareTransport';
 
+const writerSeam = vi.hoisted(() => ({ enabled: false }));
+vi.mock('@happier-dev/protocol/crypto/pqcWriterActivation', () => ({ get pqcWriterActivationEnabled() { return writerSeam.enabled; } }));
+
 function createDeferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
   let reject!: (error?: unknown) => void;
@@ -73,7 +76,8 @@ const enabledServerFeaturesSnapshot = {
 };
 
 describe('rpcHandlers (session handoff async prepare)', () => {
-  it('serves a relay export only to the named handoff target and under its exact transfer ID', async () => {
+  it.each([false, true])('admits only a named handoff target and exact transfer ID on the relay (protected: %s)', async (protectedWriter) => {
+    writerSeam.enabled = protectedWriter;
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-handoff-relay-custody-'));
     try {
       const { registerMachineSessionHandoffRpcHandlers } = await import('./handlers');
@@ -121,11 +125,17 @@ describe('rpcHandlers (session handoff async prepare)', () => {
         destinationPath: join(activeServerDir, machineId + '.bin'),
         machineTransferChannel: channel(machineId),
       });
+      if (protectedWriter) {
+        await expect(download('target', handoffId)).rejects.toMatchObject({ reason: 'transport_unavailable' });
+        await expect(readFile(join(activeServerDir, 'target.bin'))).rejects.toMatchObject({ code: 'ENOENT' });
+        return;
+      }
       await expect(download('target', handoffId)).resolves.toBeDefined();
       await expect(download('other-machine', handoffId)).rejects.toMatchObject({ reason: 'transfer_not_found' });
       await expect(readFile(join(activeServerDir, 'other-machine.bin'))).rejects.toMatchObject({ code: 'ENOENT' });
       await expect(download('target', ' ' + handoffId)).rejects.toMatchObject({ reason: 'transfer_not_found' });
     } finally {
+      writerSeam.enabled = false;
       await rm(activeServerDir, { recursive: true, force: true });
     }
   });

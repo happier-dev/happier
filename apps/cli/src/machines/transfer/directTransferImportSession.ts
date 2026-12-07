@@ -1,6 +1,5 @@
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { createFiniteTransferRecipient, createTransferRecipientKeyPair, openFiniteTransfer } from '@happier-dev/transfers/node';
-import type { FiniteCarrierAdmission, FiniteTransferRecipient } from '@happier-dev/transfers';
+import { selectTransferEnvelopeFormat, type FiniteCarrierAdmission, type FiniteTransferRecipient, type TransferEnvelopeFormat } from '@happier-dev/transfers';
 import { clampTransferChunkBytes } from '@happier-dev/transfers/node';
 import {
   abortUploadTransferSession,
@@ -335,18 +334,17 @@ export function createDirectTransferImportSessionManager(params?: Readonly<{
 
   const prepareImportSession = async (
     input: DirectTransferImportOpenRequest,
-    filesystemScope?: PreparedFilesystemTransferScope,
-    privateStagingDirectory?: string,
-    finite?: boolean,
+    format: TransferEnvelopeFormat,
+    filesystemScope: PreparedFilesystemTransferScope | undefined,
+    privateStagingDirectory: string | undefined,
   ): Promise<
     | Readonly<{ success: true; response: DirectTransferImportOpenResponse }>
     | Readonly<{ success: false; error: string }>
   > => {
     cleanupExpiredImportSessions();
-    const requireFinite = finite || (filesystemScope !== undefined && pqcWriterActivationEnabled);
     if (filesystemScope?.nativeImport) {
       await assertCurrentFilesystemOwner(filesystemScope);
-      const opened = await filesystemScope.nativeImport.openTrustedImportSession(input, undefined, undefined, requireFinite);
+      const opened = await filesystemScope.nativeImport.openTrustedImportSession(input, undefined, undefined, format === 'finite_manifest_v1');
       if (opened.success) {
         trackActiveImportSession(opened.response.uploadId, filesystemScope, opened.response.expiresAt);
         emitActivity();
@@ -407,7 +405,7 @@ export function createDirectTransferImportSessionManager(params?: Readonly<{
     }
 
     if (filesystemScope) await assertCurrentFilesystemOwner(filesystemScope);
-    const finiteRecipient = requireFinite ? await createFiniteTransferRecipient() : undefined;
+    const finiteRecipient = format === 'finite_manifest_v1' ? await createFiniteTransferRecipient() : undefined;
     const legacyRecipient = finiteRecipient ? undefined : createTransferRecipientKeyPair();
     const recipientPublicKeyBase64 = finiteRecipient?.recipientPublicKeyBase64 ?? legacyRecipient?.recipientPublicKeyBase64;
     if (!recipientPublicKeyBase64) return { success: false as const, error: 'Upload recipient is unavailable' };
@@ -441,7 +439,8 @@ export function createDirectTransferImportSessionManager(params?: Readonly<{
     if (closePromise) return { success: false as const, error: 'Import transfer owner is stopped' };
     const preparation = (async () => {
       if (filesystemScope) await assertCurrentFilesystemOwner(filesystemScope);
-      return await prepareImportSession(input, filesystemScope, privateStagingDirectory, finite);
+      const format = selectTransferEnvelopeFormat({ protectedWrite: filesystemScope !== undefined, preferFinite: finite });
+      return await prepareImportSession(input, format, filesystemScope, privateStagingDirectory);
     })();
     trackActiveImportSession(preparation, filesystemScope);
     try { return await preparation; }

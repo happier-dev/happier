@@ -1,5 +1,4 @@
 import type { ScmComparisonDiscardEntry, ScmChangeDiscardResultEntry } from '@happier-dev/protocol/scm';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { decodeBase64 } from '@/encryption/base64';
 import { machineScmChangeDiscard, type MachineScmCallOptions } from '@/sync/ops/scm/machineScm';
@@ -8,7 +7,6 @@ import { machineWorkspaceFileReplaceApply } from '@/sync/ops/machineWorkspaceFil
 import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
 import {
   createBufferedTransferDestination,
-  downloadBulkPayloadViaDirectExportToDestination,
   downloadDaemonWorkspaceFileToDestination,
 } from '@/sync/domains/transfers/runtime/transferRuntime';
 import { publishPresentationNotice, readPresentationNotice, retirePresentationNotice, subscribePresentationNotices,
@@ -37,12 +35,7 @@ async function readPreviousBytes(params: DiscardChangeParams, previous: NonNulla
   const { path } = params.entry;
   const buffered = createBufferedTransferDestination(previous.export.sizeBytes);
   const target = { machineId, serverId, preparedExport: previous.export, destination: buffered.destination };
-  const result = pqcWriterActivationEnabled
-    ? await downloadDaemonWorkspaceFileToDestination({ ...target, rootPath, request: { path, asZip: false } })
-    : await downloadBulkPayloadViaDirectExportToDestination({
-      ...target, releasePreparedExport: true,
-      request: { t: 'workspace_file_download_v1', workingDirectory: rootPath, path, asZip: false },
-    });
+  const result = await downloadDaemonWorkspaceFileToDestination({ ...target, rootPath, request: { path, asZip: false } });
   if (!result.ok) throw new Error(result.error);
   return buffered.toBytes();
 }

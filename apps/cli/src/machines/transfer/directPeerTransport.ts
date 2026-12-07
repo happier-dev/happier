@@ -1,5 +1,4 @@
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import * as fsPromises from 'node:fs/promises';
@@ -22,7 +21,8 @@ import {
   resolveEncryptedTransferChunkJsonBodyMaxBytes,
   startFiniteTransfer,
 } from '@happier-dev/transfers/node';
-import { FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH, isFiniteTransferRecipientPublicKeyBase64, type FiniteCarrierAdmission } from '@happier-dev/transfers';
+import { bindTransferEnvelope, FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH, isFiniteTransferRecipientPublicKeyBase64,
+  predecessorTransferEnvelope, selectTransferEnvelopeFormat, type FiniteCarrierAdmission, type TransferEnvelope, type TransferEnvelopeFormat } from '@happier-dev/transfers';
 import {
   resolveDirectPeerAdvertisedHosts,
   resolveDirectPeerTransferBindHost,
@@ -112,13 +112,14 @@ export type PublishedDirectPeerTransfer = Readonly<{
   expiresAt: number;
 }>;
 
-type PublishDirectPeerTransferInput = Readonly<{
+export type PublishDirectPeerTransferInput = Readonly<{
   transferId: string;
   payload?: Buffer;
   payloadSource?: TransferPayloadSource;
   onDemandScope?: DirectPeerOnDemandTransferScope;
   filesystemScope?: PreparedFilesystemTransferScope;
   finiteCarrierGrantId?: string;
+  requiresAdmittedEnvelope?: true;
 }>;
 
 type FiniteDownload = Readonly<{
@@ -129,6 +130,7 @@ type FiniteDownload = Readonly<{
 }>;
 
 type StoredPublishedTransfer = Readonly<{
+  requiredEnvelopeFormat: TransferEnvelopeFormat;
   transferToken: string;
   transferTokenDigest: Buffer;
   expiresAt: number;
@@ -225,6 +227,7 @@ export function buildDirectTransferImportSessionEndpointCandidates(params: Reado
 }
 
 type StoredOnDemandScope = Readonly<{
+  requiredEnvelopeFormat: TransferEnvelopeFormat;
   finiteCarrierGrantId?: string;
   expiresAt: number;
   allowTransferId: (transferId: string) => boolean;
@@ -257,7 +260,7 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
   const activityListeners = new Set<() => void>();
   const disposedPayloadSources = new WeakSet<object>();
   const pendingPayloadDisposals = new Set<Promise<void>>();
-  const finiteCarrierPublications = new Map<string, number>();
+  const finiteCarrierPublications = new Map<string, { count: number; format: TransferEnvelopeFormat }>();
   let disposed = false;
   let disposePromise: Promise<void> | null = null;
 
@@ -304,9 +307,8 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
       }
       publishedTransfers.delete(candidateId);
       if (entry.finiteCarrierGrantId !== undefined) {
-        const remaining = (finiteCarrierPublications.get(entry.finiteCarrierGrantId) ?? 1) - 1;
-        if (remaining > 0) finiteCarrierPublications.set(entry.finiteCarrierGrantId, remaining);
-        else finiteCarrierPublications.delete(entry.finiteCarrierGrantId);
+        const bound = finiteCarrierPublications.get(entry.finiteCarrierGrantId);
+        if (bound && --bound.count === 0) finiteCarrierPublications.delete(entry.finiteCarrierGrantId);
       }
       entry.filesystemSettlement?.settle({ success: false, error: 'Prepared filesystem export ended without destination completion', errorCode: 'indeterminate' });
       changed = true;
@@ -318,7 +320,9 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
   const storePublication = (transferId: string, entry: StoredPublishedTransfer): void => {
     publishedTransfers.set(transferId, entry);
     if (entry.finiteCarrierGrantId !== undefined) {
-      finiteCarrierPublications.set(entry.finiteCarrierGrantId, (finiteCarrierPublications.get(entry.finiteCarrierGrantId) ?? 0) + 1);
+      const bound = finiteCarrierPublications.get(entry.finiteCarrierGrantId);
+      if (bound) bound.count += 1;
+      else finiteCarrierPublications.set(entry.finiteCarrierGrantId, { count: 1, format: entry.requiredEnvelopeFormat });
     }
   };
 
@@ -419,7 +423,12 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
     const filesystemSettlement = input.filesystemScope
       ? new Promise<PreparedFilesystemExportSettlement>((resolve) => { settleFilesystemExport = resolve; })
       : null;
+    const requiredEnvelopeFormat = (input.finiteCarrierGrantId === undefined
+      ? undefined : finiteCarrierPublications.get(input.finiteCarrierGrantId)?.format) ?? selectTransferEnvelopeFormat({
+      protectedWrite: input.requiresAdmittedEnvelope === true || input.filesystemScope !== undefined || input.finiteCarrierGrantId !== undefined,
+    });
     storePublication(input.transferId, {
+      requiredEnvelopeFormat,
       transferToken,
       transferTokenDigest: hashTransferToken(transferToken),
       expiresAt,
@@ -431,6 +440,7 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
 
     if (input.onDemandScope) {
       onDemandScopesByToken.set(transferToken, {
+        requiredEnvelopeFormat,
         expiresAt,
         allowTransferId: input.onDemandScope.allowTransferId,
         resolvePayloadSourceOnOpen: input.onDemandScope.resolvePayloadSourceOnOpen,
@@ -551,6 +561,7 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
         return null;
       }
       storePublication(input.transferId, {
+        requiredEnvelopeFormat: scope.requiredEnvelopeFormat,
         transferToken: input.transferToken,
         transferTokenDigest: hashTransferToken(input.transferToken),
         expiresAt: scope.expiresAt,
@@ -642,7 +653,7 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
     },
     publishTransfer,
     readPublishedTransfer,
-    hasFiniteCarrierPublication: (grantId: string) => finiteCarrierPublications.has(grantId),
+    readCarrierPublicationEnvelopeFormat: (grantId: string) => finiteCarrierPublications.get(grantId)?.format,
     resolveOnDemandTransferOnOpen,
     clearPublishedTransfer,
     async completeFilesystemExport(input: Readonly<{
@@ -767,7 +778,7 @@ function applyDirectTransferCorsHeaders(params: Readonly<{
 export function createDirectPeerTransferApp(params: Readonly<{
   admissionDrain?: NonNullable<Parameters<typeof createDirectTransferImportSessionManager>[0]>['admissionDrain'];
   readFiniteCarrierGrantId?: (connection: Pick<Socket, 'remoteAddress' | 'remotePort'>) => string | undefined;
-  readFiniteCarrierAdmission?: (connection: Pick<Socket, 'remoteAddress' | 'remotePort'>) => FiniteCarrierAdmission | undefined;
+  readTransferEnvelope?: (connection: Pick<Socket, 'remoteAddress' | 'remotePort'>) => TransferEnvelope | undefined;
   readPublishedTransfer: (input: Readonly<{
     transferId: string;
     transferToken: string;
@@ -852,11 +863,17 @@ export function createDirectPeerTransferApp(params: Readonly<{
     parseTransferRecipientPublicKeyBase64(recipientPublicKeyBase64);
   };
 
-  const canReadPublication = (publication: StoredPublishedTransfer, admission: FiniteCarrierAdmission | undefined): boolean => {
-    if (pqcWriterActivationEnabled && publication.filesystemScope && !admission) return false;
+  const readTransferEnvelope = (connection: Pick<Socket, 'remoteAddress' | 'remotePort'>) =>
+    params.readTransferEnvelope?.(connection) ?? predecessorTransferEnvelope;
+  const readAdmission = (connection: Pick<Socket, 'remoteAddress' | 'remotePort'>) => {
+    const envelope = readTransferEnvelope(connection);
+    return envelope.format === 'finite_manifest_v1' ? envelope.admission : undefined;
+  };
+  const canReadPublication = (publication: StoredPublishedTransfer, envelope: TransferEnvelope): boolean => {
+    if (publication.requiredEnvelopeFormat === 'finite_manifest_v1' && envelope.format !== 'finite_manifest_v1') return false;
     const pinned = publication.finiteDownload?.admission;
-    if (pinned && (!admission || admission.homeId !== pinned.homeId
-      || admission.accountId !== pinned.accountId || admission.grantId !== pinned.grantId)) return false;
+    if (pinned && (envelope.format !== 'finite_manifest_v1' || envelope.admission.homeId !== pinned.homeId
+      || envelope.admission.accountId !== pinned.accountId || envelope.admission.grantId !== pinned.grantId)) return false;
     return true;
   };
 
@@ -1017,7 +1034,7 @@ export function createDirectPeerTransferApp(params: Readonly<{
       },
     },
   }, async (request, reply) => {
-    const admission = params.readFiniteCarrierAdmission?.(request.raw.socket);
+    const admission = readAdmission(request.raw.socket);
     const result = await importSessionManager.writeImportTransferChunk({
       uploadId: request.params.uploadId,
       index: request.params.sequence,
@@ -1048,7 +1065,7 @@ export function createDirectPeerTransferApp(params: Readonly<{
       },
     },
   }, async (request, reply) => {
-    const admission = params.readFiniteCarrierAdmission?.(request.raw.socket);
+    const admission = readAdmission(request.raw.socket);
     const result = await importSessionManager.finalizeImportTransferSession({
       uploadId: request.params.uploadId,
       ...(admission ? { admission } : {}),
@@ -1127,10 +1144,11 @@ export function createDirectPeerTransferApp(params: Readonly<{
       reply.code(401);
       return { ok: false as const, error: 'Direct peer transfer not available' };
     }
-    const admission = params.readFiniteCarrierAdmission?.(request.raw.socket);
+    const envelope = readTransferEnvelope(request.raw.socket);
+    const admission = envelope.format === 'finite_manifest_v1' ? envelope.admission : undefined;
     const recipientPublicKeyBase64 = request.headers[DIRECT_PEER_RECIPIENT_PUBLIC_KEY_HEADER];
     try {
-      if (admission) {
+      if (envelope.format === 'finite_manifest_v1') {
         if (!isFiniteTransferRecipientPublicKeyBase64(recipientPublicKeyBase64)) throw new Error('Invalid finite transfer recipient');
       } else {
         validateRecipientPublicKey(recipientPublicKeyBase64);
@@ -1170,7 +1188,7 @@ export function createDirectPeerTransferApp(params: Readonly<{
             ? { errorCode: readFilesystemTransferErrorCode(error) } : {}) };
       }
     }
-    if (!publication || !canReadPublication(publication, admission)) {
+    if (!publication || !canReadPublication(publication, envelope)) {
       reply.code(401);
       return { ok: false as const, error: 'Direct peer transfer not available' };
     }
@@ -1200,16 +1218,16 @@ export function createDirectPeerTransferApp(params: Readonly<{
         : {}),
     };
     // Metadata calculation can yield while another open claims this publication.
-    if (!canReadPublication(publication, admission)
+    if (!canReadPublication(publication, envelope)
       || (publication.finiteDownload && publication.finiteDownload.recipientPublicKeyBase64 !== recipientPublicKeyBase64)) {
       reply.code(401);
       return { ok: false as const, error: 'Direct peer transfer not available' };
     }
-    if (!admission) return manifest;
+    if (envelope.format === 'chunk_envelope_v1') return manifest;
     const finiteDownload = publication.finiteDownload ??= {
-      admission: { ...admission }, recipientPublicKeyBase64, chunkBytes,
+      admission: envelope.admission, recipientPublicKeyBase64, chunkBytes,
       start: startFiniteTransfer({
-        context: { ...admission, transferId, direction: 'download' }, manifest, recipientPublicKeyBase64,
+        context: { ...envelope.admission, transferId, direction: 'download' }, manifest, recipientPublicKeyBase64,
       }),
     };
     try {
@@ -1278,10 +1296,11 @@ export function createDirectPeerTransferApp(params: Readonly<{
       reply.code(401);
       return { ok: false as const, error: 'Direct peer transfer not available' };
     }
-    const admission = params.readFiniteCarrierAdmission?.(request.raw.socket);
+    const envelope = readTransferEnvelope(request.raw.socket);
+    const admission = envelope.format === 'finite_manifest_v1' ? envelope.admission : undefined;
     const recipientPublicKeyBase64 = request.headers[DIRECT_PEER_RECIPIENT_PUBLIC_KEY_HEADER];
     try {
-      if (!admission) validateRecipientPublicKey(recipientPublicKeyBase64 ?? '');
+      if (envelope.format === 'chunk_envelope_v1') validateRecipientPublicKey(recipientPublicKeyBase64 ?? '');
     } catch {
       reply.code(400);
       return { ok: false as const, error: 'Invalid direct peer transfer request' };
@@ -1295,8 +1314,8 @@ export function createDirectPeerTransferApp(params: Readonly<{
       ...(finiteCarrierGrantId === undefined ? {} : { finiteCarrierGrantId }),
       ...(admission ? { requesterAccountId: admission.accountId } : {}),
     });
-    if (!publication || !canReadPublication(publication, admission)
-      || (admission && (!publication.finiteDownload || (recipientPublicKeyBase64 !== undefined
+    if (!publication || !canReadPublication(publication, envelope)
+      || (envelope.format === 'finite_manifest_v1' && (!publication.finiteDownload || (recipientPublicKeyBase64 !== undefined
         && recipientPublicKeyBase64 !== publication.finiteDownload.recipientPublicKeyBase64)))) {
       reply.code(401);
       return { ok: false as const, error: 'Direct peer transfer not available' };
@@ -1321,7 +1340,7 @@ export function createDirectPeerTransferApp(params: Readonly<{
     try {
       const offset = request.params.sequence * chunkBytes;
       const payload = await readTransferPayloadChunkForRequest({ payloadSource, cacheKey, offset, length: chunkBytes });
-      if (!canReadPublication(publication, admission)) {
+      if (!canReadPublication(publication, envelope)) {
         reply.code(401);
         return { ok: false as const, error: 'Direct peer transfer not available' };
       }
@@ -1354,7 +1373,7 @@ export async function startDirectPeerTransferServer(params: Readonly<{
   admissionDrain?: NonNullable<Parameters<typeof createDirectTransferImportSessionManager>[0]>['admissionDrain'];
   attachmentUpload?: TransferUploadInitAttachmentDeps;
   readFiniteCarrierGrantId?: Parameters<typeof createDirectPeerTransferApp>[0]['readFiniteCarrierGrantId'];
-  readFiniteCarrierAdmission?: Parameters<typeof createDirectPeerTransferApp>[0]['readFiniteCarrierAdmission'];
+  readTransferEnvelope?: Parameters<typeof createDirectPeerTransferApp>[0]['readTransferEnvelope'];
   readPublishedTransfer: Parameters<typeof createDirectPeerTransferApp>[0]['readPublishedTransfer'];
   resolveOnDemandTransfer?: Parameters<typeof createDirectPeerTransferApp>[0]['resolveOnDemandTransfer'];
   completeFilesystemExport?: Parameters<typeof createDirectPeerTransferApp>[0]['completeFilesystemExport'];
@@ -1396,11 +1415,11 @@ export async function startDirectPeerTransferServer(params: Readonly<{
       : {}),
   });
   let releasePublishedTransferHandles!: (transferToken: string) => Promise<void>;
-  const routedAdmission = new AsyncLocalStorage<FiniteCarrierAdmission | undefined>();
+  const routedEnvelope = new AsyncLocalStorage<TransferEnvelope>();
   const app = createDirectPeerTransferApp({
     ...params,
     importSessionManager,
-    readFiniteCarrierAdmission: socket => routedAdmission.getStore() ?? params.readFiniteCarrierAdmission?.(socket),
+    readTransferEnvelope: socket => routedEnvelope.getStore() ?? params.readTransferEnvelope?.(socket),
     onPublishedTransferCacheReady: release => { releasePublishedTransferHandles = release; },
   });
   await app.ready();
@@ -1420,7 +1439,9 @@ export async function startDirectPeerTransferServer(params: Readonly<{
     activity: importSessionManager.activity,
     requestPreparedTransfer: async (input, admission) => {
       const request = PreparedTransferRpcRequestV1Schema.parse(input);
-      const response = await routedAdmission.run(admission, async () => await app.inject({
+      const envelope = bindTransferEnvelope(selectTransferEnvelopeFormat({ protectedWrite: false, preferFinite: admission !== undefined }), admission);
+      if (envelope.format === 'unavailable') return { status: 401, body: JSON.stringify({ success: false, errorCode: envelope.errorCode }) };
+      const response = await routedEnvelope.run(envelope, async () => await app.inject({
         method: request.httpMethod,
         url: request.path,
         headers: {

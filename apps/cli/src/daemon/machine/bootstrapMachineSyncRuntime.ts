@@ -440,15 +440,16 @@ export async function maybeStartPeerMediationLoopback(params: Readonly<{
           }
           if (handshake.flow === 'finite_transfer') {
             if (!resolveDirectPeerServerEnabled()) return null;
-            const origin = handshake.initiator.kind === 'account_client'
-              ? await params.resolveCurrentMachineExecutionOriginContext?.() : null;
-            const actor = origin?.machineId === params.machineId
-              ? { homeId: origin.serverIdentityId, accountId: handshake.accountId } : undefined;
             if (!params.directPeerServerLifecycle) return null;
+            const readActor = async () => {
+              const origin = await params.resolveCurrentMachineExecutionOriginContext?.();
+              return origin?.machineId === params.machineId
+                ? { homeId: origin.serverIdentityId, accountId: handshake.accountId } : undefined;
+            };
             const grantId = handshake.grant.payload.grantId;
-            return actor
-              ? await params.directPeerServerLifecycle.resolveFiniteTransferApplicationTarget(grantId, signal, actor)
-              : await params.directPeerServerLifecycle.resolveFiniteTransferApplicationTarget(grantId, signal);
+            return handshake.initiator.kind === 'account_client'
+              ? await params.directPeerServerLifecycle.resolveFiniteTransferApplicationTarget(grantId, signal, await readActor())
+              : await params.directPeerServerLifecycle.resolveFiniteTransferApplicationTarget(grantId, signal, undefined, readActor);
           }
           if (handshake.flow !== 'workspace_sync') return null;
           if (!params.acquireWorkspaceSyncMachineIngress) return null;
@@ -902,6 +903,7 @@ export async function bootstrapMachineSyncRuntime(
                 dispose: async () => { await removeHappierTempDirAsync(directory); } });
               const published = await directPeerServerLifecycle.publishTransferWhenReady({
                 transferId: `plugin-ui-artifact:${randomUUID()}`, payloadSource,
+                requiresAdmittedEnvelope: true,
               });
               if (context?.signal?.aborted) {
                 directPeerServerLifecycle.clearPublishedTransfer(published.transferId);
@@ -1004,6 +1006,7 @@ export async function bootstrapMachineSyncRuntime(
           const published = await directPeerServerLifecycle.publishTransferWhenReady({
             transferId,
             payloadSource,
+            requiresAdmittedEnvelope: true,
           });
 
           return {
@@ -1345,6 +1348,10 @@ export async function bootstrapMachineSyncRuntime(
     const handoffOpenCarrier = storedCredentials && handoffAccountId && peerMediationApi ? createWorkspaceMachineCarrierTunnelOpen({
       accountId: handoffAccountId, localMachineId: params.machineId, runtime: params.machineIrohRuntime,
       resolveTrustRoots: params.resolvePeerMediationTrustRoots ?? (() => []),
+      resolveVerifiedHomeId: async () => {
+        const origin = await params.resolveCurrentMachineExecutionOriginContext?.();
+        return origin?.machineId === params.machineId ? origin.serverIdentityId : undefined;
+      },
       readTargetMachine: (id, signal) => peerMediationApi.getMachineOperationCapabilities(id, { signal }),
       mintGrant: (request, signal) => peerMediationApi.mintPeerMediationRouteGrantWithTargetEndpoint(request, { signal }),
     }) : undefined;
