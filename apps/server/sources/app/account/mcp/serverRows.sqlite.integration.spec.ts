@@ -58,7 +58,7 @@ describe('MCP catalog Account row (SQLite)', () => {
             const headers = { 'x-test-user-id': account.id };
             const read = () => app.inject({ method: 'GET', url: route, headers });
             expect((await read()).json()).toEqual({ status: 'absent' });
-            const mutate = (payload: unknown) => app.inject({ method: 'POST', url: route, headers, payload });
+            const mutate = (payload: Record<string, unknown>) => app.inject({ method: 'POST', url: route, headers, payload });
             expect((await mutate({ expectedRevision: 'absent', sourceSettingsVersion: 2, content: catalog })).json())
                 .toEqual({ status: 'settings-conflict', revision: 3 });
             expect((await read()).json()).toEqual({ status: 'absent' });
