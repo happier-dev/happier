@@ -1,7 +1,8 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { constants, createWriteStream } from 'node:fs';
-import { lstat, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, open, readdir, readFile, readlink, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, normalize, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
@@ -25,6 +26,15 @@ const protectedScratchName = /(?:^|[/. _-])(?:sessions?|transcripts?|rollouts?|l
 const ignoredBuildOutput = /(?:^|\/)(?:node_modules|dist|build|web-build)\/|^(?:packages\/iroh-native\/rust\/target|\.happier-tooling-pin)\//u;
 const installedDependency = /(?:^|\/)node_modules\//u;
 const pnpmTaskJournal = /(?:^|\/)node_modules\/\.pnpm-task-run-state-v1\/[a-f0-9]{64}\.[a-f0-9]+-[0-9]+-[0-9]+\.jsonl$/u;
+// Cargo names these outputs after the registered happier-session-holder binary.
+const rustReleaseOutput = /^packages\/iroh-native\/rust\/target\/(?:[\w.-]+\/)?release\/(.+)$/u;
+const sessionHolderOutputs = [
+  /^happier-session-holder(?:\.d)?$/u,
+  /^deps\/happier_session_holder-[a-f0-9]{16}(?:\.d)?$/u,
+  /^\.fingerprint\/happier-session-holder-[a-f0-9]{16}\/(?:bin-happier-session-holder(?:\.json)?|dep-bin-happier-session-holder|output-bin-happier-session-holder|invoked\.timestamp)$/u,
+];
+// Emitted by packages/protocol/scripts/generate-embedded-feature-policies.mjs.
+const embeddedPoliciesOutput = 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts';
 const scratchEvidence = /\.(?:md|txt|patch|diff)$/iu;
 const protectedName = path => protectedConfig.test(path) || protectedData.test(path) || protectedSessionFile.test(path);
 
@@ -43,6 +53,14 @@ async function isReproducibleIgnoredDependency(path, main, file) {
   if (entry.nlink < 2) return false;
   const retained = await observeDirectory(join(main, file));
   return retained?.isFile() && entry.dev === retained.dev && entry.ino === retained.ino;
+}
+
+function isReproducibleIgnoredBuildOutput(file, protectedScratch) {
+  if (file === embeddedPoliciesOutput) return true;
+  if (!ignoredBuildOutput.test(file) || file.endsWith('/')) return false;
+  if (!protectedScratch) return true;
+  const cargoOutput = rustReleaseOutput.exec(file)?.[1];
+  return cargoOutput !== undefined && sessionHolderOutputs.some(pattern => pattern.test(cargoOutput));
 }
 
 async function ensureLocalDirectory(path) {
@@ -111,6 +129,79 @@ async function reportPressure({ existing, root, observe, measure, write, now }) 
   return inventory;
 }
 
+// The advisory observes links only. Registered closeout uses its existing stricter handle check.
+async function findUnregisteredHolders(paths) {
+  if (process.platform !== 'linux') throw new Error('unregistered worktree observation requires Linux');
+  const absentLink = error => {
+    if (!['ENOENT', 'ESRCH', 'EACCES', 'EPERM'].includes(error.code)) throw error;
+  };
+  const pending = new Set(paths);
+  for (const pid of await readdir('/proc')) {
+    if (!pending.size) break;
+    if (!/^\d+$/u.test(pid)) continue;
+    const processPath = join('/proc', pid);
+    const fdDirectory = join(processPath, 'fd');
+    const fds = await readdir(fdDirectory).catch(absentLink) ?? [];
+    const links = [join(processPath, 'cwd'), ...fds.map(fd => join(fdDirectory, fd))];
+    for (const link of links) {
+      const target = await readlink(link).catch(absentLink);
+      if (!target?.startsWith('/')) continue;
+      let path = target.replace(/ \(deleted\)$/u, '');
+      while (path !== '/') {
+        pending.delete(path);
+        path = dirname(path);
+      }
+    }
+  }
+  return new Set(paths.filter(path => !pending.has(path)));
+}
+
+async function observeUnregisteredWorktrees({ paths, known, now, measure }) {
+  const hourMs = 3_600_000;
+  const observedAt = now().getTime();
+  const candidates = [];
+  for (const path of paths) {
+    if (known.has(path)) continue;
+    const info = await observeDirectory(path);
+    if (!info?.isDirectory()) continue;
+    const ageMs = observedAt - (info.birthtimeMs || info.ctimeMs);
+    if (ageMs > 3 * hourMs) candidates.push({ path, ageHours: Math.floor(ageMs / hourMs) });
+  }
+  if (!candidates.length) return [];
+  const held = await findUnregisteredHolders(candidates.map(({ path }) => path));
+  const idle = [];
+  for (const candidate of candidates) {
+    if (held.has(candidate.path)) continue;
+    const bytes = await measure(candidate.path).catch(() => null);
+    idle.push({ ...candidate, bytes });
+  }
+  return idle;
+}
+
+async function postWorktreeSweep({ main, candidates }) {
+  const { stdout } = await exec('date', ['-u', '+%Y-%m-%d %H:%M'], { cwd: main });
+  const lines = candidates.map(({ path, ageHours, bytes }) => {
+    const safePath = JSON.stringify(path).replaceAll('`', '\\u0060');
+    const allocation = bytes === null ? 'allocation unavailable' : `${bytes} bytes allocated`;
+    return `- \`${safePath}\`, ${ageHours} h old, ${allocation}.`;
+  });
+  const entry = [
+    `### ${stdout.trim()} UTC — P03-LANE-WORKTREES → P03 ORCH, Systemic — CLAIM — Idle unregistered worktree inventory`,
+    '',
+    `Sweep observed ${candidates.length} unregistered worktree(s) older than three hours with no visible cwd or fd holder. Removal requires an explicit ruling.`,
+    ...lines,
+    '',
+  ].join('\n');
+  const directory = await mkdtemp(join(tmpdir(), 'happier-worktree-sweep-'));
+  try {
+    const file = join(directory, 'entry.md');
+    await writeFile(file, entry, { mode: 0o600 });
+    await exec(process.execPath, ['scripts/board/postBoardEntry.mjs', file], { cwd: main });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
 async function hasOpenHandles(path) {
   if (process.platform !== 'linux') throw new Error('system-wide handle observation requires Linux');
   const args = ['-nP', '-t', '+w', '+D', path];
@@ -130,8 +221,8 @@ async function hasOpenHandles(path) {
 
 const within = (ancestor, path) => path === ancestor || path.startsWith(ancestor + sep);
 const nullList = stdout => stdout.split('\0').filter(Boolean);
-const worktreeFields = listings => listings.split('\0\0').map(nullList);
-const registeredPaths = listings => new Set(worktreeFields(listings).map(([field]) => field?.slice('worktree '.length)));
+const worktreeFields = listings => listings.split('\0\0').map(nullList).filter(fields => fields[0]?.startsWith('worktree '));
+const registeredPaths = listings => new Set(worktreeFields(listings).map(([field]) => field.slice('worktree '.length)));
 
 async function verifyNoMounts(path) {
   if (process.platform !== 'linux') throw new Error('mount observation requires Linux');
@@ -224,7 +315,7 @@ async function closeReleasedWorktree({ record, git, gitBytes, gitEnv, main, comm
         if (protectedName(file)) {
           if (ignored && await isReproducibleIgnoredDependency(path, main, file)) continue;
         } else {
-          if (ignored && ignoredBuildOutput.test(file) && !file.endsWith('/') && !protectedScratch) continue;
+          if (ignored && isReproducibleIgnoredBuildOutput(file, protectedScratch)) continue;
           if (file.startsWith(scratchPrefix) && scratchEvidence.test(file) && !protectedScratch) {
             const info = await lstat(join(path, file));
             if (!info.isFile() || info.nlink !== 1) throw new Error('protected or unclassified content in lane scratch');
@@ -269,7 +360,7 @@ async function closeReleasedWorktree({ record, git, gitBytes, gitEnv, main, comm
 
 export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env = process.env,
   now = () => new Date(), observe = observeWorkerFilesystem, measure = measureBytes,
-  isInUse = hasOpenHandles, write = console.error, includeInventory = true }) {
+  isInUse = hasOpenHandles, write = console.error, includeInventory = true, postUnregistered }) {
   const [operation, lane, ...options] = args;
   if (operation === 'create' && (typeof lane !== 'string' || !lanePattern.test(lane))) {
     throw new Error('invalid lane name');
@@ -306,11 +397,19 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
   if (operation === 'list') return existing;
   const inventory = operation === 'create' || (operation === 'sweep' && includeInventory)
     ? await reportPressure({ existing, root, observe, measure, write, now }) : [];
+  const finish = async result => {
+    if (operation !== 'sweep' || !postUnregistered) return result;
+    const paths = registeredPaths(await git(['worktree', 'list', '--porcelain', '-z'], main));
+    const known = new Set([main, ...(await loadRegistry(registry, main)).map(({ path }) => path)]);
+    const unregistered = await observeUnregisteredWorktrees({ paths, known, now, measure });
+    await postUnregistered({ main, candidates: unregistered });
+    return { ...result, unregistered };
+  };
   if (operation === 'sweep' && existing.length === records.length && !existing.some(record => record.releasedAt)) {
-    return { inventory, removed: [], held: [] };
+    return await finish({ inventory, removed: [], held: [] });
   }
 
-  return await withWorkspaceBundleLock(async ({ assertOwned }) => {
+  const result = await withWorkspaceBundleLock(async ({ assertOwned }) => {
     const saved = await loadRegistry(registry, main);
     const linked = registeredPaths(await git(['worktree', 'list', '--porcelain', '-z'], main));
     const current = saved.filter(record => linked.has(record.path));
@@ -374,11 +473,12 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
     }
     return record;
   }, { lockPath: `${registry}.lock`, env, wait: operation !== 'sweep' });
+  return await finish(result);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    console.log(JSON.stringify(await runLaneWorktreeCommand({ args: process.argv.slice(2) })));
+    console.log(JSON.stringify(await runLaneWorktreeCommand({ args: process.argv.slice(2), postUnregistered: postWorktreeSweep })));
   } catch (error) {
     console.error(`[lane-worktree] ${error.message}`);
     process.exitCode = 1;

@@ -169,6 +169,11 @@ with `./apps/stack/bin/hstack-exec --repo="$lane_path" --target=nl3 -- <command>
 using that absolute path. Existing nested checkouts can still be closed out by
 the owner. Create a sibling checkout for new routed work.
 
+Running `node scripts/workspaces/laneWorktree.mjs sweep` also posts a board
+inventory of unregistered worktrees older than three hours with no observed
+open file descriptor or working directory. Removal of any unregistered
+worktree requires a separate orchestrator ruling.
+
 After the lane relinquishes the checkout and all users have exited, run
 `remove <path>` from outside it for immediate closeout or `release <path>` to
 allow a later pressure sweep. The lane owner or P03 orchestrator must make that

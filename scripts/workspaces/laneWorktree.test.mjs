@@ -74,6 +74,33 @@ test('lane creator materializes only the selected directory and does not enroll 
   assert.equal(await readFile(join(arbitrary, 'source.txt'), 'utf8'), 'base\n');
 });
 
+test('sweep reports old idle unregistered worktrees without closing them', async (t) => {
+  const repo = await fixture(t);
+  const old = join(dirname(repo.repo), 'old-unregistered');
+  const held = join(dirname(repo.repo), 'held-unregistered');
+  for (const path of [old, held]) repo.git('worktree', 'add', '--detach', '--', path);
+  const heldFile = await open(join(held, 'source.txt'), 'r');
+  t.after(() => heldFile.close());
+  const reports = [];
+  let at = new Date();
+  const run = (...args) => runLaneWorktreeCommand({
+    ...repo, args, write() {},
+    now: () => at,
+    measure: async () => 4096,
+    postUnregistered: async ({ candidates }) => reports.push(candidates),
+  });
+  const registered = await run('create', 'LANE-REGISTERED');
+  assert.deepEqual((await run('sweep')).unregistered, []);
+  at = new Date(at.valueOf() + 4 * 3_600_000);
+  const sweep = await run('sweep');
+  assert.deepEqual(sweep.unregistered, [{ path: old, ageHours: 4, bytes: 4096 }]);
+  assert.deepEqual(sweep.removed, []);
+  assert.deepEqual(reports, [[], sweep.unregistered]);
+  for (const path of [old, held, registered.path]) {
+    assert.equal(await readFile(join(path, 'source.txt'), 'utf8'), 'base\n');
+  }
+});
+
 test('a pressure sweep only archives and removes a tree released by its lane', async (t) => {
   const repo = await fixture(t);
   let blockedPath;
@@ -110,7 +137,11 @@ test('a pressure sweep only archives and removes a tree released by its lane', a
 test('full checkout closeout accepts clean tracked fixtures and ignored build outputs', async (t) => {
   const repo = await fixture(t);
   await writeFile(join(repo.repo, 'instrumentation.log'), 'tracked fixture only\n');
-  await writeFile(join(repo.repo, '.gitignore'), 'node_modules/\ndist/\nunknown.bin\n*.sqlite\n');
+  const rustRelease = 'packages/iroh-native/rust/target/x86_64-unknown-linux-gnu/release';
+  const embeddedPolicies = 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts';
+  await writeFile(join(repo.repo, '.gitignore'), [
+    'node_modules/', 'dist/', 'unknown.bin', '*.sqlite', 'packages/iroh-native/rust/target/', embeddedPolicies, '',
+  ].join('\n'));
   repo.git('add', '-f', '--', 'instrumentation.log', '.gitignore');
   repo.git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'closeout fixture');
   const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {}, isInUse: async () => false });
@@ -118,6 +149,11 @@ test('full checkout closeout accepts clean tracked fixtures and ignored build ou
   for (const [file, contents] of [
     ['node_modules/example/index.js', 'dependency'],
     ['dist/index.js', 'compiled output'],
+    [`${rustRelease}/happier-session-holder.d`, 'Cargo dependency output'],
+    [`${rustRelease}/deps/happier_session_holder-9ba2f6ff861e66f6`, 'Cargo binary'],
+    [`${rustRelease}/.fingerprint/happier-session-holder-9ba2f6ff861e66f6/output-bin-happier-session-holder`, 'Cargo diagnostics'],
+    [`${rustRelease}/.fingerprint/happier-session-holder-9ba2f6ff861e66f6/session-transcript.jsonl`, 'protected session transcript'],
+    [embeddedPolicies, 'generated policy input'],
     ['dist/session.sqlite', 'protected ignored database'],
     ['unknown.bin', 'unclassified ignored content'],
   ]) {
@@ -129,6 +165,8 @@ test('full checkout closeout accepts clean tracked fixtures and ignored build ou
   await rm(join(item.path, 'unknown.bin'));
   await assert.rejects(run('remove', item.path), /protected or unclassified content/u);
   await rm(join(item.path, 'dist/session.sqlite'));
+  await assert.rejects(run('remove', item.path), /protected or unclassified content/u);
+  await rm(join(item.path, rustRelease, '.fingerprint/happier-session-holder-9ba2f6ff861e66f6/session-transcript.jsonl'));
   const protectedFile = join(item.path, 'instrumentation.log');
   await writeFile(protectedFile, 'local protected data\n');
   await assert.rejects(run('remove', item.path), /protected or unclassified content/u);
