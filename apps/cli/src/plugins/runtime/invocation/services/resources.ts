@@ -114,6 +114,14 @@ type ObservedPackagedResourceDescriptor = PluginResourceDescriptor & Readonly<{
     digest: PluginUiArtifactDigestV1;
 }>;
 
+type ResourceSnapshot = Readonly<{ bytes: Uint8Array; digest: PluginUiArtifactDigestV1 }>;
+type BoundPluginResourcesService = Omit<PluginResourcesService, 'read'> & {
+    read(...args: Parameters<PluginResourcesService['read']>): Promise<ResourceSnapshot & {
+        kind: PluginResourceKind;
+        contentType: string;
+    }>;
+};
+
 type AdmittedPackagedResource = Readonly<{
     source: 'packaged';
     id: string;
@@ -151,9 +159,9 @@ type DynamicResourceContextState = {
     observedSize: number;
     /** Exact live host bindings retaining a surface mount context. */
     surfaceBindingReferences: number;
-    demandedSnapshot: Readonly<{ bytes: Uint8Array; digest: string }> | null;
+    demandedSnapshot: ResourceSnapshot | null;
     inFlight: {
-        promise: Promise<Readonly<{ bytes: Uint8Array; digest: string }>>;
+        promise: Promise<ResourceSnapshot>;
         controller: AbortController;
         consumers: Set<() => boolean>;
     } | null;
@@ -345,7 +353,7 @@ export type StablePluginResourcesOwner = Readonly<{
     getPluginUiResourceCapability(pluginId: string): PluginUiResourceBindingCapability;
     /** Immutable metadata only; never a byte, path, URL, or cache authority. */
     getPluginBrandAsset(pluginId: string): PluginProjectionBrandAssetV2 | undefined;
-    bind(params: BindPluginResources): PluginResourcesService;
+    bind(params: BindPluginResources): BoundPluginResourcesService;
     /** Settle the plugin's Resource descriptors before exposing synchronous services. */
     preparePlugin(pluginId: string): Promise<void>;
     /**
@@ -353,7 +361,7 @@ export type StablePluginResourcesOwner = Readonly<{
      * Contextual dynamic Resources receive the host-private proof their scope
      * requires; other Resource kinds keep the ordinary synchronous bind path.
      */
-    bindForResource(params: BindPluginResources & Readonly<{ resourceId: string }>): Promise<PluginResourcesService>;
+    bindForResource(params: BindPluginResources & Readonly<{ resourceId: string }>): Promise<BoundPluginResourcesService>;
     /** Applies the canonical Account-change Session-access witness before its cursor is acknowledged. */
     applySessionAccessWitness(params: ResourceSessionAccessWitness): void;
     retirePlugin(pluginId: string): void;
@@ -868,7 +876,7 @@ async function readDynamicBytes(
     requesterContext?: PluginResourceRequesterContext,
     requesterAccountId?: string,
     invalidatedScopes?: DynamicResourceInvalidatedScopes,
-): Promise<Readonly<{ bytes: Uint8Array; digest: string }>> {
+): Promise<ResourceSnapshot> {
     guard();
     if (!await isOccurrenceCurrent()) {
         return fail('plugin_generation_stale', 'Plugin occurrenceId is stale');
@@ -1171,7 +1179,7 @@ export async function createRetainedRunnerPluginResources(
 
     const owner: StablePluginResourcesOwner = liveOwner && dynamicIds.size > 0 ? Object.freeze({
         ...filesOwner,
-        bind(binding: BindPluginResources): PluginResourcesService {
+        bind(binding: BindPluginResources): BoundPluginResourcesService {
             const files = filesOwner.bind(binding);
             const dynamic = liveOwner.bind({
                 ...binding,
@@ -1438,7 +1446,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
     function admitDynamicObservation(
         resource: AdmittedDynamicResource,
         context: DynamicResourceContextState,
-        observed: Readonly<{ bytes: Uint8Array; digest: string }>,
+        observed: ResourceSnapshot,
         accountLifetimeToken: number | null,
     ): boolean {
         if (!isDynamicResourceAccountLifetimeCurrent(resource, accountLifetimeToken)) return false;
@@ -1463,7 +1471,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
             ) return false;
             return isDynamicResourceAccountLifetimeCurrent(dynamic, accountLifetimeToken);
         };
-        let observed: Readonly<{ bytes: Uint8Array; digest: string }>;
+        let observed: ResourceSnapshot;
         const admissionStartedAt = Date.now();
         try {
             const controller = new AbortController();
@@ -1745,7 +1753,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
             readChain?: readonly DynamicResourceContextState[];
             invalidatedScopes?: DynamicResourceInvalidatedScopes;
         }> = {},
-    ): Promise<Readonly<{ bytes: Uint8Array; digest: string }>> {
+    ): Promise<ResourceSnapshot> {
         guard();
         const { preferDemandedSnapshot, readChain = [], invalidatedScopes } = options;
         const parent = readChain.at(-1);
@@ -2222,7 +2230,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
                     const invalidatedScopes = watch.failureWakeDelivered ? undefined : watch.pendingScopes ?? undefined;
                     watch.pendingScopes = undefined;
                     const accountLifetimeToken = captureDynamicResourceAccountLifetime(resource);
-                    let observed: Readonly<{ bytes: Uint8Array; digest: string }>;
+                    let observed: ResourceSnapshot;
                     const joinedEarlierRead = context.inFlight !== null;
                     try {
                         // One shared watch owns its producer callback edge, but
@@ -2989,7 +2997,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
                 ...(sessionAccessAdmission ? { sessionAccessAdmission } : {}),
             });
         },
-        bind(bindParams): PluginResourcesService {
+        bind(bindParams): BoundPluginResourcesService {
             if (!admittedPluginIds.has(bindParams.pluginId)) {
                 return fail('plugin_generation_stale', 'Plugin occurrenceId is stale');
             }

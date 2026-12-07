@@ -418,7 +418,7 @@ describe('Collection refusal refresh cost contract', () => {
                             return 'snapshot';
                         },
                         observe(notify, options) {
-                            return options.accountStorage!.collection(definition).watch({ index: 'by-id', order: 'asc' }, notify);
+                            return options.accountStorage!.collection(definition).watch({ index: 'by-id', order: 'asc' }, () => notify());
                         },
                     },
                 })),
