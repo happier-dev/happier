@@ -653,6 +653,7 @@ describe('machineSpawnNewSession error mapping', () => {
   it.each([
     ['/repo', '/repo/'],
     ['~/repo', '/Users/alice/repo'],
+    ['~/repo ', '/Users/alice/repo '],
     ['~\\repo', '/Users/alice/repo/'],
   ])('keeps equivalent target spellings %s and %s under one custody record', async (firstDirectory, secondDirectory) => {
     machineRpcWithServerScopeMock
@@ -695,6 +696,7 @@ describe('machineSpawnNewSession error mapping', () => {
       ([call]) => call.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE,
     );
     expect(spawnCalls).toHaveLength(1);
+    expect(spawnCalls[0]?.[0].payload.directory).toBe(firstDirectory);
     expect(getPersistenceStorage().getString(spawnCustodyStorageKey)).toContain('"phase":"post_spawn"');
   });
 

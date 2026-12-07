@@ -1,5 +1,9 @@
 import { Metadata } from '@/sync/domains/state/storageTypes';
 
+export function readNonBlankPath(value: unknown): string | null {
+    return typeof value === 'string' && value.trim().length > 0 ? value : null;
+}
+
 /**
  * Resolves a path relative to the root path from metadata.
  * ALL paths are treated as relative to the metadata root, regardless of their format.

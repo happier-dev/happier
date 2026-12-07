@@ -5,16 +5,15 @@ import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
 export const SESSION_REQUESTED_DIRECTORY_ENV = 'HAPPIER_SESSION_REQUESTED_DIRECTORY' as const;
 export const STACK_INVOKED_CWD_ENV = 'HAPPIER_STACK_INVOKED_CWD' as const;
 
-function normalizeNonEmptyString(value: string | undefined | null): string | null {
-    const normalized = typeof value === 'string' ? value.trim() : '';
-    return normalized.length > 0 ? normalized : null;
+function readNonBlankDirectory(value: string | undefined | null): string | null {
+    return typeof value === 'string' && value.trim().length > 0 ? value : null;
 }
 
 function resolveLogicalPwd(params: Readonly<{
     env: NodeJS.ProcessEnv;
     cwd: string;
 }>): string | null {
-    const pwd = normalizeNonEmptyString(params.env.PWD);
+    const pwd = readNonBlankDirectory(params.env.PWD);
     if (!pwd) {
         return null;
     }
@@ -33,7 +32,7 @@ function resolveLogicalPwd(params: Readonly<{
 export function consumeRequestedSessionDirectoryFromEnvironment(
     env: NodeJS.ProcessEnv = process.env,
 ): string | null {
-    const requestedDirectory = normalizeNonEmptyString(env[SESSION_REQUESTED_DIRECTORY_ENV]);
+    const requestedDirectory = readNonBlankDirectory(env[SESSION_REQUESTED_DIRECTORY_ENV]);
     delete env[SESSION_REQUESTED_DIRECTORY_ENV];
     return requestedDirectory;
 }
@@ -44,7 +43,7 @@ export function resolveRequestedSessionDirectory(params?: Readonly<{
     cwd?: string;
 }>): string {
     const env = params?.env ?? process.env;
-    const explicitDirectory = normalizeNonEmptyString(params?.requestedDirectory);
+    const explicitDirectory = readNonBlankDirectory(params?.requestedDirectory);
     if (explicitDirectory) {
         return expandHomeDirPath(explicitDirectory, env);
     }
@@ -55,7 +54,7 @@ export function resolveRequestedSessionDirectory(params?: Readonly<{
         return expandHomeDirPath(requestedDirectory, env);
     }
 
-    const stackInvokedCwd = normalizeNonEmptyString(env[STACK_INVOKED_CWD_ENV]);
+    const stackInvokedCwd = readNonBlankDirectory(env[STACK_INVOKED_CWD_ENV]);
     if (stackInvokedCwd) {
         return expandHomeDirPath(stackInvokedCwd, env);
     }

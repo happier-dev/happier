@@ -26,6 +26,7 @@ import {
     resolveCanonicalCodexBackendMode,
 } from '@/sync/domains/sessionAuthoring/sessionAuthoringNormalization';
 import type { AutomationTemplate } from '@/sync/domains/automations/automationTypes';
+import { readNonBlankPath } from '@/utils/path/pathUtils';
 import type { NewSessionData } from '@/utils/sessions/tempDataStore';
 import { parseCheckoutCreationDraft } from '@/sync/domains/state/newSessionCheckoutDraft';
 import type { NewSessionDraft } from '@/sync/domains/state/persistence';
@@ -258,7 +259,7 @@ function buildNewSessionAuthoringDraftInternal(
 
     return {
         targetType: 'new_session',
-        directory: normalizeRequiredString(params.directory),
+        directory: readNonBlankPath(params.directory) ?? '',
         checkoutCreationDraft: params.checkoutCreationDraft,
         prompt: options.normalizePromptText ? params.prompt.trim() : params.prompt,
         displayText: options.normalizePromptText ? displayTextSource.trim() : displayTextSource,
@@ -743,7 +744,7 @@ export function buildSpawnSessionOptionsFromAuthoringDraft(params: Readonly<{
     return {
         machineId: params.machineId,
         ...(typeof params.serverId === 'string' || params.serverId === null ? { serverId: params.serverId } : {}),
-        directory: normalizeRequiredString(params.draft.directory),
+        directory: readNonBlankPath(params.draft.directory) ?? '',
         ...(params.draft.transcriptStorage ? { transcriptStorage: params.draft.transcriptStorage } : {}),
         ...(typeof params.approvedNewDirectoryCreation === 'boolean'
             ? { approvedNewDirectoryCreation: params.approvedNewDirectoryCreation }

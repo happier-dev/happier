@@ -117,11 +117,10 @@ export function normalizeSpawnSessionDirectory(
   directory: string,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  const trimmed = directory.trim();
-  if (!trimmed) {
+  if (!directory.trim()) {
     return '';
   }
-  return expandHomeDirPath(trimmed, env);
+  return expandHomeDirPath(directory, env);
 }
 
 const SPAWN_SESSION_OPTION_KEYS = [
