@@ -110,14 +110,28 @@ function readAesBase64DecryptWorkerThresholdBytes(): number {
     return Math.max(0, Math.min(64 * 1024 * 1024, parsed));
 }
 
-function estimateBase64PayloadBytes(value: string): number {
-    return Math.floor(String(value ?? '').replace(/\s/g, '').length * 3 / 4);
+function hasBase64PayloadAtLeastBytes(value: string, thresholdBytes: number): boolean {
+    if (thresholdBytes <= 0) return true;
+    const raw = typeof value === 'string' ? value : String(value ?? '');
+    // Stripping whitespace can only shrink the decoded byte count, so small strings settle in O(1) without regex copies.
+    if (Math.floor((raw.length * 3) / 4) < thresholdBytes) return false;
+    let nonWhitespace = 0;
+    for (let i = 0; i < raw.length; i += 1) {
+        const code = raw.charCodeAt(i);
+        if (code === 32 || (code >= 9 && code <= 13) || (code >= 160 && /\s/.test(raw[i]!))) continue;
+        nonWhitespace += 1;
+        if (Math.floor((nonWhitespace * 3) / 4) >= thresholdBytes) return true;
+    }
+    return false;
 }
 
 function shouldUseLargePayloadAesBase64Path(values: readonly string[]): boolean {
     const threshold = readAesBase64DecryptWorkerThresholdBytes();
     if (threshold <= 0) return values.length > 0;
-    return values.some((value) => estimateBase64PayloadBytes(value) >= threshold);
+    for (let i = 0; i < values.length; i += 1) {
+        if (hasBase64PayloadAtLeastBytes(values[i]!, threshold)) return true;
+    }
+    return false;
 }
 
 async function mapWithConcurrency<T, R>(
@@ -305,6 +319,7 @@ export class AES256Encryption implements Encryptor, Decryptor {
     private readonly encryptString: AesStringCryptoAdapter['encryptString'];
     private readonly decryptString: AesStringCryptoAdapter['decryptString'];
     private readonly webOpener: ReturnType<typeof createWebSessionDataKeyOpener>;
+    private webEncryptKey: Promise<CryptoKey> | undefined;
     private readonly nativeCryptoWorker?: NativeJsonDecryptWorkerBinding;
     readonly decryptBase64?: Base64DecryptFunction;
 
@@ -342,14 +357,51 @@ export class AES256Encryption implements Encryptor, Decryptor {
             ciphertext: parts.payload.subarray(SESSION_DATA_KEY_NONCE_BYTES) });
     }
 
+    private getWebEncryptKey(): Promise<CryptoKey> {
+        this.webEncryptKey ??= globalThis.crypto.subtle.importKey(
+            'raw',
+            new Uint8Array(this.secretKey),
+            { name: 'AES-GCM' },
+            false,
+            ['encrypt'],
+        ).catch((error) => {
+            this.webEncryptKey = undefined;
+            throw error;
+        });
+        return this.webEncryptKey;
+    }
+
     async encrypt(data: any[], options: EncryptOptions = {}): Promise<Uint8Array[]> {
         if (options.contentCodec === 'session-message') {
             return await mapWithConcurrency(data, this.batchConcurrencyLimit, value => sealSessionMessageContent(value, this.secretKey));
         }
+        const canUseCachedWebSealer = Boolean(
+            this.webOpener
+            && this.encryptString === encryptAESGCMString
+            && typeof globalThis.crypto?.subtle?.importKey === 'function'
+            && typeof globalThis.crypto?.subtle?.encrypt === 'function',
+        );
         return syncPerformanceTelemetry.measureAsync(
             'sync.encryption.crypto.aes.encrypt',
             { items: data.length, concurrency: this.batchConcurrencyLimit },
             async () => {
+                if (canUseCachedWebSealer) {
+                    const key = await this.getWebEncryptKey();
+                    return await mapWithConcurrency(data, this.batchConcurrencyLimit, async (item) => {
+                        const plaintext = encodeUTF8(serializeSessionDataKeyValue(item));
+                        const iv = new Uint8Array(getRandomBytes(SESSION_DATA_KEY_NONCE_BYTES));
+                        const ciphertext = await globalThis.crypto.subtle.encrypt(
+                            { name: 'AES-GCM', iv },
+                            key,
+                            new Uint8Array(plaintext),
+                        );
+                        const ciphertextBytes = new Uint8Array(ciphertext);
+                        const payload = new Uint8Array(iv.length + ciphertextBytes.length);
+                        payload.set(iv, 0);
+                        payload.set(ciphertextBytes, iv.length);
+                        return frameSessionDataKeyBundleV0(payload);
+                    });
+                }
                 return await mapWithConcurrency(data, this.batchConcurrencyLimit, async (item) => {
                     // Serialize to JSON string first
                     const encrypted = decodeBase64(
@@ -382,46 +434,48 @@ export class AES256Encryption implements Encryptor, Decryptor {
         );
     }
 
+    private async decryptSingleBundle(item: Uint8Array, index: number, options: DecryptOptions): Promise<any | null> {
+        let decryptedString: string | null;
+        try {
+            const parts = readSessionDataKeyBundle(item);
+            if (parts.status !== 'ready') {
+                options.onAuthenticationFailure?.(index);
+                return null;
+            }
+            if (parts.version === 1) {
+                const opened = this.webOpener
+                    ? await this.webOpener.openBundle(parts)
+                    : await openSessionMessageContent(item, this.secretKey);
+                if (opened.status === 'authentication_failed' || opened.status === 'unsupported') options.onAuthenticationFailure?.(index);
+                return opened.status === 'authenticated' ? opened.value : null;
+            }
+            decryptedString = this.webOpener && this.decryptString === decryptAESGCMString
+                ? decodeUTF8(await this.webOpener.openPayload(parts.payload)).trim()
+                : await this.decryptString(encodeBase64(parts.payload), this.secretKeyB64);
+        } catch (error) {
+            options.onAuthenticationFailure?.(index);
+            return null;
+        }
+        if (decryptedString === null) {
+            options.onAuthenticationFailure?.(index);
+            return null;
+        }
+        const result = parseSessionDataKeyValue(decryptedString);
+        return result.status === 'authenticated' ? result.value : null;
+    }
+
     private async decryptReference(data: readonly Uint8Array[], options: DecryptOptions = {}): Promise<(any | null)[]> {
-        return await mapWithConcurrency(data, this.batchConcurrencyLimit, async (item, index) => {
-            let decryptedString: string | null;
-            try {
-                const parts = readSessionDataKeyBundle(item);
-                if (parts.status !== 'ready') {
-                    options.onAuthenticationFailure?.(index);
-                    return null;
-                }
-                if (parts.version === 1) {
-                    const opened = this.webOpener
-                        ? await this.webOpener.openBundle(parts)
-                        : await openSessionMessageContent(item, this.secretKey);
-                    if (opened.status === 'authentication_failed' || opened.status === 'unsupported') options.onAuthenticationFailure?.(index);
-                    return opened.status === 'authenticated' ? opened.value : null;
-                }
-                decryptedString = this.webOpener && this.decryptString === decryptAESGCMString
-                    ? new TextDecoder().decode(await this.webOpener.openPayload(parts.payload)).trim()
-                    : await this.decryptString(encodeBase64(parts.payload), this.secretKeyB64);
-            } catch (error) {
-                options.onAuthenticationFailure?.(index);
-                return null;
-            }
-            if (decryptedString === null) {
-                options.onAuthenticationFailure?.(index);
-                return null;
-            }
-            const result = parseSessionDataKeyValue(decryptedString);
-            return result.status === 'authenticated' ? result.value : null;
-        });
+        return await mapWithConcurrency(data, this.batchConcurrencyLimit, (item, index) => this.decryptSingleBundle(item, index, options));
     }
 
     private async decryptBase64Reference(data: readonly string[], options: DecryptOptions = {}): Promise<(any | null)[]> {
-        const hasLargePayload = shouldUseLargePayloadAesBase64Path(data);
+        const thresholdBytes = readAesBase64DecryptWorkerThresholdBytes();
+        const hasLargePayload = thresholdBytes <= 0
+            ? data.length > 0
+            : data.some((value) => hasBase64PayloadAtLeastBytes(value, thresholdBytes));
         const decryptOne = async (item: string, index: number): Promise<any | null> => {
             try {
-                const decrypted = await this.decryptReference([decodeBase64(item, 'base64')], {
-                    onAuthenticationFailure: () => options.onAuthenticationFailure?.(index),
-                });
-                return decrypted.length > 0 ? decrypted[0] : null;
+                return await this.decryptSingleBundle(decodeBase64(item, 'base64'), index, options);
             } catch {
                 options.onAuthenticationFailure?.(index);
                 return null;
@@ -433,7 +487,7 @@ export class AES256Encryption implements Encryptor, Decryptor {
         const results: (any | null)[] = [];
         for (const item of data) {
             results.push(await decryptOne(item, results.length));
-            if (estimateBase64PayloadBytes(item) >= readAesBase64DecryptWorkerThresholdBytes()) {
+            if (hasBase64PayloadAtLeastBytes(item, thresholdBytes)) {
                 await yieldToEventLoop();
             }
         }

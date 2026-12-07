@@ -161,6 +161,7 @@ export interface Project {
 class ProjectManager {
     private static readonly MAX_SCM_OPERATION_LOG = 200;
     private projects: Map<string, Project> = new Map();
+    private projectSessionIdSets: Map<string, Set<string>> = new Map();
     private projectKeyToId: Map<string, string> = new Map();
     /**
      * The key each Project was registered under. A key string follows how its Home id resolves, which
@@ -248,6 +249,7 @@ class ProjectManager {
             };
 
             this.projects.set(projectId, project);
+            this.projectSessionIdSets.set(projectId, new Set());
             this.projectKeyToId.set(keyString, projectId);
             this.registeredKeyByProjectId.set(projectId, keyString);
             
@@ -304,28 +306,38 @@ class ProjectManager {
 
         // Remove session from previous project if it was in one
         const previousProjectId = this.sessionToProject.get(session.id);
-        if (previousProjectId && previousProjectId !== project.id) {
+        if (previousProjectId === project.id) {
+            return;
+        }
+        if (previousProjectId) {
             const previousProject = this.projects.get(previousProjectId);
-            if (previousProject) {
+            const previousSessionIdSet = this.projectSessionIdSets.get(previousProjectId);
+            if (previousProject && previousSessionIdSet?.delete(session.id)) {
                 const index = previousProject.sessionIds.indexOf(session.id);
                 if (index !== -1) {
                     previousProject.sessionIds.splice(index, 1);
-                    if (previousProject.scmOperationInFlight?.sessionId === session.id) {
-                        previousProject.scmOperationInFlight = null;
-                        this.publishScmSnapshotChange(previousProject.key);
-                    }
-                    previousProject.updatedAt = Date.now();
-                    
-                    // Remove empty projects
-                    if (previousProject.sessionIds.length === 0) {
-                        this.removeProject(previousProjectId);
-                    }
+                }
+                if (previousProject.scmOperationInFlight?.sessionId === session.id) {
+                    previousProject.scmOperationInFlight = null;
+                    this.publishScmSnapshotChange(previousProject.key);
+                }
+                previousProject.updatedAt = Date.now();
+
+                // Remove empty projects
+                if (previousProject.sessionIds.length === 0) {
+                    this.removeProject(previousProjectId);
                 }
             }
         }
 
         // Add session to new project if not already there
-        if (!project.sessionIds.includes(session.id)) {
+        let sessionIdSet = this.projectSessionIdSets.get(project.id);
+        if (!sessionIdSet) {
+            sessionIdSet = new Set(project.sessionIds);
+            this.projectSessionIdSets.set(project.id, sessionIdSet);
+        }
+        if (!sessionIdSet.has(session.id)) {
+            sessionIdSet.add(session.id);
             project.sessionIds.push(session.id);
             project.updatedAt = Date.now();
         }
@@ -349,14 +361,17 @@ class ProjectManager {
         }
 
         // Remove session from project
-        const index = project.sessionIds.indexOf(sessionId);
-        if (index !== -1) {
-            project.sessionIds.splice(index, 1);
-            if (project.scmOperationInFlight?.sessionId === sessionId) {
-                project.scmOperationInFlight = null;
-                this.publishScmSnapshotChange(project.key);
+        const sessionIdSet = this.projectSessionIdSets.get(projectId);
+        if (sessionIdSet ? sessionIdSet.delete(sessionId) : true) {
+            const index = project.sessionIds.indexOf(sessionId);
+            if (index !== -1) {
+                project.sessionIds.splice(index, 1);
+                if (project.scmOperationInFlight?.sessionId === sessionId) {
+                    project.scmOperationInFlight = null;
+                    this.publishScmSnapshotChange(project.key);
+                }
+                project.updatedAt = Date.now();
             }
-            project.updatedAt = Date.now();
         }
 
         this.sessionToProject.delete(sessionId);
@@ -381,6 +396,7 @@ class ProjectManager {
         if (keyString !== undefined && this.projectKeyToId.get(keyString) === projectId) this.projectKeyToId.delete(keyString);
         this.registeredKeyByProjectId.delete(projectId);
         this.projects.delete(projectId);
+        this.projectSessionIdSets.delete(projectId);
 
         // Remove session mappings
         for (const sessionId of project.sessionIds) {
@@ -417,13 +433,45 @@ class ProjectManager {
     ): void {
         const serverId = String(serverIdRaw ?? '').trim() || 'unknown';
         // Track which sessions are still active
-        const activeSessionIds = new Set(sessions.map(s => s.id));
-        
-        // Remove sessions that are no longer in the list
-        const currentSessionIds = new Set(this.sessionToProject.keys());
-        for (const sessionId of currentSessionIds) {
-            if (!activeSessionIds.has(sessionId)) {
-                this.removeSession(sessionId);
+        const activeSessionIds = new Set<string>();
+        for (let i = 0; i < sessions.length; i += 1) {
+            activeSessionIds.add(sessions[i]!.id);
+        }
+
+        // Batch-remove sessions that are no longer in the list per affected project (O(N) instead of O(R*K))
+        const removedByProjectId = new Map<string, Set<string>>();
+        for (const [sessionId, projectId] of this.sessionToProject) {
+            if (activeSessionIds.has(sessionId)) continue;
+            let removed = removedByProjectId.get(projectId);
+            if (!removed) {
+                removed = new Set<string>();
+                removedByProjectId.set(projectId, removed);
+            }
+            removed.add(sessionId);
+        }
+        for (const [projectId, removedIds] of removedByProjectId) {
+            for (const sessionId of removedIds) {
+                this.sessionToProject.delete(sessionId);
+            }
+            const project = this.projects.get(projectId);
+            if (!project) continue;
+            const sessionIdSet = this.projectSessionIdSets.get(projectId);
+            if (sessionIdSet) {
+                for (const sessionId of removedIds) {
+                    sessionIdSet.delete(sessionId);
+                }
+            }
+            const retained = project.sessionIds.filter((id) => !removedIds.has(id));
+            if (retained.length !== project.sessionIds.length) {
+                project.sessionIds = retained;
+                if (project.scmOperationInFlight && removedIds.has(project.scmOperationInFlight.sessionId)) {
+                    project.scmOperationInFlight = null;
+                    this.publishScmSnapshotChange(project.key);
+                }
+                project.updatedAt = Date.now();
+            }
+            if (project.sessionIds.length === 0) {
+                this.removeProject(projectId);
             }
         }
 
@@ -963,6 +1011,7 @@ class ProjectManager {
     clear(): void {
         const changedKeys = [...this.projects.values()].map(project => project.key);
         this.projects.clear();
+        this.projectSessionIdSets.clear();
         this.projectKeyToId.clear();
         this.registeredKeyByProjectId.clear();
         this.sessionToProject.clear();

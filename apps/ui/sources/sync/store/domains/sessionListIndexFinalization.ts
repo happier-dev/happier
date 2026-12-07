@@ -159,6 +159,17 @@ const currentProjectionByRows = new WeakMap<object, Readonly<{
     index: ReadonlyArray<SessionListIndexItem>;
 }>>();
 
+const membershipSetCache = new WeakMap<readonly string[], ReadonlySet<string>>();
+
+function getMembershipSet(membership: readonly string[]): ReadonlySet<string> {
+    let set = membershipSetCache.get(membership);
+    if (!set) {
+        set = new Set(membership);
+        membershipSetCache.set(membership, set);
+    }
+    return set;
+}
+
 function isProjectionProvenCurrent(
     rows: object | undefined,
     membership: readonly string[] | undefined,
@@ -210,9 +221,12 @@ export function doesActiveSessionListIndexProjectionNeedRepair(
         && baseline.state.sessionListIndexByServerId?.[activeServerId] === index
         && isProjectionProvenCurrent(previousRows, membership, index)
     ) {
+        let membershipSet: ReadonlySet<string> | undefined;
         for (const sessionId of baseline.changedSessionIds) {
             if (isUserFacingRow(previousRows?.[sessionId]) === isUserFacingRow(rows[sessionId])) continue;
-            if (membership?.includes(sessionId)) return true;
+            if (!membership || membership.length === 0) continue;
+            membershipSet ??= getMembershipSet(membership);
+            if (membershipSet.has(sessionId)) return true;
         }
         currentProjectionByRows.set(rows, { membership, index });
         return false;

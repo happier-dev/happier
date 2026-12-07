@@ -180,16 +180,130 @@ export type VisibleSessionListProjection = Readonly<{
     conditionValueCounts?: SessionListConditionValueCounts;
 }>;
 
+type SourceSessionIndex = {
+    bySessionId: Map<string, Extract<SessionListIndexItem, { type: 'session' }>[]>;
+    homeIds: readonly string[];
+};
+
+const EMPTY_STRING_ARRAY: readonly string[] = Object.freeze([]);
+const sourceSessionIndexCache = new WeakMap<readonly SessionListIndexItem[], SourceSessionIndex>();
+
+function getSourceSessionIndex(items: readonly SessionListIndexItem[] | null | undefined): SourceSessionIndex | null {
+    if (!items || items.length === 0) return null;
+    let index = sourceSessionIndexCache.get(items);
+    if (!index) {
+        const bySessionId = new Map<string, Extract<SessionListIndexItem, { type: 'session' }>[]>();
+        const homeIdSet = new Set<string>();
+        for (let i = 0; i < items.length; i += 1) {
+            const item = items[i]!;
+            if (item.serverId) homeIdSet.add(item.serverId);
+            if (item.type !== 'session') continue;
+            let list = bySessionId.get(item.sessionId);
+            if (!list) {
+                list = [item];
+                bySessionId.set(item.sessionId, list);
+            } else {
+                list.push(item);
+            }
+        }
+        index = {
+            bySessionId,
+            homeIds: homeIdSet.size === 0 ? EMPTY_STRING_ARRAY : Array.from(homeIdSet),
+        };
+        sourceSessionIndexCache.set(items, index);
+    }
+    return index;
+}
+
+function collectDefaultHomeIds(
+    sourceIndex: SourceSessionIndex | null,
+    workflowRuns: ComputeVisibleSessionListIndexParams['workflowRuns'],
+): readonly string[] {
+    const sourceHomeIds = sourceIndex?.homeIds ?? EMPTY_STRING_ARRAY;
+    if (!workflowRuns || workflowRuns.length === 0) return sourceHomeIds;
+    let seen: Set<string> | null = null;
+    for (let i = 0; i < workflowRuns.length; i += 1) {
+        const serverId = workflowRuns[i]!.serverId;
+        if (!serverId) continue;
+        if (seen) {
+            seen.add(serverId);
+        } else if (!sourceHomeIds.includes(serverId)) {
+            seen = new Set(sourceHomeIds);
+            seen.add(serverId);
+        }
+    }
+    return seen ? Array.from(seen) : sourceHomeIds;
+}
+
+const MAX_SESSION_MEMBERSHIP_OVERLAY_DEPTH = 32;
+
+class OverlayReadonlyMap<K, V> implements ReadonlyMap<K, V> {
+    readonly size: number;
+    readonly depth: number;
+
+    constructor(
+        private readonly base: ReadonlyMap<K, V>,
+        private readonly overrides: ReadonlyMap<K, V>,
+        addedCount: number,
+    ) {
+        this.size = base.size + addedCount;
+        this.depth = (base instanceof OverlayReadonlyMap ? base.depth : 0) + 1;
+    }
+
+    get(key: K): V | undefined {
+        const value = this.overrides.get(key);
+        if (value !== undefined || this.overrides.has(key)) return value;
+        return this.base.get(key);
+    }
+
+    has(key: K): boolean {
+        return this.overrides.has(key) || this.base.has(key);
+    }
+
+    *entries(): MapIterator<[K, V]> {
+        for (const [key, value] of this.base.entries()) {
+            if (this.overrides.has(key)) {
+                yield [key, this.overrides.get(key)!];
+            } else {
+                yield [key, value];
+            }
+        }
+        for (const [key, value] of this.overrides.entries()) {
+            if (!this.base.has(key)) yield [key, value];
+        }
+    }
+
+    *keys(): MapIterator<K> {
+        for (const [key] of this.entries()) yield key;
+    }
+
+    *values(): MapIterator<V> {
+        for (const [, value] of this.entries()) yield value;
+    }
+
+    [Symbol.iterator](): MapIterator<[K, V]> {
+        return this.entries();
+    }
+
+    forEach(callbackfn: (value: V, key: K, map: ReadonlyMap<K, V>) => void, thisArg?: unknown): void {
+        for (const [key, value] of this.entries()) {
+            callbackfn.call(thisArg, value, key, this);
+        }
+    }
+}
+
 function projectWorkMembership(params: ComputeVisibleSessionListIndexParams): SessionListWorkMembershipProjection {
     const nowMs = params.nowMs ?? Date.now();
     const previous = params.previousMembership;
-    const defaultHomeIds = params.workFilter ? [] : [...new Set([...(params.source ?? []).flatMap(item => item.serverId ? [item.serverId] : []),
-        ...params.workflowRuns?.map(run => run.serverId) ?? []])];
+    const sourceIndex = getSourceSessionIndex(params.source);
+    const defaultHomeIds = params.workFilter
+        ? EMPTY_STRING_ARRAY
+        : collectDefaultHomeIds(sourceIndex, params.workflowRuns);
     const filter = params.workFilter ?? (previous && previous.filterInput === undefined
         && previous.filter.homeServerIds.length === defaultHomeIds.length
         && defaultHomeIds.every(id => previous.filter.homeServerIds.includes(id)) ? previous.filter : normalizeSessionListFilterV1({ scope: 'all_accessible',
         startedBy: ['you', 'triggers', 'agents'],
-        homeServerIds: defaultHomeIds,
+        homeServerIds: [...defaultHomeIds],
     }));
     const sameFilter = previous?.filter === filter && previous?.spaceMembership === params.spaceMembership;
     const readsSourceKind = filter.source !== 'all'
@@ -198,37 +312,23 @@ function projectWorkMembership(params: ComputeVisibleSessionListIndexParams): Se
         && previous?.workspaceRefsServerId === params.workspaceRefsServerId;
     const usesProjects = [filter, params.spaceMembership?.filter].some(value => Boolean(value?.projects && value.projects.include.length + value.projects.exclude.length));
     const usesStatus = [filter, params.spaceMembership?.filter].some(value => Boolean(value?.statuses?.include.length || value?.statuses?.exclude.length));
-    const sessionPredicates = new Map<string, ReturnType<typeof compileSessionListRowLocalFilter>>();
-    const sessions = new Map<string, SessionMembership>();
     const sessionProjectKeyResolver = previous && sameProjects ? previous.projectKeyResolver
         : createSessionProjectKeyResolverV1(params.workspaceRefs, workspaceRefResolutionContextV1());
-    const ordinaryKeys = new Set((params.source ?? []).flatMap(item => item.type === 'session'
-        ? [JSON.stringify([item.serverId ?? '', item.sessionId])] : []));
-    const heldSource = params.includeNeedsYouEverywhere ? [...params.source ?? [], ...params.attentionSource ?? []] : params.source ?? [];
-    const admit = (item: SessionListIndexItem): void => {
-        if (item.type !== 'session') return;
-        const key = JSON.stringify([item.serverId ?? '', item.sessionId]);
-        if (sessions.has(key)) return;
+
+    const evaluateSessionEntry = (
+        item: Extract<SessionListIndexItem, { type: 'session' }>,
+        key: string,
+        ordinary: boolean,
+        resolvePredicate: (serverId: string) => ReturnType<typeof compileSessionListRowLocalFilter>,
+    ): SessionMembership | null => {
         const serverId = item.serverId ?? '';
-        const ordinary = ordinaryKeys.has(key);
         if (!ordinary && !filter.homeServerIds.some(home => (resolveServerProfileScopeIdForIdentifier(home) || home)
-            === (resolveServerProfileScopeIdForIdentifier(serverId) || serverId))) return;
+            === (resolveServerProfileScopeIdForIdentifier(serverId) || serverId))) return null;
         const row = params.resolveSessionRow(serverId, item.sessionId);
         const viewerAccountId = params.viewerAccountIdByServerId?.get(resolveServerProfileScopeIdForIdentifier(serverId) || serverId);
         const sectionId = params.sessionFolderAssignmentsBySessionKey?.[key];
         const tagIds = params.sessionTagIdsBySessionKey?.[key];
-        const scopeId = resolveServerProfileScopeIdForIdentifier(serverId) || serverId;
-        const sectionProof = params.querySectionIdsByServerId?.get(scopeId);
-        const previousProof = previous?.querySectionIdsByServerId?.get(scopeId);
-        const sameProof = sectionProof === previousProof || Boolean(sectionProof && previousProof
-            && sectionProof.length === previousProof.length && sectionProof.every((id, index) => id === previousProof[index]));
-        let predicate = sessionPredicates.get(serverId);
-        if (!predicate) {
-            predicate = sameFilter && sameProof ? previous?.sessionPredicates.get(serverId) : undefined;
-            predicate ??= params.spaceMembership ? compileSessionListSpaceFilter(filter, serverId, params.spaceMembership, sectionProof)
-                : compileSessionListRowLocalFilter(filter, serverId, sectionProof);
-            sessionPredicates.set(serverId, predicate);
-        }
+        const predicate = resolvePredicate(serverId);
         const old = previous?.sessions.get(key);
         const sourceKind = !readsSourceKind ? undefined : item.storageKind
             ?? (old?.row === row && old.storageKind === item.storageKind && old.sourceKind !== undefined
@@ -248,22 +348,116 @@ function projectWorkMembership(params: ComputeVisibleSessionListIndexParams): Se
             ? old?.row === row && old.viewerAccountId === viewerAccountId && previous?.nowMs === nowMs && old.status
                 ? old.status : readSessionListRowWorkStatus(row, nowMs).status
             : undefined;
-        sessions.set(key, unchanged && old.status === status && old.sourceKind === sourceKind ? old
-            : { row, storageKind: item.storageKind, sourceKind, sectionId, tagIds, viewerAccountId, match, ordinary, status });
+        return unchanged && old.status === status && old.sourceKind === sourceKind ? old
+            : { row, storageKind: item.storageKind, sourceKind, sectionId, tagIds, viewerAccountId, match, ordinary, status };
     };
+
+    const buildPredicate = (serverId: string): ReturnType<typeof compileSessionListRowLocalFilter> => {
+        const scopeId = resolveServerProfileScopeIdForIdentifier(serverId) || serverId;
+        const sectionProof = params.querySectionIdsByServerId?.get(scopeId);
+        const previousProof = previous?.querySectionIdsByServerId?.get(scopeId);
+        const sameProof = sectionProof === previousProof || Boolean(sectionProof && previousProof
+            && sectionProof.length === previousProof.length && sectionProof.every((id, index) => id === previousProof[index]));
+        const retained = sameFilter && sameProof ? previous?.sessionPredicates.get(serverId) : undefined;
+        return retained ?? (params.spaceMembership ? compileSessionListSpaceFilter(filter, serverId, params.spaceMembership, sectionProof)
+            : compileSessionListRowLocalFilter(filter, serverId, sectionProof));
+    };
+
     const changed = params.rowOnlyChangeSinceMembership;
     if (changed && previous && sameFilter && sameProjects && previous.nowMs === nowMs
         && previous.workflowRunUnderSessionId === params.workflowRunUnderSessionId) {
         // Only rows changed since `previous`, every other input is the same: re-admit those entries alone,
-        // in source order, and keep every other entry, predicate and Run as they are.
-        for (const [serverId, predicate] of previous.sessionPredicates) sessionPredicates.set(serverId, predicate);
-        for (const [key, entry] of previous.sessions) sessions.set(key, entry);
-        const changedItems = heldSource.filter(item => item.type === 'session' && changed.has(item.sessionId));
-        for (const item of changedItems) if (item.type === 'session') sessions.delete(JSON.stringify([item.serverId ?? '', item.sessionId]));
-        for (const item of changedItems) admit(item);
-        return { ...previous, sessions, sessionPredicates };
+        // in source order, and keep every other entry, predicate and Run without scanning the full source.
+        const attentionIndex = params.includeNeedsYouEverywhere
+            ? getSourceSessionIndex(params.attentionSource)
+            : null;
+        let nextPredicates: ReadonlyMap<string, ReturnType<typeof compileSessionListRowLocalFilter>> = previous.sessionPredicates;
+        let mutablePredicates: Map<string, ReturnType<typeof compileSessionListRowLocalFilter>> | null = null;
+        const resolveIncrementalPredicate = (serverId: string) => {
+            const existing = (mutablePredicates ?? nextPredicates).get(serverId);
+            if (existing) return existing;
+            const compiled = buildPredicate(serverId);
+            if (!mutablePredicates) {
+                mutablePredicates = new Map(previous.sessionPredicates);
+                nextPredicates = mutablePredicates;
+            }
+            mutablePredicates.set(serverId, compiled);
+            return compiled;
+        };
+        const seenChangedKeys = new Set<string>();
+        const incrementalState: { overrides: Map<string, SessionMembership> | null; addedCount: number } = {
+            overrides: null,
+            addedCount: 0,
+        };
+        const visitChanged = (item: Extract<SessionListIndexItem, { type: 'session' }>, ordinary: boolean) => {
+            const key = JSON.stringify([item.serverId ?? '', item.sessionId]);
+            if (seenChangedKeys.has(key)) return;
+            seenChangedKeys.add(key);
+            const nextEntry = evaluateSessionEntry(item, key, ordinary, resolveIncrementalPredicate);
+            if (!nextEntry) return;
+            const prevEntry = previous.sessions.get(key);
+            if (nextEntry === prevEntry) return;
+            if (!incrementalState.overrides) incrementalState.overrides = new Map<string, SessionMembership>();
+            if (prevEntry === undefined && !incrementalState.overrides.has(key)) incrementalState.addedCount += 1;
+            incrementalState.overrides.set(key, nextEntry);
+        };
+        for (const sessionId of changed) {
+            const matches = sourceIndex?.bySessionId.get(sessionId);
+            if (matches) {
+                for (let i = 0; i < matches.length; i += 1) visitChanged(matches[i]!, true);
+            }
+        }
+        if (attentionIndex) {
+            for (const sessionId of changed) {
+                const matches = attentionIndex.bySessionId.get(sessionId);
+                if (!matches) continue;
+                const ordinaryMatches = sourceIndex?.bySessionId.get(sessionId);
+                for (let i = 0; i < matches.length; i += 1) {
+                    const item = matches[i]!;
+                    const serverId = item.serverId ?? '';
+                    const isOrdinary = Boolean(ordinaryMatches?.some(candidate => (candidate.serverId ?? '') === serverId));
+                    visitChanged(item, isOrdinary);
+                }
+            }
+        }
+        let nextSessions: ReadonlyMap<string, SessionMembership> = previous.sessions;
+        const resolvedOverrides = incrementalState.overrides;
+        if (resolvedOverrides) {
+            if (previous.sessions instanceof OverlayReadonlyMap && previous.sessions.depth >= MAX_SESSION_MEMBERSHIP_OVERLAY_DEPTH) {
+                const compacted = new Map<string, SessionMembership>(previous.sessions);
+                for (const [key, value] of resolvedOverrides) compacted.set(key, value);
+                nextSessions = compacted;
+            } else {
+                nextSessions = new OverlayReadonlyMap(previous.sessions, resolvedOverrides, incrementalState.addedCount);
+            }
+        }
+        if (nextSessions === previous.sessions && nextPredicates === previous.sessionPredicates) {
+            return previous;
+        }
+        return { ...previous, sessions: nextSessions, sessionPredicates: nextPredicates };
     }
-    for (const item of heldSource) admit(item);
+
+    const sessionPredicates = new Map<string, ReturnType<typeof compileSessionListRowLocalFilter>>();
+    const resolveFullPredicate = (serverId: string) => {
+        let predicate = sessionPredicates.get(serverId);
+        if (!predicate) {
+            predicate = buildPredicate(serverId);
+            sessionPredicates.set(serverId, predicate);
+        }
+        return predicate;
+    };
+    const sessions = new Map<string, SessionMembership>();
+    const admit = (item: SessionListIndexItem, ordinary: boolean): void => {
+        if (item.type !== 'session') return;
+        const key = JSON.stringify([item.serverId ?? '', item.sessionId]);
+        if (sessions.has(key)) return;
+        const entry = evaluateSessionEntry(item, key, ordinary, resolveFullPredicate);
+        if (entry) sessions.set(key, entry);
+    };
+    for (const item of params.source ?? []) admit(item, true);
+    if (params.includeNeedsYouEverywhere) {
+        for (const item of params.attentionSource ?? []) admit(item, false);
+    }
     const runPredicate = previous && sameFilter && previous.workflowRunUnderSessionId === params.workflowRunUnderSessionId ? previous.runPredicate : (() => {
         const refinement = compileWorkflowRunSessionListFilter(filter);
         const space = params.spaceMembership;
@@ -1670,19 +1864,34 @@ export function keepVisibleSessionListProjectionForRowChanges(input: Readonly<{
     const membership = projectWorkMembership({ ...params, previousMembership: previous.membership,
         rowOnlyChangeSinceMembership: changedSessionIds });
     const seen = new Set<string>();
-    for (const item of [...params.source ?? [], ...params.attentionSource ?? []]) {
-        if (item.type !== 'session' || !changedSessionIds.has(item.sessionId)) continue;
+    const checkItem = (item: Extract<SessionListIndexItem, { type: 'session' }>): boolean => {
         const key = JSON.stringify([item.serverId ?? '', item.sessionId]);
-        if (seen.has(key)) continue;
+        if (seen.has(key)) return true;
         seen.add(key);
-        if (!isSameSessionMembershipEntry(previous.membership.sessions.get(key), membership.sessions.get(key))) return null;
+        if (!isSameSessionMembershipEntry(previous.membership.sessions.get(key), membership.sessions.get(key))) return false;
         const before = input.resolvePreviousSessionRow(item.serverId, item.sessionId);
         const after = params.resolveSessionRow(item.serverId, item.sessionId);
-        if (before === after) continue;
-        if (!before || !after) return null;
+        if (before === after) return true;
+        if (!before || !after) return false;
         const beforeFacts = readVisibleSessionListRowFacts(item, before, params, nowMs);
         const afterFacts = readVisibleSessionListRowFacts(item, after, params, nowMs);
-        if (beforeFacts.some((fact, index) => !Object.is(fact, afterFacts[index]))) return null;
+        return !beforeFacts.some((fact, index) => !Object.is(fact, afterFacts[index]));
+    };
+    const sourceIndex = getSourceSessionIndex(params.source);
+    const attentionIndex = getSourceSessionIndex(params.attentionSource);
+    for (const sessionId of changedSessionIds) {
+        const srcMatches = sourceIndex?.bySessionId.get(sessionId);
+        if (srcMatches) {
+            for (let i = 0; i < srcMatches.length; i += 1) {
+                if (!checkItem(srcMatches[i]!)) return null;
+            }
+        }
+        const attMatches = attentionIndex?.bySessionId.get(sessionId);
+        if (attMatches) {
+            for (let i = 0; i < attMatches.length; i += 1) {
+                if (!checkItem(attMatches[i]!)) return null;
+            }
+        }
     }
     // Group subjects keep their previous answers: no changed row changed its status or coverage.
     return { ...previous, items: previous.items, membership: { ...membership,

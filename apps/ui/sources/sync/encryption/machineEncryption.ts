@@ -37,8 +37,12 @@ export function readMachineEncryptionContextInput(
     const dataEncryptionKey = 'dataEncryptionKey' in machine
         ? typeof machine.dataEncryptionKey === 'string' ? machine.dataEncryptionKey : null
         : retained?.dataEncryptionKey ?? null;
-    const basis = MachineKeyBasisStoredReadV1Schema.safeParse(machine.keyBasis);
-    const access = AccessibleMachineAccessStoredReadV1Schema.safeParse(machine.access);
+    const basis = machine.keyBasis !== undefined
+        ? MachineKeyBasisStoredReadV1Schema.safeParse(machine.keyBasis)
+        : null;
+    const access = machine.access !== undefined
+        ? AccessibleMachineAccessStoredReadV1Schema.safeParse(machine.access)
+        : null;
     const identity = (key: 'installationId' | 'installationPublicKey' | 'contentPublicKeyFingerprint') => key in machine
         ? typeof machine[key] === 'string' ? machine[key] : null
         : retained?.[key] ?? null;
@@ -47,17 +51,17 @@ export function readMachineEncryptionContextInput(
         installationId: identity('installationId'),
         installationPublicKey: identity('installationPublicKey'),
         contentPublicKeyFingerprint: identity('contentPublicKeyFingerprint'),
-        custodianAccountId: access.success ? access.data.custodian.accountId
+        custodianAccountId: access?.success ? access.data.custodian.accountId
             : machine.access !== undefined ? null : retained?.custodianAccountId ?? null,
-        accessRole: access.success ? access.data.role
+        accessRole: access?.success ? access.data.role
             : machine.access !== undefined ? null : retained?.accessRole ?? null,
-        ...(access.success ? { resourceMode: access.data.resourceMode, accessState: access.data.accessState }
+        ...(access?.success ? { resourceMode: access.data.resourceMode, accessState: access.data.accessState }
             : machine.access !== undefined || machine.isShared ? { accessState: 'unavailable' as const }
                 : retained ? { resourceMode: retained.resourceMode, accessState: retained.accessState } : {}),
         expectedDataEncryptionKey: machine.keyBasis !== undefined
-            ? basis.success ? basis.data.dataEncryptionKey : undefined
+            ? basis?.success ? basis.data.dataEncryptionKey : undefined
             : retained ? retained.expectedDataEncryptionKey
-                : machine.isShared || (machine.access !== undefined && (!access.success || access.data.custodian.accountId !== viewerAccountId))
+                : machine.isShared || (machine.access !== undefined && (!access?.success || access.data.custodian.accountId !== viewerAccountId))
                     ? undefined
                     : dataEncryptionKey,
     };

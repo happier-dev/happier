@@ -1233,6 +1233,28 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             const hydratedSessionIds = new Set<string>();
             const changedRenderableSessionIds = new Set<string>();
             const rowsCopiedThisApply = new Map<object, Record<string, SessionListRenderableSession>>();
+            type PendingArchivalMembershipState = {
+                ordinarySet: Set<string>;
+                archivedSet: Set<string>;
+                addedOrdinary: Set<string>;
+                removedOrdinary: Set<string>;
+                dirty: boolean;
+            };
+            const archivalMembershipByServerId = new Map<string, PendingArchivalMembershipState>();
+            const getArchivalMembershipState = (serverId: string): PendingArchivalMembershipState => {
+                let entry = archivalMembershipByServerId.get(serverId);
+                if (!entry) {
+                    entry = {
+                        ordinarySet: new Set(mergedOrdinaryMembershipByServerId[serverId] ?? []),
+                        archivedSet: new Set(mergedArchivedMembershipByServerId[serverId] ?? []),
+                        addedOrdinary: new Set<string>(),
+                        removedOrdinary: new Set<string>(),
+                        dirty: false,
+                    };
+                    archivalMembershipByServerId.set(serverId, entry);
+                }
+                return entry;
+            };
             let reconciledSessionMessageCount = 0;
             let listViewFieldChangeCount = 0;
             let didReachablePeerReevaluation = false;
@@ -1456,34 +1478,21 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                         const didArchivalStateChange = (previousRenderable?.archivedAt ?? null)
                             !== (mergedRenderable.archivedAt ?? null);
                         if (didArchivalStateChange) {
-                            const ordinaryMembership = mergedOrdinaryMembershipByServerId[ownerServerId] ?? [];
-                            const archivedMembership = mergedArchivedMembershipByServerId[ownerServerId] ?? [];
-                            if (mergedRenderable.archivedAt != null && ordinaryMembership.includes(session.id)) {
-                                ordinaryMembershipChanges.push({ serverId: ownerServerId, addedSessionIds: [], removedSessionIds: [session.id] });
-                                mergedOrdinaryMembershipByServerId = {
-                                    ...mergedOrdinaryMembershipByServerId,
-                                    [ownerServerId]: ordinaryMembership.filter((id) => id !== session.id),
-                                };
-                                mergedArchivedMembershipByServerId = {
-                                    ...mergedArchivedMembershipByServerId,
-                                    [ownerServerId]: [...new Set([...archivedMembership, session.id])],
-                                };
+                            const archivalState = getArchivalMembershipState(ownerServerId);
+                            if (mergedRenderable.archivedAt != null && archivalState.ordinarySet.delete(session.id)) {
+                                if (!archivalState.addedOrdinary.delete(session.id)) archivalState.removedOrdinary.add(session.id);
+                                archivalState.archivedSet.add(session.id);
+                                archivalState.dirty = true;
                                 if (isActiveOwner) {
                                     needsSessionListIndexRebuild = true;
                                     didAnyImmediateWarmCacheRelevantRenderableChange = true;
                                 } else {
                                     inactiveOwnerServerIdsNeedingIndexRebuild.add(ownerServerId);
                                 }
-                            } else if (mergedRenderable.archivedAt == null && archivedMembership.includes(session.id)) {
-                                ordinaryMembershipChanges.push({ serverId: ownerServerId, addedSessionIds: [session.id], removedSessionIds: [] });
-                                mergedArchivedMembershipByServerId = {
-                                    ...mergedArchivedMembershipByServerId,
-                                    [ownerServerId]: archivedMembership.filter((id) => id !== session.id),
-                                };
-                                mergedOrdinaryMembershipByServerId = {
-                                    ...mergedOrdinaryMembershipByServerId,
-                                    [ownerServerId]: [...new Set([...ordinaryMembership, session.id])],
-                                };
+                            } else if (mergedRenderable.archivedAt == null && archivalState.archivedSet.delete(session.id)) {
+                                if (!archivalState.removedOrdinary.delete(session.id)) archivalState.addedOrdinary.add(session.id);
+                                archivalState.ordinarySet.add(session.id);
+                                archivalState.dirty = true;
                                 if (isActiveOwner) {
                                     needsSessionListIndexRebuild = true;
                                     didAnyImmediateWarmCacheRelevantRenderableChange = true;
@@ -1518,6 +1527,26 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     }
                 }
             });
+            if (archivalMembershipByServerId.size > 0) {
+                for (const [ownerServerId, archivalState] of archivalMembershipByServerId) {
+                    if (!archivalState.dirty) continue;
+                    mergedOrdinaryMembershipByServerId = {
+                        ...mergedOrdinaryMembershipByServerId,
+                        [ownerServerId]: Array.from(archivalState.ordinarySet),
+                    };
+                    mergedArchivedMembershipByServerId = {
+                        ...mergedArchivedMembershipByServerId,
+                        [ownerServerId]: Array.from(archivalState.archivedSet),
+                    };
+                    if (archivalState.addedOrdinary.size > 0 || archivalState.removedOrdinary.size > 0) {
+                        ordinaryMembershipChanges.push({
+                            serverId: ownerServerId,
+                            addedSessionIds: Array.from(archivalState.addedOrdinary),
+                            removedSessionIds: Array.from(archivalState.removedOrdinary),
+                        });
+                    }
+                }
+            }
                 },
             );
 
@@ -2241,14 +2270,8 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             }
             if (changedCount === 0) nextRows = previousRows;
             if (didArchivalMembershipChange) {
-                nextOrdinaryMembership = [
-                    ...ordinaryMembership.filter((id) => ordinaryMembershipSet.has(id)),
-                    ...Array.from(ordinaryMembershipSet).filter((id) => !ordinaryMembership.includes(id)),
-                ];
-                nextArchivedMembership = [
-                    ...archivedMembership.filter((id) => archivedMembershipSet.has(id)),
-                    ...Array.from(archivedMembershipSet).filter((id) => !archivedMembership.includes(id)),
-                ];
+                nextOrdinaryMembership = Array.from(ordinaryMembershipSet);
+                nextArchivedMembership = Array.from(archivedMembershipSet);
             }
             syncPerformanceTelemetry.count('sync.store.sessions.renderables.patch', {
                 patches: patches.length,

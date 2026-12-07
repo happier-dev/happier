@@ -66,6 +66,7 @@ export class EncryptionCache {
     /** Raw layout-aware metadata payloads, matched on the exact ciphertext as well as the version. */
     private metadataPayloadCache = new SubjectVersionCache<unknown, string>();
     private messageCache = new Map<string, MessageCacheEntry>();
+    private messageIdsBySessionId = new Map<string, Set<string>>();
     private machineMetadataCache = new SubjectVersionCache<MachineMetadata>();
     private daemonStateCache = new SubjectVersionCache<any>();
     private messageBytes = 0;
@@ -157,18 +158,30 @@ export class EncryptionCache {
         const previous = this.messageCache.get(messageId);
         if (previous) {
             this.messageBytes -= previous.bytes;
+            if (previous.sessionId) {
+                this.unlinkMessageFromSessionIndex(previous.sessionId, messageId);
+            }
         }
         const bytes = typeof estimatedBytes === 'number' && Number.isFinite(estimatedBytes) && estimatedBytes > 0
             ? Math.trunc(estimatedBytes)
             : estimateDecryptedMessageBytes(data);
+        const normalizedSessionId = normalizeSessionCacheId(sessionId);
         this.messageCache.delete(messageId);
         this.messageCache.set(messageId, {
             data,
             accessTime: ++this.accessTicket,
             fingerprint,
-            sessionId: normalizeSessionCacheId(sessionId),
+            sessionId: normalizedSessionId,
             bytes,
         });
+        if (normalizedSessionId) {
+            let ids = this.messageIdsBySessionId.get(normalizedSessionId);
+            if (!ids) {
+                ids = new Set<string>();
+                this.messageIdsBySessionId.set(normalizedSessionId, ids);
+            }
+            ids.add(messageId);
+        }
         this.messageBytes += bytes;
         
         // Bounded by bytes only — see `maxMessageBytes`.
@@ -222,10 +235,15 @@ export class EncryptionCache {
 
         // Decrypted message objects can be large and are tied to the transcript
         // owner that materialized them, so session release must drop them too.
-        for (const [key, entry] of this.messageCache.entries()) {
-            if (entry.sessionId === sessionId) {
-                this.messageCache.delete(key);
-                this.messageBytes -= entry.bytes;
+        const sessionMessageIds = this.messageIdsBySessionId.get(sessionId);
+        if (sessionMessageIds) {
+            this.messageIdsBySessionId.delete(sessionId);
+            for (const key of sessionMessageIds) {
+                const entry = this.messageCache.get(key);
+                if (entry) {
+                    this.messageCache.delete(key);
+                    this.messageBytes -= entry.bytes;
+                }
             }
         }
         this.messageBytes = Math.max(0, this.messageBytes);
@@ -239,6 +257,7 @@ export class EncryptionCache {
         this.metadataCache.clear();
         this.metadataPayloadCache.clear();
         this.messageCache.clear();
+        this.messageIdsBySessionId.clear();
         this.messageBytes = 0;
         this.machineMetadataCache.clear();
         this.daemonStateCache.clear();
@@ -284,13 +303,27 @@ export class EncryptionCache {
      * exactly when a large transcript is streaming in. Insertion order is LRU order now,
      * so the victim is the first key and each eviction is O(1).
      */
+    private unlinkMessageFromSessionIndex(sessionId: string, messageId: string): void {
+        const ids = this.messageIdsBySessionId.get(sessionId);
+        if (!ids) return;
+        ids.delete(messageId);
+        if (ids.size === 0) {
+            this.messageIdsBySessionId.delete(sessionId);
+        }
+    }
+
     private evictOldestMessagesToByteBudget(): void {
         while (this.messageBytes > this.maxMessageBytes && this.messageCache.size > 1) {
             const oldestKey = this.messageCache.keys().next().value;
             if (oldestKey === undefined) return;
             const evicted = this.messageCache.get(oldestKey);
             this.messageCache.delete(oldestKey);
-            if (evicted) this.messageBytes = Math.max(0, this.messageBytes - evicted.bytes);
+            if (evicted) {
+                if (evicted.sessionId) {
+                    this.unlinkMessageFromSessionIndex(evicted.sessionId, oldestKey);
+                }
+                this.messageBytes = Math.max(0, this.messageBytes - evicted.bytes);
+            }
         }
     }
 }
@@ -327,7 +360,10 @@ function estimateValueBytes(value: unknown, depth: number, seen: Set<object>): n
                 return value.byteLength;
             }
             let sum = 2;
-            for (const [key, entry] of Object.entries(value)) {
+            const record = value as Record<string, unknown>;
+            for (const key in record) {
+                if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+                const entry = record[key];
                 if (entry === undefined) continue;
                 sum += key.length + 3 + estimateValueBytes(entry, depth + 1, seen);
             }
