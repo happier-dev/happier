@@ -612,7 +612,12 @@ import {
 import { buildUpdatedMachineFromSocketUpdate, fetchAndApplyMachines, type MachineDataKeyCacheEntry, type MachineInventorySelectionMode } from './engine/machines/syncMachines';
 import { retainOfflineMachineDaemonStateDemand } from './engine/machines/offlineMachineDaemonStateDemand';
 import { createCapturedServerReadTransport } from './runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
-import { fetchAndApplyAutomationRuns, fetchAndApplyAutomations, type AutomationRefreshOptions } from './engine/automations/syncAutomations';
+import {
+    fetchAndApplyAutomationRuns,
+    fetchAndApplyAutomations,
+    refreshDemandedAutomationRunWindows,
+    type AutomationRefreshOptions,
+} from './engine/automations/syncAutomations';
 import { createPendingQueueRequest } from './engine/pending/createPendingQueueRequest';
 import { markAutomationDefinitionContentUnavailable } from './domains/automations/automationDefinitionProjection';
 import {
@@ -1653,7 +1658,9 @@ class Sync {
     /** The credentials whose Automation list this Sync last read; wakes keep it current. */
     private automationsReadForCredentials: AuthCredentials | null = null;
     // Stronger demand survives status-only arrivals, awaits and the queue's retry.
+    private automationCatalogRefreshPending = false;
     private automationRunRefreshPending = false;
+    private pendingAutomationRunRefreshIds = new Set<string>();
     // Highest socket-observed automation cursor requested and applied, so a paired
     // /v2/changes page for the same cursor does not issue a duplicate GET /v3/automations.
     private automationRefreshRequestedCursor = 0;
@@ -3822,7 +3829,9 @@ class Sync {
         apiSocket.invalidateRequests('server-switch');
         this.automationRunTraversalTokensByAutomationId.clear();
         this.automationsReadForCredentials = null;
+        this.automationCatalogRefreshPending = false;
         this.automationRunRefreshPending = false;
+        this.pendingAutomationRunRefreshIds.clear();
         this.automationRefreshRequestedCursor = 0;
         this.automationFullRefreshRequestedCursor = 0;
         this.automationSummariesAppliedCursor = 0;
@@ -9684,6 +9693,7 @@ class Sync {
                   () => invalidateBounded(this.artifactsSync, this.syncTuning.invalidateSyncAwaitTimeoutMs),
                   async () => {
                       if (!isCurrent() || this.deferUndemandedAutomationCatalogRefresh()) return { status: 'completed' } as const;
+                      this.automationCatalogRefreshPending = true;
                       this.automationRunRefreshPending = true;
                       return invalidateBounded(this.automationsSync, this.syncTuning.invalidateSyncAwaitTimeoutMs);
                   },
@@ -9838,12 +9848,16 @@ class Sync {
         if (this.automationsReadForCredentials === this.credentials && this.credentials !== null) {
             await this.automationsSync.awaitQueue();
         } else {
+            this.automationCatalogRefreshPending = true;
             await this.automationsSync.invalidateAndAwait({ coalesce: true });
         }
         // A private reader can join a summary request already on the wire.
         const privatePageNeeded = readAutomationDefinitionDetailsDemand(lifetime)
             && Object.values(storage.getState().automations).some(definition => definition.detail.kind === 'unloaded');
-        if (privatePageNeeded) await this.automationsSync.invalidateAndAwait({ coalesce: true });
+        if (privatePageNeeded) {
+            this.automationCatalogRefreshPending = true;
+            await this.automationsSync.invalidateAndAwait({ coalesce: true });
+        }
     }
 
     private automationCatalogRequested(): boolean {
@@ -9858,14 +9872,34 @@ class Sync {
     }
 
     private requestAutomationsRefresh(options?: AutomationRefreshOptions, coalesced = false, cursor?: number): void {
-        if (this.deferUndemandedAutomationCatalogRefresh()) return;
         const effectiveCursor = typeof cursor === 'number' && Number.isFinite(cursor) && cursor > 0 ? cursor : options?.maxCursor;
+        if (options?.runsOnly) {
+            // Direct Workflow Runs carry automationId: null and have no Automation Run history.
+            if (options.automationId === null) return;
+            const demandedRunIds = readAutomationRunHistoryDemand(captureActiveServerAccountScopeLifetime());
+            if (typeof options.automationId === 'string') {
+                if (!demandedRunIds.includes(options.automationId)) return;
+                this.pendingAutomationRunRefreshIds.add(options.automationId);
+            } else {
+                if (demandedRunIds.length === 0) return;
+                this.automationRunRefreshPending = true;
+            }
+            if (typeof effectiveCursor === 'number' && effectiveCursor > 0) {
+                this.automationFullRefreshRequestedCursor = Math.max(this.automationFullRefreshRequestedCursor, effectiveCursor);
+            }
+            // InvalidateSync collapses 1..N bursty Run events into the active run or one trailing pass,
+            // while still preserving a trailing Run refresh when a summary-only read is in flight.
+            this.automationsSync.invalidate();
+            return;
+        }
+        if (this.deferUndemandedAutomationCatalogRefresh()) return;
         if (typeof effectiveCursor === 'number' && effectiveCursor > 0) {
             this.automationRefreshRequestedCursor = Math.max(this.automationRefreshRequestedCursor, effectiveCursor);
             if (!options?.summariesOnly) {
                 this.automationFullRefreshRequestedCursor = Math.max(this.automationFullRefreshRequestedCursor, effectiveCursor);
             }
         }
+        this.automationCatalogRefreshPending = true;
         if (!options?.summariesOnly) this.automationRunRefreshPending = true;
         const activeWalk = this.getActiveFocusedAutomationWalk();
         if (activeWalk) {
@@ -9880,11 +9914,14 @@ class Sync {
 
     private refreshAutomationsAndAwait(options?: AutomationRefreshOptions, signal?: AbortSignal): Promise<void> {
         if (typeof options?.maxCursor === 'number' && options.maxCursor > 0) {
-            this.automationRefreshRequestedCursor = Math.max(this.automationRefreshRequestedCursor, options.maxCursor);
+            if (!options?.runsOnly) {
+                this.automationRefreshRequestedCursor = Math.max(this.automationRefreshRequestedCursor, options.maxCursor);
+            }
             if (!options?.summariesOnly) {
                 this.automationFullRefreshRequestedCursor = Math.max(this.automationFullRefreshRequestedCursor, options.maxCursor);
             }
         }
+        if (!options?.runsOnly) this.automationCatalogRefreshPending = true;
         if (!options?.summariesOnly) this.automationRunRefreshPending = true;
         const activeWalk = this.getActiveFocusedAutomationWalk();
         if (activeWalk) {
@@ -10026,12 +10063,15 @@ class Sync {
                         entry.paging = true;
                         try {
                             if (runTrailing || entry.forceRefresh) {
+                                this.automationCatalogRefreshPending = true;
                                 await this.automationsSync.invalidateAndAwait({ settleOnFirstAttempt: true });
                             } else if (this.automationsSync.hasPendingWork()) {
+                                this.automationCatalogRefreshPending = true;
                                 await this.automationsSync.invalidateAndAwait({ coalesce: true, settleOnFirstAttempt: true });
                             } else if (this.automationsReadForCredentials !== credentials
                                 || (storage.getState().automationDefinitionNextCursor === null
                                     && storage.getState().readCompleteFocusedAutomationDetails(activeLifetime) === null)) {
+                                this.automationCatalogRefreshPending = true;
                                 await this.automationsSync.invalidateAndAwait({ coalesce: true, settleOnFirstAttempt: true });
                             }
                             if (!isStillCurrent()) return null;
@@ -10041,6 +10081,7 @@ class Sync {
                                 || (currentStore.automationDefinitionNextCursor === null
                                     && currentStore.readCompleteFocusedAutomationDetails(activeLifetime) === null);
                             if (needsPrivatePageOne) {
+                                this.automationCatalogRefreshPending = true;
                                 await this.automationsSync.invalidateAndAwait({ coalesce: true, settleOnFirstAttempt: true });
                             }
                             while (isStillCurrent()) {
@@ -10070,6 +10111,7 @@ class Sync {
                     releaseDemand();
                     if (entry.stale && activeLifetime.isCurrent()) {
                         entry.stale = false;
+                        this.automationCatalogRefreshPending = true;
                         this.automationsSync.invalidate();
                     }
                 }
@@ -10150,6 +10192,7 @@ class Sync {
             && Object.keys(storage.getState().automations).length === 0) {
             if (this.automationsReadForCredentials !== credentials) {
                 try {
+                    this.automationCatalogRefreshPending = true;
                     await this.automationsSync.invalidateAndAwait({ coalesce: true, settleOnFirstAttempt: true, signal });
                 } catch (error) {
                     signal?.throwIfAborted();
@@ -11207,12 +11250,47 @@ class Sync {
         const target = this.getAppliedTransportTarget();
         if (!credentials || !target) return;
         const shouldContinue = this.createAppliedTransportScopeGuard(target);
-        const refreshRuns = this.automationRunRefreshPending;
+        const refreshCatalog = this.automationCatalogRefreshPending;
+        const refreshAllRuns = this.automationRunRefreshPending;
+        const targetedRunIds = Array.from(this.pendingAutomationRunRefreshIds);
+        this.automationCatalogRefreshPending = false;
         this.automationRunRefreshPending = false;
+        this.pendingAutomationRunRefreshIds.clear();
+        const refreshRuns = refreshAllRuns || targetedRunIds.length > 0;
         const targetCursor = this.automationRefreshRequestedCursor;
         const targetFullCursor = refreshRuns ? this.automationFullRefreshRequestedCursor : 0;
         this.automationInFlightIncludesRuns = refreshRuns;
         const historyLifetime = captureActiveServerAccountScopeLifetime();
+
+        if (!refreshCatalog && refreshRuns) {
+            try {
+                await refreshDemandedAutomationRunWindows({
+                    credentials,
+                    requestContext: this.createAppliedAutomationRequestContext(target),
+                    shouldContinue,
+                    getDemandedAutomationRunIds: () => readAutomationRunHistoryDemand(historyLifetime),
+                    ...(refreshAllRuns ? {} : { targetAutomationIds: targetedRunIds }),
+                    refreshAutomationRunsWindow: (automationId, runs, nextCursor) =>
+                        storage.getState().refreshAutomationRunsWindow(automationId, runs, nextCursor),
+                });
+                if (shouldContinue() && targetFullCursor > 0) {
+                    const demandedAfter = readAutomationRunHistoryDemand(historyLifetime);
+                    if (refreshAllRuns || demandedAfter.every(id => targetedRunIds.includes(id))) {
+                        this.automationRunsAppliedCursor = Math.max(this.automationRunsAppliedCursor, targetFullCursor);
+                    }
+                }
+            } catch (error) {
+                if (shouldContinue()) {
+                    if (refreshAllRuns) this.automationRunRefreshPending = true;
+                    for (const id of targetedRunIds) this.pendingAutomationRunRefreshIds.add(id);
+                }
+                throw error;
+            } finally {
+                this.automationInFlightIncludesRuns = false;
+            }
+            return;
+        }
+
         const backfillLifetime = historyLifetime && this.managedTargetBackfillLifetime !== historyLifetime ? historyLifetime : null;
         if (backfillLifetime) this.managedTargetBackfillLifetime = backfillLifetime;
         let catalogApplied = false;
@@ -11252,8 +11330,14 @@ class Sync {
                         deferIntermediatePublish ? { ...options, deferIntermediatePublish: true } : options,
                     );
                 },
-                getDemandedAutomationRunIds: () => refreshRuns
-                    ? readAutomationRunHistoryDemand(historyLifetime) : [],
+                getDemandedAutomationRunIds: () => {
+                    if (refreshAllRuns) return readAutomationRunHistoryDemand(historyLifetime);
+                    if (targetedRunIds.length > 0) {
+                        return readAutomationRunHistoryDemand(historyLifetime)
+                            .filter(id => targetedRunIds.includes(id));
+                    }
+                    return [];
+                },
                 refreshAutomationRunsWindow: (automationId, runs, nextCursor) =>
                     storage.getState().refreshAutomationRunsWindow(automationId, runs, nextCursor),
             });
@@ -11262,13 +11346,17 @@ class Sync {
                 this.automationsReadForCredentials = catalogApplied ? credentials : null;
                 if (catalogApplied && targetCursor > 0) {
                     this.automationSummariesAppliedCursor = Math.max(this.automationSummariesAppliedCursor, targetCursor);
-                    if (refreshRuns && targetFullCursor > 0) {
+                    if (refreshAllRuns && targetFullCursor > 0) {
                         this.automationRunsAppliedCursor = Math.max(this.automationRunsAppliedCursor, targetFullCursor);
                     }
                 }
             }
         } catch (error) {
-            if (refreshRuns && shouldContinue()) this.automationRunRefreshPending = true;
+            if (shouldContinue()) {
+                if (refreshCatalog) this.automationCatalogRefreshPending = true;
+                if (refreshAllRuns) this.automationRunRefreshPending = true;
+                for (const id of targetedRunIds) this.pendingAutomationRunRefreshIds.add(id);
+            }
             throw error;
         } finally {
             this.automationInFlightIncludesRuns = false;

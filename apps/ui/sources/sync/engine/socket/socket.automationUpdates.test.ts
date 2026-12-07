@@ -56,6 +56,7 @@ describe('socket automation updates', () => {
         });
 
         expect(params.invalidateAutomationsCoalesced).toHaveBeenCalledTimes(1);
+        expect(params.invalidateAutomationsCoalesced).toHaveBeenCalledWith();
         expect(params.invalidateAutomations).not.toHaveBeenCalled();
         expect(params.invalidateSessions).not.toHaveBeenCalled();
         expect(params.invalidateTodos).not.toHaveBeenCalled();
@@ -86,6 +87,7 @@ describe('socket automation updates', () => {
         });
 
         expect(params.invalidateAutomationsCoalesced).toHaveBeenCalledTimes(1);
+        expect(params.invalidateAutomationsCoalesced).toHaveBeenCalledWith({ runsOnly: true, automationId: 'a1' });
         expect(params.invalidateAutomations).not.toHaveBeenCalled();
     });
 
@@ -106,6 +108,7 @@ describe('socket automation updates', () => {
         });
 
         expect(params.invalidateAutomationsCoalesced).toHaveBeenCalledTimes(1);
+        expect(params.invalidateAutomationsCoalesced).toHaveBeenCalledWith({ summariesOnly: true });
         expect(params.invalidateAutomations).not.toHaveBeenCalled();
         expect(params.invalidateSessions).not.toHaveBeenCalled();
         expect(params.invalidateTodos).not.toHaveBeenCalled();

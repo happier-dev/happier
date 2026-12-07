@@ -501,7 +501,8 @@ describe('Sync Server/Account lifetime reset boundary', () => {
         pending.release({ automations: [summary], nextCursor: null });
         await drainAutomationQueue();
         expect(storage.getState().workflowRunsById[workflowRunStoreKey(runSummary.id)]?.automation?.revision).toBe(3);
-        expect(requests.filter(request => request.path === '/v3/automations')).toHaveLength(2);
+        // Run-level socket updates refresh only demanded Run windows without refetching definitions.
+        expect(requests.filter(request => request.path === '/v3/automations')).toHaveLength(1);
         expect(requests.filter(request => request.path === runPath())).toHaveLength(1);
     });
 

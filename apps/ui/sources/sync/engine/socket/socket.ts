@@ -2423,6 +2423,7 @@ export async function handleUpdateContainer(params: {
         });
     } else if (applyAutomationSocketUpdate({
         updateType: updateData.body.t,
+        automationId: updateData.body.t === 'automation-run-updated' ? updateData.body.automationId : undefined,
         invalidateAutomations,
         invalidateAutomationsCoalesced,
     })) {

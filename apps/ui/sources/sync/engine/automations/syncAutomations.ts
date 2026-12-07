@@ -101,12 +101,85 @@ export async function readAutomationDefinitionDisplaysByIds(
     } finally { context.dispose(); }
 }
 
-/** Only a proven source-status change can omit the presented Run-window refresh. */
+/**
+ * Narrow Automation refresh intent:
+ * - `summariesOnly`: proven source-status change; omits Run-window refreshes.
+ * - `runsOnly`: Run-level update (`automation-run-updated`); refreshes only demanded Run windows without definition fetches/decryption.
+ */
 export type AutomationRefreshOptions = Readonly<{
     summariesOnly?: true;
+    runsOnly?: true;
+    /** Targeted Automation id when a Run update identifies one; null means a direct Workflow Run without an Automation. */
+    automationId?: string | null;
     /** Highest AccountChange cursor this refresh must cover. */
     maxCursor?: number;
 }>;
+
+export async function refreshDemandedAutomationRunWindows(params: {
+    credentials: AuthCredentials | null | undefined;
+    getDemandedAutomationRunIds: () => readonly string[];
+    /** When provided, only refresh these Automation ids (still intersected with live demand). */
+    targetAutomationIds?: readonly string[];
+    refreshAutomationRunsWindow: (
+        automationId: string,
+        runs: AutomationDefinitionRun[],
+        nextCursor: string | null,
+    ) => void;
+    runsLimit?: number;
+    requestContext?: AutomationRequestContext;
+    shouldContinue?: () => boolean;
+    /** Skip feature-decision lookup when the caller already verified `workflows` is enabled. */
+    skipFeatureDecisionCheck?: boolean;
+}): Promise<void> {
+    const shouldContinue = params.shouldContinue ?? (() => true);
+    if (!params.credentials || !shouldContinue()) {
+        return;
+    }
+
+    const demandedAutomationRunIds = Array.from(new Set(params.getDemandedAutomationRunIds()));
+    if (demandedAutomationRunIds.length === 0) {
+        return;
+    }
+
+    const idsToRefresh = params.targetAutomationIds !== undefined
+        ? (() => {
+            const targets = new Set(params.targetAutomationIds);
+            return demandedAutomationRunIds.filter((automationId) => targets.has(automationId));
+        })()
+        : demandedAutomationRunIds;
+    if (idsToRefresh.length === 0) {
+        return;
+    }
+
+    if (!params.skipFeatureDecisionCheck) {
+        const serverId = params.requestContext?.serverId ?? getActiveServerSnapshot().serverId;
+        const automationsDecision = await resolveRuntimeFeatureDecisionOrThrow({
+            featureId: 'workflows',
+            serverId,
+        });
+        if (automationsDecision.state !== 'enabled' || !shouldContinue()) {
+            return;
+        }
+    }
+
+    const limit = params.runsLimit ?? 20;
+    // Current presentation owns demand; cache retention never expands it.
+    // Reuse the existing Automation request-concurrency owner for visible lists.
+    await runTasksWithLimit(
+        idsToRefresh.map((automationId) => async () => {
+            if (!shouldContinue() || !params.getDemandedAutomationRunIds().includes(automationId)) return;
+            const result = await listAutomationDefinitionRuns({
+                credentials: params.credentials!,
+                automationId,
+                limit,
+                ...(params.requestContext ? { requestContext: params.requestContext } : {}),
+            });
+            if (!shouldContinue()) return;
+            params.refreshAutomationRunsWindow(automationId, result.runs, result.nextCursor);
+        }),
+        loadSyncTuning().automationDefinitionDetailHydrationConcurrencyLimit,
+    );
+}
 
 export async function fetchAndApplyAutomations(params: {
     credentials: AuthCredentials | null | undefined;
@@ -202,38 +275,20 @@ export async function fetchAndApplyAutomations(params: {
             : params.applyAutomations(automations, result.nextCursor);
     }
 
-    if (params.cursor || !params.refreshAutomationRunsWindow) {
+    if (params.cursor || !params.refreshAutomationRunsWindow || !params.getDemandedAutomationRunIds) {
         return { nextCursor: result.nextCursor, traversalToken };
     }
 
-    const demandedAutomationRunIds = Array.from(new Set(params.getDemandedAutomationRunIds?.() ?? []));
-    if (demandedAutomationRunIds.length === 0) {
-        return { nextCursor: result.nextCursor, traversalToken };
-    }
-
-    const rowIds = new Set(automations.map((automation) => automation.id));
-    const idsToRefresh = demandedAutomationRunIds.filter((automationId) => rowIds.has(automationId));
-    if (idsToRefresh.length === 0) {
-        return { nextCursor: result.nextCursor, traversalToken };
-    }
-
-    const limit = params.runsLimit ?? 20;
-    // Current presentation owns demand; cache retention never expands it.
-    // Reuse the existing Automation request-concurrency owner for visible lists.
-    await runTasksWithLimit(
-        idsToRefresh.map((automationId) => async () => {
-            if (!shouldContinue() || !params.getDemandedAutomationRunIds?.().includes(automationId)) return;
-            const result = await listAutomationDefinitionRuns({
-                credentials: params.credentials!,
-                automationId,
-                limit,
-                ...(params.requestContext ? { requestContext: params.requestContext } : {}),
-            });
-            if (!shouldContinue()) return;
-            params.refreshAutomationRunsWindow?.(automationId, result.runs, result.nextCursor);
-        }),
-        loadSyncTuning().automationDefinitionDetailHydrationConcurrencyLimit,
-    );
+    await refreshDemandedAutomationRunWindows({
+        credentials: params.credentials,
+        getDemandedAutomationRunIds: params.getDemandedAutomationRunIds,
+        targetAutomationIds: automations.map((automation) => automation.id),
+        refreshAutomationRunsWindow: params.refreshAutomationRunsWindow,
+        runsLimit: params.runsLimit,
+        requestContext: params.requestContext,
+        shouldContinue,
+        skipFeatureDecisionCheck: true,
+    });
     return { nextCursor: result.nextCursor, traversalToken };
 }
 
