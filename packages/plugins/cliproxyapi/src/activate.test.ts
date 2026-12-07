@@ -238,7 +238,7 @@ describe('CLIProxyAPI public managed Provider activation', () => {
     expect(publicPackage).not.toHaveProperty('MANAGED_PROVIDER_RUNTIME_ADAPTER');
   });
 
-  it.each(startRequests)('registers one runtime and supervises the same public service for $reason', async (request) => {
+  it.each(startRequests)('publishes the healthy public service without waiting again for $reason', async (request) => {
     const runtime = captureRuntime();
     const service = createService();
     const supervise = vi.fn<ManagedServices['supervise']>(async () => service);
@@ -292,7 +292,7 @@ describe('CLIProxyAPI public managed Provider activation', () => {
         target: { kind: 'servicePath', path: '/healthz' },
       },
     }, { signal });
-    expect(service.waitUntilHealthy).toHaveBeenCalledWith({ signal });
+    expect(service.waitUntilHealthy).not.toHaveBeenCalled();
     expect(service.request).toHaveBeenCalledWith({
       pathAndQuery: '/healthz',
       method: 'GET',
@@ -366,10 +366,14 @@ describe('CLIProxyAPI public managed Provider activation', () => {
     expect(admittedEndpointTemplateIds).toEqual(managedRuntime.endpointTemplateIds);
   });
 
-  it('disposes the newly supervised service when readiness fails', async () => {
+  it('waits for a starting public service and disposes it when readiness fails', async () => {
     const runtime = captureRuntime();
     const readinessFailure = new Error('managed wrapper readiness failed');
-    const service = createService(vi.fn(async () => Promise.reject(readinessFailure)));
+    const service = createService(
+      vi.fn(async () => { throw readinessFailure; }),
+      undefined,
+      () => ({ ...healthySnapshot, state: 'running', lastHealthyAtMs: null }),
+    );
     const supervise = vi.fn<ManagedServices['supervise']>(async () => service);
 
     await expect(runtime.start(startRequests[0], {
@@ -380,6 +384,7 @@ describe('CLIProxyAPI public managed Provider activation', () => {
       }),
       signal: new AbortController().signal,
     })).rejects.toBe(readinessFailure);
+    expect(service.waitUntilHealthy).toHaveBeenCalledOnce();
     expect(service.dispose).toHaveBeenCalledOnce();
     expect(service.request).not.toHaveBeenCalled();
   });

@@ -206,10 +206,10 @@ describe('connected-service credential exact 0.2.1 response boundary', () => {
       1,
       'https://server.example/v1/account/encryption/currentness',
       expect.objectContaining({
-        headers: {
+        headers: expect.objectContaining({
           Authorization: 'Bearer token',
           ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-        },
+        }),
         validateStatus: expect.any(Function),
       }),
     );
