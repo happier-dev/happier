@@ -85,7 +85,7 @@ import { refreshActionOperationSnapshot } from '@/sync/domains/actionOperations/
 import { readManagedMachinePolicyParent, readManagedMachineRebuildReview } from './managedMachinePolicyParent';
 import { useManagedMachineInventory, type ManagedMachineInventoryEntry } from './useManagedMachineInventory';
 import { ManagedMachineReadApprovalNotice } from './ManagedMachineReadApprovalNotice';
-import { currentManagedMoveController, readManagedMachineMoveCandidates, type ManagedMachineMoveCandidate } from './managedMachineMoveCandidates';
+import { currentManagedMoveController, currentManagedMoveDestination, readManagedMachineMoveCandidate, type ManagedMachineMoveCandidate } from './managedMachineMoveCandidates';
 import { useHappierCollectionLayout } from '@happier-dev/plugin-ui/presentation';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { Modal } from '@/modal';
@@ -211,9 +211,9 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         warning: NonNullable<ReturnType<typeof presentManagedDeleteWarning>>;
     }> | null>(null);
     const [rebuildReview, setRebuildReview] = React.useState<Readonly<{ key: string; review: DevcontainerEffectReviewV1 }> | null>(null);
-    const [moveReview, setMoveReview] = React.useState<Readonly<{ key: string; candidates: readonly ManagedMachineMoveCandidate[] }> | null>(null);
-    const [moveLoading, setMoveLoading] = React.useState(false);
-    const moveLoadingRef = React.useRef(false);
+    const [moveReview, setMoveReview] = React.useState<Readonly<{ key: string; checked: ReadonlyMap<string, ManagedMachineMoveCandidate> }> | null>(null);
+    const [moveCheckingId, setMoveCheckingId] = React.useState<string | null>(null);
+    const moveCheckingRef = React.useRef(false);
     const [removeReviewKey, setRemoveReviewKey] = React.useState<string | null>(null);
     const deleteCompletionKey = JSON.stringify([props.serverId, props.binding?.accountId, machine.id]);
     const deleteReviewKey = JSON.stringify([props.serverId, props.binding?.accountId, props.binding?.revision,
@@ -241,8 +241,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         setRebuildReview(null);
         setMoveReview(null);
         setRemoveReviewKey(null);
-        moveLoadingRef.current = false;
-        setMoveLoading(false);
+        moveCheckingRef.current = false;
+        setMoveCheckingId(null);
         const retirement = props.binding?.onRetire(() => {
             interest.abort();
             setGuestDiagnostics(null);
@@ -328,13 +328,13 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const canManage = canPresentManagedMachineControl(props.binding?.accountId, machine, requiredController);
     const creatorScoped = isManagedMachineEnrollmentRequester(machine, props.binding?.accountId);
     const canMutate = props.current && props.binding?.isCurrent() === true && machine.archivedAt === undefined
-        && canManage && pending === null && !moveLoading && !approval.approvalPending;
+        && canManage && pending === null && !approval.approvalPending;
     // Home admits Delete for the member who created this resource as well as for Manage
     // (requireManagedCreationAccessInTx); power, resize, Archive and moves stay with Manage.
     const canDelete = props.current && props.binding?.isCurrent() === true && machine.archivedAt === undefined
-        && (canManage || creatorScoped) && pending === null && !moveLoading && !approval.approvalPending;
+        && (canManage || creatorScoped) && pending === null && !approval.approvalPending;
     const canRecoverCreation = props.current && props.binding?.isCurrent() === true && machine.archivedAt === undefined && machine.creationState === 'active'
-        && (canManage || creatorScoped) && pending === null && !moveLoading && !approval.approvalPending;
+        && (canManage || creatorScoped) && pending === null && !approval.approvalPending;
     const destinationVisible = useDestinationVisibility();
     const runtimeActive = React.useSyncExternalStore(subscribeToRuntimeActiveChange, isRuntimeActive, isRuntimeActive);
     const observeCreator = creatorScoped && destinationVisible && runtimeActive;
@@ -552,32 +552,40 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     // the destination catalog/check still decides actual reachability.
     const billing = policyParent?.billing ?? machine.reviewedFacts?.billing;
     const canMove = canMutate && billing?.location === 'cloud' && Boolean(machine.launch.credentials?.length);
-    const reviewMove = async () => {
+    const reviewMove = () => {
+        if (!canMove || moveCheckingRef.current) return;
+        setError(null);
+        setMoveReview({ key: deleteReviewKey, checked: new Map() });
+    };
+    const getMoveDestination = (id: string) => currentManagedMoveDestination(
+        controllerMachinesRef.current?.find(row => row.id === id), machine, binding?.isCurrent() ? binding.scope : null);
+    const checkMoveDestination = async (id: string) => {
         const binding = props.binding;
         const interest = interestRef.current;
-        if (!canMove || !binding?.isCurrent() || !interest || interest.signal.aborted || moveLoadingRef.current) return;
-        moveLoadingRef.current = true;
-        setMoveLoading(true);
-        setMoveReview(null);
+        if (!canMove || moveReview?.key !== deleteReviewKey || !binding?.isCurrent() || !interest || interest.signal.aborted
+            || pendingRef.current || moveCheckingRef.current) return;
+        const controller = getMoveDestination(id);
+        if (!controller) return;
+        moveCheckingRef.current = true;
+        setMoveCheckingId(id);
         setError(null);
         try {
-            const candidates = await readManagedMachineMoveCandidates({ machine, binding, signal: interest.signal,
-                machines: controllerMachinesRef.current ?? [], onApprovalPending: registration => approvalRequestRef.current(registration) });
+            const candidate = await readManagedMachineMoveCandidate({ machine, controller, binding, signal: interest.signal,
+                onApprovalPending: registration => approvalRequestRef.current(registration) });
             if (!binding.isCurrent() || interest.signal.aborted) return;
-            setMoveReview({ key: deleteReviewKey, candidates });
+            setMoveReview(review => review?.key === deleteReviewKey
+                ? { ...review, checked: new Map(review.checked).set(id, candidate) } : review);
         } catch {
             if (binding.isCurrent() && !interest.signal.aborted) setError('managed_request_failed');
         } finally {
-            if (binding.isCurrent() && !interest.signal.aborted) { moveLoadingRef.current = false; setMoveLoading(false); }
+            if (binding.isCurrent() && !interest.signal.aborted) { moveCheckingRef.current = false; setMoveCheckingId(null); }
         }
     };
     const moveController = (id: string) => {
-        if (!canMutate || moveReview?.key !== deleteReviewKey) return;
-        const candidate = moveReview.candidates.find(row => row.id === id);
-        const controller = currentManagedMoveController(controllerMachinesRef.current?.find(row => row.id === id), machine.custodianAccountId,
-            props.binding?.isCurrent() ? props.binding.scope : null);
-        if (!candidate?.reachable || !controller || !sameStrictJsonValue(controller, candidate.controller)
-            || sameStrictJsonValue(controller, machine.controller)) return;
+        if (!canMove || moveReview?.key !== deleteReviewKey || moveCheckingRef.current) return;
+        const candidate = moveReview.checked.get(id);
+        const controller = getMoveDestination(id);
+        if (!candidate?.reachable || !controller || !sameStrictJsonValue(controller, candidate.controller)) return;
         fireAndForget(runConfirmed('machines.managed.controller.update', { ...target, expectedIntentRevision: machine.intentRevision,
             controller, reviewedPendingEffects: true }), { tag: 'ManagedMachineSections.move' });
     };
@@ -972,7 +980,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 ? undefined : controllerRequired(controllerName)}
             controller={{ name: controllerName, icon: machineMark, online: controllerPresence!.online,
                 presence: controllerPresence!.label, move: billing?.location === 'local' ? { kind: 'fixed' }
-                    : canMove ? { kind: 'movable', onPress: () => fireAndForget(reviewMove(), { tag: 'ManagedMachineSections.moveReview' }) }
+                    : canMove ? { kind: 'movable', onPress: reviewMove }
                         : { kind: 'unavailable' } }} />
             : controllerName === null ? <ItemGroup title={t('managedMachines.config.managedFrom')} description={controllerRequired(null)}>
                 <ItemLoadStateRows state={PENDING_READ} rows={1} lines={2} testID="managed-machine.controller.pending" /></ItemGroup>
@@ -981,21 +989,24 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 testID="managed-machine.controller-unavailable" accessoryLayout="adaptive" rightElement={canMove ?
                     <RoundButton title={t('managedController.moveShort')} display="secondary" size="small"
                         testID="managed-machine.controller-unavailable:move"
-                        onPress={() => fireAndForget(reviewMove(), { tag: 'ManagedMachineSections.moveReview' })} /> : undefined} /></ItemGroup>}
-        {moveReview?.key === deleteReviewKey && canMutate ? <ManagedControllerMoveList testID="managed-machine.move-candidates"
-            candidates={moveReview.candidates.map(candidate => {
-                const row = controllerMachines?.find(value => value.id === candidate.id);
-                const presence = row ? describeMachinePresenceLine(row, presenceNowMs, undefined, reachabilityScope) : null;
-                const current = machine.controller !== undefined && row?.id === machine.controller.machineId
+                        onPress={reviewMove} /> : undefined} /></ItemGroup>}
+        {moveReview?.key === deleteReviewKey && canMove ? <ManagedControllerMoveList testID="managed-machine.move-candidates"
+            checkingId={moveCheckingId} onCheck={id => fireAndForget(checkMoveDestination(id), { tag: 'ManagedMachineSections.moveCheck' })}
+            candidates={(controllerMachines ?? []).map(row => {
+                const presence = describeMachinePresenceLine(row, presenceNowMs, undefined, reachabilityScope);
+                const current = machine.controller !== undefined && row.id === machine.controller.machineId
                     && row.installationId === machine.controller.installationId;
-                const currentInstallation = currentManagedMoveController(row, machine.custodianAccountId, reachabilityScope);
-                const reachable = candidate.reachable && sameStrictJsonValue(currentInstallation, candidate.controller) && currentInstallation !== null;
-                const failure = !current && !reachable && candidate.failure ? presentManagedReadFailure(candidate.failure, machine.launch.provider.pluginId, provisionerPresentation.localized) : null;
-                return { id: candidate.id, name: getMachineDisplayName(row) ?? candidate.id, icon: machineMark,
+                const destination = currentManagedMoveDestination(row, machine, reachabilityScope);
+                const result = moveReview.checked.get(row.id);
+                const checked = result && sameStrictJsonValue(destination, result.controller) ? result : undefined;
+                const reachable = checked?.reachable === true;
+                const checkable = destination !== null && presence.online;
+                const failure = checked?.failure ? presentManagedReadFailure(checked.failure, machine.launch.provider.pluginId, provisionerPresentation.localized) : null;
+                return { id: row.id, name: getMachineDisplayName(row) ?? row.id, icon: machineMark,
                     technicalDetails: failure?.technicalDetails,
-                    subtitle: failure?.reason ?? (presence?.online && machine.launch.credentials?.length ? t(reachable ? 'managedController.reachableAccount'
-                        : 'managedController.unavailableAccount', { account: credentialNames })
-                        : presence?.label ?? t('common.unknown')), online: presence?.online ?? false, current, reachable };
+                    subtitle: failure?.reason ?? (checked && checkable ? t(reachable ? 'managedController.reachableAccount'
+                        : 'managedController.unavailableAccount', { account: credentialNames }) : presence.label),
+                    online: presence.online, current, reachable, checkable, checked: checked !== undefined };
             })} onMove={moveController} /> : null}
         {/* Diagnostics are rare detail: after what people change here (Keep it, Managed from). */}
         {(canReadGuestLogs || canRunGuestCommand) && machine.resource && !resourceConfirmedAbsent ? <ItemGroup title={t('managedMachines.inspect.diagnosticsTitle')}

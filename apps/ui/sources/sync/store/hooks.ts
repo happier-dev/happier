@@ -5,7 +5,7 @@ import { retainAutomationCatalogDemand, retainAutomationRunHistoryDemand } from 
 import { readDeferredWorkflowRunIds, retainWorkflowRunReadDemand } from '../domains/workflows/workflowRunReadDemand';
 import { areServerAccountScopesEqual } from '../domains/scope/serverAccountScope';
 import { readMachineField, type MachineFieldContent } from './machineFieldRead';
-import { subscribeMachineField, subscribeMachineFields } from './machineFieldSubscription';
+import { subscribeMachineField, subscribeMachineFields, subscribeServerScopedMachineRecords, type ServerScopedMachineRecordTarget } from './machineFieldSubscription';
 import { useSetting, useLocalSetting } from './settingsReadHooks';
 import { projectAtmospherePreviewKey, settingsPreviewScopeMatches, useSettingsPreviewStore } from './settingsPreview';
 export {
@@ -20,6 +20,7 @@ export {
 import { useHomeAiLaunchProfiles } from './useAiLaunchProfiles';
 export { useSelectedThemeProfiles, useThemeProfileReferenceSelection } from './useThemeProfiles';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { sync, retainArtifactBodies } from '@/sync/sync';
 import type { AccountInventory } from '@/sync/syncEngine';
 import type { PeripheralFeed } from '@/sync/engine/viewDemandSync';
@@ -3102,17 +3103,35 @@ export function useServerScopedMachinePresentation(
   return machine;
 }
 
+/** Read selected records without opening historical content. A primitive or shallow projection retains equal outputs. */
+export function useServerScopedMachineRecordSelection<T>(
+  targets: readonly ServerScopedMachineRecordTarget[],
+  select: (state: StorageState) => T,
+  observeInventoryNames = false,
+): T {
+  const store = getStorage();
+  const selectSnapshot = useShallow(select);
+  const getSnapshot = () => selectSnapshot(store.getState());
+  const subscribe = React.useCallback((listener: () => void) =>
+    subscribeServerScopedMachineRecords(store, targets, listener, observeInventoryNames), [store, targets, observeInventoryNames]);
+  return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+/** Ordered raw records for joined presentation, with no background content demand. */
+export function useServerScopedMachineRecords(targets: readonly ServerScopedMachineRecordTarget[]): readonly (Machine | null)[] {
+  return useServerScopedMachineRecordSelection(targets, state =>
+    targets.map(({ serverId, machineId }) => resolveServerScopedMachine(state, serverId, machineId)));
+}
+
 export function useServerScopedMachine(serverId: string | null | undefined, machineId: string | null | undefined): Machine | null;
 export function useServerScopedMachine<T>(serverId: string | null | undefined, machineId: string | null | undefined, select: (machine: Machine | null) => T): T;
 export function useServerScopedMachine<T>(serverId: string | null | undefined, machineId: string | null | undefined, select?: (machine: Machine | null) => T): T | Machine | null {
-  const store = getStorage();
   const normalizedMachineId = typeof machineId === 'string' ? machineId.trim() : '';
-  const enabled = normalizedMachineId.length > 0;
-  const getSnapshot = useShallow(() => {
-    const machine = enabled ? resolveServerScopedMachine(store.getState(), serverId, normalizedMachineId) : null;
+  const targets = React.useMemo(() => [{ serverId, machineId: normalizedMachineId }], [serverId, normalizedMachineId]);
+  const [value, historicalDemand] = useServerScopedMachineRecordSelection(targets, state => {
+    const machine = normalizedMachineId ? resolveServerScopedMachine(state, serverId, normalizedMachineId) : null;
     return [select ? select(machine) : machine, machine?.historicalContentOmitted ? normalizedMachineId : undefined] as const;
   });
-  const [value, historicalDemand] = useServerScopedMachineSnapshot(getSnapshot, enabled);
   useHistoricalMachineContent(serverId, historicalDemand);
   return value;
 }
@@ -3130,25 +3149,26 @@ export function useServerScopedMachineLabel(serverId: string | null | undefined,
 export function useServerScopedMachineLabelState(serverId: string | null | undefined, machineId: string | null | undefined): string | null | undefined {
   const store = getStorage();
   const id = machineId?.trim() ?? '';
-  const settled = React.useRef<Readonly<{ serverId: typeof serverId; accountId: string | undefined; id: string; label: string | null }> | null>(null);
-  const getSnapshot = useShallow(() => {
+  usePreferredLanguage(Boolean(id));
+  const targets = React.useMemo(() => [{ serverId, machineId: id }], [serverId, id]);
+  const settled = React.useRef<Readonly<{ scopeId: string; accountId: string | undefined; id: string; label: string | null }> | null>(null);
+  const [label, historicalDemand] = useServerScopedMachineRecordSelection(targets, state => {
     if (!id) return [null, undefined] as const;
-    const state = store.getState();
     const machine = resolveServerScopedMachine(state, serverId, id);
     const historicalDemand = machine?.historicalContentOmitted ? id : undefined;
     const previous = settled.current;
     const accountId = state.profileScope?.accountId;
-    const scopeId = resolveServerProfileScopeIdForIdentifier(serverId);
+    const scopeId = resolveServerProfileScopeIdForIdentifier(serverId || getActiveServerSnapshot().serverId);
     if (machine ? isMachineDisplayHydrating(machine)
       : state.machineListByServerId[scopeId] === undefined || state.machineListStatusByServerId[scopeId] === 'loading') {
-      const label = previous?.id === id && previous.serverId === serverId && previous.accountId === accountId ? previous.label : undefined;
+      const label = previous?.id === id && previous.scopeId === scopeId && previous.accountId === accountId ? previous.label : undefined;
       return [label, historicalDemand] as const;
     }
-    const label = getSettledMachineDisplayName(machine);
-    settled.current = { serverId, accountId, id, label };
+    const inventory = machineInventoryPresentation(store).home(state, scopeId, 'name');
+    const label = getSettledMachineDisplayName(machine, inventory ?? undefined);
+    settled.current = { scopeId, accountId, id, label };
     return [label, historicalDemand] as const;
-  });
-  const [label, historicalDemand] = useServerScopedMachineSnapshot(getSnapshot, Boolean(id));
+  }, true);
   useHistoricalMachineContent(serverId, historicalDemand);
   return label;
 }

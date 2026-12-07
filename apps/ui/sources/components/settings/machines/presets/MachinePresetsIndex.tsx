@@ -32,16 +32,23 @@ import {
   machinePresetCollectionHref,
   machinePresetCollectionRowKey,
 } from '../collection/machineCollectionModel';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useMachinesSettingsInventory } from '../machinesSettingsViewModel';
 import { useMachinePresets, useMachinePresetRowCommands, type MachinePresetQueryState } from '../managed/useMachinePresets';
 import { buildManagedMachineConfigurationRoute } from '../managed/managedMachineConfigurationRoute';
-import { hasOpenedManagedMachinePresetCreationV1, isOpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1, type OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
+import { hasOpenedManagedMachinePresetCreationV1, isOpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1, type MachinePresetCollectionSettledResult, type OpenedMachinePresetActionOutputV1, type OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { presetTableNeedsNextStep, readPresetTableMenuStep, usePresetTableAnatomy, type PresetTableItem } from './presetTable';
 import { projectManagedPresetAllocationCounts } from '../managed/hostMachineSandboxes';
 import { projectSandboxPresetHostCounts } from '@/sync/domains/machines/machineIsolationPolicy';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 
 const NO_MANAGED: readonly ManagedMachineV1[] = Object.freeze([]);
+
+function presentPresetWriteFailure(result: MachinePresetCollectionSettledResult<OpenedMachinePresetActionOutputV1<'machines.presets.archive'>>) {
+  const failure = result.kind === 'failed' ? { ...result.failure, code: result.code }
+    : result.value.kind === 'conflict' ? { code: 'revision_conflict' } : result.value;
+  return Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(failure, t('errors.tryAgain')));
+}
 
 /**
  * Machines → Presets (lab ideas-1118-platform scene 7): what Happier creates a cloud machine or a sandbox from, as one
@@ -142,12 +149,12 @@ export function MachinePresetsPage(props: Readonly<{
       const result = await commands.duplicate(serverId, preset, t('machinePresets.copyName', { name: preset.name }));
       if (result.kind === 'approval_pending') navigate(approvalHref(result.approval.artifactId, serverId), 'MachinePresetsIndex.duplicateApproval');
       else if (result.kind === 'succeeded' && result.value.kind === 'saved') open(serverId, result.value.preset.id);
-      else await Modal.alert(t('ui.pluginUi.actionFailed'));
+      else await presentPresetWriteFailure(result);
     })(), { tag: 'MachinePresetsIndex.duplicate' }),
     archive: (serverId, preset) => fireAndForget((async () => {
       const result = await commands.archive(serverId, preset);
       if (result.kind === 'approval_pending') navigate(approvalHref(result.approval.artifactId, serverId), 'MachinePresetsIndex.archiveApproval');
-      else if (result.kind !== 'succeeded' || result.value.kind !== 'saved') await Modal.alert(t('machinePresets.archiveFailed'));
+      else if (result.kind !== 'succeeded' || result.value.kind !== 'saved') await presentPresetWriteFailure(result);
     })(), { tag: 'MachinePresetsIndex.archive' }),
   }), [commands, navigate, onNextStep, open]);
   // New presets go to the Home in focus, else the first Home listed (each Home keeps its own presets).

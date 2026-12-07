@@ -1,7 +1,6 @@
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
-import { useShallow } from 'zustand/react/shallow';
 
 import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
@@ -13,9 +12,8 @@ import { useActionApprovalContinuation } from '@/components/approvals/useActionA
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { accountSettingsScopeKeySuffix, areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
-import { useStorage } from '@/sync/domains/state/storageStore';
+import { useServerScopedMachineRecords } from '@/sync/store/hooks';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { buildMachineDisplayRenderableFromMachine } from '@/sync/domains/machines/machineDisplayRenderable';
 import { linkMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
@@ -224,11 +222,11 @@ function PluginOriginPickerGroups(props: Readonly<{
     machineCandidates: readonly MachineAdministrationCandidateV1[];
     children: (groups: readonly ServerScopedMachineGroup<PresentedPluginOrigin>[]) => React.ReactNode;
 }>) {
-    const machines = useStorage(useShallow((state) => props.candidates.map((candidate) => {
+    const targets = React.useMemo(() => props.candidates.map((candidate) => {
         const origin = getPluginExecutionOriginCandidateOrigin(candidate);
-        const machine = resolveServerScopedMachine(state, origin.serverIdentityId, getPluginMachineExecutionOriginRef(origin).machineId);
-        return machine;
-    })));
+        return { serverId: origin.serverIdentityId, machineId: getPluginMachineExecutionOriginRef(origin).machineId };
+    }), [props.candidates]);
+    const machines = useServerScopedMachineRecords(targets);
     const knownMachines = React.useMemo(() => machines.filter((machine): machine is Machine => machine !== null), [machines]);
     // Presented rows share the admitted Machine's activity clock. The canonical
     // deadline owner reschedules continuing beats without rebuilding provenance.

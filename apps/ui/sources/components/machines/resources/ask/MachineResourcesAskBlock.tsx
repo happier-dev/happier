@@ -24,7 +24,7 @@ import { readHappierStorageBytes } from '@/components/machines/storage/storageVi
 import { useAutomationsSupport } from '@/hooks/server/useAutomationsSupport';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { resolveDefaultDirectoryForMachine } from '@/utils/sessions/machineDefaultDirectory';
-import { storage as appStorage, useStorage } from '@/sync/domains/state/storageStore';
+import { useServerScopedMachineRecordSelection } from '@/sync/store/hooks';
 import { useMachineResourceSummary } from '@/sync/domains/machines/resources/useMachineResourceSummary';
 import { useMachineResourcesPolicy } from '@/sync/domains/machines/resources/useMachineResourcesPolicy';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
@@ -64,11 +64,12 @@ export const MachineResourcesAskBlock = React.memo(
     const online = runtimePresence.online;
     // Ask starts at the home intent of whoever the session runs as, never the daemon's absolute home:
     // on a separate-users Machine the member's folder comes from the New Session placement owner.
-    const directory = useStorage(React.useCallback((state: ReturnType<typeof appStorage.getState>) => {
+    const targets = React.useMemo(() => [{ serverId: props.serverId, machineId: props.machineId }], [props.serverId, props.machineId]);
+    const directory = useServerScopedMachineRecordSelection(targets, state => {
       const machine = resolveServerScopedMachine(state, props.serverId, props.machineId);
       return machine ? resolveDefaultDirectoryForMachine({ machineId: props.machineId, machines: [machine], recentPaths: [] }) || undefined
         : undefined;
-    }, [props.machineId, props.serverId]));
+    });
     const fillGlobalComposer = React.useCallback(async (suggestion: HomeComposerSuggestionFill) => {
       const lifetime = captureActiveServerAccountScopeLifetime();
       const scope = selectActiveServerAccountScopeForServer(lifetime?.scope ?? null, props.serverId);

@@ -9,7 +9,7 @@ import { readRegisteredStorageState, subscribeRegisteredStorageState, subscribeR
 import type { storage } from '@/sync/domains/state/storageStore';
 import { createServerAccountScope, serverAccountScopeListKey, serverAccountScopedResourceKey, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { machineAdministrationTargetObservationsState } from '@/sync/domains/state/machineAdministrationUiState';
-import { retainIfEqual, retainShallow } from '@/sync/domains/state/structuralSharing';
+import { areSnapshotProjectionsEquivalent, retainIfEqual, retainShallow } from '@/sync/domains/state/structuralSharing';
 import { resolveAllProfileMachineInventorySnapshots, type ServerMachineInventorySnapshotV1 } from '@/sync/domains/machines/machineInventorySnapshots';
 import { resolveServerScopedMachineInventory } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { readMachineRequestReachabilityRevision, subscribeMachineRequestReachability } from '@/sync/domains/machines/reachability/machineReachability';
@@ -115,6 +115,16 @@ function retainInventorySnapshots(previous: readonly ServerMachineInventorySnaps
         return sameActivity ? retainIfEqual(before, snapshot) : snapshot;
     });
     return retainShallow(previous, snapshots);
+}
+
+function sameInventoryHeaders(previous: readonly ServerMachineInventorySnapshotV1[], next: readonly ServerMachineInventorySnapshotV1[]) {
+    return previous === next || previous.length === next.length && next.every((snapshot, index) => {
+        const before = previous[index]!;
+        if (before === snapshot) return true;
+        const { machines: _previousRows, ...previousHeader } = before;
+        const { machines: _nextRows, ...nextHeader } = snapshot;
+        return areSnapshotProjectionsEquivalent(previousHeader, nextHeader);
+    });
 }
 
 /**
@@ -403,7 +413,7 @@ function createMachineSnapshotRetirementCallback(
     return () => bind(inputs);
 }
 
-/** The existing inventory producer publishes on source changes; snapshot reads never derive. */
+/** The inventory producer publishes decisions on source changes. */
 export function createExecutionOriginMachineSnapshotPublication(dependencies: PublicationDependencies) {
     const contexts = new Map<string, Context>();
     let stops: Array<() => void> = [];
@@ -701,14 +711,16 @@ export function createExecutionOriginMachineSnapshotPublication(dependencies: Pu
                     for (const target of demand.targets) if (target.serverIdentityId === serverIdentityId) markChanged(target);
                 }
             }
+            const activeServerIdentityId = getServerProfileById(context.inputs.activeServerId)?.serverIdentityId ?? '';
             context.inventory = { snapshots, pendingHomes, contentPendingHomes, state, homes, changedTargets, fullRefresh: !previous,
-                activeServerIdentityId: getServerProfileById(context.inputs.activeServerId)?.serverIdentityId ?? '',
+                activeServerIdentityId,
                 reachabilityRevision: revision,
                 readMachineFact: createInventoryMachineFactReader(homes) };
-            // New storage carriers are not new demand facts. Keep the current
-            // row coordinates for later exact updates without waking demands.
-            if (previous && snapshots === previous.snapshots && changedTargets.length === 0
-                && previous.state.settings.machineAdministrationTargetsLocalV1 === state.settings.machineAdministrationTargetsLocalV1) return;
+            // Display rows can advance without changing any selection inputs.
+            // Home headers still carry census and content-pending answers.
+            if (previous && changedTargets.length === 0 && activeServerIdentityId === previous.activeServerIdentityId
+                && previous.state.settings.machineAdministrationTargetsLocalV1 === state.settings.machineAdministrationTargetsLocalV1
+                && sameInventoryHeaders(previous.snapshots, snapshots)) return;
         } else {
             if (previous.state.settings.machineAdministrationTargetsLocalV1 === state.settings.machineAdministrationTargetsLocalV1) return;
             context.inventory = { ...previous, state, changedTargets: [], fullRefresh: false };
@@ -884,7 +896,17 @@ export function createExecutionOriginMachineSnapshotPublication(dependencies: Pu
             bind(inputs);
             return {
                 getSnapshot: () => demand.snapshot,
-                readCurrent: () => demand.current,
+                readCurrent() {
+                    const { current, context } = demand;
+                    const inventory = context.inventory;
+                    // A listener can read a sibling while a publication is still
+                    // delivering its decisions. Preserve the sibling's basis.
+                    if (!publishing && current !== EMPTY_EXECUTION_ORIGIN_MACHINE_SELECTION
+                        && inventory && current.snapshots !== inventory.snapshots) {
+                        demand.current = Object.freeze({ ...current, snapshots: inventory.snapshots, readMachineFact: inventory.readMachineFact });
+                    }
+                    return demand.current;
+                },
                 updateInputs: bind,
                 dispose() {
                     if (disposed) return;

@@ -1,5 +1,6 @@
 import { compareCodeUnits } from '@/utils/strings/compareCodeUnits';
 import { t } from '@/text';
+import { getPreferredLanguage } from '@/text/preferredLanguage';
 import type { MachineLockedReason } from '@/sync/domains/state/storageTypes';
 import { readMachineName as readPublishedMachineName, resolveMachineDisplayNameParts as resolvePublishedMachineNameParts, type MachineNameMetadata as PublishedMachineNameMetadata } from '@happier-dev/protocol/machines/machineDisplayNames';
 
@@ -153,18 +154,31 @@ export function getMachineDisplayName(machine: MachineNameInput | null | undefin
 export function getMachineDisplayNameParts(machine: MachineNameInput, inventory?: readonly MachineNameSource[]): Readonly<{ name: string; hint: string | null }> {
     const own = { name: machineBaseDisplayName(machine), hint: null };
     if (!machine.id) return own;
+    if (machine.absence || isMachineLocked(machine) || isMachineDisplayHydrating(machine)) return own;
     // Qualify just this chip through the same resolver that names its picker.
-    if (inventory) return resolveMachineDisplayNameParts(selectMachineDisplayNamePeers(machine, inventory)).get(machine.id) ?? own;
+    if (inventory) return readInventoryMachineNameParts(inventory).get(machine.id) ?? own;
     // Without a caller inventory, the Home lists sync holds tell a same-named Machine apart, so every name a
     // person reads (a chip, Git, Files, a sentence) matches the Machine list (QA-RERUN-1113 R2-4/R3-3).
-    if (machine.absence || isMachineLocked(machine) || isMachineDisplayHydrating(machine)) return own;
     const stored = readStoredMachineNameParts(machine.id);
     return stored && stored.name.toLocaleLowerCase() === own.name.toLocaleLowerCase() ? { name: own.name, hint: stored.hint } : own;
 }
 
 type MachineNameInventories = Readonly<Record<string, readonly MachineNameSource[] | null | undefined>>;
+type MachineNameParts = ReadonlyMap<string, Readonly<{ name: string; hint: string | null }>>;
+type InventoryNameParts = Readonly<{ language: ReturnType<typeof getPreferredLanguage>; parts: MachineNameParts }>;
 let readMachineNameInventories: (() => MachineNameInventories | null) | null = null;
-const storedNamePartsByInventories = new WeakMap<MachineNameInventories, ReadonlyMap<string, Readonly<{ name: string; hint: string | null }>>>();
+const namePartsByInventory = new WeakMap<readonly MachineNameSource[], InventoryNameParts>();
+const storedNamePartsByInventories = new WeakMap<MachineNameInventories, InventoryNameParts>();
+
+/** A stable name inventory pays for disambiguation once, across all of its label readers. */
+function readInventoryMachineNameParts(inventory: readonly MachineNameSource[]): MachineNameParts {
+    const language = getPreferredLanguage();
+    const cached = namePartsByInventory.get(inventory);
+    if (cached?.language === language) return cached.parts;
+    const parts = resolveMachineDisplayNameParts(inventory);
+    namePartsByInventory.set(inventory, { language, parts });
+    return parts;
+}
 
 /**
  * Sync registers the Home Machine lists it holds (`machineListByServerId`); names resolve against them when a caller
@@ -178,17 +192,18 @@ export function registerMachineNameInventory(reader: (() => MachineNameInventori
 function readStoredMachineNameParts(machineId: string): Readonly<{ name: string; hint: string | null }> | null {
     const inventories = readMachineNameInventories?.() ?? null;
     if (!inventories) return null;
-    let parts = storedNamePartsByInventories.get(inventories);
-    if (!parts) {
+    const language = getPreferredLanguage();
+    let cached = storedNamePartsByInventories.get(inventories);
+    if (cached?.language !== language) {
         const next = new Map<string, Readonly<{ name: string; hint: string | null }>>();
         for (const list of Object.values(inventories)) {
             if (!list?.length) continue;
-            for (const [id, value] of resolveMachineDisplayNameParts(list)) if (value.hint) next.set(id, value);
+            for (const [id, value] of readInventoryMachineNameParts(list)) if (value.hint) next.set(id, value);
         }
-        parts = next;
-        storedNamePartsByInventories.set(inventories, parts);
+        cached = { language, parts: next };
+        storedNamePartsByInventories.set(inventories, cached);
     }
-    return parts.get(machineId) ?? null;
+    return cached.parts.get(machineId) ?? null;
 }
 
 /**

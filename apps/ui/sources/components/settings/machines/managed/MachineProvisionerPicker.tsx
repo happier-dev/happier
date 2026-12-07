@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import type { ManagedControllerV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
-import { readMachineProvisionerSessionPlacementV1, readMachineProvisionerCredentialPurposeSelectorPathsV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { readMachineProvisionerCredentialPurposeSelectorPathsV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -75,6 +75,11 @@ export type MachineProvisionerPickerProps = Readonly<{
 type ProvisionerCardDemand = 'all' | Readonly<{ id: string; title: string }> | null;
 const NO_PROVISIONERS: MachineProvisionersListResultV1['provisioners'] = [];
 
+// Discovery presents the declared offer. The configurator qualifies the actual launch choices.
+function isControllerLocalOffer({ descriptor }: MachineProvisionersListResultV1['provisioners'][number]): boolean {
+    return descriptor.sessionPlacement?.kind === 'controller-local';
+}
+
 export function MachineProvisionerPicker(props: MachineProvisionerPickerProps) {
     useServerProfilesGeneration();
     const [chosenHome, setChosenHome] = React.useState('');
@@ -103,8 +108,6 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
     // The chosen machine's pushed presence: while it is offline, what it runs is said offline, never "Ready" from its last check.
     const controllerOffline = controller !== undefined && scope.controllerOffline;
     const catalog = useManagedProvisioners(props.serverId, onApprovalPending, controller);
-    // A conditional declaration is still an offer: the configurator evaluates its selected launch.
-    // Billing describes cost, and cannot decide whether a contribution can sandbox this controller.
     const readsCards = cardDemand !== null;
     const allCards = cardDemand === 'all';
     const selectedCard = cardDemand && cardDemand !== 'all' ? catalog.provisionersByKey.get(cardDemand.id) : undefined;
@@ -112,7 +115,7 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
         if (!readsCards) return NO_PROVISIONERS;
         const source = allCards ? catalog.provisioners : selectedCard ? [selectedCard] : NO_PROVISIONERS;
         return props.sessionPlacement === 'controller-local'
-            ? source.filter(provisioner => provisioner.descriptor.sessionPlacement?.kind === 'controller-local') : source;
+            ? source.filter(isControllerLocalOffer) : source;
     }, [readsCards, allCards, selectedCard, catalog.provisioners, props.sessionPlacement]);
     const { checks, setChecks, isCurrentFor } = catalog;
     const approval = useActionApprovalContinuation({ serverId: props.serverId, scopeKey: JSON.stringify([props.serverId, catalog.binding?.accountId]), onExecuted: () => {} });
@@ -226,8 +229,7 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
         const title = titleOf(baseTitle, kind);
         const id = buildQualifiedPluginContributionKey(provisioner.contribution);
         const isCurrent = isCurrentFor(id);
-        // Discovery has no launch choices yet: conditional types stay offered for configuration.
-        const local = readMachineProvisionerSessionPlacementV1(provisioner.descriptor, {})?.kind === 'controller-local';
+        const local = isControllerLocalOffer(provisioner);
         if (props.presetOnly) return [{ id, title,
             description: provisioner.descriptor.description ? localized(provisioner.contribution.pluginId, provisioner.descriptor.description) : '',
             location: local ? 'local' : 'cloud', billing: provisioner.descriptor.billing.location, enrollmentRole: provisioner.descriptor.enrollmentRole,

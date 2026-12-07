@@ -12,12 +12,15 @@ import {
 import { selectActiveTestHomeForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import * as machineResourcesPolicy from '@/sync/domains/machines/resources/machineResourcesPolicy';
+import * as machineResolution from '@/sync/domains/machines/resolveServerScopedMachine';
+import { setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storageStore';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useMachinesNeedingAttention } from '@/components/machines/attention/useMachinesNeedingAttention';
 import { useMachineWidgetMachine } from '@/components/machines/widgets/machineWidgetKit';
 import { useActivityMachineFacts } from '@/components/machines/widgets/MachineActivityWidget';
+import { useMachineRowNeedsAttention } from '@/components/machines/summary/MachineListRowSummary';
 
 const before = storage.getState();
 
@@ -77,6 +80,36 @@ afterEach(() => {
 });
 
 describe('machine attention & widget selector performance (W10-B M1)', () => {
+  it('keeps the passive row attention read local and still sees a report without sampled host vitals', async () => {
+    const serverId = getActiveServerSnapshot().serverId;
+    const scope = { serverId, accountId: 'perf-account' };
+    const target = makeMachine('row-target', 'row-host');
+    const foreign = makeMachine('row-foreign', 'other-host');
+    await publishMachineInventoryForTest(scope, [target, foreign]);
+
+    const hook = await renderHook(() => useMachineRowNeedsAttention(serverId, target.id));
+    expect(hook.getCurrent()).toBe(false);
+    const resolveMachine = vi.spyOn(machineResolution, 'resolveServerScopedMachine');
+    await act(async () => {
+      storage.getState().applyMachines([{ ...foreign, seq: foreign.seq + 1, daemonState: { tick: 1 } }],
+        false, { sourceServerId: serverId, sourceAccountId: scope.accountId });
+    });
+    expect(resolveMachine).not.toHaveBeenCalled();
+
+    const reported = makeAttentionMachine(target.id, 'row-host');
+    const { attention } = MachinePublishedResourceSummaryV1Schema.parse(reported.daemonState?.resources);
+    await act(async () => {
+      storage.getState().applyMachines([{
+        ...target,
+        seq: target.seq + 1,
+        daemonStateVersion: target.daemonStateVersion + 1,
+        daemonState: { resources: { v: 1, vitals: { state: 'unavailable', reason: 'helper_missing', since: 1 }, attention } },
+      }], false, { sourceServerId: serverId, sourceAccountId: scope.accountId });
+    });
+    expect(hook.getCurrent()).toBe(true);
+    await hook.unmount();
+  });
+
   it('useMachinesNeedingAttention performs 0 Zod safeParse calls and 0 re-renders across 15 foreign-machine updates', async () => {
     const serverId = getActiveServerSnapshot().serverId;
     const att1 = makeAttentionMachine('att-0001', 'alpha-box');
@@ -218,6 +251,28 @@ describe('machine attention & widget selector performance (W10-B M1)', () => {
     });
     expect(hook.getCurrent().name).toBe('devbox');
 
+    await hook.unmount();
+  });
+
+  it('uses the alias-qualified Home when assigning a same-name machine hint', async () => {
+    const activeServerId = getActiveServerSnapshot().serverId;
+    const serverUrl = 'https://widget-name-alias.test';
+    const home = await upsertServerProfile({ serverUrl, name: 'Widget Home' });
+    const identity = 'srv_widget-name-alias';
+    await setServerProfileIdentityForUrl(serverUrl, identity);
+    const target = makeMachine('target-a', 'devbox');
+    const foreign = makeMachine('foreign-a', 'devbox');
+    await publishMachineInventoryForTest({ serverId: activeServerId, accountId: 'perf-account' }, [target, foreign]);
+    await publishMachineInventoryForTest({ serverId: home.id, accountId: 'perf-other-account' }, [target]);
+
+    const hook = await renderHook(() => useMachineWidgetMachine({ serverId: identity, machineId: target.id }));
+    expect(hook.getCurrent().name).toBe('devbox');
+
+    await act(async () => {
+      await publishMachineInventoryForTest({ serverId: home.id, accountId: 'perf-other-account' },
+        [target, makeMachine('target-b', 'devbox')]);
+    });
+    expect(hook.getCurrent().name).toBe('devbox · target-a');
     await hook.unmount();
   });
 

@@ -5,21 +5,22 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useMachineResourceSummary } from '@/sync/domains/machines/resources/useMachineResourceSummary';
-import { useStorage } from '@/sync/domains/state/storageStore';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { useServerScopedMachineRecordSelection } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 import { describeMachineAttentionFigure, describeMachineAttentionWord, readMachinePublishedResources, selectHeadlineReason } from './machineResourceSentences';
 import { buildMachineSummaryInstruments, resolveMachineAttentionWordColor } from './machineSummaryStripModel';
 
-/** The Machine's published resources only (retained while unchanged), so other daemon publications leave a row alone. */
-function useMachinePublishedResources(serverId: string, machineId: string | null) {
-    const selectResources = React.useCallback((state: Parameters<typeof resolveServerScopedMachine>[0]): unknown => {
-        const daemonState: unknown = resolveServerScopedMachine(state, serverId, machineId ?? '')?.daemonState;
-        return daemonState !== null && typeof daemonState === 'object' ? (daemonState as { resources?: unknown }).resources ?? null : null;
-    }, [machineId, serverId]);
-    const resources = useStorage(selectResources);
-    return React.useMemo(() => resources === null ? null : readMachinePublishedResources({ resources }), [resources]);
+/** Published attention can be useful before sampled host vitals are available. */
+function useMachinePublishedHeadlineReason(serverId: string, machineId: string) {
+    const targets = React.useMemo(() => [{ serverId, machineId }], [serverId, machineId]);
+    const resources = useServerScopedMachineRecordSelection(targets, state =>
+        resolveServerScopedMachine(state, serverId, machineId)?.daemonState?.resources ?? null);
+    return React.useMemo(() => {
+        const published = resources === null ? null : readMachinePublishedResources({ resources });
+        return published ? selectHeadlineReason(published.attention) : null;
+    }, [resources]);
 }
 
 /**
@@ -28,8 +29,7 @@ function useMachinePublishedResources(serverId: string, machineId: string | null
  * bar 11-16). Selects one boolean, so other publications render nothing.
  */
 export function useMachineRowNeedsAttention(serverId: string, machineId: string): boolean {
-    const published = useMachinePublishedResources(serverId, machineId);
-    return published !== null && selectHeadlineReason(published.attention) !== null;
+    return useMachinePublishedHeadlineReason(serverId, machineId) !== null;
 }
 
 export function MachineEnrollmentRecoveryLine(props: Readonly<{ testID?: string }>) {
@@ -59,17 +59,16 @@ export const MachineListRowSummary = React.memo(function MachineListRowSummary(p
 }>) {
     const { theme } = useUnistyles();
     const availability = useMachineResourceSummary({ serverId: props.serverId, machineId: props.machineId ?? '' });
-    const published = useMachinePublishedResources(props.serverId, props.machineId);
-    const headline = published && props.online ? selectHeadlineReason(published.attention) : null;
+    const publishedHeadline = useMachinePublishedHeadlineReason(props.serverId, props.online ? props.machineId ?? '' : '');
     const summary = availability?.kind === 'reporting' ? availability.summary : null;
     const instruments = React.useMemo(() => summary ? buildMachineSummaryInstruments(summary) : null, [summary]);
     if (availability?.kind === 'needs_recovery') return <MachineEnrollmentRecoveryLine testID={props.testID} />;
-    if (headline) {
-        const figure = props.figure === false ? null : describeMachineAttentionFigure(headline, instruments);
+    if (publishedHeadline) {
+        const figure = props.figure === false ? null : describeMachineAttentionFigure(publishedHeadline, instruments);
         return (
             <View testID={props.testID} style={stylesheet.line}>
                 <Text numberOfLines={1} style={[stylesheet.word, { color: resolveMachineAttentionWordColor(theme.colors) }]}>
-                    {describeMachineAttentionWord(headline)}
+                    {describeMachineAttentionWord(publishedHeadline)}
                     {figure ? <Text style={stylesheet.figure}>{` · ${figure}`}</Text> : null}
                 </Text>
             </View>

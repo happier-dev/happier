@@ -16,13 +16,11 @@ import { Typography } from '@/constants/Typography';
 import { useMachineActivity } from '@/hooks/machine/useMachineActivity';
 import { selectMachineFleet } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { isMachineGuardOn, useMachinesGuardActivity } from '@/sync/domains/machines/guard/useMachineGuardView';
-import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { readSyncedMachineResourcesPolicy } from '@/sync/domains/machines/resources/machineResourcesPolicy';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import type { MachineGuardStatus } from '@/sync/domains/machines/guard/machineGuardStore';
-import { useMachineListForServerSelection } from '@/sync/store/hooks';
+import { useMachineListForServerSelection, useServerScopedMachineRecords } from '@/sync/store/hooks';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { storage, useStorage } from '@/sync/domains/state/storageStore';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { getPreferredLanguage, t } from '@/text';
 
@@ -134,27 +132,8 @@ export function useActivityMachineFacts(
   serverId: string,
   machineIds: readonly string[],
 ): readonly ActivityMachineFact[] {
-  const selectedMachinesRef = React.useRef<readonly (Machine | null)[]>([]);
-  const machines = useStorage(
-    React.useCallback(
-      (state: ReturnType<typeof storage.getState>) => {
-        const prev = selectedMachinesRef.current;
-        let same = prev.length === machineIds.length;
-        const next: (Machine | null)[] = new Array(machineIds.length);
-        for (let i = 0; i < machineIds.length; i += 1) {
-          const machine = resolveServerScopedMachine(state, serverId, machineIds[i]!);
-          next[i] = machine;
-          if (same && prev[i] !== machine) {
-            same = false;
-          }
-        }
-        if (same) return prev;
-        selectedMachinesRef.current = next;
-        return next;
-      },
-      [machineIds, serverId],
-    ),
-  );
+  const targets = React.useMemo(() => machineIds.map(machineId => ({ serverId, machineId })), [machineIds, serverId]);
+  const machines = useServerScopedMachineRecords(targets);
   const retainedFactsRef = React.useRef<readonly ActivityMachineFact[] | undefined>(undefined);
   return React.useMemo(() => {
     const next = machineIds.map((machineId, index): ActivityMachineFact => {
@@ -174,10 +153,9 @@ export function useActivityMachineFacts(
 }
 
 function OfflineActivityState(props: Readonly<{ serverId: string; machineId: string; machineName: string; testID: string }>) {
-  const machine = useStorage(React.useCallback(
-    (state: ReturnType<typeof storage.getState>) => resolveServerScopedMachine(state, props.serverId, props.machineId),
-    [props.serverId, props.machineId],
-  ));
+  const { serverId, machineId } = props;
+  const targets = React.useMemo(() => [{ serverId, machineId }], [serverId, machineId]);
+  const [machine] = useServerScopedMachineRecords(targets);
   const activity = useMachineActivity(machine);
   return <MachineWidgetState kind="offline" machineName={props.machineName}
     lastSeenAt={activity?.activeAt ?? null} testID={props.testID} />;

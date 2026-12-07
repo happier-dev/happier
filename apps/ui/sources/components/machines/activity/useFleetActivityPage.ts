@@ -6,7 +6,7 @@ import type {
 
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { DeploymentActivityQueryV1 } from '@happier-dev/protocol/deployments/deploymentActivityPageV1';
-import { useMachinePresenceMembership } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
@@ -68,16 +68,14 @@ const NO_FILTER: FleetActivityFilter = Object.freeze({ machineId: null });
 
 export function useFleetActivityPage(
   lifetime: ServerAccountScopeLifetime | null,
-  machineIds: readonly string[],
   presented: boolean,
   filter: FleetActivityFilter = NO_FILTER,
 ) {
   const [state, setState] = React.useState<FleetActivityState>(INITIAL);
   const [generation, setGeneration] = React.useState(0);
   const pageAbort = React.useRef<AbortController | null>(null);
-  const machineKey = machineIds.join('\n');
-  const membership = useMachinePresenceMembership(lifetime?.scope.serverId ?? null, lifetime);
-  const onlineMachineKey = membership.onlineMachineIds.join('\n');
+  const hostViewed = useHostActivelyViewed();
+  const active = presented && hostViewed;
   const filterMachineId = filter.machineId;
   const { actorAccountId, kind, requestedAtFromMs, requestedAtToMs } = filter;
   const filterQuery = React.useMemo(() => ({
@@ -92,9 +90,8 @@ export function useFleetActivityPage(
   }
 
   React.useEffect(() => {
-    if (!presented || !lifetime) return;
+    if (!active || !lifetime) return;
     const controller = new AbortController();
-    pageAbort.current?.abort();
     readFleetActivityPage(
       lifetime,
       { limit: ACTIVITY_PAGE_SIZE, ...filterQuery },
@@ -122,11 +119,15 @@ export function useFleetActivityPage(
           loadingMore: false,
         }));
       });
-    return () => controller.abort();
-  }, [filterQuery, generation, lifetime, machineKey, onlineMachineKey, presented]);
+    return () => {
+      controller.abort();
+      pageAbort.current?.abort();
+      pageAbort.current = null;
+    };
+  }, [active, filterQuery, generation, lifetime]);
 
   const loadMore = React.useCallback(() => {
-    if (!lifetime || !state.nextCursor || state.loadingMore) return;
+    if (!active || !lifetime || !state.nextCursor || state.loadingMore) return;
     const controller = new AbortController();
     pageAbort.current = controller;
     const cursor = state.nextCursor;
@@ -159,9 +160,8 @@ export function useFleetActivityPage(
           loadingMore: false,
         }));
       });
-  }, [filterQuery, lifetime, state.loadingMore, state.nextCursor]);
+  }, [active, filterQuery, lifetime, state.loadingMore, state.nextCursor]);
 
-  React.useEffect(() => () => pageAbort.current?.abort(), []);
   const retry = React.useCallback(
     () => setGeneration((value) => value + 1),
     [],

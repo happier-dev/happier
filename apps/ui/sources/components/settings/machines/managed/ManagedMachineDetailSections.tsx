@@ -257,6 +257,8 @@ export type ManagedControllerCandidate = Readonly<{
   online: boolean;
   current: boolean;
   reachable: boolean;
+  checkable: boolean;
+  checked: boolean;
 }>;
 
 /** Move management (cloud): only a machine that can reach the same account can take it; nothing fails over. */
@@ -264,6 +266,8 @@ export const ManagedControllerMoveList = React.memo(
   function ManagedControllerMoveList(
     props: Readonly<{
       candidates: readonly ManagedControllerCandidate[];
+      checkingId?: string | null;
+      onCheck: (id: string) => void;
       onMove: (id: string) => void;
       testID: string;
     }>,
@@ -272,8 +276,9 @@ export const ManagedControllerMoveList = React.memo(
     return (
       <ItemGroup description={t('managedController.pending')}>
         {props.candidates.map((candidate) => {
-          const movable =
-            !candidate.current && candidate.reachable && candidate.online;
+          const movable = candidate.checkable && candidate.reachable;
+          const checking = props.checkingId === candidate.id;
+          const checkLabel = t(candidate.checked ? 'common.retry' : 'managedMachines.inspect.checkNow');
           return (
             <React.Fragment key={candidate.id}>
               <Item
@@ -284,22 +289,25 @@ export const ManagedControllerMoveList = React.memo(
                   : candidate.subtitle}
                 icon={candidate.icon}
                 titleStyle={
-                  !candidate.current && !candidate.reachable
+                  !candidate.current && !candidate.checkable
                     ? { color: theme.colors.text.secondary }
                     : undefined
                 }
                 mode="info"
                 showChevron={false}
+                accessoryLayout="adaptive"
                 rightElement={
-                  movable ? (
+                  candidate.checkable ? (
                     <RoundButton
-                      testID={`${props.testID}.${candidate.id}.move`}
+                      testID={`${props.testID}.${candidate.id}.${movable ? 'move' : 'check'}`}
                       size="small"
-                      title={t('managedController.moveHere')}
-                      accessibilityLabel={t('managedController.move', {
-                        controller: candidate.name,
-                      })}
-                      onPress={() => props.onMove(candidate.id)}
+                      display={movable ? 'default' : 'secondary'}
+                      title={movable ? t('managedController.moveHere') : checkLabel}
+                      accessibilityLabel={movable ? t('managedController.move', { controller: candidate.name })
+                        : `${checkLabel}, ${candidate.name}`}
+                      loading={checking}
+                      disabled={props.checkingId != null && !checking}
+                      onPress={() => movable ? props.onMove(candidate.id) : props.onCheck(candidate.id)}
                     />
                   ) : undefined
                 }

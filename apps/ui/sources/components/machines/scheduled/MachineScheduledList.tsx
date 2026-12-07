@@ -43,6 +43,7 @@ export function MachineScheduledList(
   props: Readonly<{
     machineName: string;
     state: MachineScheduledState;
+    offline?: boolean;
     onRefresh: () => void;
     onMore: () => void;
   }>,
@@ -50,6 +51,7 @@ export function MachineScheduledList(
   const { state } = props;
   const { theme } = useUnistyles();
   const snapshot = state.snapshot;
+  const offlineReason = props.offline ? t('errors.machineNotAnswering') : null;
   const [expanded, setExpanded] = React.useState(false);
   const clock = <Icon name="clock" size={ICON_SIZE.md} color={theme.colors.text.secondary} />;
   const rows: React.ReactNode[] = [];
@@ -107,12 +109,14 @@ export function MachineScheduledList(
       title={t('machineScheduled.title')}
       description={t('machineScheduled.sheetDescription', { machine: props.machineName })}
       descriptionPlacement="inline"
-      action={snapshot ? (
+      action={snapshot && !offlineReason ? (
         <SectionActionButton testID="machine-scheduled.refresh" icon="arrow-clockwise"
           title={t('machineScheduled.readAgain')} onPress={props.onRefresh} />
       ) : undefined}
     >
-      {!snapshot && state.status === 'error' ? (
+      {!snapshot && offlineReason ? (
+        <SurfaceStateCard testID="machine-scheduled.offline" kind="empty" size="line" title={offlineReason} />
+      ) : !snapshot && state.status === 'error' ? (
         <SurfaceStateCard
           testID="machine-scheduled.error"
           kind="error"
@@ -125,15 +129,15 @@ export function MachineScheduledList(
         <SkeletonRows rows={3} testID="machine-scheduled.loading" />
       ) : (
         <>
-          {state.status === 'error' ? (
-            <SurfaceFreshnessLine testID="machine-scheduled.stale" reason={t('machineScheduled.errorTitle')} tone="warning" />
+          {offlineReason || state.status === 'error' ? (
+            <SurfaceFreshnessLine testID="machine-scheduled.stale" reason={offlineReason ?? t('machineScheduled.errorTitle')} tone="warning" />
           ) : null}
           {rows.length === 0 ? (
             <SurfaceStateCard testID="machine-scheduled.empty" kind="empty" size="line" title={t('machineScheduled.empty')} />
           ) : expanded ? rows : rows.slice(0, PREVIEW_ROWS)}
           {!expanded && rows.length > PREVIEW_ROWS ? (
             <Item testID="machine-scheduled.all" title={t('machineScheduled.more')} onPress={() => setExpanded(true)} />
-          ) : snapshot.nextOffset !== null ? (
+          ) : snapshot.nextOffset !== null && !offlineReason ? (
             <Item testID="machine-scheduled.more" title={t('machineScheduled.more')} onPress={props.onMore} />
           ) : null}
         </>

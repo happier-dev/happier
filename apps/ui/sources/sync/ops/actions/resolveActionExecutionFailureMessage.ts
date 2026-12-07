@@ -284,7 +284,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         ? DiscussionErrorCodeV1Schema.safeParse(code) : null;
     if (discussionCode?.success) return discussionFailureLabel(discussionCode.data);
     const prerequisite = describeActionExecutionPrerequisite(code);
-    if (prerequisite) return prerequisite.message;
+    if (prerequisite) return record.kind === 'refused' && prerequisite.recovery === 'access'
+        ? t('files.transfers.failureReasons.accessRefused') : prerequisite.message;
     if (code === 'contributed_action_unavailable') return t('pluginRuntime.actionUnavailable');
     if (code === 'session_input_target_unavailable') return t('session.pendingMessages.admissionRejected.targetUnavailable');
     if (code === 'permission_exceeds_ceiling') return t('organizationPolicy.permissionModeChangeRefused');

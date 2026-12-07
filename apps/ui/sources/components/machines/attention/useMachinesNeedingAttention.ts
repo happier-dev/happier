@@ -8,11 +8,9 @@ import {
     resolveMachineReasonAction,
     selectHeadlineReason,
 } from '@/components/machines/summary/machineResourceSentences';
-import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { useMachineResourceFleetAttention } from '@/sync/domains/machines/resources/useMachineResourceFleetAttention';
-import { storage, useStorage } from '@/sync/domains/state/storageStore';
+import { useServerScopedMachineRecords } from '@/sync/store/hooks';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
-import type { Machine } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import { getMachineDisplayName, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 
@@ -36,23 +34,7 @@ export type MachineNeedingAttention = Readonly<{
 export function useMachinesNeedingAttention(): readonly MachineNeedingAttention[] {
     const fleet = useMachineResourceFleetAttention();
     const keys = fleet.needsYou;
-    const selectedMachinesRef = React.useRef<readonly (Machine | null)[]>([]);
-    const machines = useStorage(React.useCallback((state: ReturnType<typeof storage.getState>) => {
-        const prev = selectedMachinesRef.current;
-        let same = prev.length === keys.length;
-        const next: (Machine | null)[] = new Array(keys.length);
-        for (let i = 0; i < keys.length; i += 1) {
-            const key = keys[i]!;
-            const machine = resolveServerScopedMachine(state, key.serverId ?? null, key.machineId);
-            next[i] = machine;
-            if (same && prev[i] !== machine) {
-                same = false;
-            }
-        }
-        if (same) return prev;
-        selectedMachinesRef.current = next;
-        return next;
-    }, [keys]));
+    const machines = useServerScopedMachineRecords(keys);
     const retainedRowsRef = React.useRef<readonly MachineNeedingAttention[] | undefined>(undefined);
     return React.useMemo(() => {
         const rows = keys.flatMap((key, index) => {

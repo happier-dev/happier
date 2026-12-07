@@ -18,13 +18,11 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { useWidgetFrameBodyMeta, useWidgetFrameBodySubjectState, useWidgetFrameSubjectStateSaidAbove } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { Typography } from '@/constants/Typography';
-import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
-import { useStorage } from '@/sync/domains/state/storageStore';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { useServerScopedMachineLabel, useServerScopedMachineRecords } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
-import { getSettledMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import { formatLastSeen } from '@/utils/sessions/sessionUtils';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
@@ -98,58 +96,10 @@ export function useMachineWidgetMachine(
   const language = usePreferredLanguage();
   const serverId = target?.serverId ?? null;
   const machineId = target?.machineId ?? '';
-  const machine = useStorage(
-    React.useCallback(
-      (state: Parameters<typeof resolveServerScopedMachine>[0]) =>
-        machineId
-          ? resolveServerScopedMachine(state, serverId, machineId)
-          : null,
-      [machineId, serverId],
-    ),
-  );
+  const targets = React.useMemo(() => [{ serverId, machineId }], [serverId, machineId]);
+  const [machine = null] = useServerScopedMachineRecords(targets);
   const presence = useMachinePresenceSummary(serverId, machineId);
-  // The Home's list disambiguates near-identical names ("devbox · 3ad2"); the widget says the same name.
-  // Select the settled primitive string so foreign-machine updates that do not change disambiguation
-  // never re-render the widget.
-  const settledNameCacheRef = React.useRef<{
-    machine: Machine | null;
-    inventory: readonly Machine[] | null;
-    language: string;
-    name: string | null;
-  } | null>(null);
-  const settledName = useStorage(
-    React.useCallback(
-      (state: Parameters<typeof resolveServerScopedMachine>[0]) => {
-        const currentMachine = machineId
-          ? resolveServerScopedMachine(state, serverId, machineId)
-          : null;
-        const currentInventory = serverId
-          ? state.machineListByServerId?.[serverId] ?? null
-          : null;
-        const cached = settledNameCacheRef.current;
-        if (
-          cached &&
-          cached.machine === currentMachine &&
-          cached.inventory === currentInventory &&
-          cached.language === language
-        ) {
-          return cached.name;
-        }
-        const name = getSettledMachineDisplayName(
-          currentMachine,
-          currentInventory ?? undefined,
-        );
-        settledNameCacheRef.current = {
-          machine: currentMachine,
-          inventory: currentInventory,
-          language,
-          name,
-        };
-        return name;
-      },
-      [language, machineId, serverId],
-    ),
-  );
+  const settledName = useServerScopedMachineLabel(serverId, machineId);
   const facts = React.useMemo(() => {
     const activeAt = machine ? readMachineActivity(machine).activeAt : null;
     return {

@@ -1,14 +1,12 @@
 import * as React from 'react';
 
 import type { MachinePageTabBodyProps } from '@/components/machines/page/machinePageTabQuery';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import {
   machineScheduledStore,
   type MachineScheduledKey,
   type MachineScheduledState,
 } from '@/sync/domains/machines/scheduled/machineScheduledStore';
-import { resolveMachineDaemonReadServerId } from '@/sync/domains/machines/useMachineDaemonReadTarget';
-import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useMachineDaemonReadTarget } from '@/sync/domains/machines/useMachineDaemonReadTarget';
 
 import { MachineScheduledList } from './MachineScheduledList';
 
@@ -25,13 +23,16 @@ const NO_SUBSCRIPTION = () => () => {};
  * while the tab is presented; file events push cron/launchd changes, Read again re-reads on demand. No polling.
  */
 export function MachineScheduledTab(props: MachinePageTabBodyProps) {
-  const serverId = resolveMachineDaemonReadServerId(props.serverId);
-  const { binding } = useServerCredentialAccountScopeBinding(serverId);
-  const presented = useLayoutPresentationActive();
+  const { key: { serverId }, accountBinding: binding, enabled, offline } = useMachineDaemonReadTarget({
+    serverId: props.serverId,
+    machineId: props.machineId,
+    online: props.online,
+    observeDaemonStateVersion: false,
+  });
   const [pageSize, setPageSize] = React.useState(PAGE_ROWS);
   const key = React.useMemo<MachineScheduledKey | null>(
     () =>
-      binding
+      binding && serverId
         ? {
             serverId,
             machineId: props.machineId,
@@ -53,20 +54,20 @@ export function MachineScheduledTab(props: MachinePageTabBodyProps) {
     key ? machineScheduledStore.getState(key) : LOADING,
   );
   React.useEffect(() => {
-    if (!key || !presented) return;
+    if (!key || !enabled) return;
     return machineScheduledStore.subscribe(key, () => {});
-  }, [key, presented]);
+  }, [enabled, key]);
   const refresh = React.useCallback(() => {
-    if (key) void machineScheduledStore.refresh(key);
-  }, [key]);
-  const more = React.useCallback(
-    () => setPageSize((rows) => rows + PAGE_ROWS),
-    [],
-  );
+    if (key && enabled) void machineScheduledStore.refresh(key);
+  }, [enabled, key]);
+  const more = React.useCallback(() => {
+    if (enabled) setPageSize((rows) => rows + PAGE_ROWS);
+  }, [enabled]);
   return (
     <MachineScheduledList
       machineName={props.machineName}
       state={state}
+      offline={offline}
       onRefresh={refresh}
       onMore={more}
     />

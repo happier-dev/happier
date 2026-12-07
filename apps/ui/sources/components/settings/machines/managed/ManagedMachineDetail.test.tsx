@@ -2031,6 +2031,8 @@ describe('managed Machine detail', () => {
         const move = screen.tree.findByType(ManagedMachineControllerSection).props.controller.move;
         expect(move.kind).toBe('movable');
         await act(async () => move.onPress());
+        expect(screen.findByTestId(`managed-machine.move-candidates.${requesterOwned.machineId}.check`)).toBeNull();
+        await screen.pressByTestIdAsync(`managed-machine.move-candidates.${destination.machineId}.check`);
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
             expect(screen.tree.findByType(ManagedControllerMoveList).props.candidates
@@ -2135,6 +2137,7 @@ describe('managed Machine detail', () => {
             expect(screen.tree.findByType(ManagedMachineControllerSection).props.controller.move.kind).toBe('movable');
         });
         await act(async () => screen.tree.findByType(ManagedMachineControllerSection).props.controller.move.onPress());
+        await screen.pressByTestIdAsync(`managed-machine.move-candidates.${destination.machineId}.check`);
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
             expect(screen.tree.findByType(ManagedControllerMoveList).props.candidates
@@ -2692,10 +2695,10 @@ describe('managed Machine detail', () => {
     it('reveals a failed Move candidate diagnostic inline while keeping Move unavailable', async () => {
         const code = 'requester_credential_disclosure_required';
         const details = 'move-candidates.blocked.technical-details';
-        const screen = await renderScreen(<ManagedControllerMoveList testID="move-candidates" onMove={vi.fn()}
+        const screen = await renderScreen(<ManagedControllerMoveList testID="move-candidates" onCheck={vi.fn()} onMove={vi.fn()}
             candidates={[{
                 id: 'blocked', name: 'Blocked controller', icon: null, subtitle: providerRefusals[code],
-                online: true, current: false, reachable: false,
+                online: true, current: false, reachable: false, checkable: true, checked: true,
                 technicalDetails: [{ key: 'code', label: 'Error code', value: code }],
             }]} />);
         expect(screen.getTextContent()).toContain(providerRefusals[code]);
@@ -2723,8 +2726,12 @@ describe('managed Machine detail', () => {
         const blocked = { machineId: 'blocked', installationId: 'blocked-installation' };
         const serverId = resolveServerProfileScopeIdForIdentifier(target.id) || target.id;
         const location = controllerState === 'missing-local' ? 'local' : 'cloud';
+        const otherDestinations = controllerState === 'offline' ? Array.from({ length: 683 }, (_, index) => ({
+            machineId: `fleet-${index}`, installationId: `fleet-installation-${index}`,
+        })) : [];
+        const controllers = [controller, next, blocked, ...otherDestinations];
         await publishMachineInventoryForTest({ serverId, accountId: controllerState === 'missing-nonmanager' ? 'viewer' : 'owner' },
-            (controllerState === 'offline' ? [controller, next, blocked] : [next, blocked]).map(row => createMachineFixture({
+            (controllerState === 'offline' ? controllers : [next, blocked]).map(row => createMachineFixture({
                 id: row.machineId, installationId: row.installationId, updatedAt: Date.now(),
                 ...(row.machineId === controller.machineId ? { active: false, activeAt: 1 } : {}),
                 access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } })));
@@ -2748,12 +2755,13 @@ describe('managed Machine detail', () => {
         const catalogReads: unknown[] = [];
         const moves: unknown[] = [];
         const moveTargets: unknown[] = [];
+        let blockedRecovered = false;
         setRuntimeFetch(async (input, init) => {
             const url = new URL(String(input));
             expect(url.origin).toBe('https://managed-move-candidates.test');
-            const machines = managedControllerReadBatch(machine, url, init, [controller, next, blocked]);
+            const machines = managedControllerReadBatch(machine, url, init, controllers);
             if (machines) return machines;
-            const authorization = managedControllerAuthorization(machine, url, init, [controller, next, blocked]);
+            const authorization = managedControllerAuthorization(machine, url, init, controllers);
             if (authorization) return authorization;
             if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
@@ -2779,8 +2787,8 @@ describe('managed Machine detail', () => {
                 }
                     : actionId === 'machines.provisioners.check' ? {
                         // The credential check can succeed even when this destination fails descriptor qualification.
-                        available: request.target?.kind === 'machine' && (!blockedDestination || catalogMismatch),
-                        ...(refusal && request.target?.kind === 'machine' && request.target.machineId === blocked.machineId ? { code: refusal, status: providerRefusals[refusal] } : {}),
+                        available: request.target?.kind === 'machine' && (!blockedDestination || catalogMismatch || blockedRecovered),
+                        ...(refusal && blockedDestination && !blockedRecovered ? { code: refusal, status: providerRefusals[refusal] } : {}),
                     }
                         : actionId === 'machines.provisioners.options' ? createMachineProvisionerOptionsFixture({ base: { launch: machine.launch.choices } })
                         : { kind: 'approval_request_created', artifactId: 'move-approval', actionId };
@@ -2818,29 +2826,46 @@ describe('managed Machine detail', () => {
         await act(async () => move.onPress());
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
-            expect(screen.tree.findByType(ManagedControllerMoveList).props.candidates
-                .find((candidate: { id: string; reachable: boolean }) => candidate.id === next.machineId)?.reachable).toBe(true);
+            expect(screen.tree.findAllByType(ManagedControllerMoveList)).toHaveLength(1);
         });
+        expect(catalogReads.slice(readsBeforeMove)).toEqual([]);
+        expect(checked.slice(checksBeforeMove)).toEqual([]);
+        const moveListId = 'managed-machine.move-candidates';
+        if (otherDestinations.length > 0) {
+            const last = otherDestinations.at(-1)!;
+            expect(screen.findByTestId(`${moveListId}.${last.machineId}.check`)).not.toBeNull();
+            expect(screen.findByTestId(`${moveListId}.${controller.machineId}.check`)).toBeNull();
+        }
+        expect(screen.findByTestId(`${moveListId}.${next.machineId}.move`)).toBeNull();
+        await screen.pressByTestIdAsync(`${moveListId}.${blocked.machineId}.check`);
+        expect(catalogReads.slice(readsBeforeMove)).toEqual([{ homeId: machine.homeId, controller: blocked, contribution: provider }]);
+        expect(checked.slice(checksBeforeMove)).toEqual(catalogMismatch ? [] : [
+            { homeId: machine.homeId, controller: blocked, contribution: provider, credentials: [credential] },
+        ]);
+        expect(screen.findByTestId(`${moveListId}.${blocked.machineId}.move`)).toBeNull();
+        if (refusal) {
+            expect(screen.getTextContent()).toContain((providerRefusals[refusal] ?? t('errors.networkError')));
+            expect(screen.tree.findAll(node => node.props?.testID === `${moveListId}.${blocked.machineId}.technical-details`
+                && Array.isArray(node.props.lines)).at(0)?.props.lines).toContainEqual(expect.objectContaining({ value: refusal }));
+        }
+        if (refusal === 'unreachable') {
+            blockedRecovered = true;
+            await screen.pressByTestIdAsync(`${moveListId}.${blocked.machineId}.check`);
+            expect(screen.findByTestId(`${moveListId}.${blocked.machineId}.move`)).not.toBeNull();
+        }
+        const readsBeforeNext = catalogReads.length;
+        const checksBeforeNext = checked.length;
+        await screen.pressByTestIdAsync(`${moveListId}.${next.machineId}.check`);
+        expect(catalogReads.slice(readsBeforeNext)).toEqual([{ homeId: machine.homeId, controller: next, contribution: provider }]);
+        expect(checked.slice(checksBeforeNext)).toEqual([{ homeId: machine.homeId, controller: next, contribution: provider, credentials: [credential] }]);
+        expect(moves).toEqual([]);
         const list = screen.tree.findByType(ManagedControllerMoveList);
-        expect(catalogReads.slice(readsBeforeMove)).toEqual(expect.arrayContaining([
-            { homeId: machine.homeId, controller: next, contribution: provider },
-            { homeId: machine.homeId, controller: blocked, contribution: provider },
-        ]));
-        const reachable = list.props.candidates.find((candidate: { id: string; reachable: boolean }) => candidate.reachable && !candidate.id.includes('original'));
+        const reachable = list.props.candidates.find((candidate: { id: string; reachable: boolean }) => candidate.id === next.machineId && candidate.reachable);
         expect(reachable).toBeDefined();
         expect(reachable.subtitle).not.toContain(credential.account.accountId);
         expect(reachable.subtitle).toContain(screen.tree.findByType(MachineConfigurationReceipt).props.model.facts
             .find((fact: { id: string; value: string }) => fact.id === 'credential:0').value);
-        expect(list.props.candidates.find((candidate: { id: string; reachable: boolean }) => candidate.id.includes('blocked'))?.reachable).toBe(false);
-        if (catalogMismatch) expect(checked.slice(checksBeforeMove)).not.toContainEqual(expect.objectContaining({ controller: blocked }));
-        if (refusal) {
-            expect(screen.getTextContent()).toContain((providerRefusals[refusal] ?? t('errors.networkError')));
-            expect(screen.findByTestId('managed-machine.move-candidates.blocked.move')).toBeNull();
-            expect(screen.tree.findAll(node => node.props?.testID === 'managed-machine.move-candidates.blocked.technical-details'
-                && Array.isArray(node.props.lines)).at(0)?.props.lines).toContainEqual(expect.objectContaining({ value: refusal }));
-        }
-        expect(checked).toContainEqual({ homeId: machine.homeId, controller: next, contribution: provider, credentials: [credential] });
-        await act(async () => list.props.onMove(reachable.id));
+        await screen.pressByTestIdAsync(`${moveListId}.${next.machineId}.move`);
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
             expect(moves).toEqual([{ homeId: machine.homeId, managedId: machine.id, expectedIntentRevision: 9, controller: next, reviewedPendingEffects: true }]);

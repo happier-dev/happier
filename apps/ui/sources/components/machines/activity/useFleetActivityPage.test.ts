@@ -50,7 +50,7 @@ it('keeps the mounted Account’s Activity policy on the first page and on conti
     nextCursor: null,
   });
   await homes.setActionPolicy(serverId, 'machines.activity.list', 'ui', 'off');
-  const hook = await renderHook(() => useFleetActivityPage(lifetime, [machine.id], true, { machineId: machine.id }));
+  const hook = await renderHook(() => useFleetActivityPage(lifetime, true, { machineId: machine.id }));
   await vi.waitFor(() => expect(hook.getCurrent().state.status).not.toBe('loading'));
   expect.soft(hook.getCurrent().state.failureCode).toBe('action_disabled');
   expect.soft(machineRpc).not.toHaveBeenCalled();
@@ -135,7 +135,7 @@ it('reads Activity only while presented, and keeps the rows it read once hidden'
   await publishMachineInventoryForTest(lifetime.scope, []);
 
   const hook = await renderHook(
-    (presented: boolean) => useFleetActivityPage(lifetime, [], presented),
+    (presented: boolean) => useFleetActivityPage(lifetime, presented),
     { initialProps: false },
   );
   await flushHookEffects();
@@ -217,7 +217,7 @@ it('narrows Activity to the chosen Machine through the read, never by filtering 
   };
 
   const hook = await renderHook(
-    (filter: FleetActivityFilter) => useFleetActivityPage(lifetime, [], true, filter),
+    (filter: FleetActivityFilter) => useFleetActivityPage(lifetime, true, filter),
     { initialProps: { machineId: 'machine-elsewhere' } as FleetActivityFilter },
   );
   await settle(hook);
@@ -241,7 +241,7 @@ it('narrows Activity to the chosen Machine through the read, never by filtering 
     requestedAtFromMs: '0', requestedAtToMs: '1000' });
 });
 
-it('opens Activity with one daemon read for one online Machine among ten, then loads a returning Machine', async () => {
+it('opens Activity with one daemon read for one online Machine among ten and refreshes a returning Machine when requested', async () => {
   const serverId = await homes.addHome({ name: 'Activity presence', serverUrl: 'https://activity-presence.test',
     accountId: 'account-owner', accountEncryptionMode: 'plain' });
   const scope = { serverId, accountId: 'account-owner' };
@@ -262,7 +262,7 @@ it('opens Activity with one daemon read for one online Machine among ten, then l
       state: 'succeeded', scope: { accountId: scope.accountId, machineId }, title: 'Reboot', createdAt: 1,
       startedAt: 1, settledAt: 2, cancellation: 'unsupported' }], nextCursor: null };
   });
-  const hook = await renderHook((presented: boolean) => useFleetActivityPage(lifetime, machines.map(row => row.id), presented),
+  const hook = await renderHook((presented: boolean) => useFleetActivityPage(lifetime, presented),
     { initialProps: false });
   await flushHookEffects();
   expect(machineRpc).toHaveBeenCalledTimes(0);
@@ -284,6 +284,13 @@ it('opens Activity with one daemon read for one online Machine among ten, then l
   machineRpc.mockClear();
   await act(async () => publishMachineInventoryForTest(scope, machines.map((machine, index) => index === 1
     ? { ...machine, active: true, activeAt: Date.now() } : machine)));
+  await flushHookEffects();
+  expect(machineRpc.mock.calls).toEqual([]);
+  expect(hook.getCurrent().state.items).toMatchObject([
+    { kind: 'operation', operation: { operationId: 'operation-machine-0' } },
+  ]);
+  const refresh = hook.getCurrent().retry;
+  await act(async () => refresh());
   await vi.waitFor(() => expect(hook.getCurrent().state.items).toHaveLength(2));
   expect(machineRpc.mock.calls.map(([input]) => input.machineId).sort()).toEqual(['machine-0', 'machine-1']);
   expect(hook.getCurrent().state.unavailableSources).toHaveLength(8);

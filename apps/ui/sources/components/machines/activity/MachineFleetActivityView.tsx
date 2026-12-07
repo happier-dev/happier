@@ -123,10 +123,6 @@ export function MachineFleetActivityView() {
   const focused = useOptionalScreenIsFocused() !== false;
   const presented = layoutPresented && focused;
   const machines = useMachineListForServerSelection(serverId, selectMachines);
-  const machineIds = React.useMemo(
-    () => machines.map((machine) => machine.id),
-    [machines],
-  );
   const [machineId, setMachineId] = React.useState<string | null>(null);
   const [actorAccountId, setActorAccountId] = React.useState<string | null>(null);
   const [kind, setKind] = React.useState<'receipt' | 'operation' | null>(null);
@@ -142,7 +138,6 @@ export function MachineFleetActivityView() {
   );
   const { state, loadMore, retry } = useFleetActivityPage(
     lifetime,
-    machineIds,
     presented,
     filter,
   );

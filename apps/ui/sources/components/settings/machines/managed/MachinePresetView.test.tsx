@@ -3275,6 +3275,32 @@ describe('reachable preset detail', () => {
     await act(async () => readMenu()!.props.onSecondaryAction('archive'));
     await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/machines/presets/archive')).toHaveLength(1));
     expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toEqual([]);
+
+    const onSecondaryAction = readMenu()!.props.onSecondaryAction;
+    const press = (action: 'archive' | 'duplicate') => act(async () => onSecondaryAction(action));
+    const { t } = await import('@/text');
+    harness.answer(serverId, '/v1/machines/presets/create', {
+      body: { kind: 'refused', code: 'permission_denied' },
+    });
+    await press('duplicate');
+    await waitForHomeGovernance(() => expect(alert).toHaveBeenCalledTimes(1));
+    expect.soft(alert).toHaveBeenLastCalledWith(t('common.error'), t('files.transfers.failureReasons.accessRefused'));
+
+    harness.answer(serverId, '/v1/machines/presets/archive', {
+      body: { kind: 'conflict', currentRevision: preset.revision + 1 },
+    });
+    await press('archive');
+    await waitForHomeGovernance(() => expect(alert).toHaveBeenCalledTimes(2));
+    expect.soft(alert).toHaveBeenLastCalledWith(t('common.error'), t('approvals.conflictFailure'));
+
+    await act(async () => harness.switchAccount(serverId, 'another-account'));
+    await press('duplicate');
+    await press('archive');
+    await waitForHomeGovernance(() => expect(alert).toHaveBeenCalledTimes(4));
+    expect(alert.mock.calls.slice(-2)).toEqual([
+      [t('common.error'), t('settings.writeContextChanged')],
+      [t('common.error'), t('settings.writeContextChanged')],
+    ]);
   });
 
   it('opens history and edits the future launch on the captured Home without acquiring compute', async () => {

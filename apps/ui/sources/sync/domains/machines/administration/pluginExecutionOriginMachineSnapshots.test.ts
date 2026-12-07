@@ -10,7 +10,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { storage } from '@/sync/domains/state/storageStore';
 import { subscribeRegisteredStorageMachineUpdates } from '@/sync/domains/state/storageStateReaderBridge';
 import * as inventory from '@/sync/domains/machines/machineInventorySnapshots';
-import { publishMachineActivities, readMachineActivity } from '@/sync/domains/machines/machineActivity';
+import { publishMachineActivities, publishMachineActivity, readMachineActivity } from '@/sync/domains/machines/machineActivity';
 import * as origins from './pluginExecutionOrigin';
 import * as preferences from './selectionPreferences';
 import * as fleet from './fleetUnion';
@@ -51,7 +51,7 @@ function publishMachineSnapshot(update: Partial<ReturnType<typeof storage.getSta
 
 function fixture() {
     const now = Date.now();
-    const machine = createMachineFixture({ id: 'origin-count-machine', activeAt: now });
+    const machine = createMachineFixture({ id: 'origin-count-machine', activeAt: now, presenceProtocolVersion: 1 });
     const home = { id: 'origin-count-home', serverIdentityId: 'srv_origin_count', name: 'Home',
         serverUrl: 'https://origin-count.example.test', createdAt: 1, updatedAt: 1, lastUsedAt: 1 };
     const source = { source: { origin: { serverIdentityId: home.serverIdentityId,
@@ -91,14 +91,15 @@ describe('execution-origin Machine publication', () => {
         const controls: WeakRef<object>[] = [];
         let currentMachine = machine;
         function advance(round: number) {
+            // Every round changes the presence answer. Heartbeats alone retain the inventory.
+            const activity = { active: round % 2 === 0, activeAt: now + round };
             if (mode === 'census') {
-                currentMachine = { ...currentMachine, activeAt: now + round, updatedAt: round + 1 };
-                publishMachineActivities([{ machine: currentMachine, activity: currentMachine, projections: [] }]);
+                currentMachine = { ...currentMachine, updatedAt: round + 1 };
+                publishMachineActivity(currentMachine, activity, []);
                 state = { ...state, machineListByServerId: { [home.id]: [currentMachine] } };
                 publishState();
             } else {
-                publishMachineActivities([{ machine: currentMachine,
-                    activity: { active: true, activeAt: now + round }, projections: [] }]);
+                publishMachineActivity(currentMachine, activity, []);
                 publishUpdate(home.id, [currentMachine.id]);
             }
             if (round < 8) superseded.push(new WeakRef(connection.readCurrent().snapshots));
@@ -114,8 +115,8 @@ describe('execution-origin Machine publication', () => {
         expect(controls.filter(ref => ref.deref())).toHaveLength(0);
         expect(superseded.filter(ref => ref.deref())).toHaveLength(0);
         expect(current.deref()).toBeDefined();
-        expect(connection.readCurrent().readMachineFact({ serverIdentityId: home.serverIdentityId, machineId: machine.id }).activeAt)
-            .toBe(now + 8);
+        expect(connection.readCurrent().readMachineFact({ serverIdentityId: home.serverIdentityId, machineId: machine.id }))
+            .toMatchObject({ activeAt: now + 8, eligible: true, rejection: null });
         // Hermes retains creation frames more broadly than V8. The native
         // companion probe must exercise both paths before closing this regression.
     });
@@ -408,13 +409,14 @@ describe('execution-origin Machine publication', () => {
             return connect(next);
         });
         demandReads = 0;
-        publishMachineSnapshot({ machineListByServerId: { [home.id]: [{ ...machine, activeAt: now + 1 }] } });
+        publishMachineActivity(machine, { active: false, activeAt: now + 1 }, []);
+        publishMachineSnapshot({ machineListByServerId: { [home.id]: [machine] } });
         // Each demand reads its own identity for preference/readiness resolution;
         // no publication searches every sibling demand for reusable projections.
         expect(demandReads).toBeLessThanOrEqual(demands.length * 4);
         for (const demand of demands) expect(demand.readCurrent().readMachineFact({
             serverIdentityId: home.serverIdentityId, machineId: machine.id,
-        }).activeAt).toBe(now + 1);
+        })).toMatchObject({ activeAt: now + 1, eligible: false, rejection: 'offline' });
     });
 
     it('keeps equivalent consumers independent when one changes its inputs or disposes', () => {
@@ -437,7 +439,8 @@ describe('execution-origin Machine publication', () => {
 
     it('resolves newly available Auto choices without scanning unrelated plugin demands', () => {
         const { inputs, home, machine, source, now, connect } = fixture();
-        publishMachineSnapshot({ machineListByServerId: { [home.id]: [{ ...machine, active: false, activeAt: 0 }] } });
+        publishMachineActivity(machine, { active: false, activeAt: now }, []);
+        publishMachineSnapshot({ machineListByServerId: { [home.id]: [machine] } });
         let demandReads = 0;
         const selection = { availabilityRevision: {}, storedOrigin: null,
             homeServerIdentityId: home.serverIdentityId,
@@ -450,7 +453,8 @@ describe('execution-origin Machine publication', () => {
         });
         for (const demand of demands) expect(demand.getSnapshot().selection?.state.kind).toBe('unavailable');
         demandReads = 0;
-        publishMachineSnapshot({ machineListByServerId: { [home.id]: [{ ...machine, activeAt: now + 1 }] } });
+        publishMachineActivity(machine, { active: true, activeAt: now + 1 }, []);
+        publishMachineSnapshot({ machineListByServerId: { [home.id]: [machine] } });
         // Two identity reads prepare the shared view; the remaining reads are
         // each demand's own preference, candidate and election inputs.
         expect(demandReads).toBeLessThanOrEqual(demands.length * 16);
@@ -525,7 +529,7 @@ describe('execution-origin Machine publication', () => {
     });
     it('retains Auto across heartbeat elections, shares it with a new consumer and gives explicit pins precedence', () => {
         const { inputs, connect, home, machine, source, now } = fixture();
-        const second = createMachineFixture({ id: 'second-origin-machine', activeAt: now - 1 });
+        const second = createMachineFixture({ id: 'second-origin-machine', activeAt: now - 1, presenceProtocolVersion: 1 });
         const secondSource = { ...source, source: { ...source.source,
             origin: { ...source.source.origin, sourceRef: { ...source.source.origin.sourceRef, machineId: second.id } } } };
         publishMachineSnapshot({ machineListByServerId: { [home.id]: [machine, second] } });
@@ -539,7 +543,8 @@ describe('execution-origin Machine publication', () => {
             source: { ...candidate.source, origin: { ...candidate.source.origin,
                 sourceRef: { ...candidate.source.origin.sourceRef } } } })) });
         expect(first.getSnapshot().selection).toBe(initial);
-        publishMachineSnapshot({ machineListByServerId: { [home.id]: [machine, { ...second, activeAt: now + 1 }] } });
+        publishMachineActivity(second, { active: true, activeAt: now + 1 }, []);
+        publishMachineSnapshot({ machineListByServerId: { [home.id]: [machine, second] } });
         expect(first.getSnapshot().selection).toBe(initial);
         const page = connect({ ...current, selection: { ...current.selection } });
         expect(page.getSnapshot().selection).toBe(initial);
@@ -548,14 +553,20 @@ describe('execution-origin Machine publication', () => {
         } } });
         const pinned = first.getSnapshot().selection;
         expect(pinned?.state).toMatchObject({ kind: 'selected', origin: secondSource.source.origin, selectionSource: 'pinned' });
-        publishMachineSnapshot({ machineListByServerId: { [home.id]: [{ ...machine, activeAt: now + 2 }, second] } });
+        publishMachineActivity(machine, { active: true, activeAt: now + 2 }, []);
+        publishMachineSnapshot({ machineListByServerId: { [home.id]: [machine, second] } });
         expect(first.getSnapshot().selection).toBe(pinned);
         expect(page.getSnapshot().selection).toBe(pinned);
-        publishMachineSnapshot({ machineListByServerId: { [home.id]: [machine, { ...second, active: false, activeAt: 0 }] } });
+        publishMachineActivity(second, { active: false, activeAt: now + 1 }, []);
+        publishMachineSnapshot({ machineListByServerId: { [home.id]: [machine, second] } });
         expect(first.getSnapshot().selection?.state).toMatchObject({ kind: 'unavailable', storedTarget: { machineId: second.id } });
         storage.setState({ settings: { ...storage.getState().settings, machineAdministrationTargetsLocalV1: {} } });
         expect(first.getSnapshot().selection?.state).toMatchObject({ kind: 'selected', origin: source.source.origin, selectionSource: 'auto' });
-        publishMachineSnapshot({ machineListByServerId: { [home.id]: [{ ...machine, active: false, activeAt: 0 }, second] } });
+        publishMachineActivities([
+            { machine, activity: { active: false, activeAt: now + 2 }, projections: [] },
+            { machine: second, activity: { active: true, activeAt: now + 3 }, projections: [] },
+        ]);
+        publishMachineSnapshot({ machineListByServerId: { [home.id]: [machine, second] } });
         expect(first.getSnapshot().selection?.state).toMatchObject({ kind: 'selected', origin: secondSource.source.origin, selectionSource: 'auto' });
     });
 
@@ -570,7 +581,8 @@ describe('execution-origin Machine publication', () => {
             classifyRelease: () => ({ releaseContent: 'matched' as const, validation: { kind: 'admitted' as const } }) } };
         const connection = connect(current);
         expect(connection.getSnapshot().selection?.state).toMatchObject({ kind: 'selected', origin: source.source.origin });
-        publishMachineSnapshot({ machineListByServerId: { [home.id]: [machine, { ...second, activeAt: now + 1 }] } });
+        publishMachineActivity(second, { active: true, activeAt: now + 1 }, []);
+        publishMachineSnapshot({ machineListByServerId: { [home.id]: [machine, second] } });
         const replacementSource = { ...source, source: { ...source.source, occurrenceId: 'replacement',
             origin: { ...source.source.origin, sourceRef: { ...source.source.origin.sourceRef,
                 sourceCustody: { kind: 'development' as const, registeredRootId: 'replacement-root' } } } } };
@@ -913,17 +925,25 @@ describe('execution-origin Machine publication', () => {
             expect(work.connections[0]!.getSnapshot().selection!.candidates.some(candidate =>
                 'materialization' in candidate && candidate.materialization.version === '1.0.1')).toBe(true);
             observe.mockRestore();
-            const changed = { ...work.machines[0]!, updatedAt: work.machines[0]!.updatedAt + 1 };
-            const activity = { active: true, activeAt: work.now + 1 };
-            publishMachineActivities([{ machine: changed, activity, projections: [] }]);
+            const original = work.machines[0]!;
+            const changed = { ...original, metadata: { ...original.metadata!, displayName: 'Renamed worker' } };
+            const target = { serverIdentityId: work.home.serverIdentityId, machineId: changed.id };
+            const connection = work.connections[0]!;
+            const initialSelection = connection.getSnapshot();
+            const initialFact = connection.readCurrent().readMachineFact(target);
+            demandReads.mockClear();
             publishMachineSnapshot({ machineListByServerId: { [work.home.id]: [changed, ...work.machines.slice(1)] } });
-            expect(work.connections[0]!.readCurrent().readMachineFact({ serverIdentityId: work.home.serverIdentityId,
-                machineId: changed.id }).activeAt).toBe(activity.activeAt);
-            const next = { ...changed };
-            publishMachineActivities([{ machine: next, activity: { ...activity, activeAt: work.now + 2 }, projections: [] }]);
-            publishMachineSnapshot({ machineListByServerId: { [work.home.id]: [next, ...work.machines.slice(1)] } });
-            expect(work.connections[0]!.readCurrent().readMachineFact({ serverIdentityId: work.home.serverIdentityId,
-                machineId: next.id }).activeAt).toBe(work.now + 2);
+            expect(demandReads.mock.calls.length).toBe(0);
+            expect(connection.getSnapshot()).toBe(initialSelection);
+            const current = connection.readCurrent();
+            expect(current.readMachineFact(target)).toBe(initialFact);
+            const renamed = current.snapshots.find(snapshot => snapshot.kind === 'resolved')?.machines.find(row => row.id === changed.id);
+            expect(renamed?.metadata?.displayName).toBe('Renamed worker');
+
+            publishMachineActivity(changed, { active: false, activeAt: work.now + 2 }, []);
+            publishMachineSnapshot({ machineListByServerId: { [work.home.id]: [changed, ...work.machines.slice(1)] } });
+            expect(connection.readCurrent().readMachineFact(target)).toMatchObject({ activeAt: work.now + 2,
+                eligible: false, rejection: 'offline' });
         });
 
         it('publishes only changed candidates and collects superseded generations at reload151 scale', async () => {
