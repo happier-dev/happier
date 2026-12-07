@@ -1,8 +1,8 @@
-import { randomUUID } from 'node:crypto';
+import { createPublicKey, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { EventEmitter } from 'node:events';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -432,7 +432,9 @@ it.each(['consented', 'unreported', 'edited-after-admission', 'interrupted', 'co
                 expectedIntentRevision: opened.machine.intentRevision })).submitted).toBe(true);
         }
         const sandboxKeys = tweetnacl.sign.keyPair();
-        const guestHome = scenario === 'interrupted' ? await mkdtemp(join(tmpdir(), 'hosted-preset-guest-')) : undefined;
+        const legacyGuest = scenario === 'consented';
+        const guestHome = legacyGuest || scenario === 'interrupted'
+            ? await mkdtemp(join(tmpdir(), 'hosted-preset-guest-')) : undefined;
         const guestEnvironment = {
             PATH: process.env.PATH,
             HOME: guestHome,
@@ -487,6 +489,7 @@ it.each(['consented', 'unreported', 'edited-after-admission', 'interrupted', 'co
                 let stdout = encodeBase64(sandboxKeys.publicKey, 'base64url');
                 if (guestHome) {
                     const { process: { cmd, args } } = JSON.parse(new TextDecoder().decode((init?.body as Uint8Array).subarray(5)));
+                    if (legacyGuest) expect(cmd).toBe('sh');
                     stdout = (cmd === 'happier'
                         ? await runGuestNode('./apps/cli/src/index.ts', ...args)
                         : await execFileAsync(cmd, args, { cwd: guestHome, env: guestEnvironment })).stdout.trim();
@@ -584,8 +587,14 @@ it.each(['consented', 'unreported', 'edited-after-admission', 'interrupted', 'co
             const enrolled = await db.machine.findFirstOrThrow({ where: { accountId: account.id } });
             const payload = { version: 1 as const, machineId: enrolled.id, installationId: enrolled.installationId!,
                 accountId: account.id, nativeCredentialBindingRead: { requestBodyDigest: 'a'.repeat(43) } };
-            const proof = signMachineInstallationProof({ payload, privateKey: sandboxKeys.secretKey });
-            expect(verifyMachineInstallationProof({ payload, proof, publicKey: enrolled.installationPublicKey! })).toBe(true);
+            if (legacyGuest) {
+                const pem = await readFile(join(guestHome!, '.happier', 'installation-ed25519.pem'));
+                const publicKeyDer = createPublicKey(pem).export({ type: 'spki', format: 'der' });
+                expect(Buffer.from(enrolled.installationPublicKey!)).toEqual(publicKeyDer.subarray(-32));
+            } else {
+                const proof = signMachineInstallationProof({ payload, privateKey: sandboxKeys.secretKey });
+                expect(verifyMachineInstallationProof({ payload, proof, publicKey: enrolled.installationPublicKey! })).toBe(true);
+            }
             const row = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
             expect(readStoredOpaquePresetLaunch(row.launch).content).toMatchObject({
                 t: 'plain', v: { nativeResult: { kind: 'bound', resource: { value: { sandboxId: 'sandbox-1' } } } },
