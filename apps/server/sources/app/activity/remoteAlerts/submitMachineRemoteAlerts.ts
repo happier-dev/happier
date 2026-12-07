@@ -26,17 +26,47 @@ export async function reconcileMachineRecoveryNoticeRequestsInTx(params: Readonl
     const machineIds = params.nextPolicy?.machineOffline.machineIds ?? [];
     const previous = AccountRemoteAlertPolicyBindingV1Schema.safeParse(params.previousPolicy);
     const previousIds = previous.success ? previous.data.policy.machineOffline.machineIds : [];
+    const previousIdSet = new Set(previousIds);
     await params.tx.simpleCache.deleteMany({ where: { key: {
         startsWith: recoveryRequestPrefix(params.accountId),
         notIn: machineIds.map(machineId => recoveryRequestKey(params.accountId, machineId)),
     } } });
-    const addedIds = machineIds.filter(machineId => !previousIds.includes(machineId));
+    const addedIds = machineIds.filter(machineId => !previousIdSet.has(machineId));
     if (addedIds.length === 0) return;
-    const offline = await params.tx.machine.findMany({ where: { accountId: params.accountId, id: { in: addedIds },
-        active: false, revokedAt: null, replacedByMachineId: null }, select: { id: true } });
-    for (const machine of offline) {
-        const key = recoveryRequestKey(params.accountId, machine.id);
-        await params.tx.simpleCache.upsert({ where: { key }, create: { key, value: 'pending' }, update: { value: 'pending' } });
+    const offlineIds: string[] = [];
+    for (const chunk of portableQueryChunks({ values: [...new Set(addedIds)], bindingsPerValue: 1, fixedBindings: 3 })) {
+        const offline = await params.tx.machine.findMany({ where: { accountId: params.accountId, id: { in: [...chunk] },
+            active: false, revokedAt: null, replacedByMachineId: null }, select: { id: true } });
+        for (const machine of offline) offlineIds.push(machine.id);
+    }
+    if (offlineIds.length === 0) return;
+    const keys = offlineIds.map(machineId => recoveryRequestKey(params.accountId, machineId));
+    for (const chunk of portableQueryChunks({ values: keys, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const chunkKeys = [...chunk];
+        const existing = await params.tx.simpleCache.findMany({
+            where: { key: { in: chunkKeys } },
+            select: { key: true, value: true },
+        });
+        const existingByKey = new Map(existing.map(row => [row.key, row.value]));
+        const toUpdate: string[] = [];
+        const toCreate: Array<{ key: string; value: string }> = [];
+        for (const key of chunkKeys) {
+            const currentValue = existingByKey.get(key);
+            if (currentValue === undefined) {
+                toCreate.push({ key, value: 'pending' });
+            } else if (currentValue !== 'pending') {
+                toUpdate.push(key);
+            }
+        }
+        if (toUpdate.length > 0) {
+            await params.tx.simpleCache.updateMany({
+                where: { key: { in: toUpdate } },
+                data: { value: 'pending' },
+            });
+        }
+        if (toCreate.length > 0) {
+            await params.tx.simpleCache.createMany({ data: toCreate });
+        }
     }
 }
 
@@ -72,19 +102,52 @@ export async function submitMachineRemoteAlerts(params: Readonly<{
     try {
         // Recheck custody at submission, rather than disclosing an old owner's
         // Machine identity after ownership, revocation or replacement changes.
-        const machines = await db.machine.findMany({
-            where: { OR: params.machines.map(({ machineId, accountId }) => ({ id: machineId, accountId })),
-                revokedAt: null, replacedByMachineId: null },
-            select: { id: true, accountId: true },
-        });
+        const requestedAccountsByMachineId = new Map<string, Set<string>>();
+        for (const { machineId, accountId } of params.machines) {
+            let accountsForMachine = requestedAccountsByMachineId.get(machineId);
+            if (!accountsForMachine) {
+                accountsForMachine = new Set<string>();
+                requestedAccountsByMachineId.set(machineId, accountsForMachine);
+            }
+            accountsForMachine.add(accountId);
+        }
+        const machines: Array<{ id: string; accountId: string }> = [];
+        for (const chunk of portableQueryChunks({ values: [...requestedAccountsByMachineId.keys()], bindingsPerValue: 1, fixedBindings: 2 })) {
+            const rows = await db.machine.findMany({
+                where: { id: { in: [...chunk] }, revokedAt: null, replacedByMachineId: null },
+                select: { id: true, accountId: true },
+            });
+            for (const row of rows) {
+                if (requestedAccountsByMachineId.get(row.id)?.has(row.accountId)) {
+                    machines.push(row);
+                }
+            }
+        }
         if (machines.length === 0) return;
-        const accountIds = [...new Set(machines.map(machine => machine.accountId))];
-        const [accounts, tokens] = await Promise.all([
-            db.account.findMany({ where: { id: { in: accountIds } },
-                select: { id: true, settingsVersion: true, remoteAlertPolicy: true } }),
-            db.accountPushToken.findMany({ where: { accountId: { in: accountIds } },
-                select: { accountId: true, token: true, remoteAlerts: true } }),
-        ]);
+        const machinesByAccount = new Map<string, Array<{ id: string; accountId: string }>>();
+        for (const machine of machines) {
+            const accountId = machine.accountId;
+            let list = machinesByAccount.get(accountId);
+            if (!list) {
+                list = [];
+                machinesByAccount.set(accountId, list);
+            }
+            list.push(machine);
+        }
+        const accountIds = [...machinesByAccount.keys()];
+        const accounts: Array<{ id: string; settingsVersion: number; remoteAlertPolicy: unknown }> = [];
+        const tokens: Array<{ accountId: string; token: string; remoteAlerts: unknown }> = [];
+        for (const chunk of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            const chunkIds = [...chunk];
+            const [accountBatch, tokenBatch] = await Promise.all([
+                db.account.findMany({ where: { id: { in: chunkIds } },
+                    select: { id: true, settingsVersion: true, remoteAlertPolicy: true } }),
+                db.accountPushToken.findMany({ where: { accountId: { in: chunkIds } },
+                    select: { accountId: true, token: true, remoteAlerts: true } }),
+            ]);
+            accounts.push(...accountBatch);
+            tokens.push(...tokenBatch);
+        }
         const now = new Date();
         const serverId = await getOrCreateServerIdentityId(process.env);
         const deliveries: AccountPushDelivery[] = [];
@@ -106,14 +169,19 @@ export async function submitMachineRemoteAlerts(params: Readonly<{
             const devices = tokensByAccount.get(account.id);
             if (!devices || !policy.events.machine_offline.enabled || !policy.channels.expo_push.enabled
                 || !policy.channels.expo_push.events.machine_offline.enabled) return [];
-            const enrolled = machines.filter(machine => machine.accountId === account.id
-                && policy.machineOffline.machineIds.includes(machine.id));
+            const accountMachines = machinesByAccount.get(account.id);
+            if (!accountMachines || accountMachines.length === 0) return [];
+            const enrolledMachineIds = new Set(policy.machineOffline.machineIds);
+            const enrolled = accountMachines.filter(machine => enrolledMachineIds.has(machine.id));
             return enrolled.length > 0 ? [{ accountId: account.id, policy, devices, enrolled }] : [];
         });
-        const focused = await eventRouter.hasFocusedComputerUiForAccounts(enrolledByAccount
+        const focusCheckAccountIds = enrolledByAccount
             .filter(({ accountId, policy, enrolled }) => policy.mutePhoneWhenComputerFocused === true
                 && (params.phase === 'offline' || enrolled.some(machine => recoveryClaims.has(recoveryRequestKey(accountId, machine.id)))))
-            .map(({ accountId }) => accountId));
+            .map(({ accountId }) => accountId);
+        const focused = focusCheckAccountIds.length > 0
+            ? await eventRouter.hasFocusedComputerUiForAccounts(focusCheckAccountIds)
+            : new Set<string>();
         for (const { accountId, policy, devices, enrolled } of enrolledByAccount) {
             const computerMuted = shouldMuteMobileAlertsForComputerFocus({
                 mutePhoneWhenComputerFocused: policy.mutePhoneWhenComputerFocused, computerFocused: focused.has(accountId),

@@ -19,6 +19,10 @@ import { DISCUSSION_MESSAGE_SELECT } from '@/app/discussions/projection';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { SessionFollowDiscussionOccurrenceRoutesRequestV1, SessionFollowDiscussionOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 
+const STORED_FOLLOW_POLICY_SCHEMA = createStoredReadSchema(FollowPolicyV1Schema);
+const STORED_DISCUSSION_ADDRESSING_SCHEMA = createStoredReadSchema(DiscussionMessageAddressingV1Schema);
+const STORED_DISCUSSION_PRODUCER_SCHEMA = createStoredReadSchema(DiscussionProducerV1Schema);
+
 export type DiscussionFollowOccurrenceUnavailableCode = 'discussion_follow_unavailable' | 'discussion_unavailable'
     | 'discussion_message_absent' | 'discussion_message_unreadable' | 'discussion_message_invalid'
     | 'discussion_delivery_held' | 'discussion_occurrence_unavailable' | 'occurrence_absent';
@@ -36,8 +40,9 @@ export async function observeAccountDiscussionFollowOccurrenceInTx(tx: Tx, input
     const deliveredSeq = follow.deliveredDiscussionSeq;
     const context = await resolveDiscussionContextInTx(tx, { discussionId: source.discussionId,
         accountId: input.accountId, authentication: input.authentication });
-    const discussion = await tx.discussion.findUnique({ where: { id: source.discussionId }, select: { archivedAt: true, anchorV1: true } });
+    const discussion = await tx.discussion.findUnique({ where: { id: source.discussionId }, select: { archivedAt: true, anchorV1: true, messageSeq: true } });
     if (!context?.keyReadiness || !discussion || discussion.archivedAt !== null) return unavailable('discussion_unavailable');
+    if (!messageId && discussion.messageSeq <= deliveredSeq) return unavailable('occurrence_absent');
     let afterSeq = deliveredSeq;
     for (;;) {
         const rows = await tx.discussionMessage.findMany({ where: { discussionId: source.discussionId,
@@ -148,27 +153,30 @@ export async function observeDiscussionFollowSourcesInTx(tx: Tx, input: Readonly
 })): Promise<SessionFollowDiscussionPendingObservationV1[]> {
     const edges = await tx.sessionFollowEdge.findMany({ where: { destinationSessionId: input.destinationSessionId,
         sourceDiscussionId: input.sourceDiscussionId ?? { not: null }, relation: 'follower' },
-        select: { sourceDiscussionId: true, deliveredTranscriptSeq: true, policyJson: true }, orderBy: { sourceDiscussionId: 'asc' } });
+        select: { sourceDiscussionId: true, deliveredTranscriptSeq: true, policyJson: true,
+            sourceDiscussion: { select: { messageSeq: true } } }, orderBy: { sourceDiscussionId: 'asc' } });
     const observations: SessionFollowDiscussionPendingObservationV1[] = [];
     for (const edge of edges) {
         const discussionId = edge.sourceDiscussionId;
         if (!discussionId) continue;
+        if (edge.sourceDiscussion && edge.sourceDiscussion.messageSeq <= edge.deliveredTranscriptSeq) continue;
         let policy: FollowPolicyV1;
         try {
-            policy = createStoredReadSchema(FollowPolicyV1Schema).parse(JSON.parse(edge.policyJson));
+            policy = STORED_FOLLOW_POLICY_SCHEMA.parse(JSON.parse(edge.policyJson));
         } catch {
             continue;
         }
         let afterSeq = edge.deliveredTranscriptSeq;
+        let matched = false;
         for (;;) {
             const rows = await tx.discussionMessage.findMany({ where: { discussionId, seq: { gt: afterSeq } },
                 select: { id: true, discussionId: true, seq: true, addressingV1: true, producerV1: true }, orderBy: { seq: 'asc' }, take: DISCUSSION_DEFAULT_PAGE_SIZE_V1 });
             if (!rows.length) break;
             const candidates = rows.flatMap(row => {
-                const snapshot = createStoredReadSchema(DiscussionMessageAddressingV1Schema).safeParse(row.addressingV1);
+                const snapshot = STORED_DISCUSSION_ADDRESSING_SCHEMA.safeParse(row.addressingV1);
                 if (!snapshot.success || snapshot.data.throughSeq !== row.seq
                     || !snapshot.data.participantSessionIds.includes(input.destinationSessionId)) return [];
-                const producer = row.producerV1 === null ? null : createStoredReadSchema(DiscussionProducerV1Schema).safeParse(row.producerV1);
+                const producer = row.producerV1 === null ? null : STORED_DISCUSSION_PRODUCER_SCHEMA.safeParse(row.producerV1);
                 if (producer && !producer.success) return [];
                 const event: FollowEventV1 = snapshot.data.watcherSessionIds?.includes(input.destinationSessionId)
                     ? { kind: producer?.success ? 'message' : 'person_wrote' }
@@ -196,9 +204,10 @@ export async function observeDiscussionFollowSourcesInTx(tx: Tx, input: Readonly
                     discussionInput: { addressing: candidate.addressing, original: candidate.original, reply } }).selected) continue;
                 observations.push({ source: { kind: 'discussion', discussionId }, destinationSessionId: input.destinationSessionId,
                     addressing: candidate.addressing, policy, event: candidate.event });
+                matched = true;
                 break;
             }
-            if (observations.some(observation => observation.source.discussionId === discussionId) || rows.length < DISCUSSION_DEFAULT_PAGE_SIZE_V1) break;
+            if (matched || rows.length < DISCUSSION_DEFAULT_PAGE_SIZE_V1) break;
             afterSeq = rows[rows.length - 1]!.seq;
         }
     }

@@ -634,6 +634,10 @@ async function dispatchActivityNotification(params: Readonly<{
 
   if (clearingLiveActivity) return;
 
+  const eligibleWebhookChannels: Array<{
+    channel: Extract<(typeof channels)[number], { kind: 'webhook' }>;
+    decision: ReturnType<typeof channelDecision>;
+  }> = [];
   for (const channel of channels) {
     if (channel.kind !== 'webhook') continue;
     if (!selects(channel.id)) continue;
@@ -643,72 +647,98 @@ async function dispatchActivityNotification(params: Readonly<{
       params.onChannelSuppressed?.(channel.id, decision.reason);
       continue;
     }
+    eligibleWebhookChannels.push({ channel, decision });
+  }
+  if (eligibleWebhookChannels.length > 0) {
     const event = await readEventContent();
     if (event === null) return;
     // Prepared content keeps the occurrence's topic; plugin-native events never reach webhooks.
-    if (event.topic === 'plugin_notification') continue;
-    await assertCurrent();
-    outcome.attemptedChannels += 1;
-    preparationSignal = undefined;
-    try {
-      await sendWebhookActivityNotificationAsync({
-        channel,
-        previewBehavior: decision.previewBehavior,
-        event,
-        savedSecretMaterializer,
-        assertCurrent,
-        nowMs: params.nowMs,
-        ...(params.webhookNetwork ? { network: params.webhookNetwork } : {}),
-      });
-      outcome.deliveredChannels += 1;
-      recordChannel(channel.id, 'webhook');
-    } catch (error) {
-      recordChannel(channel.id, 'webhook', notificationFailureCause(error));
-      if (error instanceof NotificationChannelCatalogUnavailableError) throw error;
-      logger.debug('[activityNotifications] Failed to dispatch outbound notification', serializeAxiosErrorForLog(error));
+    if (event.topic !== 'plugin_notification') {
+      await assertCurrent();
+      preparationSignal = undefined;
+      let catalogUnavailableError: NotificationChannelCatalogUnavailableError | null = null;
+      await Promise.all(eligibleWebhookChannels.map(async ({ channel, decision }) => {
+        outcome.attemptedChannels += 1;
+        try {
+          await sendWebhookActivityNotificationAsync({
+            channel,
+            previewBehavior: decision.previewBehavior,
+            event,
+            savedSecretMaterializer,
+            assertCurrent,
+            nowMs: params.nowMs,
+            ...(params.webhookNetwork ? { network: params.webhookNetwork } : {}),
+          });
+          outcome.deliveredChannels += 1;
+          recordChannel(channel.id, 'webhook');
+        } catch (error) {
+          recordChannel(channel.id, 'webhook', notificationFailureCause(error));
+          if (error instanceof NotificationChannelCatalogUnavailableError) {
+            catalogUnavailableError ??= error;
+            return;
+          }
+          logger.debug('[activityNotifications] Failed to dispatch outbound notification', serializeAxiosErrorForLog(error));
+        }
+      }));
+      if (catalogUnavailableError) throw catalogUnavailableError;
     }
   }
 
   if (pluginNotifications) {
     const pluginChannels = await pluginNotifications.availableHostChannels();
     preparationSignal?.throwIfAborted();
+    await assertCurrent();
+    const eligiblePluginDeliveries: Array<{
+      channel: (typeof pluginChannels)[number];
+      decision: ReturnType<typeof channelDecision>;
+      destination: (typeof channelDestinations extends undefined ? undefined : unknown);
+    }> = [];
     for (const channel of pluginChannels) {
-      await assertCurrent();
       if (!selects(channel.value)) continue;
       const decision = channelDecision(channel.kind);
-      if (decision.delivery === 'suppress') params.onChannelSuppressed?.(channel.value, decision.reason);
-      if (decision.delivery !== 'suppress') {
-        const destinations = channelDestinations === undefined ? [undefined]
-          : channelDestinations.filter(selected => selected.channelId === channel.value).map(selected => selected.destination);
-        // A destination-backed channel cannot deliver until a destination is selected.
-        const eligibleDestinations = channel.destinationSetup ? destinations.filter(destination => destination != null) : destinations;
-        if (eligibleDestinations.length === 0) continue;
-        const event = await readEventContent();
-        if (event === null) return;
-        for (const destination of eligibleDestinations) {
-          outcome.attemptedChannels += 1;
-          preparationSignal = undefined;
-          try {
-            const content = buildActivityNotificationContent(event, {
-              readyIncludeMessageText: decision.previewBehavior === 'include_preview',
-              requestIncludeMessageText: decision.previewBehavior === 'include_preview',
-              previewBehavior: decision.previewBehavior,
-              nowMs,
-            });
-            const accepted = await pluginNotifications.sendHostNotification({
-              channelId: channel.value, title: content.title, body: content.body, data: content.data,
-              destination,
-              beforeSend: assertCurrent,
-            });
-            if (accepted) outcome.deliveredChannels += 1;
-            recordChannel(channel.value, channel.kind, accepted ? undefined : { errorCode: 'not_accepted', retryable: false });
-          } catch (error) {
-            recordChannel(channel.value, channel.kind, notificationFailureCause(error));
-            if (error instanceof NotificationChannelCatalogUnavailableError) throw error;
-            logger.debug('[activityNotifications] Failed to dispatch plugin notification', serializeAxiosErrorForLog(error));
-          }
-        }
+      if (decision.delivery === 'suppress') {
+        params.onChannelSuppressed?.(channel.value, decision.reason);
+        continue;
       }
+      const destinations = channelDestinations === undefined ? [undefined]
+        : channelDestinations.filter(selected => selected.channelId === channel.value).map(selected => selected.destination);
+      // A destination-backed channel cannot deliver until a destination is selected.
+      const eligibleDestinations = channel.destinationSetup ? destinations.filter(destination => destination != null) : destinations;
+      for (const destination of eligibleDestinations) {
+        eligiblePluginDeliveries.push({ channel, decision, destination });
+      }
+    }
+    if (eligiblePluginDeliveries.length > 0) {
+      const event = await readEventContent();
+      if (event === null) return;
+      preparationSignal = undefined;
+      let catalogUnavailableError: NotificationChannelCatalogUnavailableError | null = null;
+      await Promise.all(eligiblePluginDeliveries.map(async ({ channel, decision, destination }) => {
+        outcome.attemptedChannels += 1;
+        try {
+          const content = buildActivityNotificationContent(event, {
+            readyIncludeMessageText: decision.previewBehavior === 'include_preview',
+            requestIncludeMessageText: decision.previewBehavior === 'include_preview',
+            previewBehavior: decision.previewBehavior,
+            nowMs,
+          });
+          const accepted = await pluginNotifications.sendHostNotification({
+            channelId: channel.value, title: content.title, body: content.body, data: content.data,
+            destination: destination as Parameters<typeof pluginNotifications.sendHostNotification>[0]['destination'],
+            beforeSend: assertCurrent,
+          });
+          if (accepted) outcome.deliveredChannels += 1;
+          recordChannel(channel.value, channel.kind, accepted ? undefined : { errorCode: 'not_accepted', retryable: false });
+        } catch (error) {
+          recordChannel(channel.value, channel.kind, notificationFailureCause(error));
+          if (error instanceof NotificationChannelCatalogUnavailableError) {
+            catalogUnavailableError ??= error;
+            return;
+          }
+          logger.debug('[activityNotifications] Failed to dispatch plugin notification', serializeAxiosErrorForLog(error));
+        }
+      }));
+      if (catalogUnavailableError) throw catalogUnavailableError;
     }
   }
 

@@ -88,10 +88,14 @@ export function createExternalMcpServer(params: Readonly<{
     : null;
   const toolSurface = 'mcp' as const;
   const usesApiToken = params.credentials.credentialProvenance === 'api_token';
-  const resolveServerFeaturesSnapshot = async () => await fetchServerFeaturesSnapshot({
-    serverUrl: serverHttpBaseUrl,
-    token: params.credentials.token,
-  });
+  const resolveServerFeaturesSnapshot = async () => (
+    params.serverFeaturesSnapshot?.status === 'ready'
+      ? params.serverFeaturesSnapshot
+      : await fetchServerFeaturesSnapshot({
+          serverUrl: serverHttpBaseUrl,
+          token: params.credentials.token,
+        })
+  );
   // A PAT has no Account E2EE material. Keep its MCP presentation narrowed to
   // Actions the public API can admit, then delegate their execution to the
   // daemon that owns the selected machine/Session. Plugin tools have no public

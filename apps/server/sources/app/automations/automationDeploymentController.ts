@@ -26,6 +26,7 @@ export async function reassignDeploymentEnvironmentAutomationsInTx(tx: Tx, actor
         string,
         Awaited<ReturnType<typeof resolveCurrentClaimablePluginMachineMaterializationsTx>>
     >();
+    const catalogChangedAccounts = new Set<string>();
     for (const row of rows) {
         const existing = await loadAutomationTx(tx, { accountId: row.accountId, automationId: row.id, lockForMutation: true });
         if (!existing || existing.deploymentEnvironmentId !== environmentId) {
@@ -72,7 +73,7 @@ export async function reassignDeploymentEnvironmentAutomationsInTx(tx: Tx, actor
             }
             if (!changed) continue;
             nextTriggers = updatedTriggers;
-            await ensureAutomationEventCatalogStateTx({ tx, accountId: row.accountId, projectionChanged: true });
+            catalogChangedAccounts.add(row.accountId);
         } else {
             if (existing.assignments.every(assignment => assignment.machineId === controllerMachineId)) continue;
             const assignments = existing.assignments.map(assignment => ({ ...assignment, machineId: controllerMachineId }));
@@ -106,5 +107,8 @@ export async function reassignDeploymentEnvironmentAutomationsInTx(tx: Tx, actor
                 machineId, automationId: row.id, enabled: machineId === controllerMachineId && automation.enabled,
                 cursor: cursor.resolveCursor(), updatedAt: automation.updatedAt });
         });
+    }
+    for (const accountId of catalogChangedAccounts) {
+        await ensureAutomationEventCatalogStateTx({ tx, accountId, projectionChanged: true });
     }
 }

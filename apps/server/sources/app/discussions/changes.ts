@@ -1,9 +1,33 @@
 import { DISCUSSION_CHANGE_HINT_V1, DISCUSSION_READ_STATE_CHANGE_HINT_V1, DISCUSSION_SETTINGS_CHANGE_HINT_V1, type DiscussionChangeHintV1 } from '@happier-dev/protocol/discussions';
 import { assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication, markAccountsChanged, type AccountChangePublication } from '@/app/changes/markAccountChanged';
 import { scheduleAccountActivityBadgeRefresh } from '@/app/activity/refreshAccountActivityBadgePushes';
-import { afterTx, type Tx } from '@/storage/inTx';
+import { afterTx, getTransactionContext, type Tx } from '@/storage/inTx';
+import { getDbProviderFromEnv } from '@/storage/prisma';
 import { resolveDiscussionAudienceInTx, resolveDiscussionAudiencesInTx } from './access';
 import { notifyDiscussionHumanPresenceAccessChanged } from '@/app/session/humanPresence/sessionHumanPresenceService';
+
+interface DiscussionChangePublicationTxState {
+    resolvedAudiences: Map<string, readonly string[]>;
+    pendingRecheckDiscussionIds: Set<string>;
+    recheckRegistered: boolean;
+    pendingPresenceAccessChangedIds: Set<string>;
+    presenceNotifyRegistered: boolean;
+}
+
+const discussionChangePublicationSymbol = Symbol('discussion-change-publication');
+type DiscussionPublicationTxContext = { [discussionChangePublicationSymbol]?: DiscussionChangePublicationTxState };
+
+function readDiscussionChangeTxState(tx: Tx): DiscussionChangePublicationTxState | null {
+    const context = getTransactionContext(tx, { optional: true }) as DiscussionPublicationTxContext | undefined;
+    if (!context) return null;
+    return context[discussionChangePublicationSymbol] ??= {
+        resolvedAudiences: new Map(),
+        pendingRecheckDiscussionIds: new Set(),
+        recheckRegistered: false,
+        pendingPresenceAccessChangedIds: new Set(),
+        presenceNotifyRegistered: false,
+    };
+}
 
 type DiscussionReaderPublicationInput = Readonly<{
     tx: Tx; discussionId: string; additionalAccountIds?: readonly string[]; accessChanged?: boolean; messageSeq?: number; settingsChanged?: true;
@@ -22,7 +46,22 @@ export async function captureDiscussionReaderPublicationInTx(input: DiscussionRe
     audienceAccountIds: readonly string[];
     cursors: AccountChangePublication[];
 }>> {
-    const audience = input.audienceAccountIds ?? await resolveDiscussionAudienceInTx(input.tx, input.discussionId);
+    const txState = readDiscussionChangeTxState(input.tx);
+    if (input.accessChanged) {
+        txState?.resolvedAudiences.delete(input.discussionId);
+    }
+    let audience = input.audienceAccountIds;
+    if (audience === undefined) {
+        const cached = !input.accessChanged ? txState?.resolvedAudiences.get(input.discussionId) : undefined;
+        if (cached !== undefined) {
+            audience = cached;
+        } else {
+            audience = await resolveDiscussionAudienceInTx(input.tx, input.discussionId);
+            txState?.resolvedAudiences.set(input.discussionId, audience);
+        }
+    } else if (!input.accessChanged) {
+        txState?.resolvedAudiences.set(input.discussionId, audience);
+    }
     const base = input.settingsChanged ? DISCUSSION_SETTINGS_CHANGE_HINT_V1 : DISCUSSION_CHANGE_HINT_V1;
     const messageSeq = input.appendedMessageSeq ?? input.messageSeq;
     const hint: DiscussionChangeHintV1 = messageSeq === undefined ? base : {
@@ -43,18 +82,48 @@ export async function markDiscussionAudiencesChangedInTx(
 ): Promise<AccountChangePublication[]> {
     if (audiences.size === 0) return [];
     const discussionIds = [...audiences.keys()];
-    if (!options?.skipPublicationAudienceRecheck) {
-        beforeAccountChangePublication(tx, [...audiences.values()].flat(), async publicationTx => {
-            const current = await resolveDiscussionAudiencesInTx(publicationTx, discussionIds);
-            assertAccountChangePublicationAudienceInTx(publicationTx, [...current.values()].flat());
-        });
+    const txState = readDiscussionChangeTxState(tx);
+    if (accessChanged && txState) {
+        for (const discussionId of discussionIds) txState.resolvedAudiences.delete(discussionId);
+    }
+    // SQLite's BEGIN IMMEDIATE single writer prevents concurrent audience expansion during a TX.
+    if (!options?.skipPublicationAudienceRecheck && getDbProviderFromEnv(process.env, 'postgres') !== 'sqlite') {
+        if (txState) {
+            for (const discussionId of discussionIds) txState.pendingRecheckDiscussionIds.add(discussionId);
+            if (!txState.recheckRegistered) {
+                txState.recheckRegistered = true;
+                beforeAccountChangePublication(tx, [...audiences.values()].flat(), async publicationTx => {
+                    const current = await resolveDiscussionAudiencesInTx(publicationTx, [...txState.pendingRecheckDiscussionIds]);
+                    assertAccountChangePublicationAudienceInTx(publicationTx, [...current.values()].flat());
+                });
+            }
+        } else {
+            beforeAccountChangePublication(tx, [...audiences.values()].flat(), async publicationTx => {
+                const current = await resolveDiscussionAudiencesInTx(publicationTx, discussionIds);
+                assertAccountChangePublicationAudienceInTx(publicationTx, [...current.values()].flat());
+            });
+        }
     }
     const cursors: AccountChangePublication[] = [];
     for (const [discussionId, accountIds] of audiences) {
         for (const publication of await markAccountsChanged(tx, {
             accountIds, kind: 'discussion', entityId: discussionId, hint,
         })) cursors.push(publication);
-        if (accessChanged) afterTx(tx, () => { notifyDiscussionHumanPresenceAccessChanged({ discussionId }); });
+        if (accessChanged) {
+            if (txState) {
+                txState.pendingPresenceAccessChangedIds.add(discussionId);
+                if (!txState.presenceNotifyRegistered) {
+                    txState.presenceNotifyRegistered = true;
+                    afterTx(tx, () => {
+                        for (const id of txState.pendingPresenceAccessChangedIds) {
+                            notifyDiscussionHumanPresenceAccessChanged({ discussionId: id });
+                        }
+                    });
+                }
+            } else {
+                afterTx(tx, () => { notifyDiscussionHumanPresenceAccessChanged({ discussionId }); });
+            }
+        }
     }
     return cursors;
 }

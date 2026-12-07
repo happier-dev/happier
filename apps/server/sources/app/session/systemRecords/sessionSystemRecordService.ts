@@ -1031,7 +1031,7 @@ async function ensureV1RecordAccess(
                 : "visible" as const,
         };
     };
-    return reader ? await readAdmission(reader) : await inTx(readAdmission);
+    return reader ? await readAdmission(reader) : await inReadSnapshot(readAdmission);
 }
 
 async function ensureV1RecordWriteAccessInTx(tx: Tx, params: SessionSystemRecordV1BaseParams & Readonly<{
@@ -1754,20 +1754,18 @@ async function upsertSessionSystemRecordV1Attempt(
     })) {
         return { ok: false, code: "plugin_session_record_invalid_query" };
     }
-    const access = await ensureV1RecordAccess(params, { ...params.address, operation: "write" });
-    if (!access.ok) return access;
-    const storageMode = buildStorageModeRejection({
-        storagePolicy: readEncryptionFeatureEnv(process.env).storagePolicy,
-        sessionEncryptionMode: access.sessionEncryptionMode,
-        content: params.content,
-    });
-    if (!storageMode.ok) return { ok: false, code: "plugin_session_record_invalid_query" };
+    const targetAdmission = await admitV1RecordTarget(params, { ...params.address, operation: "write" });
+    if (!targetAdmission.ok) return targetAdmission;
+    if (!params.sessionId) return { ok: false, code: "plugin_session_record_invalid_query" };
 
+    const admittedRef: { current: Extract<Awaited<ReturnType<typeof ensureV1RecordAccess>>, { ok: true }> | null } = { current: null };
     let outcome: SessionSystemRecordV1Result<{ record: SessionSystemRecordStored }> | V1UpsertMutationRace;
     try {
         outcome = await inSessionSystemRecordMutation(params, async tx => {
             const admitted = await ensureV1RecordWriteAccessInTx(tx, params);
-            return admitted.ok ? await upsertSessionSystemRecordV1InTx(tx, params, admitted) : admitted;
+            if (!admitted.ok) return admitted;
+            admittedRef.current = admitted;
+            return await upsertSessionSystemRecordV1InTx(tx, params, admitted);
         });
     } catch (error) {
         if (!isPrismaErrorCode(error, "P2002")) {
@@ -1779,7 +1777,12 @@ async function upsertSessionSystemRecordV1Attempt(
                 ? await upsertSessionSystemRecordV1Attempt(params, false)
                 : await settleV1UnconditionalCreateRace(params);
         }
-        return await settleV1CreateRace(params, access.accountId, access.currentAccess);
+        const admitted = admittedRef.current;
+        if (!admitted) {
+            reportSystemRecordFailure("v1-upsert", error);
+            return { ok: false, code: "plugin_session_record_internal" };
+        }
+        return await settleV1CreateRace(params, admitted.accountId, admitted.currentAccess);
     }
     if (!isV1UpsertMutationRace(outcome)) return reportSystemRecordResult("v1-upsert", outcome);
     if (outcome.kind === "retry-unconditional-upsert") {
@@ -1788,7 +1791,11 @@ async function upsertSessionSystemRecordV1Attempt(
         }
         return reportSystemRecordResult("v1-upsert-settlement", { ok: false, code: "plugin_session_record_internal" });
     }
-    return await resolveV1ConditionalUpsertMiss(params, access.accountId, access.currentAccess);
+    const admitted = admittedRef.current;
+    if (!admitted) {
+        return reportSystemRecordResult("v1-upsert-settlement", { ok: false, code: "plugin_session_record_internal" });
+    }
+    return await resolveV1ConditionalUpsertMiss(params, admitted.accountId, admitted.currentAccess);
 }
 
 async function settleV1UnconditionalDeleteMiss(
@@ -1903,13 +1910,17 @@ export async function deleteSessionSystemRecordV1(
     }).success) {
         return { ok: false, code: "plugin_session_record_invalid_query" };
     }
-    const access = await ensureV1RecordAccess(params, { ...params.address, operation: "delete" });
-    if (!access.ok) return access;
+    const targetAdmission = await admitV1RecordTarget(params, { ...params.address, operation: "delete" });
+    if (!targetAdmission.ok) return targetAdmission;
+    if (!params.sessionId) return { ok: false, code: "plugin_session_record_invalid_query" };
+    const admittedRef: { current: Extract<Awaited<ReturnType<typeof ensureV1RecordAccess>>, { ok: true }> | null } = { current: null };
     let outcome: SessionSystemRecordV1Result<Record<never, never>> | V1DeleteMutationRace;
     try {
         outcome = await inSessionSystemRecordMutation(params, async tx => {
             const admitted = await ensureV1RecordAccess(params, { ...params.address, operation: "delete" }, tx);
-            return admitted.ok ? await deleteSessionSystemRecordV1InTx(tx, params, admitted) : admitted;
+            if (!admitted.ok) return admitted;
+            admittedRef.current = admitted;
+            return await deleteSessionSystemRecordV1InTx(tx, params, admitted);
         });
     } catch (error) {
         reportSystemRecordFailure("v1-delete", error);
@@ -1919,7 +1930,11 @@ export async function deleteSessionSystemRecordV1(
     if (outcome.kind === "settle-unconditional-delete") {
         return await settleV1UnconditionalDeleteMiss(params);
     }
-    return await resolveV1ConditionalDeleteMiss(params, access.accountId, access.currentAccess);
+    const admitted = admittedRef.current;
+    if (!admitted) {
+        return reportSystemRecordResult("v1-delete-settlement", { ok: false, code: "plugin_session_record_internal" });
+    }
+    return await resolveV1ConditionalDeleteMiss(params, admitted.accountId, admitted.currentAccess);
 }
 
 type SessionBoardRecordReadResult = SessionSystemRecordV1Result<{ record: SessionSystemRecordStored | null }>
@@ -2227,14 +2242,14 @@ async function ensurePermissionMediationRecordAccess(
             where: { id: params.sessionId },
             select: { accountId: true, encryptionMode: true },
         });
-        if (!session) return { ok: false, code: "permission_mediation_session_not_found" as const };
+        if (!session) return { ok: false as const, code: "permission_mediation_session_not_found" as const };
         return {
             ok: true as const,
             accountId: session.accountId,
             sessionEncryptionMode: session.encryptionMode === "plain" ? "plain" as const : "e2ee" as const,
         };
     };
-    return reader ? await readAdmission(reader) : await inTx(readAdmission);
+    return reader ? await readAdmission(reader) : await inReadSnapshot(readAdmission);
 }
 
 async function findPermissionMediationRecord(
@@ -2266,7 +2281,7 @@ async function resolvePermissionMediationConflictAfterMutation(
     }>,
 ): Promise<PermissionMediationRecordFailure> {
     try {
-        return reportSystemRecordResult("permission-settlement", await inTx(async (tx) => {
+        return reportSystemRecordResult("permission-settlement", await inReadSnapshot(async (tx) => {
             const found = await findPermissionMediationRecord(tx, params);
             if (!found.row) {
                 return { ok: false, code: "permission_mediation_record_conflict" as const };

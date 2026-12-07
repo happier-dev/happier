@@ -718,10 +718,17 @@ export async function fetchAndApplySessionById(params: Readonly<{
   // Keep this request's cache mutations private until both the crypto owner and
   // the request authority are still current after initialization. A superseded
   // by-ID request must neither publish its opened key nor delete a newer
-  // request's cache entry while unwinding.
-  const requestSessionDataKeys = new Map(params.sessionDataKeys);
+  // request's cache entry while unwinding. Scope the temporary Maps to this
+  // single Session instead of cloning the full account-wide Maps (O(K) -> O(1)).
+  const existingSessionDataKey = params.sessionDataKeys.get(sessionId);
+  const requestSessionDataKeys = new Map<string, Uint8Array>(
+    existingSessionDataKey !== undefined ? [[sessionId, existingSessionDataKey]] : [],
+  );
+  const existingSessionDataKeyEnvelope = params.sessionDataKeyEnvelopes?.get(sessionId);
   const requestSessionDataKeyEnvelopes = params.sessionDataKeyEnvelopes
-    ? new Map(params.sessionDataKeyEnvelopes)
+    ? new Map<string, string>(
+        existingSessionDataKeyEnvelope !== undefined ? [[sessionId, existingSessionDataKeyEnvelope]] : [],
+      )
     : undefined;
   const hydrationScope = typeof params.serverId === 'string' && params.serverId.trim().length > 0
     ? { serverId: params.serverId.trim() }

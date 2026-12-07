@@ -294,14 +294,28 @@ async function readRuleSourceRangesInTx(tx: Tx, input: Scope & Readonly<{ destin
     if (destination?.accountId !== input.accountId || destination.archivedAt !== null) return { status: 'unavailable', sources: [] };
     const window = await readRuleSourceChangeWindowInTx(tx, input.accountId, relevant);
     let available = window.covered;
-    const candidates = new Map<string, SessionFollowRuleV1[]>();
+    const candidates = new Map<string, Set<SessionFollowRuleV1>>();
     const add = (sourceSessionId: string, rule: SessionFollowRuleV1) => {
         if (sourceSessionId === input.destinationSessionId || input.sourceSessionId !== undefined && sourceSessionId !== input.sourceSessionId) return;
-        const routes = candidates.get(sourceSessionId) ?? [];
-        if (!routes.includes(rule)) routes.push(rule);
-        candidates.set(sourceSessionId, routes);
+        let routes = candidates.get(sourceSessionId);
+        if (!routes) {
+            routes = new Set<SessionFollowRuleV1>();
+            candidates.set(sourceSessionId, routes);
+        }
+        routes.add(rule);
     };
-    for (const rule of relevant) for (const source of rule.sources ?? []) add(source.sourceSessionId, rule);
+    const progressByRule = new Map<SessionFollowRuleV1, Map<string, SessionFollowFrontierV1>>();
+    for (const rule of relevant) {
+        if (!rule.sources?.length) continue;
+        const bySource = new Map<string, SessionFollowFrontierV1>();
+        for (const source of rule.sources) {
+            add(source.sourceSessionId, rule);
+            if (!bySource.has(source.sourceSessionId)) {
+                bySource.set(source.sourceSessionId, source.delivered);
+            }
+        }
+        progressByRule.set(rule, bySource);
+    }
     if (window.where.OR.length) {
         const changes = await tx.accountChange.findMany({ where: { ...window.where,
             ...(input.sourceSessionId ? { entityId: input.sourceSessionId } : {}),
@@ -336,7 +350,7 @@ async function readRuleSourceRangesInTx(tx: Tx, input: Scope & Readonly<{ destin
         }
         const baselines: (SessionFollowFrontierV1 | number)[] = [];
         for (const rule of routes) {
-            const progress = rule.sources?.find(candidate => candidate.sourceSessionId === sourceSessionId)?.delivered;
+            const progress = progressByRule.get(rule)?.get(sourceSessionId);
             if (progress) {
                 baselines.push(progress);
             } else if (rule.inception) {

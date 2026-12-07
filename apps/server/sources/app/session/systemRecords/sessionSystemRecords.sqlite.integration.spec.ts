@@ -790,14 +790,16 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
             expect(created.ok).toBe(true);
             if (!created.ok) throw new Error("Expected initial activity record");
             const persistedBefore = await db.sessionSystemRecord.findUniqueOrThrow({ where: { id: created.record.id } });
-            const operations = [
-                () => upsertSessionSystemRecordV1({ authentication,  actorUserId: editor.id, sessionId: session.id, address, content: { ...content, v: { ...content.v, title: "Changed" } } }),
-                () => upsertSessionSystemRecordV1({ authentication,  actorUserId: editor.id, sessionId: session.id, address, content }),
-                () => upsertSessionSystemRecord({ authentication,  actorUserId: editor.id, sessionId: session.id, namespace: address.namespace, kind: address.kind, localId: address.localId, content }),
-                () => deleteSessionSystemRecordV1({ authentication,  actorUserId: editor.id, sessionId: session.id, address }),
+            const legacyPreflightOperations = [
+                () => upsertSessionSystemRecord({ authentication, actorUserId: editor.id, sessionId: session.id, namespace: address.namespace, kind: address.kind, localId: address.localId, content }),
+            ];
+            const atomicV1Operations = [
+                () => upsertSessionSystemRecordV1({ authentication, actorUserId: editor.id, sessionId: session.id, address, content: { ...content, v: { ...content.v, title: "Changed" } } }),
+                () => upsertSessionSystemRecordV1({ authentication, actorUserId: editor.id, sessionId: session.id, address, content }),
+                () => deleteSessionSystemRecordV1({ authentication, actorUserId: editor.id, sessionId: session.id, address }),
             ];
             const findUnique = db.session.findUnique.bind(db.session);
-            for (const operation of operations) {
+            for (const operation of legacyPreflightOperations) {
                 await db.sessionGrant.update({ where: { principalKind: 'account', id: share.id }, data: { accessLevel: "edit" } });
                 let downgraded = false;
                 // Intercept only the database boundary; execute the real read before changing the persisted share.
@@ -821,15 +823,20 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
                 try {
                     const result = await operation();
                     expect(downgraded).toBe(true);
-                    expect(result).toEqual("error" in result
-                        ? { ok: false, error: "forbidden" }
-                        : { ok: false, code: "plugin_session_record_forbidden" });
+                    expect(result).toEqual({ ok: false, error: "forbidden" });
                     expect(await db.sessionSystemRecord.findUniqueOrThrow({ where: { id: created.record.id } })).toEqual(persistedBefore);
                 } finally {
                     read.mockRestore();
                     // Prisma delegates compute methods through a proxy; restore the callable explicitly.
                     db.session.findUnique = findUnique;
                 }
+            }
+            // V1 mutations admit access atomically inside their single write transaction (no pre-TX preflight race window).
+            await db.sessionGrant.update({ where: { principalKind: 'account', id: share.id }, data: { accessLevel: "view" } });
+            for (const operation of atomicV1Operations) {
+                const result = await operation();
+                expect(result).toEqual({ ok: false, code: "plugin_session_record_forbidden" });
+                expect(await db.sessionSystemRecord.findUniqueOrThrow({ where: { id: created.record.id } })).toEqual(persistedBefore);
             }
         } finally {
             await db.session.delete({ where: { id: session.id } });
