@@ -21,6 +21,7 @@ import * as transactions from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createHostedPresetSandboxProvisioner, startHostedPresetWorker } from './hostedPresetWorker';
+import { resolvePresenceTimeoutConfig } from '@/app/presence/timeout';
 import { ManagedMachineError, readStoredOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { emitHostedPresetWake, subscribeHostedPresetWake } from '@/app/automations/automationScheduleWake';
@@ -634,12 +635,12 @@ it.each(['consented', 'unreported', 'unresolved-transient', 'unresolved-exhauste
     },
 );
 
-it.each(['complete', 'missing-project'] as const)('provisions Vercel from the admitted %s account binding', async scenario => {
+it.each(['complete', 'missing-project', 'silent'] as const)('provisions Vercel from the admitted %s account binding', async scenario => {
     delete process.env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL;
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const resourceId = randomUUID(), presetId = randomUUID();
     const token = 'vercel-hosted-token', teamId = `team-${scenario}`, projectId = 'project-admitted';
-    const value = JSON.stringify({ token, teamId, ...(scenario === 'complete' ? { projectId } : {}) });
+    const value = JSON.stringify({ token, teamId, ...(scenario !== 'missing-project' ? { projectId } : {}) });
     await db.savedSecretResource.create({ data: {
         id: resourceId, ownerAccountId: account.id, displayName: 'Vercel', kind: 'token', revision: 1,
         encryptionMode: 'plain', storedContent: encodeSensitiveContentForAtRestStorage({
@@ -749,11 +750,15 @@ it.each(['complete', 'missing-project'] as const)('provisions Vercel from the ad
             } } },
         });
         const observedAt = new Date();
+        const lastActiveAt = scenario === 'silent'
+            ? new Date(observedAt.getTime() - resolvePresenceTimeoutConfig().machineTimeoutMs - 2 * 60_000)
+            : observedAt;
         await db.managedMachine.update({ where: { id: row.id }, data: {
-            createdAt: new Date(observedAt.getTime() - 10 * 60_000),
+            createdAt: new Date(lastActiveAt.getTime() - 10 * 60_000),
         } });
-        await db.machine.update({ where: { id: enrolled.id }, data: { active: true, lastActiveAt: observedAt,
-            managedActivityKind: 'idle', managedActivityIdleSince: new Date(observedAt.getTime() - 6 * 60_000) } });
+        await db.machine.update({ where: { id: enrolled.id }, data: { active: true, lastActiveAt,
+            managedActivityKind: scenario === 'silent' ? 'busy' : 'idle',
+            managedActivityIdleSince: scenario === 'silent' ? null : new Date(observedAt.getTime() - 6 * 60_000) } });
         worker.wake();
         await worker.settled();
         expect(onError.mock.calls.map(([error]) => error instanceof Error ? error.message : String(error))).toEqual([]);
