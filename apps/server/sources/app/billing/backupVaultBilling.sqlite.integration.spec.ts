@@ -42,13 +42,16 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
         await harness?.close();
     });
 
-    it("enforces web-only checkout, reconciles 100 GB / 500 GB monthly Backup Vault entitlement, rejects missing/yearly intervals, and never inflates Artifact storage quota", async () => {
+    it("admits web checkout without a mailbox and reconciles monthly Backup Vault entitlement independently of Artifact storage", async () => {
+        const checkoutId = randomUUID();
+        let providerCheckout: Record<string, unknown> = {};
         const subscriptions: Array<Record<string, unknown>> = [];
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const url = new URL(String(input));
             if (url.pathname === "/v1/checkouts/" && init?.method === "POST") {
                 return Response.json({ url: CHECKOUT_URL });
             }
+            if (url.pathname === `/v1/checkouts/${checkoutId}`) return Response.json(providerCheckout);
             if (url.pathname === "/v1/subscriptions/") {
                 const ref = url.searchParams.get("metadata[reference_id]");
                 const items = subscriptions.filter(item => (item.metadata as { reference_id?: string } | undefined)?.reference_id === ref);
@@ -93,15 +96,6 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
             expect(nativeRefusal.statusCode).toBe(400);
             expect(nativeRefusal.json()).toEqual({ error: "web_checkout_required" });
 
-            const missingMailbox = await app.inject({
-                method: "POST", url: "/v1/billing/checkout", headers,
-                payload: { product: "backup_vault:vault_100gb", returnUrl: webReturnUrl },
-            });
-            expect(missingMailbox.statusCode).toBe(409);
-            expect(missingMailbox.json()).toEqual({ error: "vault_verified_email_required" });
-            await db.accountEmail.create({ data: { accountId: account.id,
-                address: "vault-owner@example.test", normalizedEmail: "vault-owner@example.test" } });
-
             expect((await app.inject({
                 method: "POST", url: "/v1/billing/checkout", headers,
                 payload: { product: "backup_vault:vault_100gb", amountCents: 500, returnUrl: webReturnUrl },
@@ -121,8 +115,33 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
                 products: [VAULT_100GB_PRODUCT_ID],
                 external_customer_id: account.id,
                 metadata: { reference_id: account.id },
-                success_url: webReturnUrl,
+                success_url: `${webReturnUrl}?vaultCheckoutId={CHECKOUT_ID}`,
             });
+
+            const readCheckout = (userId = account.id) => app.inject({
+                method: 'GET', url: `/v1/billing/backup-vault/checkout/${checkoutId}`, headers: { 'x-test-user-id': userId },
+            });
+            providerCheckout = {
+                status: 'succeeded', product_id: VAULT_100GB_PRODUCT_ID,
+                external_customer_id: account.id, customer_email: 'Vault.Buyer@example.test',
+            };
+            const receipt = await readCheckout();
+            expect(receipt.statusCode, receipt.body).toBe(200);
+            expect(receipt.headers['cache-control']).toBe('no-store');
+            expect(receipt.json()).toEqual({ email: 'Vault.Buyer@example.test' });
+            expect(await db.accountEmail.count({ where: { accountId: account.id } })).toBe(0);
+
+            const other = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+            expect((await readCheckout(other.id)).statusCode).toBe(404);
+            providerCheckout.status = 'confirmed';
+            expect((await readCheckout()).statusCode).toBe(404);
+            providerCheckout.status = 'succeeded';
+            providerCheckout.product_id = randomUUID();
+            expect((await readCheckout()).statusCode).toBe(404);
+            providerCheckout.product_id = VAULT_100GB_PRODUCT_ID;
+            await db.accountEmail.create({ data: { accountId: account.id,
+                address: 'known@example.test', normalizedEmail: 'known@example.test' } });
+            expect((await readCheckout()).statusCode).toBe(404);
 
             const readPlan = async () => AccountPlanResponseV1Schema.parse((await app.inject({
                 method: "GET", url: "/v1/account/plan", headers,

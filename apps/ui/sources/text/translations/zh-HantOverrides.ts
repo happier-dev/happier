@@ -1544,6 +1544,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         starWithCount: ({ count }: { count: string }) => `加星 · ${count}`,
     },
     planSurface: {
+        vaultCheckoutEmailOffer: ({ email }: { email: string }) => `要將 ${email} 用於你的 Happier 帳戶嗎？`,
         claimGitHubSponsor: "在 GitHub 上贊助或貢獻過？",
         restorePurchases: "回復購買",
         titlePlans: '方案與支持者',

@@ -56,23 +56,6 @@ describe('Backup Vault B2 admission', () => {
         await db.accountEmail.create({ data: { accountId, address: 'vault-owner@example.test', normalizedEmail: 'vault-owner@example.test' } });
     });
 
-    it('requires a verified mailbox before first Cloud Vault attachment', async () => {
-        await db.accountEmail.deleteMany({ where: { accountId } });
-        await inTx(tx => writeVerifiedAccountBackupVaultInTx(tx, accountId, {
-            productId, tierId: 'vault_100gb', storageBytes: 100 * GB,
-        }));
-        const fetchImpl = vi.fn<typeof fetch>();
-        const app = createAuthenticatedTestApp();
-        registerBackupVaultRoutes(app, { env: process.env, fetchImpl });
-        try {
-            const response = await app.inject({ method: 'POST', url: '/v1/account/backup-vault/credentials',
-                headers: { 'x-test-user-id': accountId }, payload: { requestedBytes: 1 } });
-            expect(response.statusCode).toBe(409);
-            expect(response.json()).toMatchObject({ error: 'vault_verified_email_required' });
-            expect(fetchImpl).not.toHaveBeenCalled();
-        } finally { await app.close(); }
-    });
-
     it('admits a self-hosted Account to its scoped B2 prefix without Polar and reports operator-managed storage', async () => {
         delete process.env.HAPPIER_PLANS__CONFIG;
         delete process.env.HAPPIER_BACKUP_VAULT__CONFIG;
@@ -152,7 +135,8 @@ describe('Backup Vault B2 admission', () => {
         } finally { await app.close(); }
     });
 
-    it('issues a short-lived key restricted to the authenticated Account prefix after checking B2 usage and verified entitlement', async () => {
+    it('issues an entitled Account without a verified mailbox a short-lived key scoped to its prefix', async () => {
+        await db.accountEmail.deleteMany({ where: { accountId } });
         process.env.HAPPIER_CANONICAL_SERVER_URL = 'https://api.happier.dev';
         const config = readBackupVaultConfig(process.env);
         if (!config.ok || !config.config) throw new Error('missing fixture tier');
@@ -187,8 +171,8 @@ describe('Backup Vault B2 admission', () => {
             expect(missingTerms.json()).toEqual({ error: 'terms_acceptance_required' });
             expect(fetchImpl).not.toHaveBeenCalled();
             const scopedHeaders = { 'x-test-user-id': accountId, 'x-test-auth-token-kind': 'api_token' };
-            const forged = await app.inject({ method: 'POST', url: '/v1/account/backup-vault/credentials',
-                headers: scopedHeaders, payload: { requestedBytes: 5 * GB,
+            const forged = await app.inject({ method: 'POST', url: '/v1/account/legal/terms-acceptance',
+                headers: scopedHeaders, payload: { context: 'backup_vault',
                     termsAcceptance: { version: '2026-12-06' } } });
             expect(forged.statusCode).toBe(403);
             expect(await db.accountLegalAcceptance.count({ where: { accountId } })).toBe(0);

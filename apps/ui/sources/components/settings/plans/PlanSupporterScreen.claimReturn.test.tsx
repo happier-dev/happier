@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
 
+import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import {
@@ -38,6 +39,14 @@ vi.mock('react-native-unistyles', async () =>
 vi.mock('@/components/qr', () => ({ QRCode: () => null }));
 // GitHub opens in the system browser: that is the boundary.
 const openBrowser = vi.hoisted(() => vi.fn(async (_url: string) => true));
+const confirm = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => false));
+const replace = vi.hoisted(() => vi.fn());
+vi.mock('@/modal', async () =>
+  (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: { confirm } }).module,
+);
+vi.mock('expo-router', async () =>
+  (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { replace } }).module,
+);
 vi.mock('@/utils/url/openExternalUrl', () => ({
   openExternalUrl: openBrowser,
 }));
@@ -96,12 +105,16 @@ describe('PlanSupporterScreen after GitHub', () => {
   let plan: AccountPlanResponseV1;
   let serverId: string;
   let binding: Readonly<{ dispose(): void }>;
+  let localStorage: ReturnType<typeof installLocalStorageMock>;
 
   beforeEach(async () => {
     await homes.reset();
     resetAccountPlanResourceForTests();
     appState.current = 'active';
     openBrowser.mockClear();
+    confirm.mockReset();
+    replace.mockClear();
+    localStorage = installLocalStorageMock();
     plan = freePlan;
     serverId = await homes.addHome({
       name: 'Billing Home',
@@ -127,6 +140,7 @@ describe('PlanSupporterScreen after GitHub', () => {
   afterEach(() => {
     binding.dispose();
     standardCleanup();
+    localStorage.restore();
   });
 
   const refreshes = () => homes.requestsFor('/v1/billing/refresh').length;
@@ -191,5 +205,30 @@ describe('PlanSupporterScreen after GitHub', () => {
     await flush();
     expect(refreshes()).toBe(1);
     await screen.unmount();
+  });
+
+  it.each([true, false])('offers the Vault receipt once after return, accept=%s', async (accepted) => {
+    const checkoutId = 'c95c1d93-2c05-4d94-8bc0-a18c3329c6fb';
+    homes.answer(serverId, `GET /v1/billing/backup-vault/checkout/${checkoutId}`, {
+      body: { email: 'vault-buyer@example.test' },
+    });
+    confirm.mockResolvedValue(accepted);
+    const page = <PlanSupporterScreen plans supporter vaultCheckoutId={checkoutId} />;
+    const screen = await renderScreen(page);
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    expect(confirm.mock.calls[0]?.[0]).toContain('vault-buyer@example.test');
+    if (accepted) {
+      await vi.waitFor(() => expect(replace).toHaveBeenCalledWith({
+        pathname: '/settings/account/security',
+        params: { serverId, intent: 'email_password_connect', vaultCheckoutId: checkoutId },
+      }));
+    } else {
+      expect(replace).not.toHaveBeenCalled();
+    }
+    await screen.unmount();
+    const reopened = await renderScreen(page);
+    await flush();
+    expect(confirm).toHaveBeenCalledTimes(1);
+    await reopened.unmount();
   });
 });

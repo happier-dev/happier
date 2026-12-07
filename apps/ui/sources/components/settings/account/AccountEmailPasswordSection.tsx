@@ -130,6 +130,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
     accountId?: string;
     verificationToken?: string | null;
     connectIntent?: boolean;
+    prefilledEmail?: string;
     /** A request from another row in the same Security page. */
     connectRequest?: number;
     /**
@@ -158,7 +159,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
     const [openForm, setOpenForm] = React.useState<OpenForm>(
         props.verificationToken || props.connectIntent ? 'change_password' : 'none',
     );
-    const [draft, setDraft] = React.useState<EmailPasswordDraft>(() => createEmailPasswordDraft());
+    const [draft, setDraft] = React.useState<EmailPasswordDraft>(() => createEmailPasswordDraft(props.prefilledEmail));
     const [problem, setProblem] = React.useState<EmailPasswordProblem | null>(null);
     const [outcome, setOutcome] = React.useState<PasswordOutcome | null>(null);
     const [busy, setBusy] = React.useState(false);
@@ -250,7 +251,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
         const known = scopeKey ? getLastKnownAccountSecurityProjection(scopeKey) : null;
         setState(known && scopeKey ? { kind: 'ready', scopeKey, projection: known } : { kind: 'loading' });
         setOpenForm(props.verificationToken || props.connectIntent ? 'change_password' : 'none');
-        setDraft(createEmailPasswordDraft());
+        setDraft(createEmailPasswordDraft(props.prefilledEmail));
         setProblem(null);
         setOutcome(null);
         setBusy(false);
@@ -258,7 +259,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
         setPendingEnrollment(false);
         setPendingActionId(null);
         setPendingPlainPasswordOAuth(null);
-    }, [props.connectIntent, props.verificationToken, scopeKey]);
+    }, [props.connectIntent, props.prefilledEmail, props.verificationToken, scopeKey]);
 
     React.useEffect(() => {
         if (!props.verificationToken && !props.connectIntent && !props.connectRequest) return;
@@ -271,7 +272,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
             },
         });
         setProblem(null);
-        setDraft(createEmailPasswordDraft());
+        setDraft(createEmailPasswordDraft(props.prefilledEmail));
         setOpenForm('change_password');
     }, [
         activeServer.serverId,
@@ -279,6 +280,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
         accountId,
         props.connectIntent,
         props.connectRequest,
+        props.prefilledEmail,
         props.verificationToken,
     ]);
 

@@ -25813,6 +25813,7 @@ const enPlanSurface = {
         addOnVoiceTitle: "Voice pack",
         addOnVoiceBody: "Prepaid Happier Voice minutes",
         addOnVaultTitle: "Backup Vault",
+        vaultCheckoutEmailOffer: ({ email }: { email: string }) => `Use ${email} for your Happier account?`,
         addOnVaultBody: "Encrypted off-site backups",
         addOnCompanyPassTitle: "Company Supporter Pass",
         addOnCompanyPassBody: "One-time, for a company or a self-hosted server",

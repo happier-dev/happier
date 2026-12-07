@@ -48,6 +48,7 @@ import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExe
 import { t, type TranslationKeyNoParams } from '@/text';
 
 import { planSurfaceTitle, usePlanSurfacePresentation } from './usePlanSurfaceVisibility';
+import { useBackupVaultCheckoutEmailOffer } from './useBackupVaultCheckoutEmailOffer';
 
 const COMPACT_BELOW_PX = 620;
 
@@ -76,6 +77,7 @@ export type PlanSupporterScreenProps = Readonly<{
     showSupporterOffer?: boolean;
     /** From `?github=…`: GitHub sent the person back here after a claim, so the page checks again once. */
     githubReturned?: boolean;
+    vaultCheckoutId?: string;
 }>;
 
 /**
@@ -87,6 +89,7 @@ export type PlanSupporterScreenProps = Readonly<{
 export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props: PlanSupporterScreenProps) {
     const { cloudPlans, isCloudServer } = usePlanSurfacePresentation(props.plans);
     const focused = useIsFocused();
+    useBackupVaultCheckoutEmailOffer(focused ? props.vaultCheckoutId : undefined);
     // The Cloud Plans page shows this month's quota, so its plan read asks for it.
     const entry = useAccountPlan(selectEntry, { quota: cloudPlans, enabled: focused });
     return <PlanSupporterBody {...props} entry={entry} cloudPlans={cloudPlans} isCloudServer={isCloudServer} />;

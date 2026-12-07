@@ -53,7 +53,7 @@ export async function accountOwnsVerifiedMailboxInTx(tx: Tx, params: Readonly<{
     return evidence !== null;
 }
 
-/** A verified address for Account-owned transactional notices and paid Vault admission. */
+/** A verified address for Account-owned transactional notices. */
 export async function readAccountVerifiedMailboxInTx(tx: Tx, accountId: string): Promise<NormalizedVerifiedEmail | null> {
     const evidence = await tx.accountEmail.findFirst({ where: { accountId }, orderBy: { normalizedEmail: 'asc' },
         select: { address: true, normalizedEmail: true } });

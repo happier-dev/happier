@@ -62,6 +62,22 @@ it('focuses the notice Home through the real credential lifecycle before reading
     expect(screen.findByTestId('settings-account-security-home-switching')).toBeNull();
 });
 
+it('prefills the existing Account form with the exact Home’s successful Vault receipt', async () => {
+    const { active } = await prepareHomes();
+    const checkoutId = 'c95c1d93-2c05-4d94-8bc0-a18c3329c6fb';
+    const receiptPath = `/v1/billing/backup-vault/checkout/${checkoutId}`;
+    delete navigation.params.verificationToken;
+    Object.assign(navigation.params, { serverId: active, vaultCheckoutId: checkoutId });
+    homes.answer(active, '/v1/account/security', { body: AccountSecurityGetResponseV1Schema.parse({
+        v: 1, encryptionMode: 'plain', nativeEmail: null, password: { status: 'not_enrolled', revision: null },
+    }) });
+    homes.answer(active, receiptPath, { body: { email: 'vault-buyer@example.test' } });
+    const screen = await renderScreen(<AuthProvider initialCredentials={connection!.credentials}><AccountSecuritySettingsScreen /></AuthProvider>);
+    await vi.waitFor(() => expect(screen.findByTestId('settings-account-password-enroll-email')?.props.value).toBe('vault-buyer@example.test'));
+    expect(homes.requestsFor(receiptPath).map(request => request.serverId)).toEqual([active]);
+    await screen.unmount();
+});
+
 it('keeps Security consumers unmounted while the target device credential read is pending', async () => {
     const nativeWrites = vi.spyOn(SecureStore, 'setItemAsync');
     const { target } = await prepareHomes();

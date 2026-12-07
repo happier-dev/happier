@@ -12,10 +12,6 @@ import { BACKUP_VAULT_GRACE_MS, backupVaultLapseKey as lapseKey, backupVaultLaps
 const markerKey = (accountId: string) => `backup-vault.b2-attached.v1:${accountId}`;
 const deletingKey = (accountId: string) => `backup-vault.deleting.v1:${accountId}`;
 
-export async function wasBackupVaultAttachedInTx(tx: Tx, accountId: string): Promise<boolean> {
-    return await tx.simpleCache.findUnique({ where: { key: markerKey(accountId) }, select: { key: true } }) !== null;
-}
-
 type BackupVaultLapse = Readonly<{
     state: 'none' | 'lapsed' | 'unknown';
     lapsedAt: string | null;

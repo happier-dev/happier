@@ -1617,6 +1617,7 @@ export const es: TranslationStructure = {
         addOnVoiceTitle: "Pack de voz",
         addOnVoiceBody: "Minutos prepagados de Happier Voice",
         addOnVaultTitle: "Backup Vault",
+        vaultCheckoutEmailOffer: ({ email }: { email: string }) => `¿Quieres usar ${email} para tu cuenta de Happier?`,
         addOnVaultBody: "Copias de seguridad cifradas fuera de tu equipo",
         addOnCompanyPassTitle: "Pase de apoyo para empresas",
         addOnCompanyPassBody: "Pago único, para una empresa o un servidor autoalojado",

@@ -175,7 +175,6 @@ const recoveries = {
     rollback_image_unavailable: recovery('The selected rollback image is no longer available. Choose another retained deployment or build the source again.', 'history', 'Choose rollback deployment'),
     backup_required: recovery('This change requires a backup first. Configure and run a backup before reviewing the change again.', 'settings', 'Set up backup'),
     vault_recovery_confirmation_required: recovery('On the backup Machine, run happier auth vault-recovery export in a trusted local terminal. Save the recovery phrase and re-enter it when prompted, then retry the backup.', 'settings', 'Set up Vault recovery'),
-    vault_verified_email_required: recovery('Verify the Account email for this Home, then retry the Vault operation.', 'settings', 'Verify Account email'),
     backup_failed: recovery('The backup failed. Check the backup destination and credentials before running it again.', 'settings', 'Check backup settings'),
     backup_integrity_failed: recovery('The backup could not be verified. Check its details and choose a verified backup before restoring.', 'settings', 'Review backup verification'),
     restore_prepare_required: recovery('This restore needs a fresh review of the backup and destination. Prepare the restore again.', 'settings', 'Prepare restore'),

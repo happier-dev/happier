@@ -1601,6 +1601,7 @@ export const ja: TranslationStructure = {
         addOnVoiceTitle: "音声パック",
         addOnVoiceBody: "前払いの Happier Voice 分数",
         addOnVaultTitle: "Backup Vault",
+        vaultCheckoutEmailOffer: ({ email }: { email: string }) => `Happier アカウントに ${email} を使用しますか？`,
         addOnVaultBody: "暗号化されたオフサイトバックアップ",
         addOnCompanyPassTitle: "企業向けサポーターパス",
         addOnCompanyPassBody: "1 回払い。企業またはセルフホストのサーバー向け",

@@ -40,8 +40,4 @@ it('refuses another Account prefix or a failed Home admission', async () => {
     fetchImpl: vi.fn<typeof fetch>(async () => Response.json({ error: 'vault_quota_exceeded', usageBytes: 100,
       storageBytes: 100 }, { status: 409 })) }))
     .rejects.toThrow('vault_quota_exceeded');
-  await expect(readBackupVaultAccessForHost({ accountId, token: 'requester-token',
-    serverHttpBaseUrl: 'https://home.example.test', requestedBytes: 1,
-    fetchImpl: vi.fn<typeof fetch>(async () => Response.json({ error: 'vault_verified_email_required' }, { status: 409 })) }))
-    .rejects.toMatchObject({ code: 'vault_verified_email_required', retryable: false });
 });

@@ -4,7 +4,7 @@ import { isAccountIdForStorageKey } from '@happier-dev/protocol/auth/accountIdFo
 
 const RefusalSchema = z.object({ error: z.enum([
   'vault_entitlement_required', 'vault_quota_exceeded', 'vault_unavailable',
-  'vault_verified_email_required', 'terms_acceptance_required',
+  'terms_acceptance_required',
 ]) });
 
 const ResponseSchema = z.strictObject({

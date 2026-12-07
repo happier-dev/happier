@@ -442,6 +442,18 @@ it('opens the first-password enrollment form for an explicit Connect continuatio
     expect(homes.requestsFor(ACCOUNT_PASSWORD_ENROLL_EMAIL_REQUEST_PATH_V1)).toHaveLength(0);
 });
 
+it('prefills the Vault checkout address and only requests ordinary verification on submit', async () => {
+    await setupHome('plain', false);
+    await renderSection({ connectIntent: true, prefilledEmail: 'vault-buyer@example.test' });
+    await vi.waitFor(() => expect(screen?.findByTestId('settings-account-password-enroll-email')?.props.value).toBe('vault-buyer@example.test'));
+    expect(homes.requestsFor(ACCOUNT_PASSWORD_ENROLL_EMAIL_REQUEST_PATH_V1)).toHaveLength(0);
+    await screen!.pressByTestIdAsync('settings-account-change-password-submit');
+    await vi.waitFor(() => expect(screen?.findByTestId('settings-account-pending-email-actions')).not.toBeNull());
+    expect(homes.requestsFor(ACCOUNT_PASSWORD_ENROLL_EMAIL_REQUEST_PATH_V1)[0]?.input)
+        .toEqual({ v: 1, email: 'vault-buyer@example.test' });
+    expect(homes.requestsFor(ACCOUNT_PASSWORD_ENROLL_PATH_V1)).toHaveLength(0);
+});
+
 it('carries the mailbox verification bearer and stable Home audience through real E2EE enrollment preparation', async () => {
     await setupHome('e2ee', false);
     homes.answer(homeId, `POST ${ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1}`, { select: input => {

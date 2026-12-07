@@ -7,6 +7,11 @@ import { SupporterKindV1Schema } from './supporterV1.js';
 /** Account change entity for the plan and supporter read model. */
 export const ACCOUNT_PLAN_CHANGE_ENTITY_ID = 'plan';
 
+export const BACKUP_VAULT_CHECKOUT_EMAIL_PATH = '/v1/billing/backup-vault/checkout/:checkoutId';
+export const BACKUP_VAULT_CHECKOUT_RETURN_PARAM = 'vaultCheckoutId';
+export const BackupVaultCheckoutIdV1Schema = lazyZodSchema(() => z.uuid());
+export const BackupVaultCheckoutEmailV1Schema = lazyZodSchema(() => z.object({ email: z.string() }));
+
 /**
  * Per-Account limits. `null` means no limit (or keep forever).
  *

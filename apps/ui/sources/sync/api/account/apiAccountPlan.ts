@@ -1,4 +1,9 @@
-import { AccountPlanResponseV1Schema, type AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import {
+    AccountPlanResponseV1Schema,
+    BACKUP_VAULT_CHECKOUT_EMAIL_PATH,
+    BackupVaultCheckoutEmailV1Schema,
+    type AccountPlanResponseV1,
+} from '@happier-dev/protocol/plans/accountPlanV1';
 import { TEAM_BILLING_CHECKOUT_PATH, TeamBillingCheckoutV1Schema } from '@happier-dev/protocol/teams';
 import {
     AccountSupporterResponseV1Schema,
@@ -55,6 +60,14 @@ export async function fetchAccountPlan(signal?: AbortSignal, request: ServerFetc
     if (response.status === 404) return { kind: 'unavailable' };
     if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
     return { kind: 'ok', plan: AccountPlanResponseV1Schema.parse(await response.json()) };
+}
+
+/** An optional, authenticated purchase result. It carries no Account verification evidence. */
+export async function fetchBackupVaultCheckoutEmail(checkoutId: string, signal: AbortSignal): Promise<string | null> {
+    const path = BACKUP_VAULT_CHECKOUT_EMAIL_PATH.replace(':checkoutId', encodeURIComponent(checkoutId));
+    const response = await serverFetch(path, { method: 'GET', signal });
+    if (!response.ok) return null;
+    return BackupVaultCheckoutEmailV1Schema.parse(await response.json()).email;
 }
 
 /**

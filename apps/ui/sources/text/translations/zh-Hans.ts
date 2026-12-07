@@ -1617,6 +1617,7 @@ export const zhHans: TranslationStructure = {
         addOnVoiceTitle: "语音包",
         addOnVoiceBody: "预付费 Happier Voice 分钟数",
         addOnVaultTitle: "Backup Vault",
+        vaultCheckoutEmailOffer: ({ email }: { email: string }) => `要将 ${email} 用于你的 Happier 账户吗？`,
         addOnVaultBody: "加密的异地备份",
         addOnCompanyPassTitle: "企业支持者通行证",
         addOnCompanyPassBody: "一次性付款，适用于公司或自托管服务器",

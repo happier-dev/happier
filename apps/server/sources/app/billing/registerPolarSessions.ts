@@ -1,17 +1,24 @@
 import type { PlansConfigV1 } from "@happier-dev/protocol";
 import { z } from "zod/mini";
+import { normalizeVerifiedEmail } from "@happier-dev/protocol/auth/verifiedEmail";
+import {
+    BACKUP_VAULT_CHECKOUT_EMAIL_PATH,
+    BACKUP_VAULT_CHECKOUT_RETURN_PARAM,
+    BackupVaultCheckoutEmailV1Schema,
+    BackupVaultCheckoutIdV1Schema,
+} from "@happier-dev/protocol/plans/accountPlanV1";
 
 import type { Fastify } from "@/app/api/types";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { DEFAULT_PLAN_RETURN_URL, parsePlanReturnUrl } from "@/app/plans/planReturnUrl";
-import { readBackupVaultConfig } from "@/app/plans/backupVaultConfig";
+import { readBackupVaultConfig, resolveBackupVaultTierByProductId } from "@/app/plans/backupVaultConfig";
+import { readAccountVerifiedMailboxInTx } from "@/app/auth/verifiedMailboxEvidence";
 import { readPlansConfig } from "@/app/plans/plansConfig";
 import { log } from "@/utils/logging/log";
 import { inReadSnapshot } from "@/storage/inTx";
 import { readHostedVoiceQuota } from "@/app/voice/hostedVoiceQuota";
 import { readVoicePacksConfig } from "@/app/voice/voicePacksConfig";
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
-import { readAccountVerifiedMailboxInTx } from '@/app/auth/verifiedMailboxEvidence';
 
 import { type createPolarClient, PolarRequestError, readPolarConfig } from "./polarClient";
 import { changePolarAccountPlanSubscription } from "./accountPlanSubscription";
@@ -61,6 +68,38 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
         }
     });
 
+    app.get(BACKUP_VAULT_CHECKOUT_EMAIL_PATH, {
+        preHandler: app.authenticate,
+        schema: {
+            params: z.object({ checkoutId: BackupVaultCheckoutIdV1Schema }),
+            response: {
+                200: BackupVaultCheckoutEmailV1Schema,
+                404: z.object({ error: z.literal("checkout_unavailable") }),
+                503: billingSessionResponse[503],
+            },
+        },
+    }, async (request, reply) => {
+        reply.header("cache-control", "no-store");
+        const unavailable = () => reply.code(404).send({ error: "checkout_unavailable" });
+        if (!polar) return reply.code(503).send({ error: "provider_unavailable" });
+        if (await inReadSnapshot(tx => readAccountVerifiedMailboxInTx(tx, request.userId))) return unavailable();
+        const vault = readBackupVaultConfig(env ?? await readRequestHomeEnv(request));
+        if (!vault.ok) return reply.code(503).send({ error: "provider_unavailable" });
+        if (!vault.config) return unavailable();
+        try {
+            const receipt = await polar.getCheckoutReceipt(request.params.checkoutId);
+            if (receipt.status !== "succeeded" || receipt.external_customer_id !== request.userId
+                || !resolveBackupVaultTierByProductId(vault.config, receipt.product_id ?? undefined)) return unavailable();
+            const email = normalizeVerifiedEmail(receipt.customer_email ?? "");
+            return email ? reply.send({ email: email.address }) : unavailable();
+        } catch (error) {
+            if (!(error instanceof PolarRequestError)) throw error;
+            if (error.status === 404) return unavailable();
+            log({ module: "billing", level: "warn" }, "Polar checkout receipt unavailable");
+            return reply.code(503).send({ error: "provider_unavailable" });
+        }
+    });
+
     app.post("/v1/billing/checkout", {
         preHandler: app.authenticate,
         schema: { body: checkoutRequest, response: {
@@ -72,7 +111,6 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
                 statusCode: z.optional(z.number()),
             }),
             404: z.object({ error: z.literal("checkout_unavailable") }),
-            409: z.object({ error: z.literal('vault_verified_email_required') }),
         } },
     }, async (request, reply) => {
         const requestEnv = env ?? await readRequestHomeEnv(request);
@@ -86,12 +124,13 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
         let isPlan = false;
         let plansConfig: PlansConfigV1 | null = null;
         const isVoicePack = product.startsWith("voice_pack:");
+        const isBackupVault = product.startsWith("backup_vault:");
         if (isVoicePack) {
             if (!returnUrl || !isWebDestination) return reply.code(400).send({ error: "web_checkout_required" });
             const packs = readVoicePacksConfig(requestEnv);
             if (!packs.ok || !readPolarConfig(requestEnv)?.webhookSecret) return reply.code(503).send({ error: "provider_unavailable" });
             productId = packs.config?.packs.find(pack => product === `voice_pack:${pack.minutes}`)?.polarProductId;
-        } else if (product.startsWith("backup_vault:")) {
+        } else if (isBackupVault) {
             if (!returnUrl || !isWebDestination) return reply.code(400).send({ error: "web_checkout_required" });
             const vault = readBackupVaultConfig(requestEnv);
             if (!vault.ok || !readPolarConfig(requestEnv)?.webhookSecret) return reply.code(503).send({ error: "provider_unavailable" });
@@ -103,10 +142,6 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
             ({ productId, minimumMinor, isPlan } = resolveCheckoutProduct(config.config, product));
         }
         if (!productId) return reply.code(404).send({ error: "checkout_unavailable" });
-        if (product.startsWith('backup_vault:')
-            && !await inReadSnapshot(tx => readAccountVerifiedMailboxInTx(tx, request.userId))) {
-            return reply.code(409).send({ error: 'vault_verified_email_required' });
-        }
         if (amountCents !== undefined && (minimumMinor === undefined || amountCents < minimumMinor)) {
             return reply.code(400).send({ error: "invalid_amount" });
         }
@@ -114,6 +149,12 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
             const quota = await inReadSnapshot(tx => readHostedVoiceQuota(tx, request.userId, requestEnv, new Date()));
             if (!quota.ok && quota.error === "plan_config_unavailable") return reply.code(503).send({ error: "provider_unavailable" });
             if (!quota.ok || !quota.balance.canPurchaseTopUp) return reply.code(404).send({ error: "checkout_unavailable" });
+        }
+        if (isBackupVault) {
+            destination.pathname = new URL(DEFAULT_PLAN_RETURN_URL).pathname;
+            destination.searchParams.delete(BACKUP_VAULT_CHECKOUT_RETURN_PARAM);
+            // Polar substitutes the literal placeholder after payment.
+            destination.search += `${destination.search ? "&" : "?"}${BACKUP_VAULT_CHECKOUT_RETURN_PARAM}={CHECKOUT_ID}`;
         }
         // Polar's success URL accepts HTTP(S). Desktop and native use the Cloud plan page.
         const successUrl = isWebDestination ? destination.href : DEFAULT_PLAN_RETURN_URL;

@@ -60,10 +60,10 @@ it('opens a saved path-addressed S3 destination from a cold admitted runtime', a
                 serverHttpBaseUrl: 'https://home.example.test' } })).rejects.toMatchObject({ code: 'backup_required' });
         const accountId = 'c12345678901234567890';
         const requestedBytes: number[] = [];
-        let verifiedEmail = true;
+        let entitled = true;
         vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (_url, init) => {
             requestedBytes.push(JSON.parse(String(init?.body)).requestedBytes);
-            if (!verifiedEmail) return Response.json({ error: 'vault_verified_email_required' }, { status: 409 });
+            if (!entitled) return Response.json({ error: 'vault_entitlement_required' }, { status: 403 });
             return Response.json({
                 endpoint: 'https://s3.us-east-005.backblazeb2.com', region: 'us-east-005', bucket: 'vault-fixture',
                 prefix: 'accounts/c12345678901234567890/vault', accessKeyId: 'scoped-id', secretAccessKey: 'scoped-secret',
@@ -110,9 +110,8 @@ it('opens a saved path-addressed S3 destination from a cold admitted runtime', a
                         .resolves.toMatchObject({ repository: expect.stringContaining('/vault/restore') });
                     expect(requestedBytes).toEqual([0, 1]);
 
-                    verifiedEmail = false;
-                    await expect(run()).resolves.toMatchObject({ ok: false, errorCode: 'vault_verified_email_required',
-                        details: { remedy: expect.stringMatching(/verif.*email/i) } });
+                    entitled = false;
+                    await expect(run()).resolves.toMatchObject({ ok: false, errorCode: 'vault_entitlement_required' });
                 } finally {
                     env.restore();
                     reloadConfiguration();

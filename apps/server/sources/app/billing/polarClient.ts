@@ -64,6 +64,12 @@ const PolarUnitSubscriptionSchema = z.object({
 });
 export type PolarUnitSubscription = z.infer<typeof PolarUnitSubscriptionSchema>;
 const PolarCheckoutSchema = z.object({ url: z.url({ protocol: /^https$/ }) });
+const PolarCheckoutReceiptSchema = z.object({
+    status: z.string(),
+    product_id: z.nullish(z.string()),
+    external_customer_id: z.nullish(z.string()),
+    customer_email: z.nullish(z.string()),
+});
 const PolarPortalSchema = z.object({ customer_portal_url: z.url({ protocol: /^https$/ }) });
 const MissingCustomerSchema = z.object({
     detail: z.array(z.object({
@@ -155,6 +161,7 @@ export type PolarTeamClient = Readonly<{
 
 type PolarAccountSessionClient = Readonly<{
     getOrder(orderId: string): Promise<PolarOrder>;
+    getCheckoutReceipt(checkoutId: string): Promise<z.infer<typeof PolarCheckoutReceiptSchema>>;
     createCheckout(input: Readonly<{ accountId: string; productId: string; successUrl: string; amountCents?: number; units?: number; affonsoReferral?: string }>): Promise<string>;
     createCustomerSession(accountId: string): Promise<string>;
     changeSubscriptionProduct(subscriptionId: string, productId: string, effectiveAt?: 'now' | 'renewal'): Promise<void>;
@@ -236,6 +243,11 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
             ['external_customer_id', ref], ['name', 'order.paid'], ['source', 'system'],
         ], PolarOrderPaidEventSchema, POLAR_API_VERSION),
         listOrdersForTeam: async (teamId) => await listAll("/v1/orders/", [["metadata[team_id]", teamId]], PolarOrderSchema, POLAR_API_VERSION),
+        async getCheckoutReceipt(checkoutId) {
+            const parsed = PolarCheckoutReceiptSchema.safeParse(await request(`/v1/checkouts/${encodeURIComponent(checkoutId)}`, { version: POLAR_API_VERSION }));
+            if (!parsed.success) throw new PolarRequestError("Invalid Polar checkout receipt", null);
+            return parsed.data;
+        },
         async getOrder(orderId: string): Promise<PolarOrder> {
             const parsed = PolarOrderSchema.safeParse(await request(`/v1/orders/${encodeURIComponent(orderId)}`, { version: POLAR_API_VERSION }));
             if (!parsed.success) throw new PolarRequestError("Invalid Polar order response", null);
