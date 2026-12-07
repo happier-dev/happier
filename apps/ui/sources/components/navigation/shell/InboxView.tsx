@@ -55,7 +55,10 @@ const INBOX_DETAIL_MIN_WIDTH_PX = 440;
 const INBOX_LIST_MIN_WIDTH_PX = 400;
 const INBOX_LIST_PREFERRED_RATIO = 0.6;
 
-const InboxViewContent = React.memo(function InboxViewContent(props: Readonly<{ focusedItem?: InboxItemFocus | null }>) {
+const InboxViewContent = React.memo(function InboxViewContent(props: Readonly<{
+    focusedItem?: InboxItemFocus | null;
+    routedView: InboxContentView | null;
+}>) {
     const { theme } = useUnistyles();
     const materialColor = useHappierMaterialColorResolver();
     const model = useInboxModel();
@@ -67,8 +70,7 @@ const InboxViewContent = React.memo(function InboxViewContent(props: Readonly<{ 
     // `/inbox?item=` (a Boards card) classifies the selected row; where the list is
     // the whole page, the item's own page opens instead (`OpenFocusedItemPage`).
     const focusedItem = props.focusedItem ?? null;
-    const params = useLocalSearchParams<{ view?: string | string[] }>();
-    const routedView = readInboxView(params.view);
+    const { routedView } = props;
     const view = routedView ?? 'needs_you';
     const setView = React.useCallback((next: InboxContentView) => {
         router.setParams({ view: next });
@@ -289,9 +291,11 @@ export const InboxView = React.memo(function InboxView(props: Readonly<{
     /** The item the person came to see, from the route's `item` parameter. */
     focusedItem?: InboxItemFocus | null;
 }>) {
+    const params = useLocalSearchParams<{ view?: string | string[] }>();
+    const routedView = readInboxView(params.view);
     return (
-        <InboxModelBoundary>
-            <InboxViewContent focusedItem={props.focusedItem ?? null} />
+        <InboxModelBoundary readAutomationEventTitles={routedView === 'updates'}>
+            <InboxViewContent focusedItem={props.focusedItem ?? null} routedView={routedView} />
         </InboxModelBoundary>
     );
 });

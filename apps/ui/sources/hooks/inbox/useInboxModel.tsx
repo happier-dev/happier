@@ -590,6 +590,7 @@ function useCreateInboxModel(
 type InboxModelProviderProps = Readonly<{
     children: React.ReactNode;
     hydratePendingRequests?: boolean;
+    readAutomationEventTitles?: boolean;
     onActionReadSnapshot?: (snapshot: InboxActionReadSnapshot) => void;
 }>;
 
@@ -647,7 +648,8 @@ function InboxModelContextProvider(props: InboxModelProviderProps & Readonly<{ p
             {lifetime?.isCurrent() && automationAttention.serverId
                 && areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, automationAttention.serverId)
                 ? machineIds.map(machineId => <InboxAutomationEventProjection key={machineId} machineId={machineId}
-                    lifetime={lifetime} publish={publishEventProjection} />) : null}
+                    lifetime={lifetime} load={props.readAutomationEventTitles === true || props.onActionReadSnapshot !== undefined}
+                    publish={publishEventProjection} />) : null}
             {props.children}
         </InboxModelContext.Provider>
     );
@@ -672,14 +674,15 @@ function InboxActionReadSnapshotPublisher({ lifetime, model, observed, onSnapsho
     return null;
 }
 
-/** A mounted Inbox shares one event-catalog read per Machine represented in the Updates window. */
-function InboxAutomationEventProjection({ machineId, lifetime, publish }: Readonly<{
+/** Presenters share the event catalog with explicit Inbox reads for the same Machine. */
+function InboxAutomationEventProjection({ machineId, lifetime, load, publish }: Readonly<{
     machineId: string;
     lifetime: AutomationEventProjection['lifetime'];
+    load: boolean;
     publish: (machineId: string, entry: AutomationEventProjection | null) => void;
 }>): null {
     const { inputs } = useDaemonMergedProjectionInputs({
-        machineId, serverId: lifetime.scope.serverId, accountLifetime: lifetime, sections: ['automationEligibleEvents'],
+        machineId, serverId: lifetime.scope.serverId, accountLifetime: lifetime, sections: ['automationEligibleEvents'], load,
     });
     React.useEffect(() => {
         if (inputs) publish(machineId, { lifetime, inputs });
@@ -693,10 +696,10 @@ function InboxAutomationEventProjection({ machineId, lifetime, publish }: Readon
  * The creator hook only mounts in the provider branch, so consumers beneath an
  * existing owner never subscribe twice.
  */
-export function InboxModelBoundary(props: Readonly<{ children: React.ReactNode; hydratePendingRequests?: boolean }>) {
+export function InboxModelBoundary(props: Omit<InboxModelProviderProps, 'onActionReadSnapshot'>) {
     const existing = React.useContext(InboxModelContext);
     if (existing) return <>{props.children}</>;
-    return <InboxModelProvider hydratePendingRequests={props.hydratePendingRequests}>{props.children}</InboxModelProvider>;
+    return <InboxModelProvider {...props} />;
 }
 
 export function useInboxModel(): InboxModel {

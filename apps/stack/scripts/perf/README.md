@@ -720,6 +720,12 @@ Include `bed`, `host` and `metric` in the config. Have each measurement command
 drive one independent capture, then emit the replay JSON with `--include-bed`.
 The paired report retains each capture revision.
 
+The Inbox event catalog fixture seeds plugin-event runs on two Machines.
+Needs You and Mentions read zero event-catalog sections while keeping the
+Updates count. Session Resource discovery still admits one manifest per Machine.
+Opening Updates reuses those manifests and reads the event sections. Voice Brief
+and an explicit Inbox read also consume event labels.
+
 ## Local journey history
 
 Read the most recent correlated journeys from explicitly supplied local CLI,

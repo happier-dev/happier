@@ -31,7 +31,7 @@ import { useVoiceBriefRequest } from './useVoiceBriefRequest';
  */
 export const VoiceBriefBlock = React.memo(function VoiceBriefBlock(props: Readonly<{ onClose: () => void }>) {
     return (
-        <InboxModelBoundary>
+        <InboxModelBoundary readAutomationEventTitles>
             <VoiceBriefContent onClose={props.onClose} />
         </InboxModelBoundary>
     );

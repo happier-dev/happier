@@ -2762,6 +2762,87 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         expect(read()).toEqual({ nothingYet: true, holdWorkingPlace: false, managedUnavailable: false });
     });
 
+    it('reads event catalogs only while an Inbox view consumes plugin event titles', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const {
+            buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeRequestSchema,
+            DaemonContributionRegistryProjectionDescribeResponseSchema,
+        } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+        const serverId = appliedSnapshot().serverId;
+        const machineIds = ['inbox-event-machine-a', 'inbox-event-machine-b'];
+        await publishMachineInventoryForTest({ serverId, accountId: 'account-a' }, machineIds.map(id => createMachineFixture({
+            id, activeAt: Date.now(), active: true, storageMode: 'plain', daemonStateVersion: 1,
+            daemonState: { status: 'running', contributionRegistryProjectionRevision: 0 },
+        })));
+        const triggerId = '73dbecb1-6b80-4a7f-8047-7ee6cb1219aa';
+        const runs = machineIds.map(id => createAutomationRunFixture({
+            id: 'run:' + id, state: 'failed', claimedByMachineId: id, triggerId,
+            cause: {
+                kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 0,
+                occurrenceKey: '0IOh28L_w40UwLLSnTFvsxJ3cCYhzcMw5wtLlTiupfs', occurredAt: 1,
+                evidence: { eventRef: { pluginId: 'happier.database', localId: 'finding-observed' },
+                    sourceSelectorId: '23024dc0-4df5-4618-88ae-83547a17f7ff' },
+            },
+        }));
+        automationBoundary.request.mockImplementation(async () => Response.json({ runs, nextCursor: null }));
+        const projections = new Map(machineIds.map((machineId, index) => {
+            const pluginId = 'happier.database';
+            const localId = 'finding-observed';
+            const projection = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+                protocolVersion: 1, projectionDigest: String(index + 1).repeat(64), projection: {
+                    v: 2, generation: 1, installedPackagesById: {}, agentsById: {}, actionsById: {},
+                    resourcesById: {}, settingsById: {}, familiesById: {}, diagnostics: [],
+                },
+                automationEligibleEvents: [{
+                    event: { id: `${pluginId}/${localId}`, identity: { pluginId, localId }, occurrenceId: 'occurrence-a',
+                        sourceCustody: { kind: 'development', registeredRootId: 'catalog-root' },
+                        title: `Finding observed on ${machineId}`, description: null,
+                        automation: { v: 1, eligible: true, subjectKinds: ['environment'],
+                            source: { sourceContractVersion: 1, supportedObservationTransports: ['checkpointedPull'],
+                                sourceConfigSchema: { type: 'object' }, setupActionRef: { pluginId, localId: 'setup' } } } },
+                    setupAction: { id: `${pluginId}/setup`, identity: { pluginId, localId: 'setup' }, occurrenceId: 'occurrence-a',
+                        title: 'Set up findings', description: null, inputSchema: { type: 'object' }, inputHints: null },
+                }],
+            }));
+            return [machineId, projection] as const;
+        }));
+        const manifests: string[] = [];
+        const eventReads: string[] = [];
+        resourceBoundary.request.mockImplementation(async ({ machineId, method, payload }) => {
+            if (method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                throw new Error('Unexpected daemon method: ' + method);
+            }
+            const projection = projections.get(machineId);
+            if (!projection) throw new Error('Unexpected Machine: ' + machineId);
+            const { sectionRead } = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(payload);
+            if (!sectionRead) {
+                manifests.push(machineId);
+                return projection.manifest;
+            }
+            if (sectionRead.digest === projection.manifest.sections.automationEligibleEvents) eventReads.push(machineId);
+            return projection.read(sectionRead.digest, sectionRead.offset, sectionRead.includeDigests);
+        });
+        const projectionOwner = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
+        const loadProjection = vi.spyOn(projectionOwner, 'loadDaemonMergedProjectionCacheEntry');
+        try {
+            const screen = await renderScreen(<InboxModelProvider><Probe /></InboxModelProvider>);
+            await vi.waitFor(() => expect(model?.automationAttentionItems).toHaveLength(2));
+            await act(async () => {});
+            expect([...manifests].sort()).toEqual(machineIds);
+            expect(loadProjection.mock.calls.flatMap(([input]) =>
+                input.sections !== 'complete' && input.sections.includes('automationEligibleEvents') ? [input.machineId] : [],
+            )).toEqual([]);
+            expect(eventReads).toEqual([]);
+
+            await screen.update(<InboxModelProvider readAutomationEventTitles><Probe /></InboxModelProvider>);
+            await vi.waitFor(() => expect([...eventReads].sort()).toEqual(machineIds));
+            expect([...manifests].sort()).toEqual(machineIds);
+        } finally {
+            loadProjection.mockRestore();
+        }
+    });
+
     it('exposes a pre-session Automation failure with its exact Run route and removes it on the Account wake', async () => {
         listRuns.mockResolvedValue(page([]));
         const automation = createAutomationDefinitionSummary(AutomationDefinitionListItemSchema.parse({
