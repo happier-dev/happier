@@ -2162,9 +2162,9 @@ describe('createExternalSessionObservationReconciler', () => {
         expect(watchFile).not.toHaveBeenCalled();
     });
 
-    it('runs only evidence reconciliation for an initial status-only grouping link', async () => {
+    it('keeps a status-only link out of descriptor hydration even when its resource starts Following another link', async () => {
         const acquireObserver = vi.fn(async () => ({ dispose: vi.fn() }));
-        const watchFile = vi.fn(() => vi.fn());
+        const watchFile = vi.fn((_file: string) => vi.fn());
         const watchTopologyDirectory = vi.fn(() => vi.fn());
         const reconcileResource = vi.fn(async (input: Readonly<{
             purpose: 'observation_evidence' | 'resource_descriptors';
@@ -2179,7 +2179,8 @@ describe('createExternalSessionObservationReconciler', () => {
                         descriptor: {
                             resourceKey: input.resource.resourceKey,
                             linkKey: current.linkKey,
-                            changeObservation: 'reconcile_only',
+                            changeObservation: 'watch_file_changes',
+                            watchFileChanges: { files: [`/tmp/${current.linkKey}.jsonl`] },
                         },
                     })),
                 }
@@ -2225,6 +2226,20 @@ describe('createExternalSessionObservationReconciler', () => {
         expect(watchFile).not.toHaveBeenCalled();
         expect(watchTopologyDirectory).not.toHaveBeenCalled();
         expect(onFacts).toHaveBeenCalledWith([fact('must-not-route')]);
+
+        await expect(reconciler.reconcileLink({
+            resource: groupingResource,
+            link: { ...link(2), changeObservation: undefined },
+            demand: { ...demanded({ passiveEvent: false }), transcriptDemand: true },
+            onFacts: () => {},
+            awaitObserverAdmission: true,
+        })).resolves.toEqual({ state: 'observing' });
+        const descriptorRequests = reconcileResource.mock.calls.filter(
+            ([input]) => input.purpose === 'resource_descriptors',
+        );
+        expect(descriptorRequests.map(([input]) => input.links.map((current) => current.linkKey)))
+            .toEqual([['native-2']]);
+        expect(watchFile.mock.calls.map(([file]) => file)).toEqual(['/tmp/native-2.jsonl']);
         await reconciler.dispose();
     });
 

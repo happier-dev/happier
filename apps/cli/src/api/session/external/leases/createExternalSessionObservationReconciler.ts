@@ -1509,9 +1509,6 @@ export function createExternalSessionObservationReconciler(
                 const topologyRedescription = (
                     redescriptionReasons & RESOURCE_REDESCRIPTION_TOPOLOGY
                 ) !== 0;
-                const initialRedescription = (
-                    redescriptionReasons & RESOURCE_REDESCRIPTION_INITIAL
-                ) !== 0;
                 resource.pendingResourceRedescriptionReasons
                     &= ~redescriptionReasons;
                 const changedFiles = new Set(resource.pendingChangedFiles);
@@ -1519,16 +1516,7 @@ export function createExternalSessionObservationReconciler(
                 const knownFiles = new Set([...resource.links].flatMap(link => link.identity.watchFileChanges?.files ?? []));
                 const redescribeWholeResource = redescriptionReasons !== 0 || [...changedFiles].some(file => !knownFiles.has(file));
                 const currentLinks = [...resource.links].filter((link) => {
-                    if (
-                        !isCurrentLink(link)
-                        || (
-                            !isObserverDemanded(link.demand)
-                            && !(
-                                initialRedescription
-                                && isReconciliationDemanded(link.demand)
-                            )
-                        )
-                    ) {
+                    if (!isCurrentLink(link) || !isObserverDemanded(link.demand)) {
                         return false;
                     }
                     return redescribeWholeResource
