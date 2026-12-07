@@ -30,8 +30,8 @@ export type SupporterOfferBlockProps = Readonly<{
     previewNumber?: number | null;
     /** Primary on a page whose only offer this is (Support Happier); secondary beside plans. */
     primary: boolean;
-    /** "From $3, monthly or once", formatted from the server's minimum. */
-    fromLabel: string;
+    /** "From $3, monthly or once", formatted from the server's minimum; null where that price is not shown (native). */
+    fromLabel: string | null;
     /** Null where the pack cannot be bought on this platform yet. */
     onSupport: (() => void) | null;
     /** False when the person's own pass on the page carries the one style picker (a contributor's). */
@@ -88,7 +88,9 @@ export const SupporterOfferBlock = React.memo(function SupporterOfferBlock(props
                             onPress={props.onSupport}
                         />
                     ) : null}
-                    <Text style={styles.from}>{props.onSupport ? props.fromLabel : t('planSurface.storePurchaseUnavailable')}</Text>
+                    {props.onSupport ? (
+                        props.fromLabel ? <Text style={styles.from}>{props.fromLabel}</Text> : null
+                    ) : <Text style={styles.from}>{t('planSurface.storePurchaseUnavailable')}</Text>}
                 </View>
             </View>
         </View>

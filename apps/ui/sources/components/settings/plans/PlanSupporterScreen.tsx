@@ -6,7 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
-import { buildPlanLadder, formatMinorAmount, formatPlanDate, formatPlanRenewal, formatRetentionPeriod, formatSupporterNumber, formatSupporterTenure, billedByLabel, includesHostedCustody, monthlyPrice } from '@/components/plans/planSurfaceCopy';
+import { buildPlanLadder, formatMinorAmount, formatPlanDate, formatPlanRenewal, formatRetentionPeriod, formatSupporterNumber, formatSupporterTenure, billedByLabel, includesHostedCustody, monthlyPrice, shownHostedAmount } from '@/components/plans/planSurfaceCopy';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
 import { showSupporterThanks } from '@/components/plans/offer/SupporterThanks';
 import { PlanLadder, planLadderFootnote } from '@/components/plans/offer/PlanLadder';
@@ -368,6 +368,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const passWidth = compact ? 220 : 230;
     const sessionsPeriod = data.limits.sessionRetentionDays;
 
+    // The Supporter minimum, where this app may show it; native store sheets price the pack themselves.
+    const supporterFrom = supporterOffer ? shownHostedAmount(supporterOffer.minimumMinor, supporterOffer.currency) : null;
     // Support Happier for anyone without a pass of their own. Beside a contributor's own pass it leaves
     // the style picker to that pass.
     const supportBlock = supporterOffer && !cloudPlans && !isMember && !isSupporter ? (
@@ -377,7 +379,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 stylePicker={!contributorIdentity}
                 previewNumber={data.nextSupporterNumber ?? cloudNextNumber}
                 primary={!cloudPlans}
-                fromLabel={t('planSurface.fromAmount', { amount: formatMinorAmount(supporterOffer.minimumMinor, supporterOffer.currency) })}
+                fromLabel={supporterFrom ? t('planSurface.fromAmount', { amount: supporterFrom }) : null}
                 onSupport={canPurchaseSupporterOffer(supporterOffer) ? () => openSupporterSheet(null) : null}
             />
         </ItemGroup>
@@ -437,7 +439,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             {cloudPlans ? (
                 <PlanAddOns
                     supporterIncluded={isMember || isSupporter}
-                    supporterFrom={supporterOffer ? formatMinorAmount(supporterOffer.minimumMinor, supporterOffer.currency) : null}
+                    supporterFrom={supporterFrom}
                     onSupporter={supporterOffer && canPurchaseSupporterOffer(supporterOffer) && !isMember && !isSupporter ? () => openSupporterSheet(null) : null}
                     companyPass={companyPass}
                 />

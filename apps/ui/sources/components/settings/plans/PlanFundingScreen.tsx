@@ -73,9 +73,9 @@ function buildCharges(offers: PlanOffers | null): readonly Charge[] {
         ...catalog.addOns.backupVault.map((tier) => tier.amountMinor),
       )
     : null;
-  const supporterFromMinor =
-    offers?.supporter?.minimumMinor ??
-    (offers === null && priced ? catalog.config.supporter?.minimumMinor ?? null : null);
+  const supporterFromMinor = priced
+    ? offers?.supporter?.minimumMinor ?? (offers === null ? catalog.config.supporter?.minimumMinor ?? null : null)
+    : null;
   return [
     {
       id: 'plans',

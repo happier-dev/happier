@@ -257,6 +257,14 @@ export function shownPlanPrice(price: PlanPriceV1 | null, locale?: string): Read
     return { amount: formatPrice(price, locale), recurring: price !== null && price.amountMinor > 0 };
 }
 
+/**
+ * A server-priced amount that is not a plan (the Supporter minimum), formatted, or null under the same rule as
+ * {@link shownPlanPrice}: native apps offer the Supporter Pack through their store sheet, which prices it itself.
+ */
+export function shownHostedAmount(amountMinor: number, currency: string, locale?: string): string | null {
+    return showsHostedPrices() ? formatMinorAmount(amountMinor, currency, locale) : null;
+}
+
 /** "Renews 12 Jan 2027 · $6.99 a month", or the date alone where the price is not shown ({@link shownPlanPrice}). */
 export function formatPlanRenewal(endsAt: number, price: PlanPriceV1 | null): string {
     const date = formatPlanDate(endsAt);

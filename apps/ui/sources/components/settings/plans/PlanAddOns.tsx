@@ -31,7 +31,7 @@ type AddOnRow = Readonly<{
 export function PlanAddOns(props: Readonly<{
     /** The person already has the Supporter Pack, through a plan or their own support. */
     supporterIncluded: boolean;
-    /** The Supporter offer's minimum, formatted; null when the server sends no offer. */
+    /** The Supporter offer's minimum, formatted; null when the server sends no offer or this app shows no web prices. */
     supporterFrom: string | null;
     onSupporter: (() => void) | null;
     companyPass: CompanyPassOffer | null;

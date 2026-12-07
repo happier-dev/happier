@@ -766,6 +766,33 @@ describe('PlanSupporterScreen', () => {
         await native.unmount();
     });
 
+    it.each(['ios', 'android'] as const)('offers Supporter without its web minimum on %s, and prices it from the minimum on the web', async (os) => {
+        const plus = { id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] };
+        const textOf = (screen: Awaited<ReturnType<typeof renderScreen>>, testID: string) =>
+            screen.findAllHostsByTestId(testID).map((node) => texts(node as never)).join(' | ');
+        const read = async (plans: boolean) => {
+            resetAccountPlanResourceForTests();
+            respond = () => Response.json(plans ? freeOnCloud([plus]) : freeOnCloud([]));
+            const screen = await renderScreen(<PlanSupporterScreen plans={plans} supporter />);
+            await flush();
+            const shown = { addOn: textOf(screen, 'plan-add-on-supporter'), offer: textOf(screen, 'supporter-offer-block') };
+            await screen.unmount();
+            return shown;
+        };
+
+        expect((await read(true)).addOn).toContain('$3');
+        expect((await read(false)).offer).toContain('$3');
+
+        Platform.OS = os;
+        const cloud = await read(true);
+        const selfHosted = await read(false);
+        // The Supporter row and offer still show; the server's web minimum does not (the store sheet prices it).
+        expect(cloud.addOn).toContain('Supporter');
+        expect(cloud.addOn).not.toMatch(/\$/);
+        expect(selfHosted.offer.length).toBeGreaterThan(0);
+        expect(selfHosted.offer).not.toMatch(/\$/);
+    });
+
     it('offers a lapsed subscriber Resubscribe on their plan, opening that plan\'s checkout; a renewing one keeps Current plan', async () => {
         const lite = { id: 'lite', name: 'Lite', limits: limits(90, 14, 100), prices: [price(299)] };
         const plan = (lapsed: boolean): AccountPlanResponseV1 => ({
