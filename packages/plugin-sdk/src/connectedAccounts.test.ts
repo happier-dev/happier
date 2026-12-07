@@ -208,6 +208,7 @@ const EXPECTED_EXPORTS = [
     'CODEX_CONNECTED_SERVICE_HOME_DIRECTORY_NAME',
     'CODEX_NATIVE_HOME',
     'CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1',
+    'CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES',
     'ClaudeSubscriptionMaterializationContractV1',
     'ClaudeSubscriptionSetupTokenEnvironmentRequestV1',
     'ConnectedAccountAuthFailureRequestV1',
