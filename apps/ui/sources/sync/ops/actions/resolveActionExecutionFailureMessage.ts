@@ -222,6 +222,27 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     // A transport wrapper can say Forbidden while its producer names unavailable
     // infrastructure. Present that validated cause before the wrapper's generic copy.
     const cause = record.failureCause === undefined ? null : readActionFailureCauseV1(record.failureCause);
+    if (cause?.phase.startsWith('plugin.webhook.')) {
+        switch (cause.errorCode) {
+            case 'idempotency_conflict':
+            case 'credentialChanged':
+            case 'revisionConflict':
+                return t('approvals.conflictFailure');
+            case 'targetUnavailable':
+                return t('settingsPlugins.webhookAdministration.retargetUnavailable');
+            case 'targetMismatch':
+                return t('settingsPlugins.webhookAdministration.targetChanged');
+            case 'incompatible':
+                return t('settingsPlugins.webhookAdministration.targetIncompatible');
+            case 'replayLimit':
+                return t('settingsPlugins.webhookAdministration.replayLimitReached');
+            case 'unavailable':
+            case 'endpoint_unavailable':
+                return cause.phase.startsWith('plugin.webhook.delivery')
+                    ? t('settingsPlugins.webhookAdministration.deliveryUnavailable')
+                    : t('settingsPlugins.webhookAdministration.endpointUnavailable');
+        }
+    }
     const custodyCopy = resolveMachineCustodyRefusalCopy(code, cause);
     if (custodyCopy) return custodyCopy;
     if (code === 'target_unavailable' && cause?.phase === 'execution_authorization'

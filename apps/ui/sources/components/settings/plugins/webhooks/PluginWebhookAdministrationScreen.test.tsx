@@ -145,6 +145,48 @@ describe('PluginWebhookAdministrationScreen', () => {
         expect(vi.mocked(Modal.alertAsync).mock.calls.length > 0).toBe(code === 'action_disabled');
         expect(client.readStatus).toHaveBeenCalledTimes(1);
     });
+    it.each([
+        ['configureCredential', null, 'approvals.conflictFailure'],
+        ['rotateCredential', null, 'approvals.conflictFailure'],
+        ['finishRotation', 'credentialChanged', 'approvals.conflictFailure'],
+        ['revoke', null, 'approvals.conflictFailure'],
+        ['movePending', 'targetMismatch', 'settingsPlugins.webhookAdministration.targetChanged'],
+        ['replay', 'replayLimit', 'settingsPlugins.webhookAdministration.replayLimitReached'],
+        ['discard', 'unavailable', 'settingsPlugins.webhookAdministration.deliveryUnavailable'],
+    ] as const)(
+        'shows the owner’s reason and recovery when %s is refused',
+        async (operation, resultKind, messageKey) => {
+            const client = createClient();
+            const status = await client.readStatus({ pageSize: 100, deadLetterPageSize: 100 });
+            const endpoint = { ...status.endpoints[0]!, pendingTargetTransfer: { eligibleDeliveryCount: 2 },
+                credentialRotation: { previousCredentialVersionId: 'previous-credential', previousAcceptUntilMs: 100 } };
+            vi.mocked(client.readStatus).mockResolvedValue({ ...status, endpoints: [endpoint] });
+            const failure = new HappyError('private transport diagnostic', false, { code: 'revision_conflict' });
+            vi.mocked(client.executeAction).mockRejectedValue(failure);
+            vi.mocked(client.replayDelivery).mockRejectedValue(failure);
+            vi.mocked(client.discardDelivery).mockRejectedValue(failure);
+            if (resultKind === 'replayLimit') vi.mocked(client.replayDelivery).mockResolvedValueOnce({ kind: resultKind });
+            if (resultKind === 'unavailable') vi.mocked(client.discardDelivery).mockResolvedValueOnce({ kind: resultKind });
+            if (resultKind === 'credentialChanged' || resultKind === 'targetMismatch') {
+                vi.mocked(client.executeAction).mockResolvedValueOnce({ kind: resultKind });
+            }
+            const { Modal } = await import('@/modal');
+            vi.mocked(Modal.alertAsync).mockClear();
+            const { PluginWebhookAdministrationScreen } = await import('./PluginWebhookAdministrationScreen');
+            const screen = await renderScreen(<PluginWebhookAdministrationScreen client={client} />);
+            const row = operation === 'replay' || operation === 'discard' ? 'delivery.delivery-dead'
+                : `endpoint.${endpoint.webhookEndpointId}`;
+            const control = `settings.plugins.webhooks.${row}.${operation}`;
+            await vi.waitFor(() => expect(screen.findHostByTestId(control)).not.toBeNull());
+            await screen.pressByTestIdAsync(control);
+            await vi.waitFor(() => expect(Modal.alertAsync).toHaveBeenCalledExactlyOnceWith(
+                'common.error', messageKey,
+            ));
+            expect(screen.findHostByTestId(control)).not.toBeNull();
+            await screen.unmount();
+        },
+    );
+
     it('publishes acknowledged revocation before rereading unrelated endpoint queues', async () => {
         const client = createClient();
         const initialStatus = await client.readStatus({ pageSize: 100, deadLetterPageSize: 100 });

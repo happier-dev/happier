@@ -14,7 +14,9 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { Modal } from '@/modal';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import {
+    createPluginWebhookActionRefusal,
     createPluginWebhookAdministrationHttpClient,
     type PluginWebhookAdministrationHttpClient,
 } from '@/sync/api/plugins/webhooks/endpointActions';
@@ -75,6 +77,11 @@ function createOperationIdempotencyKey(): string {
     return Array.from(getRandomBytes(16))
         .map((byte) => byte.toString(16).padStart(2, '0'))
         .join('');
+}
+
+function alertWebhookOperationFailure(error: unknown): Promise<void> {
+    const message = resolveActionExecutionErrorMessage(error, t('settingsPlugins.webhookAdministration.operationFailed'), { closedCodesOnly: true });
+    return Modal.alertAsync(t('common.error'), message);
 }
 
 function describeEndpoint(endpoint: EndpointStatus): string {
@@ -139,7 +146,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
                     pageSize: 500,
                 },
             ));
-            if ('kind' in moved) throw new Error(moved.kind);
+            if ('kind' in moved) throw createPluginWebhookActionRefusal(moved.kind, 'plugin.webhook.endpoint');
             cursor = moved.nextCursor ?? undefined;
             if (moved.done) break;
         } while (cursor);
@@ -162,7 +169,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
             fireAndForget(props.refresh());
         } catch (error) {
             if (error instanceof HappyError && isActionApprovalDeclinedErrorCode(error.code)) return;
-            await Modal.alertAsync(t('common.error'), t('settingsPlugins.webhookAdministration.operationFailed'));
+            await alertWebhookOperationFailure(error);
         } finally {
             setBusyAction(null);
         }
@@ -194,7 +201,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
                 },
             ));
             if (result.kind !== 'retargeted' && result.kind !== 'alreadyRetargeted') {
-                throw new Error(result.kind);
+                throw createPluginWebhookActionRefusal(result.kind, 'plugin.webhook.endpoint');
             }
             operationKeys.current.delete(operation);
             props.onAcknowledged(result.webhookEndpointId, {
@@ -216,7 +223,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
         } catch (error) {
             if (error instanceof HappyError && isActionApprovalDeclinedErrorCode(error.code)) return;
             await props.refresh().catch(() => undefined);
-            await Modal.alertAsync(t('common.error'), t('settingsPlugins.webhookAdministration.operationFailed'));
+            await alertWebhookOperationFailure(error);
         } finally {
             setBusyAction(null);
         }
@@ -236,7 +243,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
         } catch (error) {
             if (error instanceof HappyError && isActionApprovalDeclinedErrorCode(error.code)) return;
             await props.refresh().catch(() => undefined);
-            await Modal.alertAsync(t('common.error'), t('settingsPlugins.webhookAdministration.operationFailed'));
+            await alertWebhookOperationFailure(error);
         } finally {
             setBusyAction(null);
         }
@@ -263,7 +270,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
             fireAndForget(props.refresh());
         } catch (error) {
             if (error instanceof HappyError && isActionApprovalDeclinedErrorCode(error.code)) return;
-            await Modal.alertAsync(t('common.error'), t('settingsPlugins.webhookAdministration.operationFailed'));
+            await alertWebhookOperationFailure(error);
         } finally {
             setBusyAction(null);
         }
@@ -291,7 +298,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
             fireAndForget(props.refresh());
         } catch (error) {
             if (error instanceof HappyError && isActionApprovalDeclinedErrorCode(error.code)) return;
-            await Modal.alertAsync(t('common.error'), t('settingsPlugins.webhookAdministration.operationFailed'));
+            await alertWebhookOperationFailure(error);
         } finally {
             setBusyAction(null);
         }
@@ -308,7 +315,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
                     expectedPreviousCredentialVersionId: previousCredentialVersionId,
                 }),
             );
-            if (result.kind !== 'retired' && result.kind !== 'alreadyRetired') throw new Error(result.kind);
+            if (result.kind !== 'retired' && result.kind !== 'alreadyRetired') throw createPluginWebhookActionRefusal(result.kind, 'plugin.webhook.endpoint');
             props.onAcknowledged(endpoint.webhookEndpointId, {
                 revision: result.revision,
                 credentialRotation: undefined,
@@ -316,7 +323,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
             fireAndForget(props.refresh());
         } catch (error) {
             if (error instanceof HappyError && isActionApprovalDeclinedErrorCode(error.code)) return;
-            await Modal.alertAsync(t('common.error'), t('settingsPlugins.webhookAdministration.operationFailed'));
+            await alertWebhookOperationFailure(error);
         } finally {
             setBusyAction(null);
         }
@@ -480,12 +487,12 @@ const WebhookDeadLetterSection = React.memo(function WebhookDeadLetterSection(pr
                 deliveryId: props.delivery.deliveryId,
                 expectedRevision: props.delivery.revision,
             });
-            if (result.kind !== 'requeued') throw new Error(result.kind);
+            if (result.kind !== 'requeued') throw createPluginWebhookActionRefusal(result.kind, 'plugin.webhook.delivery');
             props.onAcknowledged(props.delivery.deliveryId);
             fireAndForget(props.refresh());
         } catch (error) {
             if (error instanceof HappyError && isActionApprovalDeclinedErrorCode(error.code)) return;
-            await Modal.alertAsync(t('common.error'), t('settingsPlugins.webhookAdministration.operationFailed'));
+            await alertWebhookOperationFailure(error);
         } finally {
             setBusy(null);
         }
@@ -497,12 +504,12 @@ const WebhookDeadLetterSection = React.memo(function WebhookDeadLetterSection(pr
                 deliveryId: props.delivery.deliveryId,
                 expectedRevision: props.delivery.revision,
             });
-            if (result.kind !== 'discarded') throw new Error(result.kind);
+            if (result.kind !== 'discarded') throw createPluginWebhookActionRefusal(result.kind, 'plugin.webhook.delivery');
             props.onAcknowledged(props.delivery.deliveryId);
             fireAndForget(props.refresh());
         } catch (error) {
             if (error instanceof HappyError && isActionApprovalDeclinedErrorCode(error.code)) return;
-            await Modal.alertAsync(t('common.error'), t('settingsPlugins.webhookAdministration.operationFailed'));
+            await alertWebhookOperationFailure(error);
         } finally {
             setBusy(null);
         }

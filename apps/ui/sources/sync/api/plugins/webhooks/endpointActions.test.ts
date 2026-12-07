@@ -97,6 +97,17 @@ describe('plugin webhook Account administration HTTP client', () => {
         };
     }
 
+    it('preserves a Home revision refusal through the Action executor', async () => {
+        const { client, request } = deliveryFixture({ presentUserActionConfirmation: async () => true });
+        request.mockResolvedValueOnce(Response.json({ error: 'idempotency_conflict' }, { status: 409 }));
+        await expect(client.executeAction('plugin.webhook.endpoint.revoke', {
+            webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw',
+            expectedRevision: 3,
+            idempotencyKey: 'fixture-key-0001',
+        })).rejects.toMatchObject({ code: 'idempotency_conflict', failureCause: { errorCode: 'idempotency_conflict' } });
+        expect(request).toHaveBeenCalledTimes(1);
+    });
+
     it.each(deliveryOperations)('confirms $method in place before recording the accepted receipt once', async operation => {
         const entered = createDeferred<void>();
         const decision = createDeferred<boolean>();
