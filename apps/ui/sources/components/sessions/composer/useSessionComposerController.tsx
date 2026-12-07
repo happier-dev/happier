@@ -6629,8 +6629,29 @@ export function useSessionComposerController({
         serverId: sessionRouteServerId,
         current: agentCatalogCurrent,
     } : undefined, [currentSessionAgentCatalogEntry, agentCatalogMachineId, sessionRouteServerId, agentCatalogCurrent]);
+    const hasComposerInput = shouldShowInput && draftsAdmitted;
+    const externalTranscriptSnapshotNotice = externalTranscriptAuthority?.kind === 'server_snapshot'
+        && (!hasComposerInput || !externalTranscriptSnapshotBanner.collapsed) ? (
+        <ComposerAuxiliaryFrame>
+            <WarningActionBanner
+                testID="session.externalTranscript.snapshot"
+                tone="neutral"
+                secondaryActions={hasComposerInput ? [buildComposerBannerHideAction({
+                    bannerTestID: 'session.externalTranscript.snapshot',
+                    accessibilityLabel: t('session.composerBanners.hideBannerAction'),
+                    onPress: externalTranscriptSnapshotBanner.toggle,
+                })] : undefined}
+                title={t('externalSessions.sharingSnapshotFrom', {
+                    time: formatShortRelativeTimeAt(
+                        externalTranscriptAuthority.materializedThroughSourceAt,
+                        externalTranscriptPresentationNowMs,
+                    ),
+                })}
+            />
+        </ComposerAuxiliaryFrame>
+    ) : null;
     // The editor mounts once this Session's draft is hydrated, so nothing typed can race its first load.
-    const input = shouldShowInput && draftsAdmitted ? (
+    const input = hasComposerInput ? (
         <PluginContextualResourceStoreProvider>
             <View>
             {/* The cards above the input and the input share the column's room through one owner (SessionComposerColumn). */}
@@ -6872,25 +6893,7 @@ export function useSessionComposerController({
                     />
                 </ComposerAuxiliaryFrame>
             ) : null}
-            {externalTranscriptAuthority?.kind === 'server_snapshot' && !externalTranscriptSnapshotBanner.collapsed ? (
-                <ComposerAuxiliaryFrame>
-                    <WarningActionBanner
-                        testID="session.externalTranscript.snapshot"
-                        tone="neutral"
-                        secondaryActions={[buildComposerBannerHideAction({
-                            bannerTestID: 'session.externalTranscript.snapshot',
-                            accessibilityLabel: t('session.composerBanners.hideBannerAction'),
-                            onPress: externalTranscriptSnapshotBanner.toggle,
-                        })]}
-                        title={t('externalSessions.sharingSnapshotFrom', {
-                            time: formatShortRelativeTimeAt(
-                                externalTranscriptAuthority.materializedThroughSourceAt,
-                                externalTranscriptPresentationNowMs,
-                            ),
-                        })}
-                    />
-                </ComposerAuxiliaryFrame>
-            ) : null}
+            {externalTranscriptSnapshotNotice}
             <CurrentSessionPresentationSurface
                 session={session}
                 placement="beforeComposer"
@@ -8877,6 +8880,8 @@ export function useSessionComposerController({
         sessionViewCaller,
         executeRecoveryAction,
         externalControlFooter,
+        externalTranscriptSnapshotNotice: hasComposerInput ? null : externalTranscriptSnapshotNotice,
+        hasComposerInput,
         startFailureNotice,
         startFailureRetry,
         isHiddenSystemSessionSession,

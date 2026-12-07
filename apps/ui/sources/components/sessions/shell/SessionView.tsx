@@ -2249,6 +2249,8 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
     executeRecoveryAction,
     isHiddenSystemSessionSession,
     externalControlFooter,
+    externalTranscriptSnapshotNotice,
+    hasComposerInput,
     startFailureNotice,
     startFailureRetry,
     sessionAccountScope,
@@ -2334,7 +2336,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
     openWorkStateRequestKey: number | null;
 } & SessionComposerView) {
     const { theme } = useUnistyles();
-    const input = shouldShowInput ? <SessionComposerSlot renderComposer={renderComposer} /> : null;
+    const input = hasComposerInput ? <SessionComposerSlot renderComposer={renderComposer} /> : null;
 
     const mountedBoard = useMountedSessionBoardController(companionAddress);
     const presentationPaneRef = React.useRef(pane);
@@ -2587,6 +2589,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
                   onRequestSwitchToRemote={isHiddenSystemSessionSession || session.historicalContentReadOnly || !canReleaseLocalControl ? undefined : handleRequestSwitchToRemote}
                   externalControl={externalControlFooter}
               />
+              {externalTranscriptSnapshotNotice}
               {authRecoveryNotice}{requesterRecoveryBanner}{recoveredHistoryBanner}{startFailureBanner}
           </>
       );

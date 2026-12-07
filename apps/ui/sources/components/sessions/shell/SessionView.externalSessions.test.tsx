@@ -926,7 +926,10 @@ describe('SessionView (direct sessions)', () => {
     });
   }
 
-  async function renderSessionView(wrapSession: (session: React.ReactElement) => React.ReactNode = session => session) {
+  async function renderSessionView(
+    wrapSession: (session: React.ReactElement) => React.ReactNode = session => session,
+    presentation?: React.ComponentProps<typeof SessionView>['presentation'],
+  ) {
     if (recipientStateState.current.recipient) {
       writeCanonicalSessionDraft({ recipient: recipientStateState.current.recipient,
         executionRunRequestedAction: recipientStateState.current.executionRunRequestedAction });
@@ -943,7 +946,7 @@ describe('SessionView (direct sessions)', () => {
     return renderScreen(
       <InjectedAuthProvider credentials={shellCredentials}>
         <AppPaneProvider>
-          {wrapSession(<SessionView id="s1" routeServerId="server-canonical" surfaceFocusedOverride={focusState.current} />)}
+          {wrapSession(<SessionView id="s1" routeServerId="server-canonical" surfaceFocusedOverride={focusState.current} presentation={presentation} />)}
         </AppPaneProvider>
       </InjectedAuthProvider>,
     );
@@ -1453,28 +1456,35 @@ describe('SessionView (direct sessions)', () => {
     }]);
   });
 
-  it('renders the persistent published-snapshot banner while a linked Agent is offline', async () => {
-    const session = storageState.sessions.s1 as any;
-    session.currentStorageState = 'snapshot_complete';
-    session.publishedThroughServerSeq = 12;
-    session.materializedThroughSourceAt = Date.now() - 60_000;
-    machineReachabilityState.current = {
-      machineReachable: false,
-      machineOnline: false,
-      machineRpcTargetAvailable: false,
-      machineReachability: 'unreachable',
-    };
+  it.each(['with composer', 'without composer'] as const)(
+    'renders the persistent published-snapshot banner while a linked Agent is offline %s',
+    async (surface) => {
+      const session = storageState.sessions.s1 as any;
+      session.currentStorageState = 'snapshot_complete';
+      session.publishedThroughServerSeq = 12;
+      session.materializedThroughSourceAt = Date.now() - 60_000;
+      machineReachabilityState.current = {
+        machineReachable: false,
+        machineOnline: false,
+        machineRpcTargetAvailable: false,
+        machineReachability: 'unreachable',
+      };
 
-    const screen = await renderSessionViewAndSettle();
+      const presentation = surface === 'without composer'
+        ? { kind: 'embedded', composer: 'none', composerControls: 'session', modelPicker: false } as const
+        : undefined;
+      await renderSessionView(undefined, presentation);
+      await settleExternalSessionView();
 
-    const banner = findWarningActionBannerProps('session.externalTranscript.snapshot');
-    expect(banner).toBeDefined();
-    expect(banner).toMatchObject({ tone: 'neutral' });
-    expect(banner).not.toHaveProperty('body');
-    expect(banner).not.toHaveProperty('actionLabel');
-    expect(banner).not.toHaveProperty('actionTestID');
-    expect(banner).not.toHaveProperty('onActionPress');
-  });
+      const banner = findWarningActionBannerProps('session.externalTranscript.snapshot');
+      expect(banner).toBeDefined();
+      expect(banner).toMatchObject({ tone: 'neutral' });
+      expect(banner).not.toHaveProperty('body');
+      expect(banner).not.toHaveProperty('actionLabel');
+      expect(banner).not.toHaveProperty('actionTestID');
+      expect(banner).not.toHaveProperty('onActionPress');
+    },
+  );
 
   it('says the visible transcript is the last known one when a refresh fails over retained rows', async () => {
     const screen = await renderSessionViewAndSettle();
