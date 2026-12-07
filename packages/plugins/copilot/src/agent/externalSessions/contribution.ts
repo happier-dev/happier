@@ -1,6 +1,4 @@
 import { createHash } from 'node:crypto';
-import { basename, dirname } from 'node:path';
-import { stat } from 'node:fs/promises';
 
 import { isPluginError, isRecord } from '@happier-dev/plugin-sdk';
 import { createExternalSessionContentSearchControl, ExternalSessionContentSearchYield, searchExternalSessionContent, type ExternalSessionContentSearchControl } from '@happier-dev/plugin-sdk/sessions/file-stores';
@@ -110,25 +108,43 @@ export function createCopilotExternalSessionsContribution(options: { env?: NodeJ
         const candidates: AgentExternalSessionCandidate[] = [];
         const control = createExternalSessionContentSearchControl({ signal: request.signal, deadlineAtMs: request.scanDeadlineAtMs ?? request.deadlineAtMs });
         try {
+          const entries = inventory.entries;
+          const lowerQuery = query.toLowerCase();
           await control.prepare(async () => {
-            if (cursor.index >= inventory.files.length || candidates.length >= request.maxItems) return true;
-            const remoteSessionId = basename(dirname(inventory.files[cursor.index]!));
-            const file = await resolveCopilotSessionFile(resolved.root, remoteSessionId);
-            const metadata = await stat(file);
-            const header = await readCopilotHeader(file, remoteSessionId, request.signal);
-            const candidate = { remoteSessionId, title: remoteSessionId, updatedAtMs: Math.max(0, Math.trunc(metadata.mtimeMs)), createdAtMs: Math.max(0, Math.trunc(metadata.birthtimeMs)),
-              ...(header.cwd ? { cwd: header.cwd } : {}),
-              linkData: { copilotSessionId: remoteSessionId } };
-            if (!header.supported) cursor.partial = true;
-            else if (target === 'content' && query) {
-              const searched = await searchPage({ file, remoteSessionId, request, cursor, control });
-              if (searched.result.match) candidates.push({ ...candidate, match: searched.result.match });
-              if (!searched.result.match && !searched.complete) return false;
-            } else if (!query || remoteSessionId.toLowerCase().includes(query.toLowerCase())) {
-              candidates.push(candidate);
+            if (cursor.index >= entries.length || candidates.length >= request.maxItems) return true;
+            if (target === 'content' && query) {
+              const entry = entries[cursor.index]!;
+              const remoteSessionId = entry.remoteSessionId;
+              const header = await readCopilotHeader(entry.physicalFile, remoteSessionId, request.signal, entry.size);
+              const candidate = { remoteSessionId, title: remoteSessionId, updatedAtMs: Math.max(0, Math.trunc(entry.mtimeMs)), createdAtMs: Math.max(0, Math.trunc(entry.birthtimeMs)),
+                ...(header.cwd ? { cwd: header.cwd } : {}),
+                linkData: { copilotSessionId: remoteSessionId } };
+              if (!header.supported) cursor.partial = true;
+              else {
+                const searched = await searchPage({ file: entry.physicalFile, remoteSessionId, request, cursor, control });
+                if (searched.result.match) candidates.push({ ...candidate, match: searched.result.match });
+                if (!searched.result.match && !searched.complete) return false;
+              }
+              cursor.index += 1; cursor.ordinal = 0; delete cursor.transcript;
+              return cursor.index >= entries.length || candidates.length >= request.maxItems;
             }
-            cursor.index += 1; cursor.ordinal = 0; delete cursor.transcript;
-            return cursor.index >= inventory.files.length || candidates.length >= request.maxItems;
+            const batchSize = Math.min(16, entries.length - cursor.index);
+            const batch = entries.slice(cursor.index, cursor.index + batchSize);
+            const headers = await Promise.all(batch.map(entry => readCopilotHeader(entry.physicalFile, entry.remoteSessionId, request.signal, entry.size)));
+            for (let i = 0; i < batch.length && candidates.length < request.maxItems; i += 1) {
+              const entry = batch[i]!;
+              const header = headers[i]!;
+              if (!header.supported) cursor.partial = true;
+              else if (!query || entry.remoteSessionId.toLowerCase().includes(lowerQuery)) {
+                candidates.push({ remoteSessionId: entry.remoteSessionId, title: entry.remoteSessionId,
+                  updatedAtMs: Math.max(0, Math.trunc(entry.mtimeMs)), createdAtMs: Math.max(0, Math.trunc(entry.birthtimeMs)),
+                  ...(header.cwd ? { cwd: header.cwd } : {}),
+                  linkData: { copilotSessionId: entry.remoteSessionId } });
+              }
+              cursor.index += 1;
+            }
+            cursor.ordinal = 0; delete cursor.transcript;
+            return cursor.index >= entries.length || candidates.length >= request.maxItems;
           });
         } catch (error) { if (!(error instanceof ExternalSessionContentSearchYield)) throw error; }
         const nextCursor = cursor.index < inventory.files.length ? encode(cursor) : null;

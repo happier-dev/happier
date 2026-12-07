@@ -1,9 +1,11 @@
+import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { lstat, opendir, readdir } from 'node:fs/promises';
+import { lstat, open, opendir, readdir } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 
+import { isRecord, parseTimestampMs } from '@happier-dev/plugin-sdk';
 import {
-  readJsonlSessionLastActivityMs,
+  parseDefaultSessionHeader,
   scanJsonlSessionFile,
   ExternalSessionContentSearchYield,
 } from '@happier-dev/plugin-sdk/sessions/file-stores';
@@ -42,7 +44,151 @@ export type OhMyPiCandidateResultBudget = Readonly<{
     nextCursor: string | null,
     searchIncomplete: boolean | undefined,
   ): boolean;
+  fitsAppend?(
+    candidates: readonly OhMyPiExternalSessionCandidate[],
+    proposed: OhMyPiExternalSessionCandidate,
+    nextCursor: string | null,
+    searchIncomplete: boolean | undefined,
+  ): boolean;
 }>;
+
+const OH_MY_PI_IO_CONCURRENCY = 16;
+const OH_MY_PI_ACTIVITY_FAST_TAIL_BYTES = 8 * 1024;
+const OH_MY_PI_ACTIVITY_FALLBACK_TAIL_BYTES = 256 * 1024;
+const OH_MY_PI_ACTIVITY_HEAD_BYTES = 64 * 1024;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(Math.max(1, concurrency), items.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const index = nextIndex;
+      if (index >= items.length) return;
+      nextIndex += 1;
+      results[index] = await worker(items[index]!, index);
+    }
+  }));
+  return results;
+}
+
+function fitsCandidate(
+  budget: OhMyPiCandidateResultBudget | undefined,
+  candidates: readonly OhMyPiExternalSessionCandidate[],
+  proposed: OhMyPiExternalSessionCandidate,
+  nextCursor: string | null,
+  searchIncomplete: boolean | undefined,
+): boolean {
+  if (!budget) return true;
+  if (budget.fitsAppend) return budget.fitsAppend(candidates, proposed, nextCursor, searchIncomplete);
+  return budget.fits([...candidates, proposed], nextCursor, searchIncomplete);
+}
+
+function parseJsonLine(raw: string): unknown | null {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+function findLastTimestampInBuffer(buffer: Buffer, skipLeadingPartial: boolean): number | null {
+  let end = buffer.byteLength;
+  const minOffset = skipLeadingPartial ? buffer.indexOf(0x0a) + 1 : 0;
+  if (skipLeadingPartial && minOffset === 0) return null;
+  while (end > minOffset) {
+    let lineEnd = end;
+    if (buffer[lineEnd - 1] === 0x0a) lineEnd -= 1;
+    const prevNl = lineEnd > minOffset ? buffer.lastIndexOf(0x0a, lineEnd - 1) : -1;
+    const lineStart = prevNl >= minOffset ? prevNl + 1 : minOffset;
+    const slice = buffer.subarray(lineStart, lineEnd);
+    if (slice.byteLength > 0 && isUtf8(slice)) {
+      const parsed = parseJsonLine(slice.toString('utf8').trim());
+      if (isRecord(parsed)) {
+        const ts = parseTimestampMs(parsed.timestamp);
+        if (ts !== null) return ts;
+      }
+    }
+    if (prevNl < minOffset) break;
+    end = prevNl;
+  }
+  return null;
+}
+
+async function readRangeFromHandle(
+  handle: Awaited<ReturnType<typeof open>>,
+  position: number,
+  length: number,
+): Promise<Buffer> {
+  if (length <= 0) return Buffer.alloc(0);
+  const buffer = Buffer.alloc(length);
+  const { bytesRead } = await handle.read(buffer, 0, length, position);
+  return buffer.subarray(0, bytesRead);
+}
+
+/**
+ * Reads last activity timestamp using an 8KB tail first on a single FileHandle,
+ * falling back to 256KB tail and 64KB head only when needed.
+ */
+async function readOhMyPiSessionLastActivityMs(filePath: string): Promise<number | null> {
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await open(filePath, 'r');
+  } catch {
+    return null;
+  }
+  try {
+    const fileStat = await handle.stat();
+    const fileSize = Math.max(0, Math.trunc(fileStat.size));
+    const fallbackMtime = Math.max(0, Math.trunc(fileStat.mtimeMs));
+
+    // Fast path: 8KB tail
+    const fastTailLen = Math.min(OH_MY_PI_ACTIVITY_FAST_TAIL_BYTES, fileSize);
+    const fastTailStart = fileSize - fastTailLen;
+    const fastTailBuf = await readRangeFromHandle(handle, fastTailStart, fastTailLen);
+    const fastTs = findLastTimestampInBuffer(fastTailBuf, fastTailStart > 0);
+    if (fastTs !== null) return fastTs || fallbackMtime;
+
+    // Fallback: 256KB tail when file exceeds 8KB
+    if (fileSize > OH_MY_PI_ACTIVITY_FAST_TAIL_BYTES) {
+      const fullTailLen = Math.min(OH_MY_PI_ACTIVITY_FALLBACK_TAIL_BYTES, fileSize);
+      const fullTailStart = fileSize - fullTailLen;
+      const fullTailBuf = await readRangeFromHandle(handle, fullTailStart, fullTailLen);
+      const fullTs = findLastTimestampInBuffer(fullTailBuf, fullTailStart > 0);
+      if (fullTs !== null) return fullTs || fallbackMtime;
+    }
+
+    // Fallback: 64KB head for header createdAtMs
+    const headLen = Math.min(OH_MY_PI_ACTIVITY_HEAD_BYTES, fileSize);
+    const headBuf = await readRangeFromHandle(handle, 0, headLen);
+    let pos = 0;
+    while (pos < headBuf.byteLength) {
+      const nl = headBuf.indexOf(0x0a, pos);
+      const end = nl < 0 ? headBuf.byteLength : nl;
+      const slice = headBuf.subarray(pos, end);
+      if (slice.byteLength > 0 && isUtf8(slice)) {
+        const parsed = parseJsonLine(slice.toString('utf8').trim());
+        const header = parseDefaultSessionHeader(parsed);
+        if (header) {
+          return (header.createdAtMs ?? fallbackMtime) || fallbackMtime;
+        }
+      }
+      if (nl < 0) break;
+      pos = nl + 1;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    await handle.close();
+  }
+}
 
 type CandidateScanPosition = Readonly<{
   rootEntryOffset: number;
@@ -306,24 +452,27 @@ async function listOhMyPiSessionActivity(params: Readonly<{
   signal?: AbortSignal;
 }>): Promise<readonly Readonly<{ remoteSessionId: string; updatedAtMs: number; filePath: string; sessionRoot: string }>[]> {
   const roots = await readdir(params.sessionsRoot, { withFileTypes: true });
-  const rows: { remoteSessionId: string; updatedAtMs: number; filePath: string; sessionRoot: string }[] = [];
-  for (const root of roots) {
+  const workspaceDirs = roots.filter((root) => root.isDirectory() && !root.isSymbolicLink());
+  const fileLists = await mapWithConcurrency(workspaceDirs, OH_MY_PI_IO_CONCURRENCY, async (root) => {
     params.signal?.throwIfAborted();
-    if (!root.isDirectory() || root.isSymbolicLink()) continue;
     const sessionRoot = join(params.sessionsRoot, root.name);
     const files = await readdir(sessionRoot, { withFileTypes: true }).catch(() => []);
-    const found = await Promise.all(files.map(async (file) => {
-      if (!file.isFile() || file.isSymbolicLink() || !file.name.endsWith('.jsonl')) return null;
-      const filePath = join(sessionRoot, file.name);
-      const activity = await readJsonlSessionLastActivityMs(filePath);
-      if (activity === null) return null;
-      const updatedAtMs = activity || Math.trunc((await lstat(filePath).catch(() => null))?.mtimeMs ?? 0);
-      return { remoteSessionId: `${root.name}/${file.name}`, updatedAtMs, filePath, sessionRoot };
-    }));
-    for (const row of found) if (row) rows.push(row);
-  }
+    const out: Array<Readonly<{ remoteSessionId: string; filePath: string; sessionRoot: string }>> = [];
+    for (const file of files) {
+      if (!file.isFile() || file.isSymbolicLink() || !file.name.endsWith('.jsonl')) continue;
+      out.push({ remoteSessionId: `${root.name}/${file.name}`, filePath: join(sessionRoot, file.name), sessionRoot });
+    }
+    return out;
+  });
+  const pendingFiles = fileLists.flat();
+  const resolved = await mapWithConcurrency(pendingFiles, OH_MY_PI_IO_CONCURRENCY, async (item) => {
+    params.signal?.throwIfAborted();
+    const updatedAtMs = await readOhMyPiSessionLastActivityMs(item.filePath);
+    if (updatedAtMs === null) return null;
+    return { remoteSessionId: item.remoteSessionId, updatedAtMs, filePath: item.filePath, sessionRoot: item.sessionRoot };
+  });
   params.signal?.throwIfAborted();
-  return rows;
+  return resolved.filter((row): row is Readonly<{ remoteSessionId: string; updatedAtMs: number; filePath: string; sessionRoot: string }> => row !== null);
 }
 
 function withoutTitle(candidate: OhMyPiExternalSessionCandidate): OhMyPiExternalSessionCandidate {
@@ -360,7 +509,7 @@ async function listOhMyPiSessionCandidatesByActivity(params: Readonly<{
       after: decoded?.after ?? null,
       limit: params.limit,
       ...(params.signal ? { signal: params.signal } : {}),
-      readRows: async (rows) => await Promise.all(rows.map(async (row) => {
+      readRows: async (rows) => await mapWithConcurrency(rows, OH_MY_PI_IO_CONCURRENCY, async (row) => {
         const candidate = await inspectCandidateFile({
           filePath: row.filePath,
           sessionRoot: row.sessionRoot,
@@ -377,20 +526,24 @@ async function listOhMyPiSessionCandidatesByActivity(params: Readonly<{
           updatedAtMs: row.updatedAtMs,
           activity: deriveExternalSessionActivity({ updatedAtMs: row.updatedAtMs, env: params.env }),
         } : null;
-      })),
+      }),
       ...(params.resultBudget ? {
         // A title is optional enrichment: a row that fits only without it is still served.
-        fits: (candidates: readonly OhMyPiExternalSessionCandidate[], next: ExternalSessionActivityPosition | null) => {
+        fitsAppend: (
+          candidates: readonly OhMyPiExternalSessionCandidate[],
+          proposed: OhMyPiExternalSessionCandidate,
+          next: ExternalSessionActivityPosition | null,
+        ) => {
           const cursor = next ? encodeActivityCursor(next) : null;
-          return params.resultBudget!.fits(candidates, cursor, undefined)
-            || params.resultBudget!.fits([...candidates.slice(0, -1), withoutTitle(candidates.at(-1)!)], cursor, undefined);
+          return fitsCandidate(params.resultBudget, candidates, proposed, cursor, undefined)
+            || fitsCandidate(params.resultBudget, candidates, withoutTitle(proposed), cursor, undefined);
         },
       } : {}),
     });
     const nextCursor = page.next ? encodeActivityCursor(page.next) : null;
     const candidates: OhMyPiExternalSessionCandidate[] = [];
     for (const candidate of page.candidates) {
-      candidates.push(!params.resultBudget || params.resultBudget.fits([...candidates, candidate], nextCursor, undefined)
+      candidates.push(fitsCandidate(params.resultBudget, candidates, candidate, nextCursor, undefined)
         ? candidate
         : withoutTitle(candidate));
     }
@@ -510,6 +663,95 @@ export async function listOhMyPiSessionCandidates(params: Readonly<{
       const sessionDirectory = await opendir(rootPath);
       let fileOffset = 0;
       try {
+        if (!params.searchCandidate) {
+          while (true) {
+            params.signal?.throwIfAborted();
+            if (fileOffset < position.fileEntryOffset) {
+              const skipped = await sessionDirectory.read();
+              if (!skipped) break;
+              fileOffset += 1;
+              continue;
+            }
+            if (inspectedEntries >= limit) {
+              const peek = await sessionDirectory.read();
+              if (!peek) break;
+              const currentRootMetadata = await lstat(rootPath).catch(() => null);
+              if (
+                !currentRootMetadata?.isDirectory()
+                || formatPhysicalGeneration(currentRootMetadata) !== rootGeneration
+              ) throwSourceChanged();
+              return {
+                candidates,
+                nextCursor: cursorAt({ rootEntryOffset: currentRootOffset, rootName: rootEntry.name, rootGeneration, fileEntryOffset: fileOffset }),
+                ...(searchIncomplete(searchTerm, true) ? { searchIncomplete: true } : {}),
+              };
+            }
+            const batchCap = Math.min(OH_MY_PI_IO_CONCURRENCY, limit - inspectedEntries);
+            const batch: Array<Readonly<{ filePath: string; fileOffsetBefore: number; fileOffsetAfter: number }>> = [];
+            let dirExhausted = false;
+            for (let b = 0; b < batchCap; b += 1) {
+              params.signal?.throwIfAborted();
+              const fileEntry = await sessionDirectory.read();
+              if (!fileEntry) { dirExhausted = true; break; }
+              inspectedEntries += 1;
+              fileOffset += 1;
+              if (
+                !fileEntry.isFile()
+                || fileEntry.isSymbolicLink()
+                || !fileEntry.name.endsWith('.jsonl')
+              ) continue;
+              batch.push({
+                filePath: join(rootPath, fileEntry.name),
+                fileOffsetBefore: fileOffset - 1,
+                fileOffsetAfter: fileOffset,
+              });
+            }
+            if (batch.length > 0) {
+              const inspected = await Promise.all(batch.map(async (item) => await inspectCandidateFile({
+                filePath: item.filePath,
+                sessionRoot: rootPath,
+                agentDir,
+                env,
+                searchTerm,
+              }).catch((error: unknown) => {
+                if (error instanceof OhMyPiCandidateSourceChangedError) throw error;
+                return null;
+              })));
+              for (let i = 0; i < batch.length; i += 1) {
+                const item = batch[i]!;
+                const candidate = inspected[i] ?? null;
+                if (!candidate) continue;
+                const cursorBeforeCandidate = cursorAt({
+                  rootEntryOffset: currentRootOffset, rootName: rootEntry.name, rootGeneration, fileEntryOffset: item.fileOffsetBefore,
+                });
+                const nextCursor = cursorAt({
+                  rootEntryOffset: currentRootOffset, rootName: rootEntry.name, rootGeneration, fileEntryOffset: item.fileOffsetAfter,
+                });
+                const nextSearchIncomplete = searchIncomplete(searchTerm, true);
+                if (fitsCandidate(params.resultBudget, candidates, candidate, nextCursor, nextSearchIncomplete)) {
+                  candidates.push(candidate);
+                  continue;
+                }
+                const candidateWithoutTitle = withoutTitle(candidate);
+                if (fitsCandidate(params.resultBudget, candidates, candidateWithoutTitle, nextCursor, nextSearchIncomplete)) {
+                  candidates.push(candidateWithoutTitle);
+                  continue;
+                }
+                if (candidates.length === 0) {
+                  throw new OhMyPiCandidateResultBudgetTooSmallError(
+                    'Oh My Pi candidate result byte budget cannot fit one candidate.',
+                  );
+                }
+                return {
+                  candidates,
+                  nextCursor: cursorBeforeCandidate,
+                  ...(searchIncomplete(searchTerm, true) ? { searchIncomplete: true } : {}),
+                };
+              }
+            }
+            if (dirExhausted) break;
+          }
+        } else {
         for await (const fileEntry of sessionDirectory) {
           params.signal?.throwIfAborted();
           if (fileOffset < position.fileEntryOffset) {
@@ -547,12 +789,12 @@ export async function listOhMyPiSessionCandidates(params: Readonly<{
               sessionRoot: rootPath,
               agentDir,
               env,
-              searchTerm: params.searchCandidate ? '' : searchTerm,
+              searchTerm: '',
             }).catch((error: unknown) => {
               if (error instanceof OhMyPiCandidateSourceChangedError) throw error;
               return null;
             });
-            if (candidate && params.searchCandidate) candidate = await params.searchCandidate(candidate);
+            if (candidate) candidate = await params.searchCandidate(candidate);
           } catch (error) {
             if (!(error instanceof ExternalSessionContentSearchYield)) throw error;
             return { candidates, nextCursor: cursorBeforeCandidate, searchIncomplete: true };
@@ -563,13 +805,12 @@ export async function listOhMyPiSessionCandidates(params: Readonly<{
             rootEntryOffset: currentRootOffset, rootName: rootEntry.name, rootGeneration, fileEntryOffset: fileOffset,
           });
           const nextSearchIncomplete = searchIncomplete(searchTerm, true);
-          const proposed = [...candidates, candidate];
-          if (!params.resultBudget || params.resultBudget.fits(proposed, nextCursor, nextSearchIncomplete)) {
+          if (fitsCandidate(params.resultBudget, candidates, candidate, nextCursor, nextSearchIncomplete)) {
             candidates.push(candidate);
             continue;
           }
-          const { title: _discardedTitle, ...candidateWithoutTitle } = candidate;
-          if (params.resultBudget.fits([...candidates, candidateWithoutTitle], nextCursor, nextSearchIncomplete)) {
+          const candidateWithoutTitle = withoutTitle(candidate);
+          if (fitsCandidate(params.resultBudget, candidates, candidateWithoutTitle, nextCursor, nextSearchIncomplete)) {
             candidates.push(candidateWithoutTitle);
             continue;
           }
@@ -583,6 +824,7 @@ export async function listOhMyPiSessionCandidates(params: Readonly<{
             nextCursor: cursorBeforeCandidate,
             ...(searchIncomplete(searchTerm, true) ? { searchIncomplete: true } : {}),
           };
+        }
         }
       } finally {
         await sessionDirectory.close().catch(() => undefined);

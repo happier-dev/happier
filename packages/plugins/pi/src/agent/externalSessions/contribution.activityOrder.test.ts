@@ -69,9 +69,9 @@ describe('Pi Browse in activity order', () => {
       titles: Array.from({ length: 10 }, (_, index) => `title ${index}`),
     });
     expect(first.value).not.toHaveProperty('preparation');
-    // One tail read per session for its activity time, plus the full
-    // inspection (header, head/tail scan) of only the 10 served rows.
-    expect(firstOpens).toBe(count + 3 * 10);
+    // One tail read per session for its activity time, plus one single-handle
+    // inspection of only the 10 served rows.
+    expect(firstOpens).toBe(count + 10);
     const second = await contribution.listCandidates({ ...invocation(), source, maxItems: 10, cursor: first.value.nextCursor });
     if (!second.ok) throw new Error(JSON.stringify(second));
     expect(second.value.candidates.map((candidate) => candidate.remoteSessionId))

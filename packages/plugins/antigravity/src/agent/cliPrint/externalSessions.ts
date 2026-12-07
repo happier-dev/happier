@@ -52,8 +52,10 @@ import {
   readAntigravityTranscriptLinesAfter,
 } from './transcript/jsonl.js';
 import {
+  computeAntigravityPendingToolCallIds,
   projectAntigravityTranscriptRecordGroupsWithCorrelation,
   projectAntigravityTranscriptRecordsToExternalItems,
+  scanAntigravityTranscriptRecordForContentSearch,
 } from './transcript/mapper.js';
 
 const SOURCE_KIND = 'antigravityCliPrint';
@@ -688,29 +690,34 @@ async function listFullCandidateSearch(params: Readonly<{
                 onLine(line) {
                   params.invocation.signal.throwIfAborted();
                   const valid = line.value !== null && typeof line.value === 'object' && !Array.isArray(line.value);
-                  const projected = projectAntigravityTranscriptRecordGroupsWithCorrelation({
-                    conversationId: nativeCandidate.conversationId,
-                    pendingToolCallIds: progress.pendingToolCallIds,
-                    records: valid || line.endOffsetBytes < sizeBytes ? [{ record: valid ? line.value as Record<string, unknown> : {},
-                      startOffsetBytes: line.startOffsetBytes, endOffsetBytes: line.endOffsetBytes }] : [],
-                  });
-                  const group = projected.groups[0];
-                  const unsupported = Boolean(group?.unsupported);
+                  const scanned = valid || line.endOffsetBytes < sizeBytes
+                    ? scanAntigravityTranscriptRecordForContentSearch({
+                      conversationId: nativeCandidate.conversationId,
+                      pendingToolCallIds: progress.pendingToolCallIds,
+                      entry: {
+                        record: valid ? line.value as Record<string, unknown> : {},
+                        startOffsetBytes: line.startOffsetBytes,
+                        endOffsetBytes: line.endOffsetBytes,
+                      },
+                    })
+                    : null;
+                  const unsupported = Boolean(scanned?.unsupported);
                   const count = progress.count;
                   let match = progress.match;
-                  for (const [itemIndex, item] of (group?.items ?? []).entries()) {
-                    const text = readContentSearchText(item.raw.content);
-                    if (!match && text !== null && matchText(text) !== null) {
-                      match = { startOffsetBytes: line.startOffsetBytes, endOffsetBytes: line.endOffsetBytes,
-                        itemIndex, messageIndex: count + itemIndex };
-                    }
+                  if (!match && scanned?.searchableText && matchText(scanned.searchableText.text) !== null) {
+                    match = {
+                      startOffsetBytes: line.startOffsetBytes,
+                      endOffsetBytes: line.endOffsetBytes,
+                      itemIndex: scanned.searchableText.itemIndex,
+                      messageIndex: count + scanned.searchableText.itemIndex,
+                    };
                   }
                   // Commit native byte, ordinal and correlation facts before
                   // the shared scheduler checks the cooperative deadline.
                   progress = { conversationId: progress.conversationId, sourceIdentity: progress.sourceIdentity,
                     offsetBytes: Math.min(sizeBytes, line.endOffsetBytes + 1),
-                    count: count + (group?.items.length ?? 0),
-                    pendingToolCallIds: projected.pendingToolCallIds,
+                    count: count + (scanned?.itemCount ?? 0),
+                    pendingToolCallIds: scanned?.pendingToolCallIds ?? progress.pendingToolCallIds,
                     partial: progress.partial || !valid || unsupported, ...(match ? { match } : {}) };
                   contentProgress = progress;
                 },
@@ -917,10 +924,10 @@ export async function readAntigravityExternalTranscriptAfter(params: Readonly<{
   if (outcome.kind === 'already_current') return { ...outcome, cursor: params.cursor };
   if (outcome.kind !== 'advanced') return outcome;
   const incomingPendingToolCallIds = wrappedCursor?.pendingToolCallIds
-    ?? projectAntigravityTranscriptRecordGroupsWithCorrelation({
+    ?? computeAntigravityPendingToolCallIds({
       conversationId: params.conversationId,
       records: outcome.correlationLookbackRecords ?? [],
-    }).pendingToolCallIds;
+    });
   const projected = projectAntigravityTranscriptRecordGroupsWithCorrelation({
     conversationId: params.conversationId,
     records: outcome.records,
@@ -1269,10 +1276,10 @@ export function createAntigravityExternalSessionsContribution(params: Readonly<{
           truncated: true,
         }));
       }
-      const incomingPendingToolCallIds = projectAntigravityTranscriptRecordGroupsWithCorrelation({
+      const incomingPendingToolCallIds = computeAntigravityPendingToolCallIds({
         conversationId: request.remoteSessionId,
         records: outcome.correlationLookbackRecords,
-      }).pendingToolCallIds;
+      });
       const projected = projectAntigravityTranscriptRecordGroupsWithCorrelation({
         conversationId: request.remoteSessionId,
         records: outcome.records,
@@ -1295,10 +1302,10 @@ export function createAntigravityExternalSessionsContribution(params: Readonly<{
       const itemStart = Math.max(0, itemEnd - request.maxItems);
       const items = windowItems.slice(itemStart, itemEnd);
       const windowDrained = itemStart === 0;
-      const tailPendingToolCallIds = projectAntigravityTranscriptRecordGroupsWithCorrelation({
+      const tailPendingToolCallIds = computeAntigravityPendingToolCallIds({
         conversationId: request.remoteSessionId,
         records: outcome.tailCorrelationLookbackRecords,
-      }).pendingToolCallIds;
+      });
       const nextCursor = !windowDrained
         ? encodeAntigravityExternalPageCursor({
           v: 1,

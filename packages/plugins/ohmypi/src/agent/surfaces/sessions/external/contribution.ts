@@ -10,6 +10,7 @@ import {
 import {
   AgentExternalSessionTranscriptRawRecordSchema,
   compareExternalSessionCandidatePrecedence,
+  createExternalSessionCandidateArrayByteCounter,
   getAgentExternalSessionsInvocationFailure as invocationFailure,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import type {
@@ -171,25 +172,42 @@ async function readContentSourceIdentity(filePath: string): Promise<string> {
 
 function isLinkDataValue(
   value: unknown,
-  ancestors: ReadonlySet<object>,
+  ancestors: Set<object>,
 ): value is AgentExternalSessionLinkDataValue {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
   if (typeof value === 'number') return Number.isFinite(value);
   if (typeof value !== 'object' || ancestors.has(value)) return false;
-  const nextAncestors = new Set(ancestors).add(value);
-  if (Array.isArray(value)) {
-    return value.every((entry) => isLinkDataValue(entry, nextAncestors));
+  ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i += 1) {
+        if (!isLinkDataValue(value[i], ancestors)) return false;
+      }
+      return true;
+    }
+    if (!isPlainObject(value)) return false;
+    const keys = Reflect.ownKeys(value);
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i]!;
+      if (typeof key !== 'string') return false;
+      if (!isLinkDataValue(value[key], ancestors)) return false;
+    }
+    return true;
+  } finally {
+    ancestors.delete(value);
   }
-  if (!isPlainObject(value) || Reflect.ownKeys(value).some((key) => typeof key !== 'string')) {
-    return false;
-  }
-  return Object.values(value).every((entry) => isLinkDataValue(entry, nextAncestors));
 }
 
 function isLinkData(value: unknown): value is AgentExternalSessionLinkData {
-  return isPlainObject(value)
-    && Reflect.ownKeys(value).every((key) => typeof key === 'string')
-    && Object.values(value).every((entry) => isLinkDataValue(entry, new Set([value])));
+  if (!isPlainObject(value)) return false;
+  const keys = Reflect.ownKeys(value);
+  const ancestors = new Set<object>([value]);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (typeof key !== 'string') return false;
+    if (!isLinkDataValue(value[key], ancestors)) return false;
+  }
+  return true;
 }
 
 /**
@@ -379,6 +397,47 @@ function candidateResultFits(params: Readonly<{
   })) <= params.maxSerializedBytes;
 }
 
+function createOhMyPiCandidateResultBudget(params: Readonly<{
+  maxSerializedBytes?: number;
+  contentSearch?: boolean;
+  wrapCursor?: (cursor: string | null) => string | null;
+}>) {
+  const countCandidateBytes = createExternalSessionCandidateArrayByteCounter<OhMyPiExternalSessionCandidate>(
+    (candidate) => serializedByteLength(mapCandidate(candidate)),
+  );
+  const wrap = params.wrapCursor ?? ((cursor: string | null) => cursor);
+  const envelopeBytes = (nextCursor: string | null, searchIncomplete: boolean | undefined) => serializedByteLength(ok({
+    candidates: [],
+    nextCursor: wrap(nextCursor),
+    ...(searchIncomplete !== undefined ? { searchIncomplete } : {}),
+    ...(params.contentSearch ? { contentCoverage: 'complete' } : {}),
+  }));
+  return {
+    fits(
+      candidates: readonly OhMyPiExternalSessionCandidate[],
+      nextCursor: string | null,
+      searchIncomplete: boolean | undefined,
+    ): boolean {
+      return candidateResultFits({
+        candidates: candidates.map(mapCandidate),
+        nextCursor: wrap(nextCursor),
+        searchIncomplete,
+        maxSerializedBytes: params.maxSerializedBytes,
+        contentSearch: params.contentSearch,
+      });
+    },
+    fitsAppend(
+      candidates: readonly OhMyPiExternalSessionCandidate[],
+      proposed: OhMyPiExternalSessionCandidate,
+      nextCursor: string | null,
+      searchIncomplete: boolean | undefined,
+    ): boolean {
+      if (params.maxSerializedBytes === undefined) return true;
+      return envelopeBytes(nextCursor, searchIncomplete) + countCandidateBytes(candidates, proposed) <= params.maxSerializedBytes;
+    },
+  };
+}
+
 /**
  * A public ref has no private file path. Reuse this leaf's cursor-backed
  * candidate discovery, retain only the exact id's shared-precedence winner,
@@ -401,16 +460,9 @@ async function resolveUnqualifiedOhMyPiCandidate(params: Readonly<{
       limit: 50,
       searchTerm: params.remoteSessionId,
       signal: params.invocation.signal,
-      resultBudget: {
-        fits(candidates, nextCursor, searchIncomplete) {
-          return candidateResultFits({
-            candidates: candidates.map(mapCandidate),
-            nextCursor,
-            searchIncomplete,
-            maxSerializedBytes: params.invocation.maxSerializedBytes,
-          });
-        },
-      },
+      resultBudget: createOhMyPiCandidateResultBudget({
+        maxSerializedBytes: params.invocation.maxSerializedBytes,
+      }),
     });
     params.invocation.signal.throwIfAborted();
     for (const candidate of listed.candidates) {
@@ -578,17 +630,11 @@ export function createOhMyPiExternalSessionsContribution(params: Readonly<{
                 ...(!searched.partial ? { messageCount: progress.page.itemCount } : {}) } : null;
             },
           } : {}),
-          resultBudget: {
-            fits(candidates, nextCursor, searchIncomplete) {
-              return candidateResultFits({
-                candidates: candidates.map(mapCandidate),
-                nextCursor: wrapCursor(nextCursor),
-                searchIncomplete,
-                maxSerializedBytes: request.maxSerializedBytes,
-                contentSearch,
-              });
-            },
-          },
+          resultBudget: createOhMyPiCandidateResultBudget({
+            maxSerializedBytes: request.maxSerializedBytes,
+            contentSearch,
+            wrapCursor,
+          }),
         });
         request.signal.throwIfAborted();
         const after = invocationFailure(request);

@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { open, stat } from 'node:fs/promises';
+import { open, stat, type FileHandle } from 'node:fs/promises';
 
 import { isRecord, parseTimestampMs } from '@happier-dev/plugin-sdk';
 import { createExternalSessionUnsupportedTranscriptItem, readJsonlFileBackwardPage, readJsonlFileForward } from '@happier-dev/plugin-sdk/sessions/file-stores';
@@ -35,49 +34,107 @@ function decodeCursor(raw: string): Snapshot {
   return { v: 1, session: value.session, identity: value.identity, modified: value.modified, digest: value.digest,
     size: value.size, offset: value.offset, tail: value.tail, supported: value.supported };
 }
-async function prefixDigest(file: string, size: number, signal: AbortSignal): Promise<string> {
-  const hash = createHash('sha256');
-  if (size) {
-    const stream = createReadStream(file, { start: 0, end: size - 1, signal });
-    try { for await (const bytes of stream) { signal.throwIfAborted(); hash.update(bytes); } }
-    finally { stream.destroy(); }
-  }
-  return hash.digest('base64url');
-}
-function scannerFs(signal: AbortSignal, size: number) {
+const BOUNDARY_WITNESS_BYTES = 8192;
+
+type LazyFileHandle = {
+  get(): Promise<FileHandle>;
+  close(): Promise<void>;
+};
+
+function createLazyFileHandle(file: string, signal: AbortSignal): LazyFileHandle {
+  let handle: FileHandle | undefined;
   return {
-    async stat() { signal.throwIfAborted(); return { size, mtimeMs: 0 }; },
-    async read(file: string, offset: number, length: number) {
+    async get() {
       signal.throwIfAborted();
-      const handle = await open(file, 'r');
-      try { const buffer = Buffer.alloc(length); const result = await handle.read(buffer, 0, length, offset); signal.throwIfAborted(); return buffer.subarray(0, result.bytesRead); }
-      finally { await handle.close(); }
+      handle ??= await open(file, 'r');
+      return handle;
+    },
+    async close() {
+      if (handle) {
+        const current = handle;
+        handle = undefined;
+        await current.close();
+      }
     },
   };
 }
-export async function readCopilotHeader(file: string, session: string, signal: AbortSignal, size?: number) {
-  const fileSize = size ?? Number((await stat(file)).size);
-  const page = await readJsonlFileForward({ filePath: file, offsetBytes: 0, maxItems: 1,
-    maxBytes: Math.max(1, fileSize), fileSystem: scannerFs(signal, fileSize), includeMalformedRecords: true });
-  const header = page.items[0]?.value;
-  const data = isRecord(header) && isRecord(header.data) ? header.data : null;
-  return { supported: isRecord(header) && header.type === 'session.start' && data?.version === 1 && data.sessionId === session,
-    ...(isRecord(data?.context) && typeof data.context.cwd === 'string' ? { cwd: data.context.cwd } : {}) };
+
+async function readHandleRange(handle: FileHandle, offset: number, length: number, signal: AbortSignal): Promise<Buffer> {
+  if (length <= 0) return Buffer.alloc(0);
+  const buffer = Buffer.allocUnsafe(length);
+  let totalRead = 0;
+  while (totalRead < length) {
+    signal.throwIfAborted();
+    const { bytesRead } = await handle.read(buffer, totalRead, length - totalRead, offset + totalRead);
+    if (bytesRead === 0) break;
+    totalRead += bytesRead;
+  }
+  signal.throwIfAborted();
+  return totalRead === length ? buffer : buffer.subarray(0, totalRead);
 }
-export async function readCopilotSnapshot(file: string, session: string, invocation: AgentExternalSessionsInvocation, cursor?: string) {
+
+async function boundaryWitness(lazy: LazyFileHandle, size: number, signal: AbortSignal): Promise<string> {
+  const hash = createHash('sha256');
+  hash.update(String(size)).update('\0');
+  if (size > 0) {
+    const handle = await lazy.get();
+    if (size <= BOUNDARY_WITNESS_BYTES * 2) {
+      hash.update(await readHandleRange(handle, 0, size, signal));
+    } else {
+      hash.update(await readHandleRange(handle, 0, BOUNDARY_WITNESS_BYTES, signal));
+      hash.update('\0');
+      hash.update(await readHandleRange(handle, size - BOUNDARY_WITNESS_BYTES, BOUNDARY_WITNESS_BYTES, signal));
+    }
+  }
+  return hash.digest('base64url');
+}
+
+function scannerFs(lazy: LazyFileHandle, signal: AbortSignal, size: number) {
+  return {
+    async stat() { signal.throwIfAborted(); return { size, mtimeMs: 0 }; },
+    async read(_file: string, offset: number, length: number) {
+      signal.throwIfAborted();
+      const handle = await lazy.get();
+      return readHandleRange(handle, offset, length, signal);
+    },
+  };
+}
+
+export async function readCopilotHeader(file: string, session: string, signal: AbortSignal, size?: number, sharedHandle?: LazyFileHandle) {
+  const fileSize = size ?? Number((await stat(file)).size);
+  const lazy = sharedHandle ?? createLazyFileHandle(file, signal);
+  try {
+    const page = await readJsonlFileForward({ filePath: file, offsetBytes: 0, maxItems: 1,
+      maxBytes: Math.max(1, Math.min(fileSize, 64 * 1024)), maxOversizeLineBytes: Math.max(1, fileSize),
+      fileSystem: scannerFs(lazy, signal, fileSize), includeMalformedRecords: true });
+    const header = page.items[0]?.value;
+    const data = isRecord(header) && isRecord(header.data) ? header.data : null;
+    return { supported: isRecord(header) && header.type === 'session.start' && data?.version === 1 && data.sessionId === session,
+      ...(isRecord(data?.context) && typeof data.context.cwd === 'string' ? { cwd: data.context.cwd } : {}) };
+  } finally {
+    if (!sharedHandle) await lazy.close();
+  }
+}
+
+export async function readCopilotSnapshot(file: string, session: string, invocation: AgentExternalSessionsInvocation, cursor?: string, sharedHandle?: LazyFileHandle) {
   invocation.signal.throwIfAborted();
   const metadata = await stat(file, { bigint: true });
   const identity = `${file}:${metadata.dev}:${metadata.ino}:${metadata.birthtimeNs}`;
   const size = Number(metadata.size);
   const modified = `${metadata.mtimeNs}:${metadata.ctimeNs}`;
-  if (cursor) {
-    const value = decodeCursor(cursor);
-    if (value.session !== session || value.identity !== identity || value.size > size) throw new Error('source_replaced');
-    if (value.modified !== modified && await prefixDigest(file, value.size, invocation.signal) !== value.digest) throw new Error('source_replaced');
-    return value;
+  const lazy = sharedHandle ?? createLazyFileHandle(file, invocation.signal);
+  try {
+    if (cursor) {
+      const value = decodeCursor(cursor);
+      if (value.session !== session || value.identity !== identity || value.size > size) throw new Error('source_replaced');
+      if (value.modified !== modified && await boundaryWitness(lazy, value.size, invocation.signal) !== value.digest) throw new Error('source_replaced');
+      return value;
+    }
+    const { supported } = await readCopilotHeader(file, session, invocation.signal, size, lazy);
+    return { v: 1 as const, session, identity, size, modified, digest: await boundaryWitness(lazy, size, invocation.signal), offset: size, tail: size, supported };
+  } finally {
+    if (!sharedHandle) await lazy.close();
   }
-  const { supported } = await readCopilotHeader(file, session, invocation.signal, size);
-  return { v: 1 as const, session, identity, size, modified, digest: await prefixDigest(file, size, invocation.signal), offset: size, tail: size, supported };
 }
 
 export function projectCopilotEvent(value: unknown, offset: number, supported: boolean): AgentExternalSessionTranscriptItem | null {
@@ -122,50 +179,82 @@ export function isCopilotUnsupported(item: AgentExternalSessionsTranscriptPage['
 }
 
 export async function pageCopilotTranscript(file: string, request: AgentExternalSessionsPageTranscriptRequest): Promise<AgentExternalSessionsTranscriptPage> {
-  const snapshot = await readCopilotSnapshot(file, request.remoteSessionId, request, request.cursor);
-  const page = request.direction === 'older'
-    ? await readJsonlFileBackwardPage({ filePath: file, endOffsetBytes: snapshot.offset, maxItems: request.maxItems,
-      maxBytes: request.maxSerializedBytes, fileSystem: scannerFs(request.signal, snapshot.size), includeMalformedRecords: true })
-    : null;
-  const forward = page ? null : await readJsonlFileForward({ filePath: file, offsetBytes: request.cursor ? snapshot.offset : 0,
-    maxItems: request.maxItems, maxBytes: request.maxSerializedBytes, fileSystem: scannerFs(request.signal, snapshot.size), includeMalformedRecords: true });
-  const lines = page?.items ?? forward!.items;
-  const items = lines.flatMap(line => { const item = projectCopilotEvent(line.value, line.startOffsetBytes, snapshot.supported); return item ? [item] : []; });
-  const offset = page?.nextEndOffsetBytes ?? forward!.nextOffsetBytes;
-  const stalled = forward !== null && !forward.reachedEnd && offset === (request.cursor ? snapshot.offset : 0);
-  const hasMore = page ? !page.reachedStart : !forward!.reachedEnd && !stalled;
-  const tornTail = page?.tailOffsetBytes !== null && page?.tailOffsetBytes !== undefined && page.tailOffsetBytes < snapshot.offset;
-  const partial = !snapshot.supported || stalled || tornTail || items.some(isCopilotUnsupported);
-  const diagnostics = page?.diagnostics ?? forward?.diagnostics;
-  const tail = request.direction === 'older'
-    ? request.cursor ? snapshot.tail : page?.tailOffsetBytes ?? snapshot.tail
-    : forward!.nextOffsetBytes;
-  await readCopilotSnapshot(file, request.remoteSessionId, request, encodeCopilotCursor(snapshot));
-  return { items, nextCursor: hasMore ? encodeCopilotCursor({ ...snapshot, offset, tail }) : null,
-    tailCursor: encodeCopilotCursor({ ...snapshot, offset: tail, tail }), hasMore,
-    ...(partial || diagnostics?.length ? { diagnostics: [
-      ...(diagnostics ?? []),
-      ...(partial ? [{ code: 'unsupported_content', severity: 'required' as const, count: 1, positions: [] }] : []),
-    ] } : {}) };
+  const lazy = createLazyFileHandle(file, request.signal);
+  try {
+    const snapshot = await readCopilotSnapshot(file, request.remoteSessionId, request, request.cursor, lazy);
+    const fs = scannerFs(lazy, request.signal, snapshot.size);
+    const page = request.direction === 'older'
+      ? await readJsonlFileBackwardPage({ filePath: file, endOffsetBytes: snapshot.offset, maxItems: request.maxItems,
+        maxBytes: request.maxSerializedBytes, fileSystem: fs, includeMalformedRecords: true })
+      : null;
+    const forward = page ? null : await readJsonlFileForward({ filePath: file, offsetBytes: request.cursor ? snapshot.offset : 0,
+      maxItems: request.maxItems, maxBytes: request.maxSerializedBytes, fileSystem: fs, includeMalformedRecords: true });
+    const lines = page?.items ?? forward!.items;
+    const items = lines.flatMap(line => { const item = projectCopilotEvent(line.value, line.startOffsetBytes, snapshot.supported); return item ? [item] : []; });
+    const offset = page?.nextEndOffsetBytes ?? forward!.nextOffsetBytes;
+    const stalled = forward !== null && !forward.reachedEnd && offset === (request.cursor ? snapshot.offset : 0);
+    const hasMore = page ? !page.reachedStart : !forward!.reachedEnd && !stalled;
+    const tornTail = page?.tailOffsetBytes !== null && page?.tailOffsetBytes !== undefined && page.tailOffsetBytes < snapshot.offset;
+    const partial = !snapshot.supported || stalled || tornTail || items.some(isCopilotUnsupported);
+    const diagnostics = page?.diagnostics ?? forward?.diagnostics;
+    const tail = request.direction === 'older'
+      ? request.cursor ? snapshot.tail : page?.tailOffsetBytes ?? snapshot.tail
+      : forward!.nextOffsetBytes;
+    await readCopilotSnapshot(file, request.remoteSessionId, request, encodeCopilotCursor(snapshot), lazy);
+    return { items, nextCursor: hasMore ? encodeCopilotCursor({ ...snapshot, offset, tail }) : null,
+      tailCursor: encodeCopilotCursor({ ...snapshot, offset: tail, tail }), hasMore,
+      ...(partial || diagnostics?.length ? { diagnostics: [
+        ...(diagnostics ?? []),
+        ...(partial ? [{ code: 'unsupported_content', severity: 'required' as const, count: 1, positions: [] }] : []),
+      ] } : {}) };
+  } finally {
+    await lazy.close();
+  }
 }
 
 export async function readAfterCopilotTranscript(file: string, request: AgentExternalSessionsReadAfterTranscriptRequest): Promise<AgentExternalSessionsReadAfterTranscriptResult> {
-  const previous = await readCopilotSnapshot(file, request.remoteSessionId, request, request.cursor);
-  // Cursor verification already compared the captured prefix. An unchanged
-  // tail needs no transcript read/hash, which keeps repeated worker ticks cheap.
-  if (Number((await stat(file)).size) === previous.offset) return { outcome: 'already_current' as const };
-  const current = await readCopilotSnapshot(file, request.remoteSessionId, request);
-  if (previous.offset === current.size) return { outcome: 'already_current' as const };
-  const page = await readJsonlFileForward({ filePath: file, offsetBytes: previous.offset, maxItems: request.maxItems,
-    maxBytes: request.maxSerializedBytes, fileSystem: scannerFs(request.signal, current.size), includeMalformedRecords: true });
-  const items = page.items.flatMap(line => { const item = projectCopilotEvent(line.value, line.startOffsetBytes, current.supported); return item ? [item] : []; });
-  const stalled = !page.reachedEnd && page.nextOffsetBytes === previous.offset;
-  const partial = stalled || items.some(isCopilotUnsupported);
-  await readCopilotSnapshot(file, request.remoteSessionId, request, encodeCopilotCursor(current));
-  return { outcome: 'advanced' as const, items, nextCursor: encodeCopilotCursor({ ...current, offset: page.nextOffsetBytes }),
-    boundary: current.identity, hasMore: !page.reachedEnd && !stalled,
-    ...(partial || page.diagnostics?.length ? { diagnostics: [
-      ...(page.diagnostics ?? []),
-      ...(partial ? [{ code: 'unsupported_content', severity: 'required' as const, count: 1, positions: [] }] : []),
-    ] } : {}) };
+  request.signal.throwIfAborted();
+  const previous = decodeCursor(request.cursor);
+  const metadata = await stat(file, { bigint: true });
+  const identity = `${file}:${metadata.dev}:${metadata.ino}:${metadata.birthtimeNs}`;
+  const currentSize = Number(metadata.size);
+  const modified = `${metadata.mtimeNs}:${metadata.ctimeNs}`;
+  if (previous.session !== request.remoteSessionId || previous.identity !== identity || previous.size > currentSize) {
+    throw new Error('source_replaced');
+  }
+  const lazy = createLazyFileHandle(file, request.signal);
+  try {
+    if (previous.modified !== modified && await boundaryWitness(lazy, previous.size, request.signal) !== previous.digest) {
+      throw new Error('source_replaced');
+    }
+    if (currentSize === previous.offset) return { outcome: 'already_current' as const };
+    const supported = previous.size > 0
+      ? previous.supported
+      : (await readCopilotHeader(file, request.remoteSessionId, request.signal, currentSize, lazy)).supported;
+    const page = await readJsonlFileForward({ filePath: file, offsetBytes: previous.offset, maxItems: request.maxItems,
+      maxBytes: request.maxSerializedBytes, fileSystem: scannerFs(lazy, request.signal, currentSize), includeMalformedRecords: true });
+    const items = page.items.flatMap(line => { const item = projectCopilotEvent(line.value, line.startOffsetBytes, supported); return item ? [item] : []; });
+    const stalled = !page.reachedEnd && page.nextOffsetBytes === previous.offset;
+    const partial = stalled || items.some(isCopilotUnsupported);
+    const currentDigest = previous.size === currentSize && previous.modified === modified
+      ? previous.digest
+      : await boundaryWitness(lazy, currentSize, request.signal);
+    const after = await stat(file, { bigint: true });
+    const afterIdentity = `${file}:${after.dev}:${after.ino}:${after.birthtimeNs}`;
+    const afterModified = `${after.mtimeNs}:${after.ctimeNs}`;
+    if (afterIdentity !== identity || Number(after.size) < currentSize
+      || (afterModified !== modified && await boundaryWitness(lazy, currentSize, request.signal) !== currentDigest)) {
+      throw new Error('source_replaced');
+    }
+    const nextSnapshot: Snapshot = { v: 1, session: request.remoteSessionId, identity, size: currentSize, modified,
+      digest: currentDigest, offset: page.nextOffsetBytes, tail: currentSize, supported };
+    return { outcome: 'advanced' as const, items, nextCursor: encodeCopilotCursor(nextSnapshot),
+      boundary: identity, hasMore: !page.reachedEnd && !stalled,
+      ...(partial || page.diagnostics?.length ? { diagnostics: [
+        ...(page.diagnostics ?? []),
+        ...(partial ? [{ code: 'unsupported_content', severity: 'required' as const, count: 1, positions: [] }] : []),
+      ] } : {}) };
+  } finally {
+    await lazy.close();
+  }
 }

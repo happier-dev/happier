@@ -1,5 +1,5 @@
-import { stat } from 'node:fs/promises';
-import { parseTimestampMs } from '@happier-dev/plugin-sdk';
+import { open, stat } from 'node:fs/promises';
+import { isPluginError, parseTimestampMs } from '@happier-dev/plugin-sdk';
 import type { AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
 
 import {
@@ -296,6 +296,7 @@ function isCompleteOhMyPiExternalMessage(value: unknown): boolean {
 
 function projectCompleteOhMyPiExternalMessage(params: Readonly<{
   sessionFilePath: string;
+  sessionFileQualifier: string;
   sessionId: string;
   value: unknown;
 }>): readonly OhMyPiRawTranscriptItem[] | null {
@@ -305,6 +306,7 @@ function projectCompleteOhMyPiExternalMessage(params: Readonly<{
     && !((record?.type === 'compaction' || record?.type === 'branch_summary') && typeof record.summary === 'string')) return null;
   return projectOhMyPiSessionSnapshotToDirectMessages({
     sessionFilePath: params.sessionFilePath,
+    sessionFileQualifier: params.sessionFileQualifier,
     sessionId: params.sessionId,
     lines: [
       { type: 'session', id: params.sessionId },
@@ -313,8 +315,8 @@ function projectCompleteOhMyPiExternalMessage(params: Readonly<{
   }).items;
 }
 
-function unsupportedItem(sessionFilePath: string, position: number, value: unknown): OhMyPiRawTranscriptItem {
-  const id = `omp:${buildOhMyPiSessionFileQualifier(sessionFilePath)}:offset:${position}`;
+function unsupportedItem(sessionFileQualifier: string, position: number, value: unknown): OhMyPiRawTranscriptItem {
+  const id = `omp:${sessionFileQualifier}:offset:${position}`;
   return { ...createExternalSessionUnsupportedTranscriptItem({ agentId: 'ohMyPi', id, localId: id,
     createdAtMs: parseTimestampMs(asRecord(value)?.timestamp) ?? 0 }), localId: id };
 }
@@ -432,14 +434,161 @@ export async function pageOhMyPiSessionTranscript(params: Readonly<{
     throw new OhMyPiExternalSessionSourceChangedError();
   }
   const endOffsetBytes = cursor?.position ?? before.size;
-  const scan = await readJsonlFileBackwardPage({
-    filePath: resolved.filePath,
-    endOffsetBytes,
-    includeMalformedRecords: true,
-    maxBytes: params.maxBytes,
-    maxItems: Math.max(64, Math.trunc(params.maxItems) * 8),
-    ...(params.scannerFileSystem ? { fileSystem: params.scannerFileSystem } : {}),
-  });
+  const sessionFileQualifier = buildOhMyPiSessionFileQualifier(resolved.filePath);
+  const maxItems = Math.max(1, Math.trunc(params.maxItems));
+  const maxBytes = Math.max(1024, Math.trunc(params.maxBytes));
+  const scanBudgetBytes = Math.max(1, Math.trunc(params.maxBytes));
+  const selectedNewestFirst: OhMyPiRawTranscriptItem[] = [];
+  const unsupportedPositions: number[] = [];
+  const scanDiagnostics: TranscriptDiagnostic[] = [];
+  let usedBytes = 0;
+  let targetEntryId = cursor?.leafEntryId ?? null;
+  let pendingItemEndExclusive = cursor?.itemEndExclusive;
+  let initialLeafEntryId: string | null = cursor?.tailLeafEntryId ?? null;
+  let nextPosition = endOffsetBytes;
+  let nextItemEndExclusive: number | undefined;
+  let stoppedForOutputBound = false;
+  let matchedEntry = false;
+  let reachedStart = endOffsetBytes <= 0;
+  let truncatedBeforeProgress = false;
+  let actualBytesRead = 0;
+
+  // Keep a single FileHandle across adaptive backward chunks and count exact
+  // physical bytes read so total I/O never exceeds params.maxBytes.
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  const baseFs = params.scannerFileSystem;
+  const trackedFs: JsonlScannerFileSystemV1 = {
+    stat: async (filePath) => (baseFs ? await baseFs.stat(filePath) : { size: before.size, mtimeMs: before.mtimeMs }),
+    read: async (filePath, position, length) => {
+      if (length <= 0) return Buffer.alloc(0);
+      if (baseFs) {
+        const chunk = await baseFs.read(filePath, position, length);
+        actualBytesRead += chunk.length;
+        return chunk;
+      }
+      handle ??= await open(filePath, 'r');
+      const buffer = Buffer.alloc(length);
+      const { bytesRead } = await handle.read(buffer, 0, length, position);
+      actualBytesRead += bytesRead;
+      return buffer.subarray(0, bytesRead);
+    },
+  };
+
+  try {
+    let scanEnd = endOffsetBytes;
+    let firstPass = true;
+    while (!reachedStart && !stoppedForOutputBound && selectedNewestFirst.length < maxItems) {
+      const remainingBytes = scanBudgetBytes - actualBytesRead;
+      if (remainingBytes <= 0) break;
+      const batchMaxItems = Math.max(16, (maxItems - selectedNewestFirst.length) + 16);
+      let scan: Awaited<ReturnType<typeof readJsonlFileBackwardPage>>;
+      try {
+        scan = await readJsonlFileBackwardPage({
+          filePath: resolved.filePath,
+          endOffsetBytes: scanEnd,
+          includeMalformedRecords: true,
+          maxBytes: remainingBytes,
+          maxItems: batchMaxItems,
+          fileSystem: trackedFs,
+        });
+      } catch (error) {
+        if (!firstPass && isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') {
+          break;
+        }
+        throw error;
+      }
+      if (scan.diagnostics?.length) scanDiagnostics.push(...scan.diagnostics);
+      if (firstPass && !scan.reachedStart && scan.nextEndOffsetBytes >= scanEnd) {
+        truncatedBeforeProgress = true;
+        break;
+      }
+      firstPass = false;
+      reachedStart = scan.reachedStart;
+      nextPosition = scan.nextEndOffsetBytes;
+
+      let hitTreeRoot = false;
+      for (let index = scan.items.length - 1; index >= 0; index -= 1) {
+        const scanned = scan.items[index]!;
+        const classification = classifyOhMyPiTranscriptRecord(scanned.value);
+        if (classification.kind === 'known_non_transcript') {
+          const treeEntry = classification.treeEntry;
+          if (!treeEntry) continue;
+          if (targetEntryId !== null && treeEntry.id !== targetEntryId) continue;
+          matchedEntry = true;
+          if (targetEntryId === null && initialLeafEntryId === null) {
+            initialLeafEntryId = treeEntry.id;
+          }
+          pendingItemEndExclusive = undefined;
+          targetEntryId = treeEntry.parentId;
+          nextPosition = scanned.startOffsetBytes;
+          if (targetEntryId === null) {
+            hitTreeRoot = true;
+            break;
+          }
+          continue;
+        }
+        if (classification.kind === 'preamble') continue;
+        if (classification.kind === 'entry') {
+          if (targetEntryId !== null && classification.id !== targetEntryId) continue;
+          matchedEntry = true;
+          if (targetEntryId === null && initialLeafEntryId === null) {
+            initialLeafEntryId = classification.id;
+          }
+        }
+
+        const nativeItems = classification.kind === 'entry' ? projectCompleteOhMyPiExternalMessage({
+          sessionFilePath: resolved.filePath,
+          sessionFileQualifier,
+          sessionId: params.providerSessionId,
+          value: scanned.value,
+        }) : null;
+        const projected = nativeItems ?? [unsupportedItem(sessionFileQualifier, scanned.startOffsetBytes, scanned.value)];
+        const itemEndExclusive = Math.min(
+          projected.length,
+          pendingItemEndExclusive ?? projected.length,
+        );
+        let consumedWholeEntry = true;
+        for (let itemIndex = itemEndExclusive - 1; itemIndex >= 0; itemIndex -= 1) {
+          const item = projected[itemIndex]!;
+          const itemBytes = measureItemBytes(item);
+          const wouldExceedBound =
+            selectedNewestFirst.length >= maxItems
+            || (selectedNewestFirst.length > 0 && usedBytes + itemBytes > maxBytes);
+          if (wouldExceedBound) {
+            consumedWholeEntry = false;
+            nextPosition = scanned.endOffsetBytes;
+            if (classification.kind === 'entry') targetEntryId = classification.id;
+            nextItemEndExclusive = itemIndex + 1;
+            stoppedForOutputBound = true;
+            break;
+          }
+          selectedNewestFirst.push(item);
+          if (nativeItems === null) unsupportedPositions.push(scanned.startOffsetBytes);
+          usedBytes += itemBytes;
+        }
+        if (!consumedWholeEntry) break;
+
+        pendingItemEndExclusive = undefined;
+        if (classification.kind === 'entry') targetEntryId = classification.parentId;
+        nextPosition = scanned.startOffsetBytes;
+        if (classification.kind === 'entry' && targetEntryId === null) {
+          hitTreeRoot = true;
+          break;
+        }
+        if (selectedNewestFirst.length >= maxItems) {
+          stoppedForOutputBound = true;
+          break;
+        }
+      }
+      if (hitTreeRoot || stoppedForOutputBound || reachedStart) break;
+      // Stop if the backward scan ended due to the byte budget rather than batchMaxItems.
+      if (scan.items.length < batchMaxItems || scan.nextEndOffsetBytes >= scanEnd) break;
+      scanEnd = scan.nextEndOffsetBytes;
+    }
+  } finally {
+    await handle?.close();
+  }
+
   const after = await stat(resolved.filePath);
   // The same rule the cursor admission check above and the tail cursor already apply:
   // this scan reads only bytes below the size observed before it started, so a
@@ -452,101 +601,19 @@ export async function pageOhMyPiSessionTranscript(params: Readonly<{
   ) {
     throw new OhMyPiExternalSessionSourceChangedError();
   }
-  if (!scan.reachedStart && scan.nextEndOffsetBytes >= endOffsetBytes) {
+  if (truncatedBeforeProgress) {
     return { items: [], nextCursor: null, hasMore: false, truncated: true };
-  }
-
-  const maxItems = Math.max(1, Math.trunc(params.maxItems));
-  const maxBytes = Math.max(1024, Math.trunc(params.maxBytes));
-  const selectedNewestFirst: OhMyPiRawTranscriptItem[] = [];
-  const unsupportedPositions: number[] = [];
-  let usedBytes = 0;
-  let targetEntryId = cursor?.leafEntryId ?? null;
-  let pendingItemEndExclusive = cursor?.itemEndExclusive;
-  let initialLeafEntryId: string | null = cursor?.tailLeafEntryId ?? null;
-  let nextPosition = scan.nextEndOffsetBytes;
-  let nextItemEndExclusive: number | undefined;
-  let stoppedForOutputBound = false;
-  let matchedEntry = false;
-
-  for (let index = scan.items.length - 1; index >= 0; index -= 1) {
-    const scanned = scan.items[index]!;
-    const classification = classifyOhMyPiTranscriptRecord(scanned.value);
-    if (classification.kind === 'known_non_transcript') {
-      const treeEntry = classification.treeEntry;
-      if (!treeEntry) continue;
-      if (targetEntryId !== null && treeEntry.id !== targetEntryId) continue;
-      matchedEntry = true;
-      if (targetEntryId === null && initialLeafEntryId === null) {
-        initialLeafEntryId = treeEntry.id;
-      }
-      pendingItemEndExclusive = undefined;
-      targetEntryId = treeEntry.parentId;
-      nextPosition = scanned.startOffsetBytes;
-      if (targetEntryId === null) break;
-      continue;
-    }
-    if (classification.kind === 'preamble') continue;
-    if (classification.kind === 'entry') {
-      if (targetEntryId !== null && classification.id !== targetEntryId) continue;
-      matchedEntry = true;
-      if (targetEntryId === null && initialLeafEntryId === null) {
-        initialLeafEntryId = classification.id;
-      }
-    }
-
-    const nativeItems = classification.kind === 'entry' ? projectCompleteOhMyPiExternalMessage({
-      sessionFilePath: resolved.filePath,
-      sessionId: params.providerSessionId,
-      value: scanned.value,
-    }) : null;
-    const projected = nativeItems ?? [unsupportedItem(resolved.filePath, scanned.startOffsetBytes, scanned.value)];
-    const itemEndExclusive = Math.min(
-      projected.length,
-      pendingItemEndExclusive ?? projected.length,
-    );
-    let consumedWholeEntry = true;
-    for (let itemIndex = itemEndExclusive - 1; itemIndex >= 0; itemIndex -= 1) {
-      const item = projected[itemIndex]!;
-      const itemBytes = measureItemBytes(item);
-      const wouldExceedBound =
-        selectedNewestFirst.length >= maxItems
-        || (selectedNewestFirst.length > 0 && usedBytes + itemBytes > maxBytes);
-      if (wouldExceedBound) {
-        consumedWholeEntry = false;
-        nextPosition = scanned.endOffsetBytes;
-        if (classification.kind === 'entry') targetEntryId = classification.id;
-        nextItemEndExclusive = itemIndex + 1;
-        stoppedForOutputBound = true;
-        break;
-      }
-      selectedNewestFirst.push(item);
-      if (nativeItems === null) unsupportedPositions.push(scanned.startOffsetBytes);
-      usedBytes += itemBytes;
-    }
-    if (!consumedWholeEntry) break;
-
-    pendingItemEndExclusive = undefined;
-    if (classification.kind === 'entry') targetEntryId = classification.parentId;
-    nextPosition = scanned.startOffsetBytes;
-    if (classification.kind === 'entry' && targetEntryId === null) {
-      break;
-    }
-    if (selectedNewestFirst.length >= maxItems) {
-      stoppedForOutputBound = true;
-      break;
-    }
   }
 
   // A missing parent inside a bounded scan window is the paging handoff and must
   // keep the continuation alive. Once the backward scan has consumed the first
   // byte of the source the parent is not coming, so this is not completion.
-  if (!stoppedForOutputBound && scan.reachedStart && targetEntryId !== null && !scan.diagnostics?.length) {
+  if (!stoppedForOutputBound && reachedStart && targetEntryId !== null && !scanDiagnostics.length) {
     throw new OhMyPiExternalSessionIncompleteBranchError();
   }
   const reachedTreeStart =
     (matchedEntry && targetEntryId === null && nextItemEndExclusive === undefined)
-    || (!stoppedForOutputBound && scan.reachedStart);
+    || (!stoppedForOutputBound && reachedStart);
   const hasMore = !reachedTreeStart && nextPosition > 0;
   const nextCursor = hasMore
     ? encodeOhMyPiTreeCursor({
@@ -574,8 +641,8 @@ export async function pageOhMyPiSessionTranscript(params: Readonly<{
       leafEntryId: initialLeafEntryId,
     }),
     truncated: false,
-    ...(scan.diagnostics?.length || unsupportedPositions.length > 0 ? { diagnostics: [
-      ...(scan.diagnostics ?? []),
+    ...(scanDiagnostics.length || unsupportedPositions.length > 0 ? { diagnostics: [
+      ...scanDiagnostics,
       ...(unsupportedPositions.length > 0 ? [{
         code: 'external_sessions_transcript_unsupported_record', severity: 'benign' as const,
         count: unsupportedPositions.length, positions: unsupportedPositions.slice(0, 200),
@@ -627,6 +694,21 @@ export async function readAfterOhMyPiSessionTranscript(params: Readonly<{
   if (cursor.generation !== generation || cursor.position > metadata.size) {
     throw new OhMyPiExternalSessionSourceChangedError();
   }
+  if (cursor.position === metadata.size && cursor.itemStartIndex === undefined) {
+    return {
+      items: [],
+      nextCursor: encodeOhMyPiTreeCursor({
+        v: 1,
+        kind: 'ohMyPiTree',
+        mode: 'tail',
+        generation,
+        position: cursor.position,
+        leafEntryId: cursor.leafEntryId,
+      }),
+      truncated: false,
+    };
+  }
+  const sessionFileQualifier = buildOhMyPiSessionFileQualifier(resolved.filePath);
   const read = await readJsonlAfterCursor({
     filePath: resolved.filePath,
     cursor: {
@@ -684,10 +766,11 @@ export async function readAfterOhMyPiSessionTranscript(params: Readonly<{
     }
     const nativeItems = classification.kind === 'entry' ? projectCompleteOhMyPiExternalMessage({
       sessionFilePath: resolved.filePath,
+      sessionFileQualifier,
       sessionId: params.providerSessionId,
       value: parsed,
     }) : null;
-    const projected = nativeItems ?? [unsupportedItem(resolved.filePath, lineStartOffset, parsed)];
+    const projected = nativeItems ?? [unsupportedItem(sessionFileQualifier, lineStartOffset, parsed)];
     const itemStartIndex = index === 0 ? (cursor.itemStartIndex ?? 0) : 0;
     if (projected.length === 0) {
       if (itemStartIndex !== 0) {
