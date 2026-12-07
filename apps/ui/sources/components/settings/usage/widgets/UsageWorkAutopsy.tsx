@@ -22,6 +22,7 @@ import { compareUsageMeasurementsDescending } from '@happier-dev/protocol/usage/
 import { usageMeterFill, usageSignatureAccent } from '../usageAccent';
 import {
   UsageBodyInsufficient,
+  UsageBodyUnwitnessed, isUsagePeriodUnwitnessed,
   UsageCoverageLine,
   UsageShowAllRows,
   leadingUsageRows,
@@ -68,6 +69,8 @@ const PHASE_LABELS = {
   read: 'usage.board.work.phase_read', change: 'usage.board.work.phase_change', execute: 'usage.board.work.phase_execute',
   delegate: 'usage.board.work.phase_delegate', compaction: 'usage.board.work.phase_compaction', unknown: 'usage.board.work.phase_unknown',
 } as const;
+
+const UNWITNESSED_SOURCES = ['accounting'] as const;
 
 type UsageWorkAutopsyProps = UsageBodyProps & Readonly<{
   /** The host body already said Work is unavailable. */
@@ -279,7 +282,11 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
   const sharedIdentity = identities.size === 1 ? [...identities][0]! : null;
   return (
     <View testID={props.testID} style={styles.body}>
-      {accounting || autopsy && turns.length > 0 ? (
+      {/* A Session nothing has read yet has no figures: the same one line Period summary says, never "0", "$0.00" and a
+          dash under Turns (D308-1). */}
+      {turns.length === 0 && isUsagePeriodUnwitnessed(props.slice.accounting) ? (
+        <UsageBodyUnwitnessed slice={props.slice} sources={UNWITNESSED_SOURCES} onRetry={props.model.refresh} testID={props.testID} />
+      ) : accounting || autopsy && turns.length > 0 ? (
         <View style={styles.summary} testID={`${props.testID}.summary`}>
           <View style={styles.facts}>
             <HappierDataMetric

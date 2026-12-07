@@ -12,7 +12,7 @@ import {
   useUsagePluginTheme,
   type UsageBodyProps,
   UsageBodyNoUsage,
-  UsageBodyNothingYet,
+  UsageBodyUnwitnessed, isUsagePeriodUnwitnessed,
   joinUsageCaption, useUsageCardCaptionFacts,
   useUsageCostBasisChipRepeatsPage,
   usageKnownStats,
@@ -24,11 +24,10 @@ import { usageActiveDayBasis } from './usageChartHost';
 import { usageComparison } from '../usageComparisonPresentation';
 import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
 import { isMonetaryUsageFact } from '@happier-dev/protocol/usage/usageCostFacts';
-import { readUsageCoverageTotalBound, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
 import { UsageCostBasisChip } from './UsageModelPrices';
 import { usagePeriodSummaryColumns, usagePeriodSummaryStyles } from './usageBodyReadingRoom';
-import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetPageContext';
 
 
 /**
@@ -41,8 +40,8 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   const view = useUsageAnalyticsView(props.slice, props.query);
   const accounting = props.slice.accounting;
   const previousAccounting = props.slice.comparison?.accounting;
-  const unknown = isUnwitnessedPeriod(accounting);
-  const previousUnknown = isUnwitnessedPeriod(previousAccounting);
+  const unknown = isUsagePeriodUnwitnessed(accounting);
+  const previousUnknown = isUsagePeriodUnwitnessed(previousAccounting);
   const previousCost = useUsageComparisonCost(props.slice, props.query.costBasis,
     props.query.metric === 'cost' ? view?.pageCost.selection : null);
   const { period } = useUsageCardCaptionFacts(props.query);
@@ -54,16 +53,10 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   const appCalls = readUsageAppCallsEnvironmentIds(props.query.sources) !== null;
   // The page's basis selector may already say this basis in the chip's word (API-equivalent): then neither repeats it.
   const basisOnPage = useUsageCostBasisChipRepeatsPage(view?.pageCost.unavailableReason === null ? view.pageCost.selection?.kind ?? null : null, appCalls);
-  const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
   if (!view)
     return <UsageBodyNoUsage slice={props.slice} testID={props.testID} readingShape={{ kind: 'summary', query: props.query }} onRetry={props.model.refresh} />;
-  // A period nothing witnessed has no figure: no headline slot and no stat row are kept for it (a headline-size dash
-  // read as a redaction, C93-3). The card is its caption and one line: why, where the host has no Sources detail (Home,
-  // a Board); the quiet "Nothing yet" where the page header already says what was not read.
   if (unknown)
-    return pageHasDetail ? <UsageBodyNothingYet testID={props.testID} />
-      : <UsageCoverageLine slice={props.slice} sources={['accounting', 'comparison']} onRetry={props.model.refresh}
-        testID={`${props.testID}.coverage`} />;
+    return <UsageBodyUnwitnessed slice={props.slice} sources={UNWITNESSED_SOURCES} onRetry={props.model.refresh} testID={props.testID} />;
   const cost = props.query.metric === 'cost';
   const selectedCost = view.pageCost;
   const currency = selectedCost.selection?.currency ?? view.costPresentation.currency;
@@ -185,8 +178,4 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
 
 
 const UNKNOWN_VALUE = '—';
-
-/** The empty aggregate's additive zero cannot establish a total when coverage is unknown. */
-function isUnwitnessedPeriod(accounting: UsageAnalyticsQueryResponse | undefined): boolean {
-  return accounting?.totals.eventCount === 0 && accounting.coverage?.status === 'unknown';
-}
+const UNWITNESSED_SOURCES = ['accounting', 'comparison'] as const;

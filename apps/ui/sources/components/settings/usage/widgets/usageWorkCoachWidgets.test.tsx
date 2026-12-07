@@ -1765,6 +1765,24 @@ describe('Work and Coach widget bodies', () => {
       id="usage_session_value" testID="value" />);
     expect(screen.findAllByType(HappierDataMetric).find(node => node.props.label === totalLabel)?.props.value).toBe(0.0013284);
   });
+  it('says a Session nothing has read yet in one line: no zero figures, no dash slot, no outcome claim (D308-1)', async () => {
+    const sessionQuery = normalizeUsageQuery({ ...query, session: 's1' });
+    const none = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+    const unread: UsageQueryResultSlice = withFixtureWorkAccounting({ ...slice, shownQuery: sessionQuery,
+      accounting: { v: 1, totals: { eventCount: 0, tokens: none, cost: { reportedUsd: null, estimatedUsd: null, currency: 'USD' } },
+        coverage: { status: 'unknown', reasons: [], sources: [], missingDimensions: [],
+          range: { startMs: 0, endMs: 1000, complete: false }, ranked: [] } },
+      work: allocateFixtureWork({ contributions: [], evidence: [] }) });
+    const screen = await renderScreen(<UsageSessionValueWidget {...props} query={sessionQuery} slice={unread}
+      id="usage_session_value" testID="value" />);
+    // Unknown is never shown as 0: the unread Session has no "0", no "$0.00" and no "Turns —" stat row.
+    expect(screen.findAllByType(HappierDataMetric)).toHaveLength(0);
+    expect(screen.findByTestId('value.autopsy.summary')).toBeNull();
+    // One state, one rendering: the line Period summary says for the same unwitnessed period, said once.
+    expect(screen.findByTestId('value.autopsy.coverage')).toBeTruthy();
+    expect(screen.findByTestId('value.empty')).toBeNull();
+    expect(screen.getTextContent()).not.toContain(t('usage.board.work.unlinkedTitle'));
+  });
   it('opens a selected Session autopsy with exact contribution, checkpoint and witnessed wait phases', async () => {
     const sessionQuery = normalizeUsageQuery({ ...query, session: 's1' });
     const howYouWork = resolveUsageHowYouWork({ period: { startMs: 0, endMs: 1000 }, timeZoneOffsetMinutes: 0,

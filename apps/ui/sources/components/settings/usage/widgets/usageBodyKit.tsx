@@ -1126,6 +1126,25 @@ export function UsageCoverageLine(
   );
 }
 
+/** The empty aggregate's additive zero cannot establish a total when coverage is unknown: nothing witnessed the period. */
+export function isUsagePeriodUnwitnessed(accounting: UsageQueryResultSlice['accounting']): boolean {
+  return accounting?.totals.eventCount === 0 && accounting.coverage?.status === 'unknown';
+}
+
+/**
+ * A body whose period nothing witnessed has no figure: no headline slot, no stat row and no dash are kept for it
+ * (unknown is never shown as 0; C93-3, D308-1). It is one line: why, where the host has no Sources detail (Home, a
+ * Board); the quiet "Nothing yet" where the page header already says what was not read. Period summary and the
+ * Session's own figures say this one state the same way.
+ */
+export function UsageBodyUnwitnessed(props: Readonly<{ slice: UsageQueryResultSlice; sources: readonly string[];
+  onRetry?: UsageRetryRead; testID: string }>) {
+  const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
+  return pageHasDetail ? <UsageBodyNothingYet testID={props.testID} />
+    : <UsageCoverageLine slice={props.slice} sources={props.sources} {...(props.onRetry ? { onRetry: props.onRetry } : {})}
+      testID={`${props.testID}.coverage`} />;
+}
+
 /** A card's one quiet closing note (a qualifier said once for every figure above it, never under each). */
 export function UsageBodyNote(props: Readonly<{ children: string; testID?: string }>) {
     return <Text style={noteStyles.note} testID={props.testID}>{props.children}</Text>;

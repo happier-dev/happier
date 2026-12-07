@@ -18,6 +18,7 @@ import { getPreferredLanguage, t } from '@/text';
 import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
 import {
   UsageBodyInsufficient,
+  isUsagePeriodUnwitnessed,
   UsageCoverageLine,
   usageAgentTitle,
   useUsagePluginTheme,
@@ -125,7 +126,8 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
     return (
       // A Session's own page, and a viewer given access reading their own zero, answer in the autopsy's figures: not with a
       // dashboard's empty state (r226 #62, r230 #83). A Session-pinned widget elsewhere keeps the empty line (J-B58).
-      <View>{sessionPage || viewerOwn ? null : <UsageBodyInsufficient
+      // An unread Session is not an empty one: its own figures say the one line for that (D308-1).
+      <View>{sessionPage || viewerOwn || isUsagePeriodUnwitnessed(props.slice.accounting) ? null : <UsageBodyInsufficient
         testID={`${props.testID}.empty`}
         replacesContent={false}
         title={t('usage.board.work.emptyTitle')}
