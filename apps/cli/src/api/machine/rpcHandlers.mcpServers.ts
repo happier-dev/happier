@@ -34,7 +34,7 @@ import { materializeMcpServerConfigRecord } from '@/mcp/servers/materializeMcpSe
 import { probeMcpStdioServerTools } from '@/mcp/servers/probeMcpStdioServerTools';
 import { redactMcpServerProbeError } from '@/mcp/servers/redactMcpServerProbeError';
 import { detectProviderMcpServers } from '@/mcp/providerDetection/detectProviderMcpServers';
-import { resolveSessionMcpPreview } from '@/mcp/preview/resolveSessionMcpPreview';
+import { loadSessionMcpPreview } from '@/mcp/preview/loadSessionMcpPreview';
 import type { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 
 function redactErrorText(raw: unknown): string {
@@ -297,22 +297,11 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
           mode: 'blocking',
           refresh: 'force',
         });
-        const settingsObj = accountSettingsContext?.settings ?? {};
-        const accountMcpSettings = readMcpServersSettingsFromAccountSettings(settingsObj);
-        const detected = await detectProviderMcpServersImpl({
-          directory: parsed.data.directory,
-          providers: undefined,
+        return await loadSessionMcpPreview({
+          accountSettings: accountSettingsContext?.settings,
+          request: parsed.data,
           env: depsEnv,
-        });
-
-        return resolveSessionMcpPreview({
-          settings: accountMcpSettings,
-          machineId: parsed.data.machineId,
-          directory: parsed.data.directory,
-          agentId: parsed.data.agentId,
-          selection: parsed.data.selection ?? null,
-          detectedServers: detected.servers,
-          detectedWarnings: detected.warnings,
+          detect: detectProviderMcpServersImpl,
         });
       } catch (error) {
         return { ok: false, errorCode: 'internal_error', error: redactErrorText(error) };

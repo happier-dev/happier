@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -6,6 +7,8 @@ import { registerMachineMcpServersRpcHandlers } from './rpcHandlers.mcpServers';
 
 describe('rpcHandlers.mcpServers (preview)', () => {
   it('returns built-in, managed, and detected preview entries for the selected backend', async () => {
+    const home = process.platform === 'win32' ? 'C:\\PreviewHome' : '/preview-home';
+    const workspaceRoot = join(home, 'repo ');
     const handlers = new Map<string, (raw: unknown) => Promise<unknown>>();
     const rpcHandlerManager = {
       registerHandler: (method: string, handler: (raw: unknown) => Promise<unknown>) => {
@@ -16,6 +19,7 @@ describe('rpcHandlers.mcpServers (preview)', () => {
     registerMachineMcpServersRpcHandlers({
       rpcHandlerManager,
       deps: {
+        env: { HOME: home, USERPROFILE: home },
         readCredentials: async () => ({ encryption: { type: 'legacy', secret: 'secret' } } as any),
         bootstrapAccountSettingsContext: async () => ({
           settings: {
@@ -38,7 +42,7 @@ describe('rpcHandlers.mcpServers (preview)', () => {
                   id: 'binding-a',
                   serverId: 'server-a',
                   enabled: true,
-                  target: { t: 'machine', machineId: 'machine-1' },
+                  target: { t: 'workspace', machineId: 'machine-1', workspaceRoot },
                   createdAt: 1,
                   updatedAt: 1,
                 },
@@ -47,8 +51,8 @@ describe('rpcHandlers.mcpServers (preview)', () => {
             secrets: [],
           },
         } as any),
-        detectProviderMcpServers: async () => ({
-          servers: [
+        detectProviderMcpServers: async ({ directory }) => ({
+          servers: directory === workspaceRoot ? [
             {
               provider: 'codex',
               name: 'context7',
@@ -58,7 +62,7 @@ describe('rpcHandlers.mcpServers (preview)', () => {
               enabled: true,
               source: { kind: 'user', path: '/Users/test/.codex/config.toml' },
             },
-          ],
+          ] : [],
           warnings: [],
         }),
       },
@@ -69,7 +73,7 @@ describe('rpcHandlers.mcpServers (preview)', () => {
 
     const out = (await handler!({
       machineId: 'machine-1',
-      directory: '/repo',
+      directory: '~/repo ',
       agentId: 'codex',
       selection: {
         v: 1,
