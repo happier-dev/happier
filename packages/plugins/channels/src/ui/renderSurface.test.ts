@@ -3501,7 +3501,7 @@ describe('Channels mounted binding creation', () => {
     }
   });
 
-  it('expires a pairing challenge locally and announces the transition exactly once', async () => {
+  it('pauses the pairing countdown while hidden and announces expiry once when shown again', async () => {
     // The daemon owns real expiry, but nothing rereads the pairing Resource on
     // its own. Without a local transition the token, link, and deep link stay
     // on screen forever behind a countdown frozen at 0m 00s.
@@ -3513,7 +3513,7 @@ describe('Channels mounted binding creation', () => {
         connectionId: 'connection-1',
 
         pairingRequestId: 'pairing-request-fixture',
-        expiresAt: 1_040,
+        expiresAt: 6_040,
 
         destinationLabel: 'Project room',
         proofEndpoint: bindingSharedProofEndpoint,
@@ -3536,7 +3536,7 @@ describe('Channels mounted binding creation', () => {
           kind: 'created',
           generationId: 'pairing-generation',
           challengeId: 'pairing-challenge',
-          expiresAt: 1_040,
+          expiresAt: 6_040,
 
           destinationLabel: 'Project room',
           proofEndpoint: bindingSharedProofEndpoint,
@@ -3546,11 +3546,13 @@ describe('Channels mounted binding creation', () => {
       }
       throw new Error(`Unexpected mounted Action: ${String(action)}`);
     });
+    const surfaceContext = createChannelsSurfaceContext();
+    let presented = true;
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'fixture-instance-88', mountNonce: 'fixture-mount-88' },
       authorPlugin: { id: 'happier.channels', version: '0.0.0' },
-      surface: renderSurface,
-      surfaceContext: createChannelsSurfaceContext(),
+      surface: (context: RenderContext) => renderSurface({ ...context, activity: { active: presented } }),
+      surfaceContext,
       adapter: createChannelsSemanticAdapter(),
       handlers: {
         selectActionInput: async () => ({ kind: 'cancelled' as const }),
@@ -3574,7 +3576,20 @@ describe('Channels mounted binding creation', () => {
       });
       await fixture.press(await fixture.getByRole('button', { name: 'Pairing Session' }));
       await fixture.press(await fixture.getByRole('button', { name: 'Review binding' }));
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
       await fixture.press(await fixture.getByRole('button', { name: 'Create pairing challenge' }));
+      await vi.waitFor(() => expect(document.body.textContent).toContain('Expires in'));
+      presented = false;
+      await fixture.updateSurface(surfaceContext);
+      const runCountdownTick = vi.spyOn(Date, 'now');
+      try {
+        await act(async () => { vi.advanceTimersByTime(6_000); });
+        expect(runCountdownTick).toHaveBeenCalledTimes(0);
+      } finally {
+        runCountdownTick.mockRestore();
+      }
+      presented = true;
+      await fixture.updateSurface(surfaceContext);
       await vi.waitFor(() => {
         // The person chose a shared conversation. The challenge carries that
         // conversation as the destination and, by default, as the one place
@@ -3607,6 +3622,7 @@ describe('Channels mounted binding creation', () => {
       expect(announcement.textContent).toContain('Pairing expired');
     } finally {
       await fixture.dispose();
+      vi.useRealTimers();
     }
   });
 

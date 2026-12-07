@@ -73,6 +73,7 @@ import {
   useLivePluginResource,
   usePluginBrandDisplayNameResolver,
   usePluginHostApi,
+  usePluginSurfaceActivity,
   usePluginTheme,
   usePluginTranslation,
   usePluginUiFocusTarget,
@@ -5040,18 +5041,25 @@ function usePairingExpiryCountdown(input: Readonly<{
   active: boolean;
   t: Translate;
 }>): Readonly<{ countdown?: string; expired: boolean }> {
+  const { active: presented } = usePluginSurfaceActivity();
   const [remainingMs, setRemainingMs] = React.useState<number | undefined>();
+  const deadline = React.useRef<{ expiresAt: number; observedAt: number; localExpiry: number } | undefined>(undefined);
 
   React.useEffect(() => {
     if (!input.active || input.expiresAt === undefined || input.observedAt === undefined) {
+      deadline.current = undefined;
       setRemainingMs(undefined);
       return;
     }
-    const initiallyRemainingMs = Math.max(0, input.expiresAt - input.observedAt);
-    const startedAt = Date.now();
+    if (deadline.current?.expiresAt !== input.expiresAt || deadline.current.observedAt !== input.observedAt) {
+      deadline.current = { expiresAt: input.expiresAt, observedAt: input.observedAt,
+        localExpiry: Date.now() + Math.max(0, input.expiresAt - input.observedAt) };
+    }
+    if (!presented) return;
+    const { localExpiry } = deadline.current;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     const update = () => {
-      const remaining = Math.max(0, initiallyRemainingMs - (Date.now() - startedAt));
+      const remaining = Math.max(0, localExpiry - Date.now());
       setRemainingMs(remaining);
       if (remaining > 0) timeout = setTimeout(update, Math.min(1_000, remaining));
     };
@@ -5059,7 +5067,7 @@ function usePairingExpiryCountdown(input: Readonly<{
     return () => {
       if (timeout !== undefined) clearTimeout(timeout);
     };
-  }, [input.active, input.expiresAt, input.observedAt]);
+  }, [input.active, input.expiresAt, input.observedAt, presented]);
 
   if (remainingMs === undefined) return { expired: false };
   if (remainingMs <= 0) return { expired: true };
