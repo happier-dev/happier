@@ -592,7 +592,7 @@ describe('machine storage subscription owner', () => {
         expect(h.store.getScan(input).page?.indexedAt).toBe(300);
         expect(vi.getTimerCount()).toBe(0);
         first(); expect(h.watches.at(-1)?.input.signal?.aborted).toBe(false);
-        second(); expect(h.watches.at(-1)?.input.signal?.aborted).toBe(true);
+        second(); await Promise.resolve(); expect(h.watches.at(-1)?.input.signal?.aborted).toBe(true);
     });
 
     it('projects optimistic pile membership and rolls back a rejected delta against current daemon truth', async () => {
@@ -660,7 +660,7 @@ describe('machine storage subscription owner', () => {
         expect(h.store.getCategory({ ...key, categoryId: 'logs' }).page).toMatchObject({ revision: 2, nextCursor: 'next-page' });
         expect(vi.getTimerCount()).toBe(0);
         releaseSummary(); expect(h.watches.at(-1)?.input.signal?.aborted).toBe(false);
-        releaseCategory(); expect(h.watches.at(-1)?.input.signal?.aborted).toBe(true);
+        releaseCategory(); await Promise.resolve(); expect(h.watches.at(-1)?.input.signal?.aborted).toBe(true);
         stop();
         h.store.reset(); vi.useRealTimers();
     });

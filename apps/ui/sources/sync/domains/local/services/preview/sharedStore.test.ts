@@ -227,6 +227,7 @@ describe('shared local-service preview store (PRV-4)', () => {
         expect(selectLocalServicePreviewRows(getLocalServicePreviewState(key))).toHaveLength(1);
 
         unsub();
+        await Promise.resolve();
         // A publish to a key with no live subscriber is a safe no-op (nothing to refresh into).
         publishLocalServicePreviewSnapshot(key, snapshotWith('preview_2'));
         expect(selectLocalServicePreviewRows(getLocalServicePreviewState(key))).toHaveLength(0);

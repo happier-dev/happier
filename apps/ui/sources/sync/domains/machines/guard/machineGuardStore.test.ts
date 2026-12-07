@@ -282,6 +282,7 @@ describe('Guard last-good freshness', () => {
             await append('second');
             expect(store.getActivity(secondKey).list?.entries).toEqual(entries);
             second();
+            await Promise.resolve();
             expect(watches.at(-1)!.signal?.aborted).toBe(true);
         } finally { first(); second(); store.reset(); }
     });

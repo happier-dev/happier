@@ -1,3 +1,5 @@
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
+
 export type SharedSubscriptionStoreOptions<TSnapshotClient, TWatchClient = never> = Readonly<{
     snapshotClient?: TSnapshotClient;
     watchClient?: TWatchClient;
@@ -156,6 +158,7 @@ type SharedSubscriptionStoreEntry<TInput, TState, TSnapshotClient, TWatchClient>
     readonly acquiredReads: Map<string, AcquiredRead>;
     refreshing: boolean;
     refCount: number;
+    releasePending: boolean;
     inFlight: Promise<void> | null;
     refreshRequested: boolean;
     readStarted: boolean;
@@ -225,6 +228,7 @@ export function createSharedSubscriptionStore<
                 acquiredReads: new Map(),
                 refreshing: false,
                 refCount: 0,
+                releasePending: false,
                 inFlight: null,
                 refreshRequested: false,
                 readStarted: false,
@@ -431,6 +435,24 @@ export function createSharedSubscriptionStore<
         entry.refreshListeners.clear();
     };
 
+    const releaseEntry = (key: string, entry: Entry): void => {
+        entry.releasePending = false;
+        entry.unsubscribeRecovery?.();
+        entry.unsubscribeRecovery = null;
+        entry.abortController?.abort();
+        entry.abortController = null;
+        entry.inFlight = null;
+        entry.readStarted = false;
+        entry.refreshRequested = false;
+        setRefreshing(entry, false);
+        stopWatch(entry);
+        if (!config.retainState) {
+            entry.unsubscribeRetirement?.();
+            entry.unsubscribeRetirement = null;
+            entries.delete(key);
+        }
+    };
+
     return {
         getState(input) {
             const normalized = config.normalizeInput(input);
@@ -492,11 +514,25 @@ export function createSharedSubscriptionStore<
         subscribe(input, listener, options) {
             const normalized = config.normalizeInput(input);
             const key = config.storeKey(normalized);
+            const previous = entries.get(key);
+            // A resource key may cover several facets. Adopt only the same complete
+            // request, including injected transports and its observation clock.
+            const adopting = previous?.releasePending === true
+                && (previous.readStarted || previous.watching)
+                && retainDeep(previous.input, normalized) === previous.input
+                && (options?.snapshotClient === undefined || options.snapshotClient === previous.snapshotClient)
+                && (options?.watchClient === undefined || options.watchClient === previous.watchClient)
+                && (options?.nowMs === undefined || options.nowMs === previous.nowMs);
+            if (previous?.releasePending && !adopting) {
+                releaseEntry(key, previous);
+                previous.input = normalized;
+            }
             const entry = ensureEntry(key, normalized, options);
+            entry.releasePending = false;
             let subscribed = true;
             entry.listeners.add(listener);
             entry.refCount += 1;
-            if (entry.refCount === 1) {
+            if (entry.refCount === 1 && !adopting) {
                 entry.unsubscribeRecovery = config.subscribeRecovery?.(entry.input, revalidate => {
                     if (entry.refCount <= 0) return;
                     // Recovery may precede the old transport's final failed reply. Allow that
@@ -537,16 +573,14 @@ export function createSharedSubscriptionStore<
                 if (entries.get(key) !== entry) return;
                 entry.refCount -= 1;
                 if (entry.refCount <= 0) {
-                    entry.unsubscribeRecovery?.();
-                    entry.unsubscribeRecovery = null;
-                    entry.abortController?.abort();
-                    setRefreshing(entry, false);
-                    stopWatch(entry);
-                    if (!config.retainState) {
-                        entry.unsubscribeRetirement?.();
-                        entry.unsubscribeRetirement = null;
-                        entries.delete(key);
-                    }
+                    entry.releasePending = true;
+                    // React commits cleanup and acquisition synchronously. Release after
+                    // that stack, letting a same-commit consumer adopt the in-flight work.
+                    queueMicrotask(() => {
+                        if (entries.get(key) === entry && entry.releasePending && entry.refCount === 0) {
+                            releaseEntry(key, entry);
+                        }
+                    });
                 }
             };
         },

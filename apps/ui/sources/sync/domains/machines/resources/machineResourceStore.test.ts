@@ -141,6 +141,7 @@ describe('machine resources subscription owner', () => {
       expect(open).toHaveBeenCalledTimes(1);
       expect(h.watchClient).not.toHaveBeenCalled();
       release();
+      await Promise.resolve();
       expect(open.mock.calls[0]?.[0].signal?.aborted).toBe(true);
       await vi.advanceTimersByTimeAsync(60_000);
       held.deliver?.(sample(Date.now()));
@@ -899,6 +900,7 @@ describe('machine resources subscription owner', () => {
     releaseA();
     expect(h.watches.at(-1)?.input.signal?.aborted).toBe(false);
     releaseB();
+    await Promise.resolve();
     expect(h.watches.at(-1)?.input.signal?.aborted).toBe(true);
     expect(h.store.getState(key)).toBe(after);
     h.store.reset();

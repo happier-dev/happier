@@ -80,6 +80,7 @@ describe('Machine Scheduled shared consumption', () => {
     expect(reads).toBe(1);
     expect(store.getState(key).snapshot?.sources).toMatchObject([{ kind: 'unavailable', reason: 'permission_denied' }]);
     first(); second();
+    await Promise.resolve();
     expect(watchSignal?.aborted).toBe(true);
     store.reset(); parked.resolve({ kind: 'unchanged' });
   });

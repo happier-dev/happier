@@ -236,6 +236,7 @@ describe('shared local-service inventory store', () => {
         await vi.waitFor(() => expect(watchSignals).toHaveLength(1));
         const heldRows = selectLocalServiceInventoryRows(getLocalServiceInventoryState(key));
         release();
+        await Promise.resolve();
         expect(watchSignals[0]?.aborted).toBe(true);
         expect(selectLocalServiceInventoryRows(getLocalServiceInventoryState(key))).toEqual(heldRows);
         expect(selectLocalServiceInventoryRows(getLocalServiceInventoryState({ ...key, accountId: 'account-b' }))).toEqual([]);
@@ -255,6 +256,7 @@ describe('shared local-service inventory store', () => {
         expect(getLocalServiceInventoryState(key).generatedAt).toBe(2_000);
         expect(selectLocalServiceInventoryRows(getLocalServiceInventoryState(key))).toEqual([]);
         reopen();
+        await Promise.resolve();
         expect(watchSignals[1]?.aborted).toBe(true);
     });
 
@@ -340,6 +342,7 @@ describe('shared local-service inventory store', () => {
             const release = subscribeLocalServiceInventoryStore(key, () => {});
             await vi.waitFor(() => expect(methods()).toHaveLength(show + 1));
             release();
+            await Promise.resolve();
         }
         expect(scans()).toBe(0);
         const release = subscribeLocalServiceInventoryStore(key, () => {});

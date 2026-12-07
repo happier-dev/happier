@@ -235,6 +235,7 @@ describe('shared local-service launcher store', () => {
             await vi.waitFor(() => expect(watches).toHaveLength(1));
             expect(rows()[0]?.status).toBe('stopped');
             release();
+            await Promise.resolve();
             expect(watches[0]?.signal.aborted).toBe(true);
             release = subscribeLocalServiceLauncherStore(key, () => {});
             await vi.waitFor(() => expect(watches).toHaveLength(2));
@@ -317,6 +318,7 @@ describe('shared local-service launcher store', () => {
         const heldRows = selectLocalServiceLaunchTargets(getLocalServiceLauncherState(key));
         const initialReads = rpc.launcher.mock.calls.length;
         release();
+        await Promise.resolve();
         expect(watchSignals[0]?.aborted).toBe(true);
         expect(selectLocalServiceLaunchTargets(getLocalServiceLauncherState(key))).toEqual(heldRows);
         expect(selectLocalServiceLaunchTargets(getLocalServiceLauncherState({ ...key, accountId: 'account-b' }))).toEqual([]);
@@ -334,6 +336,7 @@ describe('shared local-service launcher store', () => {
         expect(rpc.launcher).toHaveBeenCalledTimes(initialReads + 1);
         expect(selectLocalServiceLaunchTargets(getLocalServiceLauncherState(key))).toEqual([]);
         reopen();
+        await Promise.resolve();
         expect(watchSignals[1]?.aborted).toBe(true);
     });
 
@@ -356,6 +359,7 @@ describe('shared local-service launcher store', () => {
         await vi.waitFor(() => expect(watchSignals).toHaveLength(1));
         await flushMicrotasks();
         release();
+        await Promise.resolve();
         expect(watchSignals[0]?.aborted).toBe(true);
         const closedCalls = rpc.machine.mock.calls.length;
         publishLocalServiceLauncherSnapshot(binding, { ...snapshot, updatedAt: 2_000, targets: [] });
@@ -371,6 +375,7 @@ describe('shared local-service launcher store', () => {
         await vi.waitFor(() => expect(readLocalServiceLauncherSnapshotTime(getLocalServiceLauncherState(key))).toBe(4_000));
         expect(rpc.launcher).toHaveBeenCalledTimes(readsBeforeReopen + 1);
         reopen();
+        await Promise.resolve();
         expect(watchSignals.every(signal => signal.aborted)).toBe(true);
     });
 

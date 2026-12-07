@@ -147,12 +147,13 @@ describe('machine process subscription and cleanup selection', () => {
         await settle();
         expect(store.getState(key)).toMatchObject({ status: 'error', answer: next });
         a(); b();
+        await Promise.resolve();
         expect(store.getState(key).answer).toBe(next);
         const resumed = store.demand(key);
         await settle();
         expect(reads).toBe(2);
         expect(watches.at(-1)?.input.signal?.aborted).toBe(false);
-        resumed(); expect(watches.at(-1)?.input.signal?.aborted).toBe(true);
+        resumed(); await Promise.resolve(); expect(watches.at(-1)?.input.signal?.aborted).toBe(true);
         store.reset();
     });
     it('asks for history newer than the series it holds and joins only that delta, keeping idle series and the hour window', async () => {
