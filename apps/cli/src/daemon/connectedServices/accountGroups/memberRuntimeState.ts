@@ -464,10 +464,13 @@ export function buildObservedFailureMemberRuntimeState(input: Readonly<{
         : {}),
     };
   }
-  if (input.reason === 'permission_denied' && input.limitCategory === 'plan_invalid') {
+  if (input.reason === 'plan' || (input.reason === 'permission_denied' && input.limitCategory === 'plan_invalid')) {
     return {
       ...state,
-      planUnavailableUntilMs: resolvePlanInvalidRetryAtMs(input.retryAtMs, input.observedAtMs),
+      planUnavailableUntilMs: resolveLimiterRetryAtMs(
+        resolvePlanInvalidRetryAtMs(input.retryAtMs, input.observedAtMs),
+        newerObservation ? numberOrNull(existing.planUnavailableUntilMs) : null,
+      ),
     };
   }
   switch (input.reason) {
@@ -510,8 +513,6 @@ export function buildObservedFailureMemberRuntimeState(input: Readonly<{
           observedAtMs: input.observedAtMs,
         }),
       };
-    case 'plan':
-      return { ...state, planUnavailableUntilMs: resolvePlanInvalidRetryAtMs(input.retryAtMs, input.observedAtMs) };
     case 'validation':
       return { ...state, validationBlockedUntilMs: input.retryAtMs };
     default:

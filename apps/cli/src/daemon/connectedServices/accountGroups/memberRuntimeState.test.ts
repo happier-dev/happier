@@ -116,6 +116,22 @@ it('retains the newer exclusion when replaying an older rejection of the same mo
   })).toEqual(newer);
 });
 
+it.each(['plan', 'permission_denied'])('preserves the newer account-wide plan deadline on older %s replay', reason => {
+  const failure = {
+    existing: null, policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1,
+    reason,
+    limitCategory: 'plan_invalid',
+    quotaScope: 'provider',
+    retryAtMs: null,
+    planType: null,
+    observedAtMs: 20_000,
+  };
+  const newer = buildObservedFailureMemberRuntimeState(failure);
+  expect(buildObservedFailureMemberRuntimeState({
+    ...failure, existing: newer, observedAtMs: 1_000,
+  })).toEqual(newer);
+});
+
 describe('buildObservedFailureMemberRuntimeState', () => {
   it('restores a usage cooldown from the original failure time when the provider supplied no reset', () => {
     const failure = {
