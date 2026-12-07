@@ -53,6 +53,7 @@ import {
     rememberOrdinaryNewSessionDraftId,
     useOrdinaryNewSessionDraftId,
 } from '@/sync/domains/state/newSessionTargetUiState';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useAccountInventoryDemand, useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSetting } from '@/sync/store/hooks';
 import {
     ServerCredentialAccountScopeBindingProvider,
@@ -224,8 +225,27 @@ function NewSessionContent(props: Readonly<{
     // solid ground, so Look is one of its quiet icons there; the centred desktop row floats over the live
     // picture and keeps the glass chip.
     const floatingComposer = useNewSessionFloatingComposer(props.presentation);
+    const presented = useLayoutPresentationActive();
+    const embeddedHost = useNewSessionEmbeddedHost();
     const renderDraftActions = props.renderStatusTrailingActions;
-    const hostActions = useNewSessionEmbeddedHost()?.statusTrailingActions;
+    const hostActions = embeddedHost?.statusTrailingActions;
+    // Keep the composer mounted and its local draft state intact while hidden,
+    // suspending live store subscriptions and effects via React.Activity when
+    // a web surface without dock-owned document retirement (e.g., Home tab behind
+    // /reviews, /discussions, /machines, or a background /new tab) is not presented.
+    // Docked hosts own their own suspension/retirement lifecycle via `documentActive`,
+    // and native stack routes stay visible for swipe-back gestures.
+    const supportsActivityHiding = embeddedHost?.documentActive === undefined && Platform.OS === 'web';
+    const shouldHideActivity = supportsActivityHiding && !presented;
+    const [activityHidden, setActivityHidden] = React.useState(shouldHideActivity);
+    if (!shouldHideActivity && activityHidden) {
+        setActivityHidden(false);
+    }
+    React.useEffect(() => {
+        if (shouldHideActivity) {
+            setActivityHidden(true);
+        }
+    }, [shouldHideActivity]);
     const renderStatusTrailingActions = React.useMemo(() => (
         floatingComposer || hostActions
             ? (state: Parameters<NewSessionStatusTrailingActions>[0]) => (
@@ -240,11 +260,21 @@ function NewSessionContent(props: Readonly<{
             : renderDraftActions
     ), [floatingComposer, hostActions, renderDraftActions]);
 
+    const body = props.presentation === 'screen' ? (
+        <AtmosphereSurfaceFrame surface="new-session" showLook={!floatingComposer}>
+            <NewSessionScreenInner {...props} renderStatusTrailingActions={renderStatusTrailingActions} />
+        </AtmosphereSurfaceFrame>
+    ) : (
+        <NewSessionScreenInner {...props} renderStatusTrailingActions={renderStatusTrailingActions} />
+    );
+
     return (
         <NewSessionScreenPortalScope presentation={props.presentation}>
-            {props.presentation === 'screen' ? <AtmosphereSurfaceFrame surface="new-session" showLook={!floatingComposer}>
-                <NewSessionScreenInner {...props} renderStatusTrailingActions={renderStatusTrailingActions} />
-            </AtmosphereSurfaceFrame> : <NewSessionScreenInner {...props} renderStatusTrailingActions={renderStatusTrailingActions} />}
+            {supportsActivityHiding ? (
+                <React.Activity mode={activityHidden ? 'hidden' : 'visible'}>
+                    {body}
+                </React.Activity>
+            ) : body}
         </NewSessionScreenPortalScope>
     );
 }
@@ -276,8 +306,9 @@ export function NewSessionScreen(props: NewSessionScreenProps) {
         draftServerId?: string;
         draftAccountId?: string;
     }>();
+    const presented = useLayoutPresentationActive();
     // New Session picks a Machine, a Project and a recent Session folder: a launch to it reads them with it.
-    useAccountInventoryDemand(['sessions', 'machines', 'projectRows']);
+    useAccountInventoryDemand(['sessions', 'machines', 'projectRows'], presented);
     const activeDraftScope = useActiveServerAccountScope();
     const activeLifetime = useActiveServerAccountScopeLifetime();
     const creationProfile = useNewSessionHostCreationProfile();

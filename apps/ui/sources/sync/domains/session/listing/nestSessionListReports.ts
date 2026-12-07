@@ -7,8 +7,104 @@ import { areSessionListRowParentContextsEqual, type SessionListRowParentContextF
 type WorkItem = Exclude<SessionListIndexItem, { type: 'header' }>;
 type SessionItem = Extract<WorkItem, { type: 'session' }>;
 
-type OlderSessionRows = ReadonlyMap<string, Readonly<{ rows: readonly SessionItem[] }>>;
-const OLDER_SESSION_AGE_MS = 24 * 60 * 60 * 1_000;
+export type OlderSessionRows = ReadonlyMap<string, Readonly<{ rows: readonly SessionItem[] }>>;
+export const OLDER_SESSION_AGE_MS = 24 * 60 * 60 * 1_000;
+export const EMPTY_OLDER_SESSION_ROWS: OlderSessionRows = new Map();
+
+export function areOlderSessionRowsEqual(
+    previous: OlderSessionRows | null,
+    next: OlderSessionRows | null,
+): boolean {
+    if (previous === next) return true;
+    if (!previous || !next || previous.size !== next.size) return false;
+    for (const [key, nextGroup] of next) {
+        const prevGroup = previous.get(key);
+        if (!prevGroup || prevGroup.rows.length !== nextGroup.rows.length) return false;
+        for (let i = 0; i < nextGroup.rows.length; i += 1) {
+            if (prevGroup.rows[i] !== nextGroup.rows[i]) return false;
+        }
+    }
+    return true;
+}
+
+export type OlderSessionIntrinsicFact =
+    | Readonly<{ kind: 'excluded' }>
+    | Readonly<{ kind: 'too_recent'; settledAt: number }>
+    | Readonly<{ kind: 'eligible'; settledAt: number }>;
+
+export type OlderSessionIntrinsicScreening = Readonly<{
+    /**
+     * Pre-screened session items (with preserving headers only where needed) belonging to groups
+     * with >=2 intrinsically eligible older rows at screening time.
+     */
+    eligibleItems: readonly SessionListIndexItem[];
+    /** Intrinsic settledAt by node id for every eligible item. */
+    settledAtByNodeId: ReadonlyMap<string, number>;
+    /** Earliest timestamp when any currently-<24h inactive settled row could age into eligibility. */
+    earliestFutureEligibilityMs: number;
+}>;
+
+const EMPTY_SETTLED_AT_BY_NODE_ID: ReadonlyMap<string, number> = new Map();
+export const EMPTY_OLDER_SESSION_INTRINSIC_SCREENING: OlderSessionIntrinsicScreening = Object.freeze({
+    eligibleItems: Object.freeze([]),
+    settledAtByNodeId: EMPTY_SETTLED_AT_BY_NODE_ID,
+    earliestFutureEligibilityMs: Number.POSITIVE_INFINITY,
+});
+
+/**
+ * Intrinsic older-row screening independent of active selection and MRU focus order.
+ * Allows session switches to skip re-evaluating status facts across every listed row.
+ */
+export function buildOlderSessionIntrinsicScreening(input: Readonly<{
+    items: readonly SessionListIndexItem[];
+    nowMs: number;
+    readIntrinsicFacts: (item: SessionItem, nowMs: number) => OlderSessionIntrinsicFact;
+}>): OlderSessionIntrinsicScreening {
+    let earliestFutureEligibilityMs = Number.POSITIVE_INFINITY;
+    const grouped = new Map<string, { header?: Extract<SessionListIndexItem, { type: 'header' }>; rows: Array<{ item: SessionItem; nodeId: string; settledAt: number }> }>();
+    let currentHeader: Extract<SessionListIndexItem, { type: 'header' }> | undefined;
+    let headerKey: string | undefined;
+
+    for (const item of input.items) {
+        if (item.type === 'header') {
+            currentHeader = item;
+            headerKey = item.groupKey ?? buildSessionListIndexNodeId(item);
+            continue;
+        }
+        if (item.type !== 'session' || isSessionListShortcutOccurrence(item)) continue;
+        const key = item.groupKey ?? headerKey;
+        if (key === undefined || item.reportsParent) continue;
+        const fact = input.readIntrinsicFacts(item, input.nowMs);
+        if (fact.kind === 'too_recent') {
+            const eligibleAt = fact.settledAt + OLDER_SESSION_AGE_MS;
+            if (eligibleAt < earliestFutureEligibilityMs) earliestFutureEligibilityMs = eligibleAt;
+            continue;
+        }
+        if (fact.kind !== 'eligible') continue;
+        let bucket = grouped.get(key);
+        if (!bucket) {
+            bucket = { header: item.groupKey === undefined ? currentHeader : undefined, rows: [] };
+            grouped.set(key, bucket);
+        }
+        bucket.rows.push({ item, nodeId: buildSessionListIndexNodeId(item), settledAt: fact.settledAt });
+    }
+
+    const eligibleItems: SessionListIndexItem[] = [];
+    const settledAtByNodeId = new Map<string, number>();
+    for (const bucket of grouped.values()) {
+        if (bucket.rows.length < 2) continue;
+        if (bucket.header) eligibleItems.push(bucket.header);
+        for (const entry of bucket.rows) {
+            eligibleItems.push(entry.item);
+            settledAtByNodeId.set(entry.nodeId, entry.settledAt);
+        }
+    }
+
+    if (eligibleItems.length === 0 && earliestFutureEligibilityMs === Number.POSITIVE_INFINITY) {
+        return EMPTY_OLDER_SESSION_INTRINSIC_SCREENING;
+    }
+    return { eligibleItems, settledAtByNodeId, earliestFutureEligibilityMs };
+}
 
 /**
  * Projects the rows a group can place behind its older-work disclosure. While
@@ -50,7 +146,7 @@ export function projectOlderSessionRows(input: Readonly<{
     for (const [key, group] of groups) {
         if (group.rows.length < 2) groups.delete(key);
     }
-    return groups;
+    return groups.size === 0 ? EMPTY_OLDER_SESSION_ROWS : groups;
 }
 
 /** Only an admitted Agent start makes the origin Session the Run's list parent. */

@@ -69,6 +69,7 @@ type SessionReachableDisplay = Readonly<{
 
 const EMPTY_PINNED_KEY_SET: ReadonlySet<string> = new Set();
 const EMPTY_SESSION_LIST_ROW_RENDERABLES_BY_KEY = new Map<string, SessionListRenderableSession>() as ReadonlyMap<string, SessionListRenderableSession>;
+const EMPTY_ROW_VIEW_MODELS: ReadonlyArray<SessionListRowViewModel | null> = Object.freeze([]);
 
 function reuseEqualReadonlyMap<K, V>(
     previous: ReadonlyMap<K, V> | null,
@@ -578,12 +579,16 @@ export function useSessionListRenderModels(input: Readonly<{
         headerState: baseProjectHeaderState,
         machinesById: input.machineDisplayById, active: input.rowSubscriptionKeys?.size !== 0 });
 
-    const rowViewModels = React.useMemo(() => {
-        if (!deriveRowViewModels) {
-            return listItems.length === 0
-                ? [] as ReadonlyArray<SessionListRowViewModel | null>
-                : listItems.map(() => null);
-        }
+    const deferredRowViewModels = React.useMemo<ReadonlyArray<SessionListRowViewModel | null>>(
+        () => (deriveRowViewModels
+            ? EMPTY_ROW_VIEW_MODELS
+            : listItems.length === 0
+                ? EMPTY_ROW_VIEW_MODELS
+                : listItems.map(() => null)),
+        [deriveRowViewModels, listItems.length],
+    );
+    const liveRowViewModels = React.useMemo(() => {
+        if (!deriveRowViewModels) return EMPTY_ROW_VIEW_MODELS;
         return measureSessionListRenderDerivation(
             'ui.sessionsList.render.selectedMapping',
             () => ({
@@ -632,13 +637,18 @@ export function useSessionListRenderModels(input: Readonly<{
         sessionReachabilitySummary.displayByKey,
         sessionReachabilitySummary.displayById,
     ]);
-    const selectionScopeRowViewModels = React.useMemo(() => {
-        if (!deriveRowViewModels) {
-            return selectionScopeListItems.length === 0
-                ? [] as ReadonlyArray<SessionListRowViewModel | null>
-                : selectionScopeListItems.map(() => null);
-        }
-        if (selectionScopeListItems.length === 0) return [] as ReadonlyArray<SessionListRowViewModel | null>;
+    const rowViewModels = deriveRowViewModels ? liveRowViewModels : deferredRowViewModels;
+
+    const deferredSelectionScopeRowViewModels = React.useMemo<ReadonlyArray<SessionListRowViewModel | null>>(
+        () => (deriveRowViewModels
+            ? EMPTY_ROW_VIEW_MODELS
+            : selectionScopeListItems.length === 0
+                ? EMPTY_ROW_VIEW_MODELS
+                : selectionScopeListItems.map(() => null)),
+        [deriveRowViewModels, selectionScopeListItems.length],
+    );
+    const liveSelectionScopeRowViewModels = React.useMemo(() => {
+        if (!deriveRowViewModels || selectionScopeListItems.length === 0) return EMPTY_ROW_VIEW_MODELS;
         return buildSessionListRowViewModels({
             audiencePresentationsBySessionKey: audience.presentationsBySessionKey,
             listItems: selectionScopeListItems,
@@ -680,6 +690,7 @@ export function useSessionListRenderModels(input: Readonly<{
         sessionReachabilitySummary.displayById,
         sessionReachabilitySummary.displayByKey,
     ]);
+    const selectionScopeRowViewModels = deriveRowViewModels ? liveSelectionScopeRowViewModels : deferredSelectionScopeRowViewModels;
 
     const nextRuntimeFreshnessAtMs = React.useMemo(() => {
         if (!deriveRowViewModels) return null;

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { projectOlderSessionRows } from '@/sync/domains/session/listing/nestSessionListReports';
+import { areOlderSessionRowsEqual, projectOlderSessionRows } from '@/sync/domains/session/listing/nestSessionListReports';
 
 type FocusTarget = Readonly<{
     matches?: (selector: string) => boolean;
@@ -116,10 +116,11 @@ export function useSessionListOlderRows(
     const rows = React.useMemo(() => {
         if (!dataActive) return previous.current;
         if (!input) return null;
-        return projectOlderSessionRows({
+        const next = projectOlderSessionRows({
             ...input, nowMs: input.nowMs ?? Date.now(),
             ...(held && previous.current ? { frozen: previous.current } : {}),
         });
+        return areOlderSessionRowsEqual(previous.current, next) ? previous.current : next;
     }, [dataActive, input, held]);
     React.useLayoutEffect(() => {
         if (dataActive) previous.current = rows;
