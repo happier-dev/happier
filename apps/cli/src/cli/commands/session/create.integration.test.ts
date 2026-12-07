@@ -58,6 +58,7 @@ describe('happier session create (integration)', () => {
   let machineKeySeed: Uint8Array;
   let observedInitialMessageRpc = false;
   let observedSpawnBody: Record<string, unknown> | null = null;
+  let spawnCount = 0;
   let sessionGetAttempts = 0;
   let sessionGetNotFoundUntil = 0;
   let callerSessionGetAttempts = 0;
@@ -87,6 +88,7 @@ describe('happier session create (integration)', () => {
     let metadataVersion = 0;
     observedInitialMessageRpc = false;
     observedSpawnBody = null;
+    spawnCount = 0;
     sessionGetAttempts = 0;
     sessionGetNotFoundUntil = 0;
     callerSessionGetAttempts = 0;
@@ -104,10 +106,22 @@ describe('happier session create (integration)', () => {
         const chunks: Buffer[] = [];
         for await (const c of req) chunks.push(Buffer.from(c));
         observedSpawnBody = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+        spawnCount += 1;
 
         res.statusCode = 200;
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify({ success: true, sessionId }));
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/spawn-session/resolve') {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(Buffer.from(chunk));
+        const { spawnNonce } = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify(typeof spawnNonce === 'string' && spawnNonce === observedSpawnBody?.spawnNonce
+          ? { success: true, status: 'success', sessionId }
+          : { success: true, status: 'not_found' }));
         return;
       }
 
@@ -298,17 +312,65 @@ describe('happier session create (integration)', () => {
     { defaultBackendTargetKey: 'acpBackend:review-bot', explicit: [], expected: { kind: 'configuredAcpBackend', backendId: 'review-bot' } },
     { defaultBackendTargetKey: 'acpBackend:review-bot', explicit: ['--backend', 'agent:claude'], expected: { kind: 'builtInAgent', agentId: 'claude' } },
   ])('uses the profile target through real spawn transport ($defaultBackendTargetKey, explicit=$explicit)', async ({ defaultBackendTargetKey, explicit, expected }) => {
-    profiles = [AIBackendProfileSchema.parse({ id: 'work', name: 'Work', defaultBackendTargetKey })];
+    profiles = [AIBackendProfileSchema.parse({ id: 'work', name: 'Work profile', defaultBackendTargetKey })];
     const { handleSessionCommand } = await import('./index');
     const output = captureConsoleJsonOutput();
     try {
-      await handleSessionCommand(['create', '--launch-profile', 'work', ...explicit, '--json'], {
+      await handleSessionCommand(['create', '--launch-profile', 'WORK PROFILE', ...explicit, '--json'], {
         readCredentialsFn: async () => ({ token: 'token_test', encryption: {
           type: 'dataKey', publicKey: deriveBoxPublicKeyFromSeed(machineKeySeed), machineKey: machineKeySeed,
         } }),
       });
       expect(output.json()).toMatchObject({ ok: true, kind: 'session_create' });
       expect(observedSpawnBody).toMatchObject({ backendTarget: expected, profileId: 'work' });
+    } finally {
+      output.restore();
+    }
+  });
+
+  it.each([
+    { profileIds: [], message: 'Unknown profile' },
+    { profileIds: ['work-1', 'work-2'], message: 'Ambiguous profile name' },
+  ])('refuses an unresolved profile name before dispatching a spawn ($message)', async ({ profileIds, message }) => {
+    profiles = profileIds.map(id => AIBackendProfileSchema.parse({ id, name: 'Work' }));
+    const { handleSessionCommand } = await import('./index');
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand(['create', '--backend', 'claude', '--launch-profile', 'Work', '--json'], {
+        readCredentialsFn: async () => ({ token: 'token_test', encryption: {
+          type: 'dataKey', publicKey: deriveBoxPublicKeyFromSeed(machineKeySeed), machineKey: machineKeySeed,
+        } }),
+      });
+      expect(output.json()).toMatchObject({
+        ok: false, kind: 'session_create', error: { code: 'invalid_arguments', message: expect.stringContaining(message) },
+      });
+      expect(observedSpawnBody).toBeNull();
+    } finally {
+      output.restore();
+    }
+  });
+
+  it('recovers a previous spawn attempt after its original profile name changes', async () => {
+    profiles = [AIBackendProfileSchema.parse({ id: 'work', name: 'Old profile name' })];
+    const { handleSessionCommand } = await import('./index');
+    const output = captureConsoleJsonOutput();
+    const deps = {
+      readCredentialsFn: async () => ({ token: 'token_test', encryption: {
+        type: 'dataKey' as const, publicKey: deriveBoxPublicKeyFromSeed(machineKeySeed), machineKey: machineKeySeed,
+      } }),
+    };
+    const argv = ['create', '--launch-profile', 'Old profile name', '--spawn-attempt-id', 'profile-attempt', '--json'];
+    try {
+      await handleSessionCommand(argv, deps);
+      expect(output.json()).toMatchObject({ ok: true, kind: 'session_create' });
+      output.logs.length = 0;
+      profiles = [AIBackendProfileSchema.parse({ id: 'work', name: 'Renamed profile' })];
+
+      await handleSessionCommand([...argv, '--resume-spawn-attempt'], deps);
+      expect(output.json()).toMatchObject({
+        ok: true, kind: 'session_create', data: { session: { id: 'sess_integration_create_123' } },
+      });
+      expect(spawnCount).toBe(1);
     } finally {
       output.restore();
     }

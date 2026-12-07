@@ -131,6 +131,7 @@ describe('parseSessionCreateSpawnOptions', () => {
       backendTargetKey: 'agent:claude',
       spawnAttemptId: null,
       resumeSpawnAttempt: false,
+      profileQuery: 'profile-1',
       actionInput: {
         path: '/repo',
         backendTargetKey: 'agent:claude',
@@ -140,7 +141,6 @@ describe('parseSessionCreateSpawnOptions', () => {
         modelId: 'claude-opus-4-8',
         permissionMode: 'acceptEdits',
         agentModeId: 'plan',
-        profileId: 'profile-1',
         environmentVariables: {
           FEATURE_FLAG: 'enabled',
           EMPTY_VALUE: '',
@@ -272,6 +272,6 @@ describe('parseSessionCreateSpawnOptions', () => {
     expect(parseSessionCreateSpawnOptions([
       '--backend', 'agent:codex',
       '--launch-profile', 'work',
-    ]).actionInput).toMatchObject({ profileId: 'work' });
+    ])).toMatchObject({ profileQuery: 'work' });
   });
 });

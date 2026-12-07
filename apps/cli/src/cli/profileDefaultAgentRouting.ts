@@ -33,20 +33,13 @@ export function resolveProfileRoutedBackendTarget(params: Readonly<{
   customProfiles: ReadonlyArray<AIBackendProfile>;
 }>): BackendTargetRefV1 | null {
   const resolved = resolveBackendProfile({ query: params.profileQuery, customProfiles: params.customProfiles });
-  if (!resolved.ok) return null;
-  const target = getProfileDefaultBackendTarget(resolved.profile);
-  if (target) assertProfileCompatibleWithBackendTarget(resolved.profile, target);
-  return target;
+  return resolved.ok ? resolveProfileDefaultBackendTarget(resolved.profile) : null;
 }
 
-export async function resolveProfileRoutedBackendTargetFromSettings(params: Readonly<{
-  profileQuery: string;
-  credentials: Credentials;
-}>): Promise<BackendTargetRefV1 | null> {
-  return resolveProfileRoutedBackendTarget({
-    profileQuery: params.profileQuery,
-    customProfiles: await fetchCustomProfilesForProfileRouting(params.credentials),
-  });
+export function resolveProfileDefaultBackendTarget(profile: AIBackendProfile): BackendTargetRefV1 | null {
+  const target = getProfileDefaultBackendTarget(profile);
+  if (target) assertProfileCompatibleWithBackendTarget(profile, target);
+  return target;
 }
 
 export async function prepareProfileSessionStart(params: Readonly<{

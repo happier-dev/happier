@@ -20,6 +20,7 @@ import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchAllMessages, fetchSessionV2, type SessionMessageRow } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
 import { enqueueEncryptedUiTextMessage } from '../../src/testkit/uiMessages';
+import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 
 import { resolveAcpSdkTestRuntime } from "../../src/testkit/providers/acpSdkTestRuntime";
 
@@ -660,9 +661,10 @@ describe('wake/resume: first message processed', () => {
     server = null;
   });
 
-  it('applies a saved profile before the first prompt when spawn supplies only its ID', async () => {
-    const testDir = run.testDir('fresh-first-message-with-saved-profile');
+  it.each(['id', 'display name'] as const)('applies a saved profile before the first prompt when selected by %s', async (selection) => {
+    const testDir = run.testDir(selection === 'id' ? 'fresh-first-message-with-saved-profile-id' : 'fresh-first-message-with-saved-profile-name');
     const profileId = 'claude-config-profile';
+    const profileName = 'Claude test configuration';
     const claudeConfigDir = resolve(testDir, 'profile-claude-config');
     await mkdir(claudeConfigDir, { recursive: true });
     const harness = await startWakeHarness({
@@ -670,7 +672,7 @@ describe('wake/resume: first message processed', () => {
       accountSettings: {
         profiles: [{
           id: profileId,
-          name: 'Claude test configuration',
+          name: profileName,
           compatibilityByTargetKey: { 'agent:claude': true },
           environmentVariables: [{ name: 'CLAUDE_CONFIG_DIR', value: claudeConfigDir }],
           createdAt: 0,
@@ -681,21 +683,21 @@ describe('wake/resume: first message processed', () => {
     server = harness.server;
     daemon = harness.daemon;
 
-    const spawn = await daemonControlPostJson<{ success: boolean; sessionId?: string }>({
-      port: daemon.state.httpPort,
-      path: '/spawn-session',
-      controlToken: daemon.state.controlToken,
-      body: {
-        directory: harness.workspaceDir,
-        backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
-        terminal: { mode: 'plain' },
-        profileId,
-      },
+    const spawn = await runCliJson({
+      testDir,
+      cliHomeDir: harness.daemonHomeDir,
+      serverUrl: server.baseUrl,
+      webappUrl: server.baseUrl,
+      env: process.env,
+      label: 'session-create-profile',
+      args: [
+        'session', 'create', '--path', harness.workspaceDir, '--backend', 'claude',
+        '--launch-profile', selection === 'id' ? profileId : profileName, '--terminal-json', '{"mode":"plain"}', '--json',
+      ],
     });
-    expect(spawn.status).toBe(200);
-    expect(spawn.data.success).toBe(true);
-    const sessionId = spawn.data.sessionId;
-    if (!sessionId) throw new Error('Missing sessionId from daemon spawn-session');
+    expect(spawn).toMatchObject({ ok: true, kind: 'session_create', data: { session: { id: expect.any(String) } } });
+    const sessionId = isRecord(spawn.data) && isRecord(spawn.data.session) ? spawn.data.session.id : null;
+    if (typeof sessionId !== 'string' || !sessionId) throw new Error('Missing session ID from session create');
 
     const prompt = `E2E_PROFILE_FIRST_PROMPT_${randomBytes(8).toString('hex')}`;
     await seedBaselineTurn({ harness, providerCase: WAKE_PROVIDER_CASES[0], sessionId, prompt });
