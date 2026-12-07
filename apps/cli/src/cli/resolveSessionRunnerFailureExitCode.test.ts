@@ -1,6 +1,9 @@
 import { expect, it, vi } from 'vitest';
+import { SessionModelSelectionResolutionError } from '@happier-dev/protocol/providers/model-selection';
 
 import { reportSessionRunnerFailure } from './resolveSessionRunnerFailureExitCode';
+import { readHostedSessionScope, runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { readSessionRunnerFailureCause } from '@/session/shared/spawnSessionContract';
 import { logger } from '@/ui/logger';
 import { PluginError } from '@happier-dev/plugin-sdk';
 
@@ -37,4 +40,29 @@ it('records code-only phase evidence for a refused continuation before exit 78',
     }));
     expect(JSON.stringify(log.mock.calls)).not.toMatch(/private-|PRIVATE_SENTINEL/);
   } finally { log.mockRestore(); fatal.mockRestore(); }
+});
+
+it('preserves the typed model-selection refusal on hosted and process runner exits', () => {
+  const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const log = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+  const fatal = vi.spyOn(logger, 'fatal').mockImplementation(() => {});
+  const error = new SessionModelSelectionResolutionError('model_selection_agent_target_mismatch');
+  const expected = {
+    code: error.code,
+    phase: 'client_start',
+    failureReason: 'model_selection_invalid',
+  };
+  try {
+    runAddedHostedSession({ environment: {}, workingDirectory: process.cwd(), end: () => {} }, () => {
+      expect(reportSessionRunnerFailure(error)).toBe(1);
+      expect(readHostedSessionScope()?.failureCause).toMatchObject(expected);
+    });
+    stderr.mockClear();
+    expect(reportSessionRunnerFailure(error)).toBe(1);
+    expect(readSessionRunnerFailureCause(stderr.mock.calls.flat().join('\n'))).toMatchObject(expected);
+  } finally {
+    stderr.mockRestore();
+    log.mockRestore();
+    fatal.mockRestore();
+  }
 });

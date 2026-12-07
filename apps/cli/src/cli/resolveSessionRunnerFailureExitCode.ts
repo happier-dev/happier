@@ -4,6 +4,8 @@ import { isPluginError } from '@happier-dev/plugin-sdk';
 import { logger } from '@/ui/logger';
 import { classifyPrimarySessionRuntimeIssue, readSessionPreparationFailureDiagnostic } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
+import { SessionModelSelectionResolutionError } from '@happier-dev/protocol/providers/model-selection';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import { inspectOwnErrorCodeDataProperty } from '@/agent/runtime/session/process/agentRuntimeBridgeError';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { writeConsoleErrorBestEffort } from '@/utils/writeConsoleBestEffort';
@@ -40,7 +42,11 @@ export function resolveSessionRunnerFailureExitCode(error: unknown): number {
 /** Report the command failure and preserve its existing supervised process exit. */
 export function reportSessionRunnerFailure(error: unknown): number {
   const exitCode = resolveSessionRunnerFailureExitCode(error);
-  const { originalCode, failureCause } = readSessionPreparationFailureDiagnostic(error);
+  const { originalCode, failureCause: preparationCause } = readSessionPreparationFailureDiagnostic(error);
+  const failureCause: SessionRuntimeIssueV1['failureCause'] = preparationCause
+    ?? (error instanceof SessionModelSelectionResolutionError
+      ? { code: error.code, phase: 'client_start', failureReason: 'model_selection_invalid' }
+      : undefined);
   const scope = readHostedSessionScope();
   if (scope?.end && failureCause) scope.failureCause = failureCause;
   if (failureCause) writeConsoleErrorBestEffort(formatSessionRunnerFailureCause(failureCause));

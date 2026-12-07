@@ -1,5 +1,4 @@
-import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { BackendTargetRefV2InputSchema, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { BackendTargetRefV2InputSchema, resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { resolveSessionModelSelectionInputRefV1, SessionModelSelectionResolutionError, SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/model-selection';
 import { SessionModelSelectionSchema, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -30,9 +29,7 @@ export function resolveSessionStartModelSelection(params: Readonly<{
 }>): SessionModelSelection | undefined {
   const legacyModelId = params.legacyModelId;
   if (!params.canonicalSelection && typeof legacyModelId !== 'string' && !params.fallbackSelection) return undefined;
-  const agentTargetKey = buildBackendTargetKeyV2(readBackendTargetRefV2(
-    BackendTargetRefV2InputSchema.parse(params.backendTarget),
-  ));
+  const agentTargetKey = resolveBackendTargetKeyV2(BackendTargetRefV2InputSchema.parse(params.backendTarget));
   if (params.canonicalSelection) {
     const selection = SessionModelSelectionSchema.parse(params.canonicalSelection);
     if (selection.ref.agentTargetKey !== agentTargetKey) {
