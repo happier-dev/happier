@@ -2,7 +2,8 @@
 import React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { DEFAULT_AGENT_ID } from '@happier-dev/agents';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 
 import {
@@ -38,6 +39,8 @@ import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeatu
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import type { Socket } from 'socket.io-client';
 import type { ApiUpdateContainer } from '@/sync/api/types/apiTypes';
+import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 
 const NOW_MS = 1_000_000;
 const SESSION_ID = 'global-voice-after-end';
@@ -47,6 +50,7 @@ const permissionRpc = vi.hoisted(() => vi.fn(async (_request: Readonly<{
     serverUrl: string | undefined; method: string; params: unknown;
 }>) => undefined));
 const routerPush = vi.hoisted(() => vi.fn());
+const resumeRpc = vi.hoisted(() => vi.fn());
 const initialState = storage.getState();
 let home: Awaited<ReturnType<typeof serveSessionActionHome>>;
 let serverIdA: string;
@@ -55,6 +59,7 @@ let retrySessionHttp: ReturnType<typeof createSessionMetadataHttpBoundary> | nul
 let retrySessionReadCount = 0;
 let externalQuestionSession: Session | null = null;
 let externalQuestionFeatures: ReturnType<typeof createRootLayoutFeaturesResponse> | null = null;
+let resumeMachineAvailable = false;
 const connectedSockets = new Set<Socket>();
 
 vi.mock('react-native', async () => {
@@ -96,6 +101,11 @@ installDisconnectedServerSocketBoundary((socket, serverUrl) => {
         if (!payload || typeof payload !== 'object' || !('method' in payload)
             || typeof payload.method !== 'string' || !('params' in payload)) throw new Error('Expected Socket RPC request');
         const method = payload.method;
+        if ([RPC_METHODS.SPAWN_HAPPY_SESSION, RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE]
+            .some(allowed => method.endsWith(`:${allowed}`))) return { ok: true, result: await resumeRpc() };
+        if (method.endsWith(`:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`)) {
+            return { ok: false, error: RPC_ERROR_CODES.METHOD_NOT_FOUND, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND };
+        }
         if (![RPC_METHODS.SESSION_PERMISSION_RESPOND, RPC_METHODS.SESSION_USER_ACTION_ANSWER]
             .some(allowed => method.endsWith(`:${allowed}`))) throw new Error('Unexpected request in Inbox fixture');
         await permissionRpc({ serverUrl, method: payload.method, params: payload.params });
@@ -182,6 +192,7 @@ describe('global Voice post-End permission custody', () => {
         retrySessionReadCount = 0;
         externalQuestionSession = null;
         externalQuestionFeatures = null;
+        resumeMachineAvailable = false;
         connectedSockets.clear();
         const sessionHttp = createSessionMetadataHttpBoundary(() => externalQuestionSession
             ? { ...storage.getState().sessions, [externalQuestionSession.id]: externalQuestionSession } : storage.getState().sessions);
@@ -207,6 +218,10 @@ describe('global Voice post-End permission custody', () => {
                 { key: 'a', serverUrl: 'https://a.example.test', accountId: 'account-a', currentAccount: true },
             ],
             route: request => {
+                if (resumeMachineAvailable && request.path === '/v1/machines/read-batch') {
+                    return createMachineReadBatchResponseFixture(request.body, id => id === 'shared-machine'
+                        ? createPlainMachineRowFixture({ id, accountId: 'account-a' }) : null);
+                }
                 if (externalQuestionFeatures && ['/v1/features', '/v1/features/authenticated'].includes(request.path)) {
                     return Response.json(externalQuestionFeatures);
                 }
@@ -236,6 +251,7 @@ describe('global Voice post-End permission custody', () => {
             machineListByServerId: { [serverIdA]: [machineA], [serverIdB]: [machineB] },
         });
         permissionRpc.mockResolvedValue(undefined);
+        resumeRpc.mockResolvedValue({ type: 'success', sessionId: SESSION_ID });
         routerPush.mockResolvedValue(undefined);
     });
     afterEach(standardCleanup);
@@ -416,7 +432,34 @@ describe('global Voice post-End permission custody', () => {
         expect(screen.findByTestId('inbox.session_attention.stopped')).not.toBeNull();
         expect(screen.findByTestId('inbox.session_attention.resume')).not.toBeNull();
         await screen.pressByTestIdAsync('inbox.session_attention.resume');
-        expect(screen.findByTestId('inbox.session_attention.resume_error')).not.toBeNull();
+        expect(screen.findByTestId('inbox.session_attention.resume_error')?.props.children).toBe(t('session.resumeFailed'));
+    });
+
+    it('shows the stopped Resume refusal through the shared failure presenter', async () => {
+        const session = createSessionFixture({ ...createPendingPostEndSession(), active: false, presence: 0,
+            metadata: { ...createPendingPostEndSession().metadata!, machineId: 'shared-machine',
+                runtimeDescriptorV1: { v: 1, agentId: DEFAULT_AGENT_ID, agent: {} } } });
+        await publishMachineInventoryForTest({ serverId: serverIdA, accountId: 'account-a' }, [
+            createHydratedPlainMachineFixture({ id: 'shared-machine', accountId: 'account-a', machine: { activeAt: Date.now() } }),
+        ]);
+        storage.getState().applySessions([session]);
+        resumeMachineAvailable = true;
+        const { readMachineControlTargetForSession } = await import('@/sync/ops/sessionMachineTarget');
+        expect(readMachineControlTargetForSession({ serverId: serverIdA, sessionId: session.id }))
+            .toMatchObject({ machineId: 'shared-machine' });
+        resumeRpc.mockResolvedValueOnce({ type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'Plugin disabled',
+            errorDetail: { kind: 'launch_error', code: 'plugin_disabled', message: 'Plugin disabled' } });
+        const screen = await renderScreen(<InboxSessionAttentionGroupCard identityDisplay="none" connected={false}
+            session={session} serverId={serverIdA} permissionRequests={[{ id: REQUEST_ID, tool: 'Bash',
+                kind: 'permission', arguments: {}, createdAt: NOW_MS - 10 }]} userActionRequests={[]} />);
+        await screen.pressByTestIdAsync('inbox.session_attention.resume');
+        await vi.waitFor(() => expect(resumeRpc, JSON.stringify({
+            http: home.httpRequests.map(request => request.path),
+            rpc: [...connectedSockets].flatMap(socket => vi.mocked(socket.emitWithAck).mock.calls),
+        })).toHaveBeenCalled());
+        await vi.waitFor(() => expect(screen.findByTestId('inbox.session_attention.resume_error')?.props.children)
+            .toContain(t('session.startFailure.cause.plugin_disabled')));
+        expect(routerPush).not.toHaveBeenCalled();
     });
 
     it('draws Resume through the canonical operation control with a keyboard-only focus ring', async () => {

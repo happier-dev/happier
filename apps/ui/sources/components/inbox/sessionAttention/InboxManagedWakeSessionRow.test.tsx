@@ -4,6 +4,9 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { t } from '@/text';
+import { readActionFailureDetails } from '@/dev/testkit/fixtures/actionFailureDetails';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import { ManagedOpaquePresetReadV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -15,11 +18,12 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 // Boundaries: Action transport (Home and controller), the pending-list network read, and daemon presence.
 const execute = vi.hoisted(() => vi.fn());
+const reachability = vi.hoisted(() => ({ reachable: true }));
 vi.mock('@/sync/ops/actions/defaultActionExecutor', () => ({ createDefaultActionExecutor: () => ({ execute }) }));
 vi.mock('@/sync/sync', () => ({ sync: { fetchPendingMessages: vi.fn(async () => {}) } }));
 vi.mock('@/components/sessions/model/useSessionMachineReachability', () => ({
-    useSessionMachineReachability: () => ({ machineReachable: true, machineOnline: true, machineRpcTargetAvailable: true,
-        machineReachability: 'reachable', machineLastSeenAt: null }),
+    useSessionMachineReachability: () => ({ machineReachable: reachability.reachable, machineOnline: reachability.reachable, machineRpcTargetAvailable: true,
+        machineReachability: reachability.reachable ? 'reachable' : 'offline', machineLastSeenAt: null }),
 }));
 
 const { storage } = await import('@/sync/domains/state/storage');
@@ -46,7 +50,7 @@ const session = createSessionFixture({ id: 's1', serverId: 'home-a', active: fal
         failureCode: 'runtime_start_failed', managedWakeTargetV1: target } as never });
 
 let disposeScope: (() => void) | null = null;
-afterEach(() => { disposeScope?.(); disposeScope = null; execute.mockReset(); standardCleanup(); });
+afterEach(() => { disposeScope?.(); disposeScope = null; execute.mockReset(); reachability.reachable = true; standardCleanup(); });
 
 async function renderRow(resumingAt: number | null, continuationRefused = false, targetUnavailable = false, managedRead: unknown = runningGuest) {
     disposeScope = (await activateStorageAccountScope(scope)).dispose;
@@ -147,5 +151,52 @@ describe('Inbox row for a failed managed wake', () => {
         expect(screen.getTextContent().length).toBeGreaterThan(0);
         expect(screen.findHostByTestId('inbox.session.s1.wake_retry')).toBeFalsy();
         expect(execute.mock.calls.some(([actionId]) => actionId === 'session.open')).toBe(false);
+    });
+
+    it('presents the Resume refusal and preserves its typed references behind Technical details', async () => {
+        const screen = await renderRow(null);
+        await vi.waitFor(() => expect(screen.findHostByTestId('inbox.session.s1.wake_retry')).toBeTruthy());
+        const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'permission_denied', error: 'permission_denied',
+            requestId: 'resume-request', failureCause: { phase: 'session.open', errorClass: 'RpcError', errorCode: 'permission_denied', httpStatus: null } });
+        execute.mockResolvedValueOnce(failure);
+        const button = screen.tree.root.findAll(node => node.props.testID === 'inbox.session.s1.wake_retry'
+            && typeof node.props.action === 'function')[0]!;
+        await act(async () => { await button.props.action(); });
+        const { Modal } = await import('@/modal');
+        expect(Modal.alert).toHaveBeenLastCalledWith(t('common.error'), t('errors.permissionDenied'), expect.any(Array));
+        const buttons = vi.mocked(Modal.alert).mock.calls.at(-1)?.[2];
+        buttons?.find(button => button.text === t('approvals.technicalDetails'))?.onPress?.();
+        expect(readActionFailureDetails(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1])).toMatchObject({
+            code: 'permission_denied', requestId: 'resume-request', phase: 'session.open', causeCode: 'permission_denied',
+        });
+    });
+
+    it.each(['typed refusal', 'codeless failure'] as const)('presents the Process when online %s', async mode => {
+        reachability.reachable = false;
+        const screen = await renderRow(null, false, false, { ...runningGuest, desired: 'stop', wakeOnAcceptedMessage: true,
+            observation: { ...runningGuest.observation, power: 'stopped' } });
+        await vi.waitFor(() => expect(screen.findHostByTestId('inbox.session.s1.wake_retry')).toBeTruthy());
+        if (mode === 'typed refusal') execute.mockResolvedValueOnce(ActionExecuteFailureSchema.parse({ ok: false,
+            errorCode: 'permission_denied', error: 'permission_denied' }));
+        else execute.mockRejectedValueOnce(new Error('Unclassified fixture transport failure'));
+        const button = screen.tree.root.findAll(node => node.props.testID === 'inbox.session.s1.wake_retry'
+            && typeof node.props.action === 'function')[0]!;
+        await act(async () => { await button.props.action(); });
+        expect(execute.mock.calls.some(([actionId]) => actionId === 'session.pending.action.set')).toBe(true);
+        const { Modal } = await import('@/modal');
+        expect(Modal.alert).toHaveBeenLastCalledWith(t('common.error'), t(mode === 'typed refusal'
+            ? 'errors.permissionDenied' : 'session.pendingMessages.errors.sendFailed'));
+    });
+
+    it('keeps the generic Resume message for an unclassified Action failure', async () => {
+        const screen = await renderRow(null);
+        await vi.waitFor(() => expect(screen.findHostByTestId('inbox.session.s1.wake_retry')).toBeTruthy());
+        execute.mockResolvedValueOnce(ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'action_failed',
+            error: 'Unclassified fixture transport failure' }));
+        const button = screen.tree.root.findAll(node => node.props.testID === 'inbox.session.s1.wake_retry'
+            && typeof node.props.action === 'function')[0]!;
+        await act(async () => { await button.props.action(); });
+        const { Modal } = await import('@/modal');
+        expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toBe(t('session.resumeFailed'));
     });
 });

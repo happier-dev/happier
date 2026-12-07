@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { PendingActivationAuthorizationV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -7,6 +8,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createActionApprovalContinuation, type ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import type { PendingActivationBannerPresentation } from './resolvePendingActivationBanner';
@@ -50,12 +52,14 @@ export function useManagedWakeRecovery(input: Readonly<{
                 const refresh = () => {
                     if (lifetime.isCurrent() && !cancellation.signal.aborted) publishHomeAccountChange(lifetime.scope.serverId, [target.managedId]);
                 };
-                const fail = () => {
-                    if (lifetime.isCurrent() && !cancellation.signal.aborted) Modal.alert(t('common.error'), t('managedMachines.detail.loadFailed'));
+                const fail = (code: string, failure?: ActionExecuteFailure) => {
+                    if (lifetime.isCurrent() && !cancellation.signal.aborted) alertActionExecutionFailure(
+                        failure ?? { ok: false, errorCode: code, error: code },
+                        { fallbackMessage: t('managedMachines.detail.loadFailed'), closedCodesOnly: true });
                 };
                 const outcome = classifyHomeActionOutcome(result);
                 if (outcome.kind === 'completed') refresh();
-                else if (outcome.kind === 'failed') fail();
+                else if (outcome.kind === 'failed') fail(outcome.failure.code ?? 'action_failed', result.ok ? undefined : result);
                 else requestApproval(createActionApprovalContinuation<unknown, 'machines.managed.inspect'>({
                     artifactId: outcome.artifactId, actionId: 'machines.managed.inspect', scope: lifetime.scope,
                     expectedInput: inspectInput, signal: cancellation.signal, onSucceeded: refresh, onFailed: fail,

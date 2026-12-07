@@ -25,6 +25,7 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
+import { alertActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useActiveServerAccountScopeLifetime, useSessionPendingMessages } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
@@ -115,7 +116,8 @@ function ActiveHomeManagedWakeRow(props: Readonly<{
         const result = await actionExecutor.execute('session.open', { sessionId: session.id, serverId, intent: 'resume' }, {
             serverId, expectedAccountId: lifetime.scope.accountId, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
         });
-        if (!result.ok && lifetime.isCurrent()) Modal.alert(t('common.error'), t('session.resumeFailed'));
+        if (!result.ok && lifetime.isCurrent()) alertActionExecutionFailure(result,
+            { fallbackMessage: t('session.resumeFailed'), closedCodesOnly: true });
         return result.ok;
     }, [actionExecutor, lifetime, serverId, session.id]);
     const recover = useManagedWakeRecovery({ accountLifetime: lifetime, authorization, presentation,
@@ -135,8 +137,9 @@ function ActiveHomeManagedWakeRow(props: Readonly<{
         try {
             await submitPendingActivationRequest({ actionExecutor, lifetime, sessionId: session.id, row: { ...row, localId: row.localId },
                 action: 'process_when_online', signal: cancellation.signal, onApprovalPending: approval.requestApproval });
-        } catch {
-            if (lifetime.isCurrent()) Modal.alert(t('common.error'), t('session.pendingMessages.errors.sendFailed'));
+        } catch (error) {
+            if (lifetime.isCurrent()) Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(error,
+                t('session.pendingMessages.errors.sendFailed'), { closedCodesOnly: true }));
         } finally {
             retirement.dispose();
             if (lifetime.isCurrent()) setBusy(false);
