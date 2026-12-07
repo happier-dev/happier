@@ -110,7 +110,7 @@ it('gives Run-length one exact-values keyboard entry regardless of distribution 
     act(() => plot.dispatchEvent(new MouseEvent('pointermove', { bubbles: true,
       clientX: Number(dot.getAttribute('cx')), clientY: Number(dot.getAttribute('cy')) })));
     expect(chart.container.querySelectorAll('button[tabindex="-1"]')).toHaveLength(1);
-    expect(chart.container.querySelector('button[tabindex="-1"]')?.getAttribute('aria-label')).toContain('Run-length · agent-0');
+    expect(chart.container.querySelector('button[tabindex="-1"]')?.getAttribute('aria-label')).toBe('Run-length · agent-0 · Median: 60 seconds');
     act(() => stops[0]!.focus());
     expect(document.activeElement).toBe(stops[0]);
     act(() => stops[0]!.click());

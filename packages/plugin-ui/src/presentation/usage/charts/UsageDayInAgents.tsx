@@ -220,8 +220,8 @@ function DayLanes(props: DayDrawProps & Readonly<{ phone: boolean }>) {
         }
         const bounds = { x: phone ? width - 84 : width - figures, y: phone ? y - nameRow : y, width: 84, height: laneHeight };
         if (chartBoundsContain(bounds, pxAt, pyAt)) return { key: `agent-time-${index}`, bounds,
-          datum: { keyboard: false, label: laneLabel, value: `${formatHappierDataValue(lane.agentTimeMs)} ms`,
-            subtitle: `${props.labels.agentTime} · ${props.labels.duration(lane.agentTimeMs)}`, color: colour(lane.agentId) } };
+          datum: { keyboard: false, label: laneLabel, value: props.labels.duration(lane.agentTimeMs),
+            subtitle: props.labels.agentTime, color: colour(lane.agentId) } };
       }
       const bin = Math.floor((pxAt - label) / plot * bins);
       const count = model.atOnce[bin];
@@ -312,7 +312,7 @@ function DayDial(props: DayDrawProps) {
         const [totalX, totalY] = at(radius, lane.spans[0]?.fromHour ?? 0);
         const bounds = { x: offset + center - radius - trackWidth, y: center - radius - trackWidth, width: (radius + trackWidth) * 2, height: (radius + trackWidth) * 2 };
         return <View key={`marks-${JSON.stringify(lane.agentId)}`} pointerEvents="box-none" style={{ position: 'absolute', left: 0, top: 0, width, height: size }}>
-          <ChartPathMark datum={{ keyboard: false, label: `${props.label} · ${props.name(lane.agentId)}`, value: `${formatHappierDataValue(lane.agentTimeMs)} ms`, subtitle: `${props.labels.agentTime} · ${props.labels.duration(lane.agentTimeMs)}`, color: colour(lane.agentId) }}
+          <ChartPathMark datum={{ keyboard: false, label: `${props.label} · ${props.name(lane.agentId)}`, value: props.labels.duration(lane.agentTimeMs), subtitle: props.labels.agentTime, color: colour(lane.agentId) }}
             d={`${arc(radius, 0, 12)} ${arc(radius, 12, 24)}`} transform={`translate(${r1(offset)},0)`} bounds={bounds} strokeWidth={trackWidth} focusBounds={{ x: offset + totalX - 4, y: totalY - 4, width: 8, height: 8 }} />
           {laneArcs[index]!.map(({ span, d }, spanIndex) => {
             return <View key={spanIndex} pointerEvents="box-none" style={{ position: 'absolute', left: 0, top: 0, width, height: size }}>

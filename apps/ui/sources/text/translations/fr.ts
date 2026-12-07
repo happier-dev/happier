@@ -18469,6 +18469,8 @@ settingsSession: {
             moreMarks: ({ count }: { count: number }) => `+${count}`,
             linesKept: "Lignes conservées",
             linesKeptMethod: "Lignes modifiées par branche ; les valeurs partielles peuvent être plus élevées.",
+            costElapsedCaption: "Temps écoulé depuis le premier relevé d’utilisation.",
+            phasesElapsedCaption: "Temps écoulé depuis le premier événement observé.",
             phasesCaption: "Plein : travail, hachuré : attente.",
             linkedOutcome: "Résultat lié",
           },

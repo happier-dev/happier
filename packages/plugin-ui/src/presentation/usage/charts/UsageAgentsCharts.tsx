@@ -516,13 +516,12 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
           return <ChartPathMark key={`${band.id}-${index}`} testID={`${props.testID}.week.${index}.${band.id}`} d={band.d} strokeWidth={0} hitMode="fill"
             datum={{ keyboard: false, label: `${props.label} · ${fullName(props.agents, band.id, props.labels.unknownAgent)} · ${weekLabels[index]}`,
               value: share === null ? unknown : qualify(exactPercent(share)),
-              subtitle: [showTotals && week.total !== null ? `${totalColumn}: ${formatHappierDataValue(week.total)} · ${formatTotal(week.total)}` : null, coverage?.long]
-                .filter(Boolean).join(' · ') || undefined, color: colour(band.id) }}
+              subtitle: showTotals && week.total !== null ? `${totalColumn}: ${formatTotal(week.total)}` : undefined, color: colour(band.id) }}
             bounds={{ x: left, y: 0, width: right - left, height }}
             focusBounds={{ x: left, y: mid - band.high[index]!, width: right - left, height: band.high[index]! - band.low[index]! }} />;
         }))}</> };
       })() : null;
-  const caption = [props.labels.caption, drawing?.markedPartial ? props.labels.partialCaption : null].filter(Boolean).join(' ');
+  const caption = [props.labels.caption, drawing?.markedPartial ? props.labels.partialCaption : null, coverage?.long].filter(Boolean).join(' ');
   return <UsageChartColumn testID={props.testID} onLayout={onLayout}>
     <ChartDrawing style={{ height }} accessibilityLabel={props.label}>
       {drawing?.node}

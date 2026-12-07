@@ -27,7 +27,7 @@ import {
   fillUsageTrendCalendar,
   usageAxisTicks,
   usageDailyBarGeometry,
-  usageSeriesValueFormatter,
+  usageSeriesValueFormatters,
   usageVolumeSeries, usageMixSeries,
   usageSourceTimelineSeries,
   useUsageSeriesLens,
@@ -80,8 +80,8 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   const phone = useDeviceType() === 'phone';
   const metric = UsageAccountingMetricSchema.parse(props.query.metric);
   const currency = view?.pageCost.selection?.currency ?? 'USD';
-  const format = React.useMemo(
-    () => usageSeriesValueFormatter(metric, currency),
+  const numberFormat = React.useMemo(
+    () => usageSeriesValueFormatters(metric, currency),
     [metric, currency],
   );
   // The query's own calendar: a quiet day keeps its place on the axis instead of vanishing.
@@ -121,7 +121,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
         label: (key, fallback) => key === USAGE_MODEL_MIX_OTHER_KEY ? t('usage.modelMix.other') : usageAgentTitle(key, fallback),
         color: (_index, key) => key === USAGE_MODEL_MIX_OTHER_KEY ? usageOtherColor(theme) : agentColor(key),
         bucketLabel,
-        detail: key => format(key.totalTokens),
+        detail: key => numberFormat(key.totalTokens),
       });
     }
     const trend = costTrend ?? view.trend;
@@ -132,7 +132,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
       usageSignatureAccent(theme),
       props.query.timeZoneOffsetMinutes,
     ).map(entry => ({ ...entry, points: entry.points.map(point => ({ ...point, label: bucketLabel(Number(point.x) * 1000) })) }));
-  }, [view, byAgent, sourceSeries, metric, theme, agentColor, format, range, coverage, recordedBucketStarts, bucketLabel, props.query.timeZoneOffsetMinutes, currency, costTrend]);
+  }, [view, byAgent, sourceSeries, metric, theme, agentColor, numberFormat, range, coverage, recordedBucketStarts, bucketLabel, props.query.timeZoneOffsetMinutes, currency, costTrend]);
   const leads = React.useMemo(
     () =>
       byAgent
@@ -262,7 +262,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
     gapLabel,
     gapBucketIds: dailyContext.gapBucketIds,
     series,
-    format,
+    format: numberFormat.valueFormatter,
     accentColor: theme.colors.text.primary,
     ...(costCaption ? { footer: costCaption } : {}),
     ...(drillable ? { choice } : {}),
@@ -310,7 +310,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
         showReadout: false,
         valuesLabel: t('usage.showAll'),
         valuesCollapseLabel: t('usage.showLess'),
-        valueFormatter: format,
+        ...numberFormat,
         ...lens,
         ...(drillable
           ? {

@@ -16,7 +16,7 @@ import {
 } from '../usageGridPresentation';
 import {
   createUsageHourRhythmSeries,
-  usageSeriesTooltip,
+  usageHourRhythmTooltip,
 } from '../usageSeriesPresentation';
 import {
   UsageBodyInsufficient,
@@ -133,7 +133,7 @@ function UsageRhythmWidgetOriginal(props: UsageBodyProps) {
         label: t('usage.workRhythm'),
         series: createUsageHourRhythmSeries(view.hourRhythm, accent, theme.colors.border.default),
         ...USAGE_RHYTHM_HOURS_CHART,
-        renderBucket: usageSeriesTooltip(accent, 'usage-rhythm-hour-trigger', { label: t('usage.board.howYouWork.byHour') }),
+        renderBucket: usageHourRhythmTooltip(accent, 'usage-rhythm-hour-trigger', t('usage.board.howYouWork.byHour')),
       } : undefined}
       footer={<UsageCoverageLine
         testID={`${props.testID}.coverage`}

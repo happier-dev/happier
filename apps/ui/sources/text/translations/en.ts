@@ -21489,6 +21489,8 @@ const enUsage = {
       moreMarks: ({ count }: { count: number }) => `+${count}`,
       linesKept: "Lines kept",
       linesKeptMethod: "Lines changed per branch; partial counts may be higher.",
+      costElapsedCaption: "Elapsed since the first usage reading.",
+      phasesElapsedCaption: "Elapsed since the first witnessed event.",
       phasesCaption: "Solid is working, hatched is waiting.",
       linkedOutcome: "Linked outcome",
     },

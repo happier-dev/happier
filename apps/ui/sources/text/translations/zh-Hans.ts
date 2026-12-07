@@ -18238,6 +18238,8 @@ settingsSession: {
             moreMarks: ({ count }: { count: number }) => `+${count}`,
             linesKept: "保留行数",
             linesKeptMethod: "每个分支更改的行数；部分计数可能更高。",
+            costElapsedCaption: "自首次用量记录起经过的时间。",
+            phasesElapsedCaption: "自首个已观测事件起经过的时间。",
             phasesCaption: "实心表示工作，斜线表示等待。",
             linkedOutcome: "关联的成果",
           },

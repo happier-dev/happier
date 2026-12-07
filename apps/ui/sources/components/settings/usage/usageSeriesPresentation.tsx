@@ -1,6 +1,6 @@
 import { useCallback, useMemo, type ReactNode } from 'react';
 import { StyleSheet as RNStyleSheet } from 'react-native';
-import { describeHappierSeriesBucket, type HappierSeries, type HappierSeriesBucket, type StackedSeriesChartProps } from '@happier-dev/plugin-ui/presentation';
+import { type HappierSeries, type HappierSeriesBucket, type StackedSeriesChartProps } from '@happier-dev/plugin-ui/presentation';
 
 import { resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
 import { addUsageMeasurements, mergeUsageSelectedCosts, type UsageSelectedCostAccumulator } from '@happier-dev/protocol/usage/usageAggregation';
@@ -13,12 +13,13 @@ import { rankUsageTimelineSeries, resolveUsageMeasuredTokens, USAGE_MODEL_MIX_OT
 import { formatUsageHourLabel } from '@/sync/api/account/formatUsageRhythmLabel';
 import { t } from '@/text';
 import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
-import { formatTokenCount, formatTokenCountLong, formatUsageCost } from '@/utils/format/usageNumbers';
+import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 import { useMotionPreferences } from '@/components/instrument';
 import { ChartInkFade } from '@/components/instrument/charts/LineFade';
 import { INSTRUMENT_DURATIONS } from '@/components/instrument/motion/motionTokens';
 import { useEntranceOnce, useEntrancesEnabled } from './usageEntrance';
 import { withUsageAccentAlpha } from './usageAccent';
+import { formatUsageEventCount } from './usageGridPresentation';
 import { ScrubLens, type ScrubLensContent, type ScrubLensRow } from './UsageScrubLens';
 import { formatUsageCalendarDate, usageMissingBucketValue, type UsageCalendarRange } from '@/sync/domains/usage/usageCalendarPresentation';
 import { usageSourceTitle } from './widgets/usageBodyKit';
@@ -322,18 +323,20 @@ export function usageSourceTimelineSeries(input: Readonly<{
 }
 
 /** Host Popover and scrolling stay at their incumbent owner; only inert chart facts cross this adapter. */
-export function usageSeriesTooltip(accentColor: string, triggerTestID: string, options: Readonly<{ label: string;
-    format?: (value: number) => string; formatCoordinate?: (x: number) => string }>): NonNullable<StackedSeriesChartProps['renderBucket']> {
-    const format = options.format ?? formatTokenCountLong;
-    const renderBucket: NonNullable<StackedSeriesChartProps['renderBucket']> = (bucket, visual, _select, renderControl) => <ChartTooltip
-        title={`${options.label} · ${bucket.label}`} placement="top"
-        renderTrigger={interaction => renderControl({ interaction, testID: triggerTestID,
-            accessibilityLabel: `${options.label} · ${describeHappierSeriesBucket(bucket, t('common.unavailable'), options.formatCoordinate ? { formatCoordinate: options.formatCoordinate } : {})}` })}
-        value={bucket.values.map((entry) => `${entry.label} · ${entry.value === null ? t('common.unavailable') : format(entry.value)}`).join('\n')}
-        accentColor={accentColor} triggerStyle={{ flex: 1 }}>
-        {visual}
-    </ChartTooltip>;
-    return renderBucket;
+export function usageHourRhythmTooltip(accentColor: string, triggerTestID: string, label: string): NonNullable<StackedSeriesChartProps['renderBucket']> {
+    return (bucket, visual, _select, renderControl) => {
+        const count = bucket.values[0]?.value;
+        const value = count == null ? t('common.unavailable') : formatUsageEventCount(count);
+        const title = `${label} · ${bucket.label}`;
+        return <ChartTooltip
+            title={title} placement="top"
+            renderTrigger={interaction => renderControl({ interaction, testID: triggerTestID,
+                accessibilityLabel: `${title} · ${value}` })}
+            value={value}
+            accentColor={accentColor} triggerStyle={{ flex: 1 }}>
+            {visual}
+        </ChartTooltip>;
+    };
 }
 
 /**
@@ -354,10 +357,12 @@ export function usageDailyBarGeometry(bucketCount: number) {
  * How a Usage chart says its values: tokens compactly, money in the lab's style, whole amounts without cents ("$12",
  * the round steps of a cost scale) and a fractional amount with them ("$4.80").
  */
-export function usageSeriesValueFormatter(metric: 'tokens' | 'cost' | 'requests', currency: string) {
-    if (metric !== 'cost') return formatTokenCount;
-    return (value: number | null) => value !== null && Number.isInteger(value)
-        ? formatUsageCost(value, currency).replace(/[.,]00(?=\D*$)/, '') : formatUsageCost(value, currency);
+export function usageSeriesValueFormatters(metric: 'tokens' | 'cost' | 'requests', currency: string) {
+    if (metric !== 'cost') return { valueFormatter: formatTokenCount };
+    const formattedReadings = (value: number | null) => formatUsageCost(value, currency);
+    const valueFormatter = (value: number | null) => value !== null && Number.isInteger(value)
+        ? formattedReadings(value).replace(/[.,]00(?=\D*$)/, '') : formattedReadings(value);
+    return { valueFormatter, formattedReadings };
 }
 
 /** What choosing one series in the lens or the legend does (a drill), worded by its caller. */

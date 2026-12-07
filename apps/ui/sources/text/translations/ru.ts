@@ -18546,6 +18546,8 @@ settingsSession: {
             moreMarks: ({ count }: { count: number }) => `+${count}`,
             linesKept: "Сохранённые строки",
             linesKeptMethod: "Изменённые строки по веткам; частичные значения могут быть выше.",
+            costElapsedCaption: "Время с первого замера использования.",
+            phasesElapsedCaption: "Время с первого зафиксированного события.",
             phasesCaption: "Сплошная заливка — работа, штриховка — ожидание.",
             linkedOutcome: "Связанный результат",
           },

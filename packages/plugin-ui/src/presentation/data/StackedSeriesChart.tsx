@@ -130,10 +130,10 @@ export type StackedSeriesChartProps = Readonly<{
   partialLabel?: string;
   valueFormatter?: (value: number) => string;
   /**
-   * Say each value in an accessible name as `valueFormatter` reads it (unit and display precision) instead of with every
-   * meaningful digit. A host chart whose values are measurements ("74 %") opts in; the default keeps the exact value.
+   * True uses `valueFormatter` in accessible names. A function formats names, tooltips and Exact values
+   * at a precision independent of the plot scale.
    */
-  formattedReadings?: boolean;
+  formattedReadings?: boolean | ((value: number) => string);
   /** The caller's reading of a numeric x (a time bucket as its date) for exact values and Details. */
   coordinateFormatter?: (x: number) => string;
   onSelect?: (bucketId: string) => void;
@@ -415,7 +415,9 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     && geometry.buckets.some(bucket => partialBuckets.has(bucket.id) && bucket.values.some(entry => entry.value !== null)) ? props.partialLabel : null;
   const magnitude = (value: number) => props.mirrored ? Math.abs(value) : value;
   const format = (value: number) => props.valueFormatter ? props.valueFormatter(magnitude(value)) : formatHappierDataValue(magnitude(value), text.locale);
-  const reading = { formatCoordinate: props.coordinateFormatter, ...(props.formattedReadings && props.valueFormatter ? { formatValue: props.valueFormatter } : {}), locale: text.locale };
+  const exactFormat = typeof props.formattedReadings === 'function' ? props.formattedReadings : undefined;
+  const reading = { formatCoordinate: props.coordinateFormatter, locale: text.locale,
+    formatValue: exactFormat ?? (props.formattedReadings ? props.valueFormatter : undefined) };
   const describe = (bucket: HappierSeriesBucket) => describeHappierSeriesBucket(props.mirrored
     ? { ...bucket, values: bucket.values.map((entry) => ({ ...entry, value: entry.value === null ? null : magnitude(entry.value) })) } : bucket, unknown, reading);
   const selected = geometry.buckets.find((bucket) => bucket.id === selectedId) ?? null;
@@ -523,6 +525,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     label: exactCoordinate(bucket),
     value: bucket.values.map(entry => {
       if (entry.value === null) return `${entry.label}: ${unknown}`;
+      if (exactFormat) return `${entry.label}: ${exactFormat(magnitude(entry.value))}`;
       const exact = formatHappierDataValue(magnitude(entry.value), text.locale);
       const visible = format(entry.value);
       return `${entry.label}: ${visible.includes(exact) ? visible : `${visible} (${exact})`}`;
@@ -1030,7 +1033,8 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
       // The caption names the table. A short coordinate heading leaves room for the series figures on narrow cards.
       columns={[{ label: localization?.translate('happier.plugin-ui.chart.pointName', 'Name') ?? 'Name' },
         ...exactColumns.map((entry) => ({ label: entry.label }))]}
-      // Details keeps every meaningful digit (a display formatter may abbreviate); coordinates read in the caller's words.
+      // Format numeric cells at the table owner so alignment and numeric styling still use the raw measurement.
+      valueFormatter={exactFormat}
       rows={exactBuckets.map((bucket) => [exactCoordinate(bucket),
         ...bucket.values.map((entry) => entry.value === null ? unknown : magnitude(entry.value))])}
       rowDatums={exactBuckets.map(datumOf)}

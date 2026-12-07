@@ -18703,6 +18703,8 @@ settingsSession: {
             moreMarks: ({ count }: { count: number }) => `+${count}`,
             linesKept: "Linhas mantidas",
             linesKeptMethod: "Linhas alteradas por branch; contagens parciais podem ser maiores.",
+            costElapsedCaption: "Tempo decorrido desde a primeira leitura de uso.",
+            phasesElapsedCaption: "Tempo decorrido desde o primeiro evento observado.",
             phasesCaption: "Preenchido é trabalho, hachurado é espera.",
             linkedOutcome: "Resultado vinculado",
           },

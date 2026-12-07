@@ -18905,6 +18905,8 @@ settingsSession: {
         moreMarks: ({ count }: { count: number }) => `+${count}`,
         linesKept: "Zachowane wiersze",
         linesKeptMethod: "Zmienione wiersze na gałąź; częściowe liczby mogą być wyższe.",
+        costElapsedCaption: "Czas od pierwszego odczytu użycia.",
+        phasesElapsedCaption: "Czas od pierwszego zaobserwowanego zdarzenia.",
         phasesCaption: "Pełne wypełnienie oznacza pracę, kreskowanie oczekiwanie.",
         linkedOutcome: "Powiązany wynik",
       },

@@ -33,16 +33,17 @@ describe('neutral series dataset', () => {
     {
       label: 'Daily usage · Cost by agent · Nov 23, 2026 – Nov 29, 2026',
       measuredCaptionWidth: 386,
-      costs: [{ agent: 'Codex', value: 12.35 }],
+      costs: [{ agent: 'Codex', value: 11.4067 }],
     },
     {
       label: 'Daily usage · Cost by agent · Last 7 days',
       measuredCaptionWidth: 271,
-      costs: [{ agent: 'Claude', value: 3.25 }, { agent: 'Codex', value: 12.35 }],
+      costs: [{ agent: 'Claude', value: 1.5 }, { agent: 'Codex', value: 12 }],
     },
   ])('keeps every cost series visible at phone width for $label', ({ label, measuredCaptionWidth, costs }) => {
     const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label={label}
       width={324} variant="bar" size="full" valuesLabel="Show all" testID="cost-details"
+      formattedReadings={value => formatUsageCost(value, 'USD', 'en-US')} valueFormatter={value => `$${Math.round(value)}`}
       series={costs.map(({ agent, value }) => ({
         id: agent, label: agent, points: [{ id: 'nov-25', x: 'Nov 25', y: value }, { id: 'nov-27', x: 'Nov 27', y: null }],
       }))} />);
@@ -65,7 +66,7 @@ describe('neutral series dataset', () => {
       const headings = [...rows[0]!.querySelectorAll('[role="columnheader"]')].map((cell) => cell.textContent);
       expect(headings.slice(1)).toEqual(costs.map(({ agent }) => agent));
       expect(headings[0]).toBeTruthy();
-      expect(cells(rows[1]!)).toEqual(['Nov 25', ...costs.map(({ value }) => String(value))]);
+      expect(cells(rows[1]!)).toEqual(['Nov 25', ...costs.map(({ value }) => formatUsageCost(value, 'USD', 'en-US'))]);
       expect(cells(rows[2]!)).toEqual(['Nov 27', ...costs.map(() => '—')]);
     } finally { mount.unmount(); }
   });

@@ -423,8 +423,7 @@ describe('Agent chart exact data targets', () => {
     ] }} labels={{ week: String, partialWeek: (a, b) => `${a}–${b} partial`, inline: (name) => name, caption: '', unknownAgent: 'Unknown',
       values: { ...values, weekColumn: 'Week', totalColumn: 'Total', formatTotal: () => '1.2k tokens', percent } }} />);
     try {
-      expect(target(chart.container, 'Claude Code · first–last partial: 12.35%').dataset.subtitle).toContain('1,234.567');
-      expect(target(chart.container, 'Claude Code · first–last partial: 12.35%').dataset.subtitle).toContain('1.2k tokens');
+      expect(target(chart.container, 'Claude Code · first–last partial: 12.35%').dataset.subtitle).toBe('Total: 1.2k tokens');
       target(chart.container, 'Unknown · first–last partial: 87.65%');
       expect(target(chart.container, 'Claude Code · next: 100%').dataset.subtitle).toBeUndefined();
       act(() => chart.container.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click());
@@ -448,13 +447,14 @@ describe('Agent chart exact data targets', () => {
     try {
       expect(chart.container.querySelector('svg')?.textContent).toContain('Claude Code 100%');
       expect(chart.container.querySelector('svg')?.textContent).not.toContain('Partial');
-      // The reasons are one press away (the tooltip), never chained into the caption under the river.
+      // The tooltip gives the brief qualifier, and Exact values explains it.
       expect(chart.container.textContent).not.toContain('Accounting history is incomplete');
-      expect(target(chart.container, 'Claude Code · Reported: 100% · Partial').dataset.subtitle).toContain('Accounting history is incomplete');
+      expect(target(chart.container, 'Claude Code · Reported: 100% · Partial').dataset.subtitle).toBe('Total: 12');
       target(chart.container, 'Claude Code · No mix: —');
       act(() => chart.container.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click());
       const table = chart.container.querySelector('[role="table"]')!;
       expect(table.textContent).toContain('Reported12100% · Partial');
+      expect(chart.container.textContent).toContain('Accounting history is incomplete');
       expect(table.textContent).toContain('No mix38—');
       const marks = [...chart.container.querySelectorAll('path[fill-opacity="0.9"]')].map(path => path.getAttribute('d'));
       expect(marks).toHaveLength(1);

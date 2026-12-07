@@ -14764,6 +14764,9 @@ settingsSession: {
         }, work: {
             funnelMerged: "連結到已合併的 PR",
             workUnreadOtherSome: "部分工作階段無法讀取",
+            costElapsedCaption: "自首次用量記錄起經過的時間。",
+            phasesElapsedCaption: "自首個觀測到的事件起經過的時間。",
+            phasesCaption: "實心表示工作，斜線表示等待。",
         }, recap: {
             deliveryUnconfirmed: "系統分享面板已開啟，但無法確認是否完成。重試前請檢查所選應用程式。",
             statMergedPrs: "已連結的已合併 PR",

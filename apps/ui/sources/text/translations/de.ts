@@ -18750,6 +18750,8 @@ settingsSession: {
             moreMarks: ({ count }: { count: number }) => `+${count}`,
             linesKept: "Behaltene Zeilen",
             linesKeptMethod: "Geänderte Zeilen pro Branch; Teilwerte können höher sein.",
+            costElapsedCaption: "Verstrichene Zeit seit der ersten Nutzungsmessung.",
+            phasesElapsedCaption: "Verstrichene Zeit seit dem ersten beobachteten Ereignis.",
             phasesCaption: "Gefüllt bedeutet Arbeit, schraffiert bedeutet Warten.",
             linkedOutcome: "Verknüpftes Ergebnis",
           },

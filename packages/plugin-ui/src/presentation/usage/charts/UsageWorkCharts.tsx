@@ -434,8 +434,7 @@ export function UsageRunLength(props: UsageRunLengthProps) {
             const { key, bounds, ms, agentId, title, detail } = picked;
             return { key, bounds, testID: props.testID ? `${props.testID}-${key}` : undefined,
               datum: { keyboard: false, label: title ? `${props.label} · ${name(agentId)} · ${title}` : `${props.label} · ${name(agentId)}`,
-                value: `${formatHappierDataValue(ms, svgText.styles.locale)} ms`,
-                subtitle: detail ? `${props.labels.duration(ms)} · ${detail}` : props.labels.duration(ms), color: colour(agentId) } };
+                value: props.labels.duration(ms), subtitle: detail, color: colour(agentId) } };
           }} /></>;
       })()}
     </ChartDrawing>

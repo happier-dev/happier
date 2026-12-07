@@ -657,10 +657,9 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
               if (!picked) return undefined;
               const day = model.days[picked.index]!;
               const value = day.state === 'unknown' ? labels.values.notRecorded : day.state === 'inactive' ? labels.values.noActivity
-                : ordinal ? levelNames[day.level ?? 0] ?? labels.values.notRecorded : day.value == null ? labels.values.notRecorded : formatHappierDataValue(day.value);
+                : ordinal ? levelNames[day.level ?? 0] ?? labels.values.notRecorded : day.value == null ? labels.values.notRecorded : labels.formatValue(day.value);
               return { key: day.date, bounds: picked.bounds, datum: { keyboard: false, label: `${props.label} · ${readingDay(day)}`, value,
-                subtitle: [!ordinal && day.state === 'active' && day.value != null ? `${labels.values.valueColumn} · ${labels.formatValue(day.value)}` : null,
-                  byAgent ? leaderName(day.leader) : null].filter(Boolean).join(' · ') || undefined,
+                subtitle: byAgent ? leaderName(day.leader) : undefined,
                 color: day.leader?.kind === 'agent' ? colourOf(day.leader.agentId) : props.paint.accent } };
             }} />;
         })() : null}

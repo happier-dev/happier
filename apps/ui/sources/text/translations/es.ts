@@ -18595,6 +18595,8 @@ settingsSession: {
             moreMarks: ({ count }: { count: number }) => `+${count}`,
             linesKept: "Líneas conservadas",
             linesKeptMethod: "Líneas cambiadas por rama; los valores parciales pueden ser mayores.",
+            costElapsedCaption: "Tiempo transcurrido desde la primera lectura de uso.",
+            phasesElapsedCaption: "Tiempo transcurrido desde el primer evento observado.",
             phasesCaption: "Relleno es trabajo, rayado es espera.",
             linkedOutcome: "Resultado vinculado",
           },

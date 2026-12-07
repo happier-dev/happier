@@ -18970,6 +18970,8 @@ settingsSession: {
             moreMarks: ({ count }: { count: number }) => `+${count}`,
             linesKept: "Righe conservate",
             linesKeptMethod: "Righe modificate per branch; i conteggi parziali possono essere più alti.",
+            costElapsedCaption: "Tempo trascorso dalla prima rilevazione di utilizzo.",
+            phasesElapsedCaption: "Tempo trascorso dal primo evento osservato.",
             phasesCaption: "Pieno è lavoro, tratteggiato è attesa.",
             linkedOutcome: "Risultato collegato",
           },

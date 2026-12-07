@@ -1866,6 +1866,7 @@ describe('Work and Coach widget bodies', () => {
     const screen = await renderScreen(<UsageSessionValueWidget {...props} query={sessionQuery}
       slice={{ ...slice, shownQuery: sessionQuery, howYouWork }} id="usage_session_value" testID="value" />);
     const phases = () => screen.findAllByType(IntervalTimeline).find(node => node.props.testID === 'value.autopsy.phases')!.props.intervals;
+    expect(screen.getTextContent()).toContain(t('usage.board.work.phasesElapsedCaption'));
     expect(phases()).toHaveLength(6);
     expect(phases().map((interval: { start: number }) => interval.start)).toEqual([0, 1000, 2000, 3000, 4000, 5000]);
     await screen.pressByTestIdAsync('value.autopsy.phases.more.toggle');
@@ -2231,6 +2232,7 @@ describe('Work and Coach widget bodies', () => {
       id="usage_session_value" testID="value" />);
     expect(screen.findByTestId('value.autopsy.costTimeline')).toBeTruthy();
     expect(screen.findByTestId('value.autopsy.costTimeline.single')).toBeNull();
+    expect(screen.getTextContent()).toContain(t('usage.board.work.costElapsedCaption'));
     // A later row that adds no price leaves the running cost flat: one quiet line, not a flat plot (live 11-22).
     await screen.update(<UsageSessionValueWidget {...props} query={sessionQuery}
       slice={sessionSlice(priced, rows.map((row, index) => ({ ...row, observedAtMs: 1 + index * 60_000,
@@ -3144,7 +3146,7 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     }
   });
 
-  it('on the Tokens lens the Session cost basis is said once; the Cost over time caption keeps only the currency (acceptance 1122 #58)', async () => {
+  it('on the Tokens lens the Session cost basis is said once; the Cost over time caption names the currency and elapsed axis (acceptance 1122 #58)', async () => {
     const sessionQuery = normalizeUsageQuery({ ...query, metric: 'tokens', session: 's1', costBasis: 'api_equivalent' });
     const cost = (usd: number) => ({ reportedUsd: 0, estimatedUsd: 0, apiEquivalentUsd: usd, currency: 'USD' });
     const rows = [5, 3, 1].map((usd, index) => ({ ...contribution(`turn-${index}`, 's1', `t${index}`),
@@ -3157,6 +3159,6 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     const costFact = screen.findAllByType(HappierDataMetric).find(node => node.props.label === t('usage.cost'));
     expect(costFact?.props.caption).toContain(usageCostKindPhrase('api_equivalent'));
     const timeline = screen.findAllByType(UsageWorkSectionTitle).find(node => node.props.children === t('usage.board.work.costOverTime'));
-    expect(timeline?.props.caption).toBe('USD');
+    expect(timeline?.props.caption).toBe(`USD · ${t('usage.board.work.costElapsedCaption')}`);
   });
 });

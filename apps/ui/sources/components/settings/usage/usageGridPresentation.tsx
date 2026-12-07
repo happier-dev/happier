@@ -17,7 +17,7 @@ import { useEntrancesEnabled } from './usageEntrance';
 
 type GridFacts = Pick<HeatmapProps, 'label' | 'cells' | 'rows' | 'columns' | 'layout' | 'size' | 'annotation' | 'order'>;
 const dateLabel = (iso: string) => formatUsageCalendarDate(resolveUsageCalendarDateStart(iso, 0), 0);
-const events = (value: number) => `${formatHappierDataValue(value)} ${t('usage.events')}`;
+export const formatUsageEventCount = (value: number) => `${formatHappierDataValue(value)} ${t('usage.events')}`;
 const MONDAY_FIRST_WEEKDAYS = [1, 2, 3, 4, 5, 6, 0] as const;
 const weekdayLabel = (weekday: number, width: 'long' | 'short' | 'narrow') => formatUsageCalendarDate(Date.UTC(2024, 0, 7 + weekday), 0, { weekday: width });
 
@@ -44,7 +44,7 @@ export function usageHeatmapPresentation(input: Readonly<{ calendarDays: readonl
         return { label: t('usage.activity'), layout: 'strip', rows: [{ id: 'days', label: '' }],
             columns: strip.map((cell) => ({ id: cell.isoDate, label: strip.length > 14 ? cell.weekday === 1 ? String(cell.dayOfMonth) : '' : weekdayLabel(cell.weekday, 'narrow') })),
             cells: strip.map((cell) => { const value = valueFor(cell); return { id: cell.isoDate, row: 'days', column: cell.isoDate, label: dateLabel(cell.isoDate), value,
-                valueLabel: value === null ? t('common.unavailable') : events(value), emphasized: cell.isToday,
+                valueLabel: value === null ? t('common.unavailable') : formatUsageEventCount(value), emphasized: cell.isToday,
                 color: value === null ? input.emptyColor : resolveHeatmapColor({ value, values, baseColor: input.accentColor, emptyColor: input.emptyColor }) }; }) };
     }
     const grid = buildHeatmapGrid(input.calendarDays, nowMs, input.mode, undefined, range);
@@ -52,7 +52,7 @@ export function usageHeatmapPresentation(input: Readonly<{ calendarDays: readonl
     return { label: t('usage.activity'), rows: Array.from({ length: 7 }, (_, index) => ({ id: String(index), label: '' })),
         columns: grid.columns.map((column) => ({ id: column.cells[0]!.isoDate, label: column.monthLabel ?? '' })),
         cells: grid.columns.flatMap((column) => column.cells.flatMap((cell, row) => { const value = valueFor(cell); return cell.inRange ? [{ id: cell.isoDate, row: String(row), column: column.cells[0]!.isoDate, label: dateLabel(cell.isoDate), value,
-            valueLabel: value === null ? t('common.unavailable') : events(value),
+            valueLabel: value === null ? t('common.unavailable') : formatUsageEventCount(value),
             color: value === null ? input.emptyColor : resolveHeatmapColor({ value, values, baseColor: input.accentColor, emptyColor: input.emptyColor }) }] : []; })) };
 }
 
@@ -64,7 +64,7 @@ export function usageDotGridPresentation(punchCard: UsagePunchCard, accentColor:
         // Monday-first rows with short names: "S"/"T" twice cannot tell the days apart (lab Mon…Sun).
         rows: MONDAY_FIRST_WEEKDAYS.map((weekday) => ({ id: String(weekday), label: weekdayLabel(weekday, 'short') })),
         columns: Array.from({ length: 24 }, (_, hour) => ({ id: String(hour), label: [0, 6, 12, 18].includes(hour) ? hourLabel(hour) : '' })),
-        cells: punchCard.cells.flatMap((row, weekday) => row.map((value, hour) => ({ id: `${weekday}:${hour}`, row: String(weekday), column: String(hour), label: `${weekdayLabel(weekday, 'long')} · ${hourLabel(hour)}`, value, valueLabel: events(value),
+        cells: punchCard.cells.flatMap((row, weekday) => row.map((value, hour) => ({ id: `${weekday}:${hour}`, row: String(weekday), column: String(hour), label: `${weekdayLabel(weekday, 'long')} · ${hourLabel(hour)}`, value, valueLabel: formatUsageEventCount(value),
             color: value > 0 ? withUsageAccentAlpha(accentColor, 0.16 + 0.84 * value / peak) : withUsageAccentAlpha(emptyColor, 0.4),
             emphasized: punchCard.busiest?.weekday === weekday && punchCard.busiest.hour === hour }))),
     };

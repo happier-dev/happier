@@ -11,7 +11,7 @@ import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { lightTheme } from '@/theme';
 import { usageSignatureAccent } from '../usageAccent';
-import { createUsageHourRhythmSeries, usageSeriesTooltip } from '../usageSeriesPresentation';
+import { createUsageHourRhythmSeries, usageHourRhythmTooltip } from '../usageSeriesPresentation';
 import { UsageEfficiencyWidget } from '../widgets/UsageEfficiencyWidget';
 import { UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
@@ -40,7 +40,7 @@ const popoverMarks = [
     ...usageAgentTooltipFixtures,
     ...usageSpecializedTooltipFixtures,
     ...usageInlineTooltipFixtures,
-    { name: 'run duration dot', value: '37,123 ms', body: <UsageRunLength {...markBase} model={{ rows: [{ agentId: 'claude', durationsMs: [37123], medianMs: 37123, p90Ms: 37123, samples: 1 }], openCount: null, croppedCount: null }}
+    { name: 'run duration dot', value: '37s', body: <UsageRunLength {...markBase} model={{ rows: [{ agentId: 'claude', durationsMs: [37123], medianMs: 37123, p90Ms: 37123, samples: 1 }], openCount: null, croppedCount: null }}
         labels={{ duration: (ms) => `${Math.round(ms / 1000)}s`, unknownAgent: 'Unknown', detail: (ms, n) => `${ms} · ${n}`, ticks: { minute: '1m', tenMinutes: '10m', hour: '1h', fourHours: '4h' }, caption: '',
             values: { ...markValues, agentColumn: 'Agent', medianColumn: 'Median', p90Column: 'p90', samplesColumn: 'Samples', formatCount: String } }} /> },
     { name: 'steering tide hour', value: '7', body: <UsageSteeringTide {...markBase} model={{ night: null, rows: [{ agentId: 'claude', steersByHour: [7], phoneAnswersByHour: [3], steers: 7, busyMs: 3600000, perBusyHour: 7, phoneAnswers: 3 }] }}
@@ -300,17 +300,18 @@ describe('usage chart tooltips (one ChartTooltip owner across all charts)', () =
         const screen = await renderChart(
             <StackedSeriesChart theme={projectPluginUiTheme(lightTheme)} label="Rhythm" variant="bar" size="tile" viewportHeight={52}
                 series={createUsageHourRhythmSeries({ hours, busiestHour: 14, peakCount: 96, total: 96 }, accent)}
-                renderBucket={usageSeriesTooltip(accent, 'usage-rhythm-hour-trigger', { label: 'By hour' })} testID="rhythm" />,
+                renderBucket={usageHourRhythmTooltip(accent, 'usage-rhythm-hour-trigger', 'By hour')} testID="rhythm" />,
         );
 
         const triggers = screen.findAllHostsByTestId('usage-rhythm-hour-trigger');
         expect(triggers).toHaveLength(24);
-        expect(triggers.every(trigger => trigger.props.accessibilityLabel?.startsWith('By hour · '))).toBe(true);
+        const { formatUsageHourLabel } = await import('@/sync/api/account/formatUsageRhythmLabel');
+        expect(triggers[1]?.props.accessibilityLabel).toBe(`By hour · ${formatUsageHourLabel(1)} · 0 ${t('usage.events')}`);
         expect(triggers.every(trigger => trigger.props.accessible !== false)).toBe(true);
         act(() => {
             pressTestInstance(triggers[14]!, 'usage-rhythm-hour-trigger');
         });
-        await expectRenderedTooltipValue(screen, `${t('usage.events')} · ${formatTokenCountLong(96)}`);
+        await expectRenderedTooltipValue(screen, `${formatHappierDataValue(96)} ${t('usage.events')}`);
     });
 
     it('punch card: every 7×24 cell carries a tooltip trigger; pressing the hottest shows its exact count', async () => {

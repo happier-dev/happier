@@ -21,7 +21,7 @@ import { usageSignatureAccent } from '@/components/settings/usage/usageAccent';
 import {
     usageAxisTicks,
     usageDailyBarGeometry,
-    usageSeriesValueFormatter,
+    usageSeriesValueFormatters,
     usageVolumeSeries,
     useUsageSeriesLens,
     useUsageSeriesMotion,
@@ -710,7 +710,7 @@ export function TeamCredentialUsageSummary(props: Readonly<{
     const coverage = result?.coverage ?? null;
     const { theme } = useUnistyles();
     const currency = result?.totals.cost.currency ?? 'USD';
-    const format = usageSeriesValueFormatter(selectedMetric, currency);
+    const numberFormat = usageSeriesValueFormatters(selectedMetric, currency);
     const metricName = selectedMetric === 'requests' && coverage !== null
         ? usageRequestMetricLabel(coverage.requestCountCoverage)
         : metricLabel(selectedMetric);
@@ -727,7 +727,7 @@ export function TeamCredentialUsageSummary(props: Readonly<{
     const shape = useUsageDailyChartShape();
     const charted = result !== null && series.length > 0 && chartMetrics.length > 0;
     const details = useUsageChartDetails(t('usage.usageOverTime'), charted);
-    const lens = useUsageSeriesLens({ series: chartSeries, format, accentColor: theme.colors.text.primary,
+    const lens = useUsageSeriesLens({ series: chartSeries, format: numberFormat.valueFormatter, accentColor: theme.colors.text.primary,
         testID: 'team-credential-usage-series.lens' });
     return <>
             {result !== null ? (
@@ -781,7 +781,7 @@ export function TeamCredentialUsageSummary(props: Readonly<{
                             showReadout: false,
                             valuesLabel: t('usage.showAll'),
                             valuesCollapseLabel: t('usage.showLess'),
-                            valueFormatter: format,
+                            ...numberFormat,
                         }} />
                     </SectionContentRow>
                 </ItemGroup>

@@ -129,7 +129,7 @@ export function UsageWeekTide(props: UsageChartBaseProps & Readonly<{ model: Usa
       {width !== null ? grid.flatMap((row, rowIndex) => row.map((value, hour) => {
         const shape = drawing[rowIndex]!;
         const [x, y] = shape.points[hour]!;
-        const datum = { keyboard: false, label: `${props.label} · ${props.labels.weekdays[rowIndex] ?? ''} · ${props.labels.clock(hour)}`, value: value === null ? unknown : props.model.encoding === 'ordinal' ? props.labels.values.levelNames[value] ?? unknown : formatHappierDataValue(value), subtitle: value !== null && props.model.encoding === 'amount' ? props.labels.values.formatValue(value) : undefined, color: props.paint.accent };
+        const datum = { keyboard: false, label: `${props.label} · ${props.labels.weekdays[rowIndex] ?? ''} · ${props.labels.clock(hour)}`, value: value === null ? unknown : props.model.encoding === 'ordinal' ? props.labels.values.levelNames[value] ?? unknown : props.labels.values.formatValue(value), color: props.paint.accent };
         const left = Math.max(axis, x - plot / 46), right = Math.min(axis + plot, x + plot / 46);
         return <View key={`${rowIndex}-${hour}`} pointerEvents="box-none" style={{ position: 'absolute', left: 0, top: 0, width, height }}>
           <ChartPathMark datum={datum} d={shape.area} hitMode="fill" strokeWidth={1.2} bounds={{ x: left, y: 0, width: right - left, height }} focusBounds={{ x: x - 4, y: y - 4, width: 8, height: 8 }} />
@@ -224,7 +224,7 @@ export function UsageDaylight(props: UsageChartBaseProps & Readonly<{ model: Usa
       </Svg> : null}
       {width !== null && night && nightLabel ? <ChartMark datum={{ keyboard: false, label: `${props.label} · ${nightLabel.text}`, value: night.share === null ? unknown : formatHappierDataExactShare(night.share), color: nightInk }}
         bounds={{ x: Math.max(0, nightLabel.x - nightLabel.half), y: 0, width: Math.min(width, nightLabel.half * 2), height: 22 }} /> : null}
-      {width !== null ? props.model.hours.map((value, hour) => <ChartMark key={hour} datum={{ keyboard: false, label: `${props.label} · ${props.labels.clock(hour)}`, value: value === null ? unknown : props.model.encoding === 'ordinal' ? props.labels.values.levelNames[value] ?? unknown : formatHappierDataValue(value), subtitle: value !== null && props.model.encoding === 'amount' ? `${props.labels.values.valueColumn} · ${props.labels.values.formatValue(value)}` : undefined, color: inNight(hour) ? nightInk : props.paint.accent }}
+      {width !== null ? props.model.hours.map((value, hour) => <ChartMark key={hour} datum={{ keyboard: false, label: `${props.label} · ${props.labels.clock(hour)}`, value: value === null ? unknown : props.model.encoding === 'ordinal' ? props.labels.values.levelNames[value] ?? unknown : props.labels.values.formatValue(value), color: inNight(hour) ? nightInk : props.paint.accent }}
         bounds={{ x: hour * width / 24, y: 22, width: width / 24, height: height - 40 }} />) : null}
     </ChartDrawing>
     <UsageChartValues reading={props.labels.caption(peakHour, night?.share ?? null)} theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}

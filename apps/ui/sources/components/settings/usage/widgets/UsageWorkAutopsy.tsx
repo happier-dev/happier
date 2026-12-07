@@ -25,6 +25,7 @@ import {
   UsageCoverageLine,
   UsageShowAllRows,
   leadingUsageRows,
+  joinUsageCaption,
   usageDimensionLabel,
   usagePeriodPhrase,
   useUsageSessionRecipient,
@@ -251,6 +252,8 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
     : !basis ? t('usage.board.recap.money_unpriced')
       : costFactBasis?.kind === basis.kind && costFactBasis.currency === basis.currency ? basis.currency
         : `${usageCostKindPhrase(basis.kind)} · ${basis.currency}`;
+  const timelineCost = (value: number) => autopsy?.costTimelineBasis
+    ? formatUsageCost(value, autopsy.costTimelineBasis.currency) : t('usage.board.recap.money_unpriced');
   const amountText = (value: number | null, basis: { kind: string; currency: string } | null = summary?.moneyBasis ?? null) =>
     value !== null && saidOnce(basis) ? formatUsageCost(value, basis!.currency) : format(value, basis);
   const metricLabel = metric === 'cost' ? t('usage.cost') : t('usage.tokens');
@@ -368,7 +371,9 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
       {/* A Session with no priced moment draws no empty plot: its Cost fact already says the money is unknown. */}
       {autopsy && pricedTimeline ? (
         <View style={styles.section}>
-          <UsageWorkSectionTitle caption={costTimelineCaption(autopsy.costTimelineBasis)}>{t('usage.board.work.costOverTime')}</UsageWorkSectionTitle>
+          <UsageWorkSectionTitle caption={joinUsageCaption(costTimelineCaption(autopsy.costTimelineBasis), plottedTimeline && t('usage.board.work.costElapsedCaption')) || undefined}>
+            {t('usage.board.work.costOverTime')}
+          </UsageWorkSectionTitle>
           {plottedTimeline ? <StackedSeriesChart
             {...details}
             theme={theme}
@@ -376,10 +381,10 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
             label={t('usage.board.work.costOverTime')}
             variant="line"
             size={width !== undefined && width < PLOT_MIN_WIDTH_PX ? 'tile' : 'full'}
-            valueFormatter={value => autopsy.costTimelineBasis && value !== null
-              ? formatUsageCost(value, autopsy.costTimelineBasis.currency) : t('usage.board.recap.money_unpriced')}
+            valueFormatter={timelineCost}
             unknownLabel={t('usage.board.recap.money_unpriced')}
-            // Labels count time since the first cost; exact values say when it was observed.
+            formattedReadings={timelineCost}
+            // Exact values give the observation time for each elapsed position.
             coordinateFormatter={observedAtMs => formatUsageObservedAt(observedAtMs)}
             series={[{ id: 'cost', label: t('usage.cost'), color: accent,
               points: autopsy.costTimeline.map(point => ({ id: point.id,
@@ -436,7 +441,7 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
       ) : null}
       {domain && intervals.length > 0 ? (
         <View style={styles.section}>
-          <UsageWorkSectionTitle caption={t('usage.board.work.phasesCaption')}>
+          <UsageWorkSectionTitle caption={`${t('usage.board.work.phasesElapsedCaption')} ${t('usage.board.work.phasesCaption')}`}>
             {t('usage.board.work.phases')}
           </UsageWorkSectionTitle>
           <IntervalTimeline

@@ -71,7 +71,7 @@ describe('Rhythm and planet chart datum targets', () => {
         pointAt(mount.container, x!, y!);
         return mount.values();
       });
-      expect(entries).toEqual(expect.arrayContaining([expect.objectContaining({ value: '3' }), expect.objectContaining({ label: 'Activity · Codex', value: '1,234 ms' }), expect.objectContaining({ value: '2–4' }), expect.objectContaining({ value: '3–3.5' })]));
+      expect(entries).toEqual(expect.arrayContaining([expect.objectContaining({ value: '3' }), expect.objectContaining({ label: 'Activity · Codex', value: '1 s', subtitle: 'Agent time' }), expect.objectContaining({ value: '2–4' }), expect.objectContaining({ value: '3–3.5' })]));
       expect(mount.container.querySelector('svg button')).toBeNull();
       act(() => mount.container.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click());
       const table = mount.container.querySelector('[role="table"]')!;
@@ -99,7 +99,7 @@ describe('Rhythm and planet chart datum targets', () => {
       const hours = [encoding === 'amount' ? 1234.56789 : 4, null, 0];
       const mount = datums(style === 'week' ? <UsageWeekTide {...base} labels={labels} model={{ encoding, grid: [hours] }} /> : <UsageDaylight {...base} labels={labels} model={{ encoding, hours, night: null }} />);
       try {
-        expect(mount.values().map(entry => entry.value)).toEqual(expect.arrayContaining([encoding === 'amount' ? '1,234.56789' : 'Busiest', values.unknownLabel, encoding === 'amount' ? '0' : 'No activity']));
+        expect(mount.values().map(entry => entry.value)).toEqual(expect.arrayContaining([encoding === 'amount' ? '1235 tokens' : 'Busiest', values.unknownLabel, encoding === 'amount' ? '0 tokens' : 'No activity']));
         act(() => mount.container.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click());
         expect(mount.container.textContent).toContain(values.unknownLabel);
         expect(mount.container.textContent).not.toContain('—');
@@ -115,7 +115,7 @@ describe('Rhythm and planet chart datum targets', () => {
       clock: String, peak, values: { ...values, weekdayColumn: 'Day', formatValue: labelMoney, levelNames: levels } }}
       model={model} />);
     try {
-      expect(mount.values()).toContainEqual(expect.objectContaining({ value: '2', subtitle: '$2.00' }));
+      expect(mount.values()).toContainEqual(expect.objectContaining({ value: '$2.00', subtitle: undefined }));
       expect(mount.container.textContent).toContain('Peak $1.50');
       expect(mount.container.textContent).not.toContain('Peak $2.00');
     } finally { mount.unmount(); }
@@ -196,7 +196,7 @@ describe('Rhythm and planet chart datum targets', () => {
       values: { ...values, hourColumn: 'Hour', valueColumn: 'Cost', formatValue: amount => `$${amount.toFixed(2)}`, levelNames: levels } }}
       model={model} />);
     try {
-      expect(mount.values()).toContainEqual(expect.objectContaining({ value: '2', subtitle: 'Cost · $2.00' }));
+      expect(mount.values()).toContainEqual(expect.objectContaining({ value: '$2.00', subtitle: undefined }));
       // The busiest hour is read with the values, not as a caption at rest (82E).
       expect(mount.container.textContent).not.toContain('Peak hour');
       act(() => mount.container.querySelector<HTMLButtonElement>('[data-testid="chart-values-toggle"]')!.click());
@@ -219,7 +219,7 @@ describe('Rhythm and planet chart datum targets', () => {
           pointAt(mount.container, Number(dot.getAttribute('cx')), Number(dot.getAttribute('cy')));
           return mount.values();
         });
-        expect(entries.map(entry => entry.value)).toEqual(expect.arrayContaining([encoding === 'amount' ? '1,234.56789' : 'Busiest', 'Not recorded', 'No activity']));
+        expect(entries.map(entry => entry.value)).toEqual(expect.arrayContaining([encoding === 'amount' ? '1235 tokens' : 'Busiest', 'Not recorded', 'No activity']));
         if (encoding === 'amount') expect(entries).toContainEqual(expect.objectContaining({ label: 'Activity · 2026-09-04', value: 'Not recorded' }));
         act(() => mount.container.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click());
         if (encoding === 'amount') expect(mount.container.querySelector('[role="table"]')!.textContent).toContain('1,234.56789');
@@ -280,7 +280,7 @@ describe('Rhythm and planet chart datum targets', () => {
   it.each([
     { name: 'streak ring', value: '3', body: <UsageRingedByStreaks {...base} model={calendar} labels={{ ...calendarLabels, noRuns: 'No runs' }} /> },
     { name: 'dial concurrency sector', value: '3', body: <UsageDayInAgents {...base} agents={agents} labels={dayLabels} style="dial" model={{ date: '2026-09-01', lanes: [], atOnce: [0, 3, 1, 4], peak: { count: 4, atHour: 21, byAgent: [] }, waitCount: 0 }} /> },
-    { name: 'weekday ridge', value: '1,234.56789', body: <UsageWeekTide {...base} model={{ encoding: 'amount', grid: [[1234.56789, 0, 100]] }} labels={{ weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], clock: String, peak: String, values: { ...values, weekdayColumn: 'Day', formatValue: formatted, levelNames: levels } }} /> },
+    { name: 'weekday ridge', value: '1235 tokens', body: <UsageWeekTide {...base} model={{ encoding: 'amount', grid: [[1234.56789, 0, 100]] }} labels={{ weekdays: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], clock: String, peak: String, values: { ...values, weekdayColumn: 'Day', formatValue: formatted, levelNames: levels } }} /> },
     { name: 'surface meridian', value: 'Busiest', body: <UsageDaysOnSurface {...base} model={calendar} labels={{ ...calendarLabels, lit: String }} renderPlanet={() => null} /> },
     { name: 'weekly atmosphere', value: '3', body: <UsageAtmosphere {...base} model={{ weeks: [{ startMs: 1, endMs: 2, peak: 3, coverage: { status: 'partial', method: 'runtime' } }] }} labels={{ week: String, peak: String, firstWeek: 'First', caption: () => 'Atmosphere', values: { ...values, weekColumn: 'Week', peakColumn: 'Peak', notRecorded: 'Not recorded' } }} /> },
   ])('keeps the full $name pointer geometry and offers one exact-values keyboard path', ({ body, value, name }) => {
