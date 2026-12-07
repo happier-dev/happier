@@ -152,6 +152,7 @@ export const SESSION_AUTHORING_FIELD_CATALOG = defineSessionAuthoringFields({
   },
   directory: {
     schema: z.string().trim().min(1),
+    draftSchema: z.string().refine((value) => value.trim().length > 0),
     description: 'Primary working directory for the authored session.',
 
     storageClass: 'template',
