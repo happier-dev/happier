@@ -9,7 +9,8 @@ import { AutomationCloudGscTargetSchema, type AutomationCloudGrowthTarget } from
 import { readScheduledSocialPostInTx } from '@/app/growth/growthStore';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { SERVER_RUNTIME_SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/entries/serverRuntimeEntries';
-import { getDbProviderFromEnv } from '@/storage/prisma';
+import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
+import { workflowRunSqlEnumList, workflowRunSqlIdentifier } from '@/app/workflows/workflowRunAttention';
 import { StoredCloudMediaHandoffsSchema, type StoredCloudMediaHandoff } from './automationCloudMediaHandoffs';
 import { applyAutomationRunTerminalEffectsTx } from './automationRunSucceeded';
 
@@ -59,19 +60,17 @@ async function lockHostedSqlAdmissionInTx(tx: Tx): Promise<void> {
 }
 
 async function readActiveHostedSqlCountsInTx(tx: Tx, accountId: string, now: Date) {
-    const active = await tx.automationRun.findMany({ where: {
-        cloudJobKind: 'data_view_run', state: { in: ['claimed', 'running'] },
-        leaseExpiresAt: { gt: now }, cloudDataViewId: { not: null },
-    }, select: { accountId: true, cloudDataViewId: true } });
-    if (active.length === 0) return { total: 0, tenant: 0 };
-    const viewIds = [...new Set(active.flatMap(run => run.cloudDataViewId ? [run.cloudDataViewId] : []))];
-    const sqlViews = await tx.dataView.findMany({ where: {
-        id: { in: viewIds },
-        sourceKind: 'database_query',
-    }, select: { id: true } });
-    const sqlIds = new Set(sqlViews.map(view => view.id));
-    return { total: active.filter(run => run.cloudDataViewId && sqlIds.has(run.cloudDataViewId)).length,
-        tenant: active.filter(run => run.accountId === accountId && run.cloudDataViewId && sqlIds.has(run.cloudDataViewId)).length };
+    const id = workflowRunSqlIdentifier;
+    const [row] = await tx.$queryRaw<Array<{ total: bigint | number | string; tenant: bigint | number | string }>>(prismaRuntime.sql`
+        SELECT COUNT(*) AS ${id('total')},
+            COALESCE(SUM(CASE WHEN r.${id('accountId')} = ${accountId} THEN 1 ELSE 0 END), 0) AS ${id('tenant')}
+        FROM ${id('AutomationRun')} r
+        JOIN ${id('DataView')} v ON v.${id('id')} = r.${id('cloudDataViewId')}
+        WHERE r.${id('cloudJobKind')} = 'data_view_run'
+            AND r.${id('state')} IN (${workflowRunSqlEnumList('AutomationRunState', ['claimed', 'running'])})
+            AND r.${id('leaseExpiresAt')} > ${now}
+            AND v.${id('sourceKind')} = 'database_query'`);
+    return { total: Number(row?.total ?? 0), tenant: Number(row?.tenant ?? 0) };
 }
 
 async function settleCloudRunInTx(params: {
