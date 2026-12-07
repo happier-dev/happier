@@ -136,6 +136,21 @@ describe('plugin author source module owner', () => {
     }
   }, 120_000);
 
+  it('prepares the Workbench source and bundled entries with the same Account Collections', async () => {
+    const root = fileURLToPath(new URL('../../../../../packages/plugins/database-workbench/', import.meta.url));
+    const source = await evaluatePluginDevelopmentCandidate({
+      locator: root,
+      sourceAuthority: { kind: 'development', registeredRootId: 'workbench', canonicalRoot: root, observedRevision: 1 },
+    });
+    const bundled = projectPluginAuthorModule(await import('@happier-dev/plugins-database-workbench'));
+    const collectionIds = ['database-connections', 'saved-database-queries'];
+
+    expect(source.evaluated.manifest.contributes.accountCollections.map(({ id }) => id).sort()).toEqual(collectionIds);
+    expect(bundled.manifest.contributes.accountCollections).toEqual(source.evaluated.manifest.contributes.accountCollections);
+    expect(Object.keys(source.graph.module.collectionMigrations).sort()).toEqual(collectionIds);
+    expect(bundled.module.collectionMigrations).toEqual(source.graph.module.collectionMigrations);
+  }, 120_000);
+
   it('admits the external Composer author manifest to the public daemon build path', async () => {
     const fixtureRoot = fileURLToPath(new URL('../../../../../packages/tests/fixtures/plugin-platform/composer-external-dogfood/', import.meta.url));
     const evaluated = await evaluatePluginAuthorSource({ locator: fixtureRoot });

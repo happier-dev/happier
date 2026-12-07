@@ -288,3 +288,4 @@ export const plugin = definePlugin({
 
 export const PLUGIN_MANIFEST = plugin.manifest;
 export const manifest = PLUGIN_MANIFEST;
+export const collectionMigrations = plugin.collectionMigrations;
