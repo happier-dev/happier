@@ -243,8 +243,7 @@ const shareQueryInput = defineProtocolObject({
 export const shareSavedDatabaseQueryAction = {
     ...queryAction,
     title: 'Share saved query for viewing', dangerLevel: 'writesRemote',
-    surfaces: ['ui', 'cli', 'plugin'],
-    personOnly: true,
+    surfaces: ['ui', 'cli', 'plugin', 'agent'],
     confirmation: { title: 'Share this saved query for viewing?', inputFields: [{ path: 'audience', title: 'Audience' }] },
     inputSchema: shareQueryInput,
     resultSchema: defineProtocolObject({ ok: defineProtocolLiteral(true) }, closed),

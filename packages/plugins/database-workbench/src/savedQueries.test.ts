@@ -5,12 +5,15 @@ import { decideDatabaseAccessV1 } from '@happier-dev/databases';
 import type { PluginAccountCollectionDefinition, PluginAccountCollectionForDefinition } from '@happier-dev/plugin-sdk/collections';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol/plugins/actions/invocation';
+import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { describe, expect, it } from 'vitest';
 import {
     SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1,
     SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1,
     SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1,
 } from './actionIdsSavedQueries.js';
+import { plugin as workbenchPlugin } from './manifest.js';
 import { databaseAccountStorageAccess } from './storageAccess.js';
 import { createMemoryDaemonStorageFixture } from './daemonStorage.testkit.js';
 import {
@@ -43,6 +46,17 @@ async function storeRevision(collection: QueryCollection, value: SavedDatabaseQu
     ];
     await collection.put({ rowId: value.rowId, body, events }, { expectedRevision: 'absent' });
 }
+
+describe('saved database query sharing Action', () => {
+    it('offers agents sharing with approval required by default', () => {
+        const action = PluginActionContributionV2Schema.parse(workbenchPlugin.manifest.contributes.actions?.find(
+            entry => entry.id === SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1,
+        ));
+        expect(action.surfaces).toContain('agent');
+        expect(action.personOnly).not.toBe(true);
+        expect(pluginActionRequiresPresentUserIntent(action, 'agent')).toBe(true);
+    });
+});
 
 describe('saved database query read Action', () => {
     const ref = { ownerAccountId: 'owner', rowId: 'quarterly-sales-v1', revision: 1 };
