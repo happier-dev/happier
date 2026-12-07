@@ -841,6 +841,13 @@ oldest ordinary writer can reach admission even with a full memory budget.
 Writers retrying an invalidated preparation after yielding their ticket retain
 that retry path.
 
+For a packet with a measured slow preparation, run `commit-partial.sh` with
+`P03_CP_PREPARE_OFF_QUEUE=true`. An ordinary writer using this option takes its
+ticket after admission and exact-tree preparation. If the ref moves, it releases
+the ticket and lock before taking another admission reservation to recheck the
+new parent. The controller runs at most two of these preparations per repository.
+Publication still compares the checked parent to the live ref under the lock.
+
 A commit message with a `Restores-HEAD: <breaking-commit>` trailer gets priority
 when the gate verifies that the named ancestor introduced a missing local import
 that still breaks HEAD. The packet must close the outstanding imports using only

@@ -19,6 +19,25 @@ async function flock(repo, fd, flags) {
   return true;
 }
 
+// Temporary controller limit for slow off-queue work. Keep the two permits
+// outside the writer turn and release them when the admitted child settles.
+async function withOffQueuePreparationSlot(repo, prepare) {
+  const path = commitGateLockPath(repo);
+  const slots = [];
+  try {
+    for (const index of [1, 2]) {
+      const slot = openSync(`${path}.off-queue-${index}`, 'a', 0o600);
+      slots.push(slot);
+      if (await flock(repo, slot, ['-x', '-n'])) return await prepare();
+    }
+    console.error('commit gate: waiting for one of two off-queue preparation slots');
+    await flock(repo, slots[0], ['-x']);
+    return await prepare();
+  } finally {
+    for (const slot of slots) closeSync(slot);
+  }
+}
+
 function readRecord(path) {
   try { return JSON.parse(readFileSync(path, 'utf8')); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -44,7 +63,12 @@ export async function withCommitLock(options, run) {
     if (updatesCheckout) published = { commit, base: head };
   };
   try {
-    return await withPreparedCommitLock({ ...options, ref, git, scopeRef, moveRef }, run);
+    let initialPreparation;
+    if (options.prepareBeforeQueue && options.plan && !options.restoresHead) {
+      console.error('commit gate: preparing packet before entering the writer queue');
+      initialPreparation = await withOffQueuePreparationSlot(repo, () => options.plan({ offQueue: true }));
+    }
+    return await withPreparedCommitLock({ ...options, ref, git, scopeRef, moveRef, initialPreparation }, run);
   } finally {
     if (published) {
       try {
@@ -57,10 +81,10 @@ export async function withCommitLock(options, run) {
   }
 }
 
-async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label = 'commit-gate', arrival, plan,
+async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label = 'commit-gate', arrival, plan, initialPreparation,
   onPublishedHold, restoresHead, refresh, maxSpeculativePreparations }, run) {
   const currentHead = () => git(['rev-parse', '--verify', ref]).trim();
-  const withoutLock = async () => await run(moveRef, plan && await plan());
+  const withoutLock = async () => await run(moveRef, initialPreparation ?? (plan && await plan()));
   if (process.platform === 'win32') return await withoutLock();
 
   const path = commitGateLockPath(repo);
@@ -134,7 +158,7 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
     for (const entry of tickets()) {
       if (entry < ticket.name && !entry.startsWith(priorityPrefix)) await pruneTicket(entry, false);
     }
-    if (plan && !restoresHead && Number.isSafeInteger(maxSpeculativePreparations) && maxSpeculativePreparations > 0) {
+    if (plan && !initialPreparation && !restoresHead && Number.isSafeInteger(maxSpeculativePreparations) && maxSpeculativePreparations > 0) {
       let reported = false;
       for (;;) {
         const ahead = [...predecessors({ ordinaryOnly: true })];
@@ -147,7 +171,7 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
         await pruneTicket(boundary, true);
       }
     }
-    let prepared;
+    let prepared = initialPreparation;
     let yielded = false;
     for (;;) {
       if (plan && !prepared) prepared = await plan({ writerPriority: ticket.name === ticket.priorityName });
@@ -165,6 +189,19 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
         if (plan) console.error(`commit gate: ref lock acquisition ${Math.round(lockedAt - waitingAt)} ms`);
         const head = plan && currentHead();
         if (plan && prepared.head !== head) {
+          if (initialPreparation) {
+            // Exact-tree reuse checks can cost as much as the initial preparation.
+            // Release both locks while checking the new basis, then compare again.
+            closeSync(lock);
+            lock = undefined;
+            lockedAt = undefined;
+            leaveQueue();
+            console.error('commit gate: prepared ref moved; checking the new basis off queue');
+            prepared = await withOffQueuePreparationSlot(repo, async () =>
+              (refresh && await refresh(prepared, head, { lockHeld: false })) ?? await plan({ offQueue: true }));
+            await enterQueue(false);
+            continue;
+          }
           prepared = refresh && await refresh(prepared, head);
           if (!prepared && yielded && refresh && ticket.name !== ticket.priorityName) {
             // Reserve a publication turn after the one off-queue retry.

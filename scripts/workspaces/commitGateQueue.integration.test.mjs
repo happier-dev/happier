@@ -22,7 +22,7 @@ async function writerFixture(t, maxSpeculativePreparations) {
   git('config', 'user.email', 'commit-gate@example.invalid');
   git('commit', '--allow-empty', '-qm', 'base');
   const tree = git('rev-parse', 'HEAD^{tree}');
-  const start = (arrival, prepare) => withCommitLock({
+  const start = (arrival, prepare, options) => withCommitLock({
     repo,
     arrival,
     maxSpeculativePreparations,
@@ -34,6 +34,7 @@ async function writerFixture(t, maxSpeculativePreparations) {
     refresh: (prepared, head) => {
       if (git('rev-parse', prepared.head + '^{tree}') === git('rev-parse', head + '^{tree}')) return { head };
     },
+    ...options,
   }, (publish, { head }) => {
     const commit = git('commit-tree', tree, '-p', head, '-m', 'writer ' + arrival);
     publish({ commit, head, reason: 'writer fixture' });
@@ -99,6 +100,67 @@ test('only the next K writers prepare ahead in ticket order',
       await Promise.all(writers);
     }
     assert.equal(git('log', '-4', '--reverse', '--format=%s'), 'writer 1\nwriter 2\nwriter 3\nwriter 4');
+  });
+
+test('the controller runs at most two off-queue preparations per repository',
+  { skip: !hasFlock, timeout: 10_000 }, async t => {
+    const { start } = await writerFixture(t);
+    const permits = Array.from({ length: 3 }, () => ({ entered: Promise.withResolvers(), release: Promise.withResolvers() }));
+    const writers = permits.map(({ entered, release }, index) => start(index + 1, () => {
+      entered.resolve();
+      return release.promise;
+    }, { prepareBeforeQueue: true }));
+    try {
+      const entries = permits.map(({ entered }, index) => entered.promise.then(() => index));
+      const first = await Promise.race(entries);
+      const second = await Promise.race(entries.filter((_, index) => index !== first));
+      const last = entries.findIndex((_, index) => index !== first && index !== second);
+      assert.equal(await Promise.race([entries[last], delay(400, 'waiting', { ref: false })]), 'waiting');
+      permits[first].release.resolve();
+      permits[second].release.resolve();
+      assert.equal(await entries[last], last);
+    } finally {
+      for (const { release } of permits) release.resolve();
+      await Promise.all(writers);
+    }
+  });
+
+test('a packet preparing off queue leaves publication available and reuses disjoint preparation',
+  { skip: !hasFlock, timeout: 10_000 }, async t => {
+    const { git, start } = await writerFixture(t);
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const refreshing = Promise.withResolvers();
+    const releaseRefresh = Promise.withResolvers();
+    let attempts = 0;
+    const slow = start(1, () => {
+      attempts++;
+      entered.resolve();
+      return release.promise;
+    }, {
+      prepareBeforeQueue: true,
+      async refresh(_prepared, head) {
+        refreshing.resolve();
+        await releaseRefresh.promise;
+        return { head };
+      },
+    });
+    await entered.promise;
+    const short = start(2);
+    let following;
+    try {
+      assert.equal(await Promise.race([short, delay(2_000, 'blocked', { ref: false })]), 2);
+      release.resolve();
+      await refreshing.promise;
+      following = start(3);
+      assert.equal(await Promise.race([following, delay(2_000, 'blocked', { ref: false })]), 3);
+    } finally {
+      release.resolve();
+      releaseRefresh.resolve();
+      await Promise.all([slow, short, following]);
+    }
+    assert.equal(attempts, 1);
+    assert.equal(git('log', '-3', '--reverse', '--format=%s'), 'writer 2\nwriter 3\nwriter 1');
   });
 
 test('a stale priority writer lets disjoint writers publish during a full recheck',
@@ -282,8 +344,8 @@ for (const dependencySucceeds of [false, true]) {
 }
 
 
-for (const overlap of [false, true]) {
-  test(overlap
+for (const [overlap, offQueue] of [[false, false], [true, false], [false, true]]) {
+  test(offQueue ? 'an off-queue stale-parent recheck takes a second admission reservation' : overlap
     ? 'a transitive producer change allows three disjoint publications during the full recheck'
     : 'unrelated ref advances during preparation do not send a frozen packet back through admission', { skip: !hasFlock }, async t => {
     const repo = await mkdtemp(join(tmpdir(), 'happier-moving-commit-gate-'));
@@ -373,6 +435,7 @@ if [ "$(wc -l < admissions)" -eq 1 ]; then
 fi
   `, { mode: 0o755 });
     const env = { ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: '1', TEST_OVERLAP: overlap ? 'yes' : '',
+      P03_CP_PREPARE_OFF_QUEUE: String(offQueue),
       TEST_NODE: process.execPath, TEST_GATE: gate, TEST_PEERS: later.join(' '), TEST_REF: ref };
     const child = spawn(process.execPath, [gate, '--candidate=' + candidate, '--ref=' + ref,
       '--packet=' + join(repo, 'packet'), '--message=' + join(repo, 'message')], { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -396,6 +459,6 @@ fi
     }
     assert.equal(git('show', 'HEAD:selected.mjs'), selected);
     assert.match(await readFile(join(repo, 'selected.mjs'), 'utf8'), /other lane working bytes/u);
-    assert.equal(await readFile(join(repo, 'admissions'), 'utf8'), overlap ? 'admitted\nadmitted\n' : 'admitted\n');
+    assert.equal(await readFile(join(repo, 'admissions'), 'utf8'), overlap || offQueue ? 'admitted\nadmitted\n' : 'admitted\n');
   });
 }

@@ -281,21 +281,56 @@ async function identifyHeadRestoration({ repo, git, ref, packet, message, replay
 
 const PREPARED_PACKET = 'HAPPIER_COMMIT_GATE_PREPARED ';
 
-async function preparePacket({ repo, ref, packet, message, priority, replayScratchRoot, submitted }) {
+async function refreshPreparedPacket({ repo, git, head, packet, message, priority, replayScratchRoot, previous: prepared, timing }) {
+  // Only a passing preparation from this gate version can be reused.
+  if (!prepared.inputs) return;
+  try { git(['merge-base', '--is-ancestor', prepared.head, head]); }
+  catch (error) { if (error.status === 1) return; throw error; }
+  const intervening = commitChangedPaths({ repo, base: prepared.head, tree: head });
+  const paths = commitChangedPaths({ repo, base: prepared.head, tree: prepared.tree });
+  const selected = new Set(paths.map(({ path }) => path));
+  const sourcePacket = paths.some(({ path }) => COMMIT_SOURCE_PATH.test(path) || RESOLUTION_INPUT.test(path));
+  const resolutionPacket = paths.some(({ path }) => RESOLUTION_INPUT.test(path));
+  const dependencyPacket = paths.some(({ path }) => DEPENDENCY_INPUT.test(path));
+  if (intervening.some(({ path }) => selected.has(path)
+    || prepared.inputs.some(input => path === input || path.startsWith(`${input}/`))
+    || (sourcePacket || dependencyPacket || prepared.inputs.length) && DEPENDENCY_INPUT.test(path)
+    || sourcePacket && RESOLUTION_INPUT.test(path)
+    || resolutionPacket && COMMIT_SOURCE_PATH.test(path))) return;
+
+  const applyAt = performance.now();
+  const exact = await composePacketAgainstHead({ git, head, packet, replayScratchRoot });
+  timing.applyMs += performance.now() - applyAt;
+  const readView = createRevisionViewReader(repo, { trackedOnly: true });
+  const checkAt = performance.now();
+  try {
+    if (commitImportsOverlap({ paths, intervening, preparedTree: prepared.tree, replayedTree: exact.tree, readView })) return;
+    const result = await checkPreparedPacket({ repo, git, head, packet, exact, message, priority, readView });
+    if (result.gate || result.priorityExpired) return { head, ...result };
+    console.error('commit gate: reused preparation after disjoint ref advance');
+    return { head, tree: exact.tree, reused: true };
+  } finally { timing.recheckMs += performance.now() - checkAt; }
+}
+
+async function preparePacket({ repo, ref, packet, message, priority, replayScratchRoot, submitted, previous }) {
   const started = Date.now();
   const git = gitIn(repo);
   const head = git(['rev-parse', '--verify', ref]).trim();
   const timing = { admissionWaitMs: Math.max(0, started - submitted), applyMs: 0, recheckMs: 0 };
   try {
     assertCommitGateDisk(process.env, repo, replayScratchRoot, process.env.P03_GATE_CACHE);
+    if (previous) {
+      const refreshed = await refreshPreparedPacket({ repo, git, head, packet, message, priority, replayScratchRoot, previous, timing });
+      if (refreshed) return { ...refreshed, timing };
+    }
     const applyAt = performance.now();
     const exact = await composePacketAgainstHead({ git, head, packet, replayScratchRoot });
-    timing.applyMs = performance.now() - applyAt;
+    timing.applyMs += performance.now() - applyAt;
     const checkAt = performance.now();
     try {
       const result = await checkPreparedPacket({ repo, git, head, packet, exact, message, priority });
       return { head, tree: exact.tree, timing, ...result };
-    } finally { timing.recheckMs = performance.now() - checkAt; }
+    } finally { timing.recheckMs += performance.now() - checkAt; }
   } catch (error) {
     return { head, timing, unavailable: error.message };
   }
@@ -304,7 +339,10 @@ async function preparePacket({ repo, ref, packet, message, priority, replayScrat
 async function prepareAdmittedPacket(request) {
   const { repo } = request;
   const launcher = join(repo, 'apps/stack/bin/hstack-exec');
-  if (process.platform === 'win32' || !existsSync(launcher)) return await preparePacket(request);
+  if (process.platform === 'win32' || !existsSync(launcher)) {
+    if (request.offQueue) throw new CommitGateUnavailable('preparation admission', 'Off-queue preparation requires the controller admission launcher.');
+    return await preparePacket(request);
+  }
   return await new Promise((resolve, reject) => {
     const child = spawnForegroundCommand(launcher, [
       '--heavyweight-admission', '--class=gate-entry-loads',
@@ -369,47 +407,29 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
     const timing = { admissionWaitMs: 0, applyMs: 0, recheckMs: 0, refUpdateMs: 0, attempts: 0, reused: 0,
       publicationApplyMs: 0, publicationChecksMs: 0 };
     let published = 0;
-    const plan = async ({ writerPriority } = {}) => {
-      const prepared = await prepareAdmittedPacket({
-        repo, ref, packet, message, priority, replayScratchRoot, writerPriority, submitted: Date.now(),
-      });
-      timing.attempts++;
-      for (const [phase, elapsed] of Object.entries(prepared.timing)) timing[phase] += elapsed;
-      if (!prepared.unavailable && !prepared.gate && !prepared.priorityExpired) {
+    const request = { repo, ref, packet, message, priority, replayScratchRoot };
+    const recordResult = prepared => {
+      if (prepared?.reused) timing.reused++;
+      if (prepared?.tree && !prepared.unavailable && !prepared.gate && !prepared.priorityExpired) {
         prepared.commit = createCommit({ base: prepared.head, tree: prepared.tree });
       }
       return prepared;
     };
-    const refresh = async (prepared, head) => {
-      // Only a passing preparation from this gate version can be reused.
-      if (!prepared.inputs) return;
-      try { git(['merge-base', '--is-ancestor', prepared.head, head]); }
-      catch (error) { if (error.status === 1) return; throw error; }
-      const intervening = commitChangedPaths({ repo, base: prepared.head, tree: head });
-      const paths = commitChangedPaths({ repo, base: prepared.head, tree: prepared.tree });
-      const selected = new Set(paths.map(({ path }) => path));
-      const sourcePacket = paths.some(({ path }) => COMMIT_SOURCE_PATH.test(path) || RESOLUTION_INPUT.test(path));
-      const resolutionPacket = paths.some(({ path }) => RESOLUTION_INPUT.test(path));
-      const dependencyPacket = paths.some(({ path }) => DEPENDENCY_INPUT.test(path));
-      if (intervening.some(({ path }) => selected.has(path)
-        || prepared.inputs.some(input => path === input || path.startsWith(`${input}/`))
-        || (sourcePacket || dependencyPacket || prepared.inputs.length) && DEPENDENCY_INPUT.test(path)
-        || sourcePacket && RESOLUTION_INPUT.test(path)
-        || resolutionPacket && COMMIT_SOURCE_PATH.test(path))) return;
-
-      const applyAt = performance.now();
-      const exact = await composePacketAgainstHead({ git, head, packet, replayScratchRoot });
-      timing.publicationApplyMs += performance.now() - applyAt;
-      const readView = createRevisionViewReader(repo, { trackedOnly: true });
-      const checkAt = performance.now();
+    const plan = async ({ writerPriority, previous, offQueue } = {}) => {
+      const prepared = await prepareAdmittedPacket({ ...request, writerPriority, previous, offQueue, submitted: Date.now() });
+      timing.attempts++;
+      for (const [phase, elapsed] of Object.entries(prepared.timing)) timing[phase] += elapsed;
+      return recordResult(prepared);
+    };
+    const refresh = async (previous, head, { lockHeld = true } = {}) => {
+      if (!lockHeld) return await plan({ previous, offQueue: true });
+      const phase = { applyMs: 0, recheckMs: 0 };
       try {
-        if (commitImportsOverlap({ paths, intervening, preparedTree: prepared.tree, replayedTree: exact.tree, readView })) return;
-        const result = await checkPreparedPacket({ repo, git, head, packet, exact, message, priority, readView });
-        if (result.gate || result.priorityExpired) return { head, ...result };
-        timing.reused++;
-        console.error('commit gate: reused preparation after disjoint ref advance');
-        return { head, tree: exact.tree, commit: createCommit(exact) };
-      } finally { timing.publicationChecksMs += performance.now() - checkAt; }
+        return recordResult(await refreshPreparedPacket({ ...request, git, head, previous, timing: phase }));
+      } finally {
+        timing.publicationApplyMs += phase.applyMs;
+        timing.publicationChecksMs += phase.recheckMs;
+      }
     };
     const publish = async (moveRef, prepared) => {
       if (prepared.unavailable) {
@@ -430,6 +450,7 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
       return { commit, head, tree };
     };
     return await withCommitLock({ repo, ref, label, arrival, plan, refresh, maxSpeculativePreparations,
+      prepareBeforeQueue: process.env.P03_CP_PREPARE_OFF_QUEUE === 'true',
       restoresHead: priority?.breaking ?? priority?.dependencyInputs,
       onPublishedHold: elapsed => {
         timing.ticketElapsedMs = Date.now() - arrival;
