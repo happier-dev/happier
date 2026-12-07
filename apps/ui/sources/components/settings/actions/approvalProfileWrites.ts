@@ -5,14 +5,16 @@ import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/ap
 import { ApprovalProfileArtifactChangeResultV1Schema, toApprovalProfileContentV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 
 import { Modal } from '@/modal';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
 /** The Account policy writer (`actions.policy.set`): profile edits are ordinary policy intents. */
 export type ApprovalProfileWriter = (input: ActionPolicySetInput) => Promise<ActionExecuteResult>;
 
+/** A refusal reaches the person as its typed cause and next step; only an unmapped code keeps the generic sentence. */
 function reportFailure(result: ActionExecuteResult): boolean {
     if (result.ok) return true;
-    Modal.alert(t('common.error'), t('workflows.triggers.guided.profile.saveFailed'));
+    alertActionExecutionFailure(result, { fallbackMessage: t('workflows.triggers.guided.profile.saveFailed') });
     return false;
 }
 

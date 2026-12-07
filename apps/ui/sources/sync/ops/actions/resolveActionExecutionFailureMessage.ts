@@ -326,7 +326,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'setting_not_bound' || code === 'action_account_scope_changed'
         || code === 'account_settings_mutation_conflict') return t('settings.writeContextChanged');
     if (code === 'mcp_catalog_conflict' || code === 'acp_catalog_conflict' || code === 'revision_conflict'
-        || code === 'resource_changed' || code === 'settings_conflict' || code === 'references_conflict') {
+        || code === 'resource_changed' || code === 'settings_conflict' || code === 'references_conflict'
+        || code === 'currentness_conflict') {
         return t('approvals.conflictFailure');
     }
     if (code === 'version_mismatch' || code === 'version-mismatch') return t('artifacts.browser.conflict.title');
