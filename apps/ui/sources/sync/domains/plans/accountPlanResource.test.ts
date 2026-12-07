@@ -103,6 +103,26 @@ describe('accountPlanResource', () => {
         expect(planReads).toBe(1);
     });
 
+    it('drops a queued quota read when its last reader blurs before the lean read settles', async () => {
+        const pending = createDeferred<Response>();
+        const urls: string[] = [];
+        setRuntimeFetch(async (input) => {
+            const url = String(input);
+            if (!url.includes('/v1/account/plan')) return Response.json({});
+            urls.push(url);
+            return urls.length === 1 ? pending.promise : Response.json(planFixture());
+        });
+        const releasePlain = retainAccountPlan();
+        await vi.waitFor(() => expect(urls).toHaveLength(1));
+        const releaseQuota = retainAccountPlan({ quota: true });
+        releaseQuota();
+        pending.resolve(Response.json(planFixture()));
+        await vi.waitFor(() => expect(getAccountPlanEntry().status).toBe('ready'));
+        await flush();
+        expect(urls).toHaveLength(1);
+        releasePlain();
+    });
+
     it('re-reads on a change hint while mounted and keeps the previous identity when nothing changed', async () => {
         const release = retainAccountPlan();
         await vi.waitFor(() => expect(getAccountPlanEntry().status).toBe('ready'));

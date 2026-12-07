@@ -6,6 +6,7 @@ import { getDbProviderFromEnv } from '@/storage/prisma';
 import { storageSql, storedDateTimestamp } from '@/storage/storageSql';
 import { resolveLimitTable, type LimitTable } from './accountLimits';
 import { SANDBOX_PLAN_SOURCES } from './accountPlanState';
+import { nearLimitPredicateSql } from './nearLimitAccounts';
 
 type ResolvedLimitTable = Extract<LimitTable, { ok: true }>;
 const DAY_MS = 86_400_000;
@@ -94,17 +95,35 @@ export type AccountEntitlementSqlRow = Readonly<{
     effectivePlanEndsAt: Date | null;
 }>;
 
-/** The Account page and one-Account entitlement use one indexed SQL Team winner. */
-export async function readAccountEntitlementSqlRowsInTx(tx: Tx, input: Readonly<{
-    table: LimitTable; now: Date; accountId?: string; afterAccountId?: string; take: number;
-    planId?: string; source?: string; accountIds?: readonly string[];
-}>): Promise<AccountEntitlementSqlRow[]> {
-    if (input.accountIds?.length === 0) return [];
+type AccountEntitlementSelection = Readonly<{
+    now: Date; accountId?: string; afterAccountId?: string;
+    planId?: string; source?: string; accountIds?: readonly string[]; nearLimit?: boolean;
+}>;
+
+function accountEntitlementSelectionSql(table: LimitTable, input: AccountEntitlementSelection) {
     const { sql, identifier: id } = storageSql();
-    const table = input.table;
     const hasTeam = table.ok && Boolean(table.config?.teams
         && table.plans.has(table.config.teams.limitsFromPlanId));
     const effective = table.ok ? effectivePlanColumnsSql(table, input.now) : null;
+    return { hasTeam, effective, matchingAccounts: sql.sql`
+        FROM ${id('Account')} account ${winningTeamJoinSql(table, input.now)}
+        WHERE 1 = 1
+          ${input.accountId === undefined ? sql.sql`` : sql.sql`AND account.${id('id')} = ${input.accountId}`}
+          ${input.afterAccountId === undefined ? sql.sql`` : sql.sql`AND account.${id('id')} > ${input.afterAccountId}`}
+          ${input.accountIds === undefined ? sql.sql`` : sql.sql`AND account.${id('id')} IN (${sql.join(input.accountIds)})`}
+          ${input.planId === undefined ? sql.sql`` : sql.sql`AND ${effective?.planId ?? sql.sql`NULL`} = ${input.planId}`}
+          ${input.source === undefined ? sql.sql`` : sql.sql`AND ${effective?.source ?? sql.sql`NULL`} = ${input.source}`}
+          ${input.nearLimit ? sql.sql`AND ${table.ok ? nearLimitPredicateSql(table, input.now, hasTeam) : sql.sql`FALSE`}` : sql.sql``}
+    ` };
+}
+
+/** The Account page and one-Account entitlement use one indexed SQL Team winner. */
+export async function readAccountEntitlementSqlRowsInTx(tx: Tx, input: AccountEntitlementSelection & Readonly<{
+    table: LimitTable; take: number;
+}>): Promise<AccountEntitlementSqlRow[]> {
+    if (input.accountIds?.length === 0) return [];
+    const { sql, identifier: id } = storageSql();
+    const { hasTeam, effective, matchingAccounts } = accountEntitlementSelectionSql(input.table, input);
     const rows = await tx.$queryRaw<Array<{
         accountId: string; plan: string | null; planSource: string | null;
         planEndsAt: Date | bigint | number | string | null;
@@ -127,13 +146,7 @@ export async function readAccountEntitlementSqlRowsInTx(tx: Tx, input: Readonly<
             ${effective?.planId ?? sql.sql`NULL`} AS ${id('effectivePlanId')},
             ${effective?.source ?? sql.sql`NULL`} AS ${id('effectivePlanSource')},
             ${effective?.endsAt ?? sql.sql`NULL`} AS ${id('effectivePlanEndsAt')}
-        FROM ${id('Account')} account ${winningTeamJoinSql(input.table, input.now)}
-        WHERE 1 = 1
-          ${input.accountId === undefined ? sql.sql`` : sql.sql`AND account.${id('id')} = ${input.accountId}`}
-          ${input.afterAccountId === undefined ? sql.sql`` : sql.sql`AND account.${id('id')} > ${input.afterAccountId}`}
-          ${input.accountIds === undefined ? sql.sql`` : sql.sql`AND account.${id('id')} IN (${sql.join(input.accountIds)})`}
-          ${input.planId === undefined ? sql.sql`` : sql.sql`AND ${effective?.planId ?? sql.sql`NULL`} = ${input.planId}`}
-          ${input.source === undefined ? sql.sql`` : sql.sql`AND ${effective?.source ?? sql.sql`NULL`} = ${input.source}`}
+        ${matchingAccounts}
         ORDER BY account.${id('id')} ASC LIMIT ${input.take}
     `);
     return rows.map(row => ({
@@ -153,9 +166,8 @@ export async function readAccountEntitlementSqlRowsInTx(tx: Tx, input: Readonly<
 }
 
 /** Bounded effective-plan page for Home People and bulk filters. */
-export async function readEffectiveAccountPlanPageInTx(tx: Tx, input: Readonly<{
-    env: NodeJS.ProcessEnv; now: Date; afterAccountId?: string; take: number;
-    planId?: string; source?: string; accountIds?: readonly string[];
+export async function readEffectiveAccountPlanPageInTx(tx: Tx, input: AccountEntitlementSelection & Readonly<{
+    env: NodeJS.ProcessEnv; take: number;
 }>): Promise<Readonly<{ ok: true; rows: readonly Readonly<{
     accountId: string; effectivePlanId: string | null; effectivePlanSource: string | null;
     effectivePlanEndsAt: Date | null;
@@ -166,4 +178,17 @@ export async function readEffectiveAccountPlanPageInTx(tx: Tx, input: Readonly<{
     return { ok: true, rows: rows.map(row => ({ accountId: row.accountId,
         effectivePlanId: row.effectivePlanId, effectivePlanSource: row.effectivePlanSource,
         effectivePlanEndsAt: row.effectivePlanEndsAt })) };
+}
+
+/** Count the same set the filtered Account page reads, without loading the recipients. */
+export async function countEffectiveAccountPlansInTx(tx: Tx, input: AccountEntitlementSelection & Readonly<{
+    env: NodeJS.ProcessEnv;
+}>) {
+    const table = resolveLimitTable(input.env);
+    if (!table.ok) return { ok: false, error: table.error } as const;
+    if (input.accountIds?.length === 0) return { ok: true, count: 0 } as const;
+    const { sql } = storageSql();
+    const { matchingAccounts } = accountEntitlementSelectionSql(table, input);
+    const [row] = await tx.$queryRaw<Array<{ count: number | bigint }>>(sql.sql`SELECT COUNT(*) AS count ${matchingAccounts}`);
+    return { ok: true, count: Number(row.count) } as const;
 }

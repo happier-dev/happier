@@ -60,15 +60,13 @@ function seats(overrides: Record<string, unknown> = {}) {
   return {
     freeSeats: 3,
     paidSeats: 6,
-    members: [
-      { accountId: 'account-nora', profile: accountDisplayProfileFixture('Nora') },
-      { accountId: 'account-eva', profile: accountDisplayProfileFixture('Eva') },
-    ],
+    activeMemberCount: 2,
+    activeGuestCount: 1,
     monthlyPrice: { amountMinor: 2400, currency: 'usd' },
     checkoutAvailable: true,
     autoApproveSeats: false,
     pendingRequests: [
-      { id: 'seat-1', accountId: 'account-jun', requestedRole: 'member', status: 'pending_approval', createdAt: '2026-12-05T09:00:00.000Z' },
+      { id: 'seat-1', accountId: 'account-jun', requestedRole: 'member', status: 'pending_approval', createdAt: '2026-12-05T09:00:00.000Z', profile: accountDisplayProfileFixture('Jun') },
     ],
     ...overrides,
   };

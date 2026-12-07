@@ -244,11 +244,11 @@ describe('Distribute resets', () => {
         } });
         const setChrome = vi.fn();
         const screen = await renderScreen(
-            <HomeBillingDistributeResetsSheet scope={scope} filter={{ planId: 'pro' }} onViewActivity={vi.fn()}
+            <HomeBillingDistributeResetsSheet scope={scope} filter={{ planId: 'pro', nearLimit: true }} onViewActivity={vi.fn()}
                 onClose={vi.fn()} setChrome={setChrome} />,
         );
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.billing.bulk.matchCount(count=312)'));
-        expect(harness.requestsFor(PREVIEW_PATH).at(-1)?.input).toMatchObject({ filter: { planId: 'pro' } });
+        expect(harness.requestsFor(PREVIEW_PATH).at(-1)?.input).toMatchObject({ filter: { planId: 'pro', nearLimit: true } });
 
         // The amount field as a person types into it (the shared field's own text callback).
         const amountField = screen.tree.findAll((node) => node.props?.testID === 'home-billing-bulk-amount'
@@ -270,7 +270,7 @@ describe('Distribute resets', () => {
 
         const sent = harness.requestsFor(APPLY_PATH).map((request) => request.input as { batchId: string; filter: unknown; grant: unknown });
         expect(sent).toHaveLength(2);
-        expect(sent[0]).toMatchObject({ filter: { planId: 'pro' }, grant: { meter: expect.any(String), amount: expect.any(Number) } });
+        expect(sent[0]).toMatchObject({ filter: { planId: 'pro', nearLimit: true }, grant: { meter: expect.any(String), amount: expect.any(Number) } });
         expect(sent[1]!.batchId).toBe(sent[0]!.batchId);
         await screen.unmount();
     });

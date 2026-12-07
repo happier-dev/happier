@@ -6,6 +6,7 @@ import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol/plans/happi
 import { auth } from "@/app/auth/auth";
 import { writeProviderPlanCandidatesInTx } from "@/app/billing/providerPlanCandidates";
 import { readAccountQuotaSnapshotInTx } from "@/app/plans/planQuotaSnapshot";
+import { formatUtcUsagePeriod } from "@/app/plans/hostedUsageBucket";
 import { applyUsageGrantsInTx } from "@/app/plans/usageGrants";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -314,11 +315,14 @@ describe("Home billing mutations", () => {
             expect(renewal.statusCode).toBe(200);
             expect(fetchImpl.mock.calls.some(([input, init]) => new URL(String(input)).pathname === "/v1/subscriptions/polar-live"
                 && init?.method === "PATCH" && JSON.parse(String(init.body)).proration_behavior === "next_period")).toBe(true);
+            const grant = await db.planGrant.create({ data: {
+                accountId: target.id, planId: "lite", source: "home_admin", startsAt: new Date(),
+            } });
             const periodEnd = await app.inject({ method: "POST", url: "/v1/home/billing/plan/cancel",
                 headers: { authorization: `Bearer ${await token(owner.id)}` },
-                payload: { accountId: target.id, timing: "period_end" },
+                payload: { accountId: target.id, target: "polar", timing: "period_end" },
             });
-            expect(periodEnd.statusCode).toBe(200);
+            expect(periodEnd.statusCode, periodEnd.body).toBe(200);
             expect(fetchImpl.mock.calls.some(([input, init]) => new URL(String(input)).pathname === "/v1/subscriptions/polar-live"
                 && init?.method === "PATCH" && JSON.parse(String(init.body)).cancel_at_period_end === true)).toBe(true);
             await db.billingRevenueEntry.create({ data: { id: `polar:order:${orderId}`, accountId: target.id,
@@ -327,13 +331,15 @@ describe("Home billing mutations", () => {
             } });
             const cancelled = await app.inject({ method: "POST", url: "/v1/home/billing/plan/cancel",
                 headers: { authorization: `Bearer ${await token(owner.id)}` },
-                payload: { accountId: target.id, reason: "Owner correction", refundLastOrder: true },
+                payload: { accountId: target.id, target: "polar", reason: "Owner correction", refundLastOrder: true },
             });
             expect(cancelled.statusCode).toBe(200);
             expect(cancelled.json()).toMatchObject({ kind: "polar", subscriptionId: "polar-live",
                 refund: { status: "submitted", orderId, refundId: "polar-refund-last", amountCents: 1400, providerStatus: "pending" },
             });
             expect(fetchImpl.mock.calls.some(([input, init]) => new URL(String(input)).pathname === "/v1/subscriptions/polar-live" && init?.method === "DELETE")).toBe(true);
+            expect(await db.planGrant.findUniqueOrThrow({ where: { id: grant.id }, select: { revokedAt: true } }))
+                .toEqual({ revokedAt: null });
             expect(fetchImpl.mock.calls.filter(([input, init]) => new URL(String(input)).pathname === "/v1/refunds" && init?.method === "POST")).toHaveLength(1);
             expect(fetchImpl.mock.calls.find(([input, init]) => new URL(String(input)).pathname === "/v1/refunds" && init?.method === "POST")?.[1]?.body)
                 .toContain('"amount":1400');
@@ -647,6 +653,28 @@ describe("Home billing mutations", () => {
             });
             expect(crossReplay.json().affectedCount).toBe(77);
             expect(await db.homeAdministrationEvent.count({ where: { action: "billing.bulk.apply" } })).toBe(initialAuditCount + 2);
+
+            const nearIds = ['billing-bulk-near-low', 'billing-bulk-near-high'];
+            await db.account.createMany({ data: nearIds.map(id => ({
+                id, publicKey: id, plan: 'lite', planSource: 'bulk_near_fixture',
+            })) });
+            await db.hostedUsageBucket.createMany({ data: nearIds.map((ownerId, index) => ({
+                ownerKind: 'account', ownerId, period: formatUtcUsagePeriod(new Date()),
+                metric: 'hosted_ingress_events', reserved: index === 0 ? 2_000 : 2_100, settled: 0,
+            })) });
+            const nearPayload = { ...payload, filter: { planId: 'lite', source: 'bulk_near_fixture', nearLimit: true } };
+            const nearPreview = await app.inject({ method: 'POST', url: '/v1/home/billing/bulk/preview',
+                headers: { authorization: `Bearer ${token}` }, payload: nearPayload,
+            });
+            expect(nearPreview.statusCode, nearPreview.body).toBe(200);
+            expect(nearPreview.json()).toEqual({ matchCount: 1 });
+            const nearApplied = await app.inject({ method: 'POST', url: '/v1/home/billing/bulk/apply',
+                headers: { authorization: `Bearer ${token}` }, payload: { ...nearPayload, batchId: 'bulk-near-limit' },
+            });
+            expect(nearApplied.statusCode, nearApplied.body).toBe(200);
+            expect(nearApplied.json()).toEqual({ batchId: 'bulk-near-limit', affectedCount: 1 });
+            expect(await db.usageGrant.findMany({ where: { batchId: 'bulk-near-limit' }, select: { ownerId: true } }))
+                .toEqual([{ ownerId: nearIds[1] }]);
         } finally {
             await app.close();
             if (saved === undefined) delete process.env.HAPPIER_PLANS__CONFIG;

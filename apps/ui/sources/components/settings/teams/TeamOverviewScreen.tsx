@@ -260,10 +260,6 @@ const TeamAttentionSection = React.memo(function TeamAttentionSection(
   const seats = props.seats;
   const price = shownTeamSeatPrice(seats);
   const seatPrice = price ? formatMinorAmount(price.amountMinor, price.currency, getPreferredLanguage()) : null;
-  const profileOf = (accountId: string) =>
-    props.roster.find((membership) => membership.accountId === accountId)?.account
-    ?? seats?.members.find((member) => member.accountId === accountId)?.profile
-    ?? null;
   return (
     <ItemGroup
       title={t('homeGovernance.overviewPage.attention')}
@@ -271,7 +267,9 @@ const TeamAttentionSection = React.memo(function TeamAttentionSection(
     >
       {props.items.map((item) =>
         item.kind === 'seat_request' ? (() => {
-          const subject = seatRequestSubject(item, profileOf(item.accountId), props.context.scope.accountId);
+          const request = seats?.pendingRequests.find((row) => row.id === item.requestId);
+          const profile = request?.profile ?? props.roster.find((row) => row.accountId === item.accountId)?.account ?? null;
+          const subject = seatRequestSubject({ ...item, status: request?.status }, profile, props.context.scope.accountId);
           return (
             <Item
               key={`seat:${item.requestId}`}

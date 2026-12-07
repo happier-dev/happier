@@ -11,6 +11,13 @@ import { formatUtcUsagePeriod, MAX_HOSTED_USAGE_BUCKET_UNITS, RESETTABLE_HOSTED_
 
 type BucketMetric = typeof RESETTABLE_HOSTED_USAGE_BUCKET_METRICS[number];
 
+/** Hosted buckets follow the winning Team entitlement. Monthly Voice always belongs to the Account. */
+export function resolveAccountQuotaOwner(accountId: string, team: Readonly<{ id: string }> | null, meter?: string) {
+    return team && meter !== 'voice_seconds'
+        ? { ownerKind: 'team' as const, ownerId: team.id }
+        : { ownerKind: 'account' as const, ownerId: accountId };
+}
+
 const BUCKET_LIMIT_KEYS = {
     hosted_ingress_events: 'hostedIngressEventsPerMonth',
     growth_crawl_pages: 'growthCrawlPagesPerMonth',
@@ -61,14 +68,13 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
     const entitlement = input.entitlement
         ?? await readHostedAccountLimitsInTx(tx, input.accountId, input.env, now, { includeVoiceBilling: true });
     if (!entitlement.ok) return null;
-    const ownerKind = entitlement.team ? 'team' : 'account';
-    const ownerId = entitlement.team?.id ?? input.accountId;
+    const owner = resolveAccountQuotaOwner(input.accountId, entitlement.team);
     const teamLimits = entitlement.team
         ? await readHostedTeamLimitsInTx(tx, entitlement.team.id, input.env, now) : null;
     if (teamLimits && !teamLimits.ok) return null;
     const limits = teamLimits?.ok ? teamLimits.value.pooledLimits : entitlement.limits;
     const [meters, voice, connectedMachines, concurrentAgents, workflowRuns, activeVoiceSessions, wallet, vault, resets] = await Promise.all([
-        readBucketMetersInTx(tx, { ownerKind, ownerId, limits, selfHosted: entitlement.selfHosted, now }),
+        readBucketMetersInTx(tx, { ...owner, limits, selfHosted: entitlement.selfHosted, now }),
         readHostedVoiceQuota(tx, input.accountId, input.env, now, entitlement),
         tx.machine.count({ where: { accountId: input.accountId, kind: 'persistent', revokedAt: null,
             replacedByMachineId: null } }),

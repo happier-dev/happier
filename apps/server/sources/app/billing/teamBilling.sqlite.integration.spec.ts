@@ -95,7 +95,19 @@ describe("Team seats and checkout (SQLite integration)", () => {
         await expect(confirm()).resolves.toEqual({ ok: false, reason: "admission_unavailable" });
         await expect(db.teamSeatRequest.findUniqueOrThrow({ where: { id: request.id } })).resolves.toMatchObject({ status: "pending_confirmation" });
         await db.teamMembership.update({ where: { id: guestMembership.id }, data: { status: "active" } });
-        await expect(confirm()).resolves.toEqual({ ok: true, outcome: "confirmed" });
+        const secondProviderRead = vi.fn(async () => Response.json({ items: [], pagination: { max_page: 1 } }));
+        // The confirmation uses its supplied provider. A queued membership sync would use the default network client.
+        vi.stubGlobal('fetch', secondProviderRead);
+        Object.entries(env).forEach(([key, value]) => vi.stubEnv(key, value));
+        try {
+            await expect(confirm()).resolves.toEqual({ ok: true, outcome: "confirmed" });
+            await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({ paidSeats: 2 });
+            await vi.waitFor(() => expect(secondProviderRead).toHaveBeenCalled(), { timeout: 500 }).catch(() => undefined);
+            expect(secondProviderRead).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllEnvs();
+            vi.unstubAllGlobals();
+        }
         await expect(db.teamSeatRequest.findUniqueOrThrow({ where: { id: request.id } })).resolves.toMatchObject({ status: "confirmed" });
         await expect(db.teamMembership.findFirstOrThrow({ where: { teamId: team.id, accountId: guest.id } })).resolves.toMatchObject({ role: "member" });
         expect(await countActiveTeamSeats(db, team.id)).toBe(2);
@@ -279,8 +291,9 @@ describe("Team seats and checkout (SQLite integration)", () => {
             expect(initial.statusCode).toBe(200);
             expect(initial.json()).toMatchObject({
                 freeSeats: 3, paidSeats: 0, checkoutAvailable: true,
-                members: expect.arrayContaining([{ accountId: owner.id, profile: expect.anything() }]),
+                activeMemberCount: 2, activeGuestCount: 0,
             });
+            expect(initial.json()).not.toHaveProperty('members');
             const createInvite = (requestKey: string) => inTx(tx => createTeamInvitationForActorInTx(tx, {
                 teamId: team.id, actorAccountId: owner.id, role: "member", historyAccess: "from_membership",
                 recipientEmailNormalized: null, emailDeliveryAvailable: true, requestKey,

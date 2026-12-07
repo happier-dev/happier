@@ -99,13 +99,14 @@ export function HomeBillingDistributeResetsSheet(
     () => ({
       ...(filter.planId ? { planId: filter.planId } : {}),
       ...(filter.source ? { source: filter.source } : {}),
+      ...(filter.nearLimit ? { nearLimit: true } : {}),
     }),
-    [filter.planId, filter.source],
+    [filter.nearLimit, filter.planId, filter.source],
   );
   const units = toMeterUnits(metric, amount);
   const trimmedNote = note.trim();
   // One batch per reset as written: a retry of the same reset keeps it; changing what is reset starts a new one.
-  const batchKey = JSON.stringify([metric, units, trimmedNote]);
+  const batchKey = JSON.stringify([bulkFilter, metric, units, trimmedNote]);
   const batch = React.useRef({ key: batchKey, id: randomUUID() });
   if (batch.current.key !== batchKey)
     batch.current = { key: batchKey, id: randomUUID() };
@@ -295,8 +296,11 @@ export function HomeBillingDistributeResetsSheet(
           value: homeBillingSourceLabel(filter.source) ?? filter.source,
         }
       : null,
+    filter.nearLimit
+      ? { label: null, value: t('homeGovernance.billing.filters.nearLimit') }
+      : null,
   ].filter(
-    (part): part is Readonly<{ label: string; value: string }> =>
+    (part): part is Readonly<{ label: string | null; value: string }> =>
       part !== null,
   );
   const busy = phase.kind === 'applying';
@@ -309,9 +313,6 @@ export function HomeBillingDistributeResetsSheet(
         <HappierField
           label={t('homeGovernance.billing.bulk.who')}
           theme={pluginTheme}
-          {...(filter.nearLimit
-            ? { hint: t('homeGovernance.billing.bulk.nearLimitIgnored') }
-            : {})}
         >
           <View style={styles.who}>
             <Text
@@ -321,11 +322,11 @@ export function HomeBillingDistributeResetsSheet(
             >
               {who.length > 0
                 ? who.map((part, index) => (
-                    <React.Fragment key={part.label}>
+                    <React.Fragment key={part.label ?? part.value}>
                       {index > 0 ? ', ' : ''}
-                      <Text variant="body" style={styles.secondary}>
+                      {part.label ? <Text variant="body" style={styles.secondary}>
                         {`${part.label} · `}
-                      </Text>
+                      </Text> : null}
                       {part.value}
                     </React.Fragment>
                   ))

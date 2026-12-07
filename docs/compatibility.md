@@ -24,6 +24,17 @@ do not recognize this refusal. Team Free guest collaboration and existing
 cross-person not-found responses retain their behavior. No stored format,
 migration, wire epoch or compatibility adapter changes.
 
+## Home billing and Team seat reads (unreleased 0.3)
+
+Home Billing reset preview and apply accept the People `nearLimit` filter.
+Cancellation accepts an explicit `grant` or `polar` target. When a caller omits
+the target, the server selects a billable Polar subscription before considering
+a Home grant. The 0.3 Team Seats response supplies active counts and pending
+request profiles. Clients read the roster through the Team Members route.
+Load matching server, Protocol, SDK and client readers together for the Team
+Seats response change. The released 0.2 frontier has no corresponding Home
+Billing or Team Seats contract.
+
 ## Review start and replay (unreleased 0.3)
 
 Person-only Review creation and new rounds write `completed` start metadata with

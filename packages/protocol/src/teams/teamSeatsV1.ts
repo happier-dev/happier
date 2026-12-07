@@ -26,10 +26,8 @@ export type TeamSeatRequestDecisionResultV1 = z.infer<typeof TeamSeatRequestDeci
 export const TeamSeatsV1Schema = lazyZodSchema(() => z.strictObject({
   freeSeats: z.int().check(z.minimum(0)),
   paidSeats: z.int().check(z.minimum(0)),
-  members: z.array(z.strictObject({
-    accountId: z.string().check(z.minLength(1)),
-    profile: AccountDisplayProfileV1Schema,
-  })),
+  activeMemberCount: z.int().check(z.minimum(0)),
+  activeGuestCount: z.int().check(z.minimum(0)),
   monthlyPrice: z.nullable(z.strictObject({
     amountMinor: z.int().check(z.minimum(0)),
     currency: z.string().check(z.minLength(1)),
@@ -39,6 +37,7 @@ export const TeamSeatsV1Schema = lazyZodSchema(() => z.strictObject({
   pendingRequests: z.array(z.strictObject({
     id: z.string().check(z.minLength(1)),
     accountId: z.string().check(z.minLength(1)),
+    profile: AccountDisplayProfileV1Schema,
     requestedRole: z.enum(['owner', 'admin', 'member']),
     status: z.enum(['pending_approval', 'pending_confirmation']),
     createdAt: z.string().check(z.iso.datetime({ offset: true })),

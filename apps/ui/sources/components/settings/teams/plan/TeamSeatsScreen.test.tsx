@@ -58,15 +58,13 @@ function seats(overrides: Record<string, unknown> = {}) {
   return {
     freeSeats: 3,
     paidSeats: 6,
-    members: [
-      { accountId: 'account-nora', profile: accountDisplayProfileFixture('Nora') },
-      { accountId: 'account-eva', profile: accountDisplayProfileFixture('Eva') },
-    ],
+    activeMemberCount: 2,
+    activeGuestCount: 1,
     monthlyPrice: { amountMinor: 2400, currency: 'usd' },
     checkoutAvailable: true,
     autoApproveSeats: false,
     pendingRequests: [
-      { id: 'seat-1', accountId: 'account-jun', requestedRole: 'member', status: 'pending_approval', createdAt: '2026-12-05T09:00:00.000Z' },
+      { id: 'seat-1', accountId: 'account-jun', requestedRole: 'member', status: 'pending_approval', createdAt: '2026-12-05T09:00:00.000Z', profile: accountDisplayProfileFixture('Jun') },
     ],
     ...overrides,
   };
@@ -99,6 +97,17 @@ afterEach(() => {
 });
 
 describe('Team › Seats', () => {
+  it('lets an owner review a pending billing confirmation after reopening Seats', async () => {
+    const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
+    harness.answer(serverId, SEATS_PATH, { body: seats({
+      pendingRequests: seats().pendingRequests.map((request) => ({ ...request, status: 'pending_confirmation' })),
+    }) });
+    const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
+
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-seats-review:seat-1'));
+    await screen.unmount();
+  });
+
   it('shows the billing owner the request waiting for their yes, who holds a seat, and the guests they can give one to', async () => {
     const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
     harness.answer(serverId, SEATS_PATH, { body: seats() });
@@ -171,6 +180,43 @@ describe('Team › Seats', () => {
 });
 
 describe('Team seat review sheet', () => {
+  it.each([
+    { button: 'confirm', decision: 'approve', status: 'confirmed' },
+    { button: 'decline', decision: 'reject', status: 'cancelled' },
+  ] as const)('can $decision a reloaded pending confirmation without quoting another seat', async ({ button, decision, status }) => {
+    const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
+    harness.answer(serverId, DECIDE_PATH, { body: { requestId: 'seat-1', status } });
+    const setChrome = vi.fn();
+    const { TeamSection } = await import('../TeamSection');
+    const screen = await renderScreen(
+      <TeamSection serverId={serverId} teamId="team-1" title="Seats">
+        {(context) => (
+          <TeamSeatReviewSheet
+            context={context}
+            subject={{ kind: 'request', requestId: 'seat-1', requestedRole: 'member', name: 'Jun', accountId: 'account-jun', avatarUrl: null, askedAt: '2026-12-05T09:00:00.000Z', status: 'pending_confirmation' }}
+            paidSeats={6}
+            price={{ amountMinor: 2400, currency: 'usd' }}
+            onClose={vi.fn()}
+            setChrome={setChrome}
+          />
+        )}
+      </TeamSection>,
+    );
+    const footer = await vi.waitFor(() => {
+      const current = setChrome.mock.calls.at(-1)?.[0] as { footer?: React.ReactElement } | undefined;
+      expect(current?.footer).toBeTruthy();
+      return current!.footer!;
+    });
+    expect(screen.findByTestId('team-seat-review-receipt')).toBeNull();
+    const footerScreen = await renderScreen(footer);
+    await footerScreen.pressByTestIdAsync(`team-seat-review-${button}`);
+    expect(harness.requestsFor(DECIDE_PATH).map((request) => request.input)).toEqual([
+      { v: 1, teamId: 'team-1', requestId: 'seat-1', decision },
+    ]);
+    await footerScreen.unmount();
+    await screen.unmount();
+  });
+
   it('approves a queued seat in the sheet and says billing is adding it', async () => {
     const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
     harness.answer(serverId, SEATS_PATH, { body: seats() });

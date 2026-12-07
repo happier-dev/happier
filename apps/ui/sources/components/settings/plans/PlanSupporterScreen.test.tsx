@@ -5,10 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
 
+import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { renderScreen } from '@/dev/testkit';
 import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
 import { formatPlanDate } from '@/components/plans/planSurfaceCopy';
-import { resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
+import { invalidateAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
 import { resetLeavingSessionsResourceForTests } from '@/sync/domains/session/retention/leavingSessionsResource';
 import { HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
@@ -81,6 +82,29 @@ describe('PlanSupporterScreen', () => {
     let leaving: () => Response;
     let summary: () => Response;
     let planReads = 0;
+
+    it('releases its quota demand while the mounted Plans screen is blurred', async () => {
+        respond = () => Response.json(freeOnCloud([]));
+        const page = (focused: boolean) => (
+            <DestinationInstanceContext.Provider value={{
+                tabId: 'plans', ref: { kind: 'settings', params: { pageId: 'plan' } }, pathname: '/settings/plan',
+                focused, visible: focused, isFocused: () => focused, stackOwned: true,
+            }}>
+                <PlanSupporterScreen plans supporter={false} />
+            </DestinationInstanceContext.Provider>
+        );
+        const screen = await renderScreen(page(true));
+        await vi.waitFor(() => expect(planReads).toBeGreaterThan(0));
+        await flush();
+        const readsWhileFocused = planReads;
+        await screen.update(page(false));
+        await act(async () => invalidateAccountPlan());
+        await flush();
+        expect(planReads).toBe(readsWhileFocused);
+        await screen.update(page(true));
+        await vi.waitFor(() => expect(planReads).toBeGreaterThan(readsWhileFocused));
+        await screen.unmount();
+    });
 
     const platformOS = Platform.OS;
 

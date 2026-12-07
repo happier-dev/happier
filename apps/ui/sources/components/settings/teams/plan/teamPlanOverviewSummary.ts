@@ -27,7 +27,7 @@ export function shownTeamSeatPrice(seats: TeamSeatsV1 | null): TeamSeatsV1['mont
 export function teamSeatsOverviewSummary(seats: TeamSeatsV1, locale: string): string {
   if (seats.paidSeats === 0) {
     return t('teams.billing.overviewFree', {
-      count: Math.min(seats.members.length, seats.freeSeats),
+      count: Math.min(seats.activeMemberCount, seats.freeSeats),
       max: seats.freeSeats,
     });
   }

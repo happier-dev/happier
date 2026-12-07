@@ -4,7 +4,9 @@ import type { Tx } from '@/storage/inTx';
 import { storageSql } from '@/storage/storageSql';
 import { portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 import { getDbProviderFromEnv } from '@/storage/prisma';
+import { readHostedAccountLimitsInTx } from './accountPlanEntitlement';
 import { formatUtcUsagePeriod, RESETTABLE_HOSTED_USAGE_BUCKET_METRICS, utcUsagePeriodExpiresAt } from './hostedUsageBucket';
+import { resolveAccountQuotaOwner } from './planQuotaSnapshot';
 
 export const RESETTABLE_USAGE_METRICS = [...RESETTABLE_HOSTED_USAGE_BUCKET_METRICS, 'voice_seconds'] as const;
 export type ResettableUsageMetric = typeof RESETTABLE_USAGE_METRICS[number];
@@ -96,11 +98,12 @@ export async function issueUsageResetTokenInTx(tx: Tx, input: Readonly<{
 
 export type RedeemUsageResetResult =
     | Readonly<{ ok: true; amount: number; meter: string; period: string; expiresAt: Date }>
-    | Readonly<{ ok: false; error: 'reset_token_not_found' | 'reset_token_expired' }>;
+    | Readonly<{ ok: false; error: 'reset_token_not_found' | 'reset_token_expired' | 'plan_config_unavailable' }>;
 
 /** The CAS is the one redemption authority; a retry returns its original period. */
 export async function redeemUsageResetTokenInTx(tx: Tx, input: Readonly<{
     accountId: string;
+    env: NodeJS.ProcessEnv;
     now: Date;
 } & ({ token: string; grantId?: never } | { grantId: string; token?: never })>): Promise<RedeemUsageResetResult> {
     const grant = input.grantId !== undefined
@@ -114,11 +117,17 @@ export async function redeemUsageResetTokenInTx(tx: Tx, input: Readonly<{
     }
     if (grant.status !== 'unredeemed') return { ok: false, error: 'reset_token_not_found' };
     if (!grant.expiresAt || grant.expiresAt <= input.now) return { ok: false, error: 'reset_token_expired' };
+    const entitlement = await readHostedAccountLimitsInTx(tx, input.accountId, input.env, input.now, { includeVoiceBilling: false });
+    if (!entitlement.ok) return { ok: false, error: entitlement.error === 'account_not_found'
+        ? 'reset_token_not_found' : entitlement.error };
+    const owner = resolveAccountQuotaOwner(input.accountId, entitlement.team, grant.meter);
     const period = formatUtcUsagePeriod(input.now);
     const expiresAt = utcUsagePeriodExpiresAt(input.now);
     const won = await tx.usageGrant.updateMany({
         where: { id: grant.id, accountId: input.accountId, status: 'unredeemed', expiresAt: { gt: input.now } },
-        data: { status: 'redeemed', period, redeemedAt: input.now, expiresAt },
+        // Keep accountId as the claim binding, including for retries of a Team-owned allowance.
+        data: { ...owner, teamId: owner.ownerKind === 'team' ? owner.ownerId : null,
+            status: 'redeemed', period, redeemedAt: input.now, expiresAt },
     });
     if (won.count === 0) {
         const replay = await tx.usageGrant.findUnique({ where: { id: grant.id } });

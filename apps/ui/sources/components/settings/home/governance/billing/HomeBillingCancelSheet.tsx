@@ -5,7 +5,7 @@ import {
   HappierField,
   HappierRadioChoiceList,
 } from '@happier-dev/plugin-ui/presentation';
-import type { HomeBillingPlanCancelResultV1 } from '@happier-dev/protocol/home/governance';
+import type { HomeBillingPlanCancelInputV1, HomeBillingPlanCancelResultV1 } from '@happier-dev/protocol/home/governance';
 
 import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -21,7 +21,6 @@ import {
   homeBillingPlanName,
 } from '../../billing/homeBillingPresentation';
 import {
-  homeBillingCancelTarget,
   homeBillingCurrency,
   homeBillingPlanChoices,
 } from './homeBillingPresentation';
@@ -43,6 +42,9 @@ type Refund = Extract<
   { kind: 'polar' }
 >['refund'];
 type RefusedReason = Extract<Refund, { status: 'refused' }>['reason'];
+type CancelSheetProps = HomeBillingSheetProps & Readonly<{
+  target: NonNullable<HomeBillingPlanCancelInputV1['target']>;
+}>;
 
 function refundReason(reason: RefusedReason): string {
   switch (reason) {
@@ -95,18 +97,18 @@ function refundLine(
  * the last order; a Home grant ends now and refunds nothing. The refund's answer is shown as Polar gave it.
  */
 export function HomeBillingCancelSheet(
-  props: HomeBillingSheetProps & CustomModalInjectedProps,
+  props: CancelSheetProps & CustomModalInjectedProps,
 ) {
-  const { subject, onClose, setChrome } = props;
+  const { subject, target, onClose, setChrome } = props;
   const { person } = subject;
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
   const gutter = useFlowSheetGutterPx();
   const locale = getPreferredLanguage();
-  const target = homeBillingCancelTarget(person);
-  const plan = homeBillingPlanName(person.effective.planId, subject.plans);
   const polar =
     person.providerPlans.find((entry) => entry.source === 'polar') ?? null;
+  const planId = target === 'polar' && polar ? polar.planId : person.effective.planId;
+  const plan = homeBillingPlanName(planId, subject.plans);
   const [timing, setTiming] = React.useState<'period_end' | 'now'>(
     target === 'polar' ? 'period_end' : 'now',
   );
@@ -124,7 +126,7 @@ export function HomeBillingCancelSheet(
     [locale, subject.plans],
   );
   const currentPlan = plans.find(
-    (entry) => entry.id !== null && entry.id === person.effective.planId,
+    (entry) => entry.id !== null && entry.id === planId,
   );
   const cloudFree = plans.find((entry) => entry.id === null) ?? null;
   const changesFrom =
@@ -139,6 +141,7 @@ export function HomeBillingCancelSheet(
       cancelHomeBillingPlan({
         scope: subject.scope,
         accountId: subject.accountId,
+        target,
         timing,
         ...(refunds ? { refundLastOrder: true } : {}),
         ...homeBillingReason(note),
@@ -164,6 +167,7 @@ export function HomeBillingCancelSheet(
     subject.accountId,
     subject.plans,
     subject.scope,
+    target,
     timing,
     write,
   ]);
@@ -320,7 +324,7 @@ export function HomeBillingCancelSheet(
   );
 }
 
-export function showHomeBillingCancelSheet(props: HomeBillingSheetProps): void {
+export function showHomeBillingCancelSheet(props: CancelSheetProps): void {
   showHomeBillingSheet(HomeBillingCancelSheet, props);
 }
 

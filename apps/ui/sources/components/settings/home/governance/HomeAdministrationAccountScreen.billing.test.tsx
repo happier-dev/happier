@@ -485,7 +485,7 @@ describe('the billing sheets', () => {
     );
     expect(
       harness.requestsFor(CANCEL_PATH).map((request) => request.input),
-    ).toEqual([{ accountId: 'ada', timing: 'now', refundLastOrder: true }]);
+    ).toEqual([{ accountId: 'ada', target: 'polar', timing: 'now', refundLastOrder: true }]);
     expect(JSON.stringify(screen.tree.toJSON())).toContain(
       t('homeGovernance.billing.sheets.refundRefused', {
         reason: t('homeGovernance.billing.sheets.refundReasonAlreadyRefunded'),

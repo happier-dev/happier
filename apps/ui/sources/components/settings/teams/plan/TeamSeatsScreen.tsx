@@ -55,14 +55,6 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext }>) {
   });
   const rows = roster.rows ?? NO_ROWS;
   const value = seats.value;
-  const people = React.useMemo(() => {
-    const map = new Map<string, TeamSeatsV1['members'][number]['profile']>();
-    for (const seat of value?.members ?? [])
-      map.set(seat.accountId, seat.profile);
-    for (const membership of rows)
-      map.set(membership.accountId, membership.account);
-    return map;
-  }, [rows, value?.members]);
 
   if (!value) {
     return seats.failure ? (
@@ -77,7 +69,7 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext }>) {
         }
       />
     ) : (
-      <SeatsSummary seats={null} guests={0} context={context} />
+      <SeatsSummary seats={null} context={context} />
     );
   }
   const price = shownTeamSeatPrice(value);
@@ -106,7 +98,7 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext }>) {
     });
   return (
     <>
-      <SeatsSummary seats={value} guests={guests.length} context={context} />
+      <SeatsSummary seats={value} context={context} />
       {value.checkoutAvailable ? <TeamSeatsCheckout context={context} /> : null}
       {value.pendingRequests.length > 0 ? (
         <ItemGroup
@@ -122,8 +114,8 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext }>) {
         >
           {value.pendingRequests.map((request) => {
             const subject = seatRequestSubject(
-              { requestId: request.id, accountId: request.accountId, requestedRole: request.requestedRole, askedAt: request.createdAt },
-              people.get(request.accountId) ?? null,
+              { requestId: request.id, accountId: request.accountId, requestedRole: request.requestedRole, askedAt: request.createdAt, status: request.status },
+              request.profile,
               context.scope.accountId,
             );
             return (
@@ -152,16 +144,14 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext }>) {
                 showChevron={false}
                 accessoryLayout="adaptive"
                 rightElement={
-                  request.status === 'pending_approval' ? (
-                    <RoundButton
-                      testID={`team-seats-review:${request.id}`}
-                      size="small"
-                      display="secondary"
-                      title={t('homeGovernance.overviewPage.review')}
-                      disabled={!context.canMutate}
-                      onPress={() => open(subject)}
-                    />
-                  ) : undefined
+                  <RoundButton
+                    testID={`team-seats-review:${request.id}`}
+                    size="small"
+                    display="secondary"
+                    title={t('homeGovernance.overviewPage.review')}
+                    disabled={!context.canMutate}
+                    onPress={() => open(subject)}
+                  />
                 }
               />
             );
@@ -251,7 +241,7 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext }>) {
         <ItemGroup
           testID="team-seats-guests"
           title={t('teams.billing.guestsTitle', {
-            count: guests.length,
+            count: value.activeGuestCount,
             cap: value.paidSeats * HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT,
           })}
           description={t('teams.billing.guestsDescription', {
@@ -324,7 +314,6 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext }>) {
 function SeatsSummary(
   props: Readonly<{
     seats: TeamSeatsV1 | null;
-    guests: number;
     context: TeamSectionContext;
   }>,
 ) {
@@ -337,7 +326,7 @@ function SeatsSummary(
     seats === null
       ? 0
       : teamFree
-        ? Math.min(seats.members.length, seats.freeSeats)
+        ? Math.min(seats.activeMemberCount, seats.freeSeats)
         : seats.paidSeats;
   const price = shownTeamSeatPrice(seats);
   const headline =
@@ -351,7 +340,7 @@ function SeatsSummary(
       ? ''
       : teamFree
         ? t('teams.billing.freeHeadlineDetail', {
-            count: Math.min(seats.members.length, seats.freeSeats),
+            count: filled,
             max: seats.freeSeats,
           })
         : t('teams.billing.seatsHeadlineDetail');
@@ -413,7 +402,7 @@ function SeatsSummary(
                 testID="team-seats-guests-line"
               >
                 {t('teams.billing.guestsLine', {
-                  count: props.guests,
+                  count: seats.activeGuestCount,
                   cap: seats.paidSeats * HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT,
                 })}
               </Text>

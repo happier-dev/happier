@@ -1,14 +1,12 @@
 import type { Prisma } from '@prisma/client';
 import type { AccountLimitsV1 } from '@happier-dev/protocol';
 
-import type { Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { storageSql } from '@/storage/storageSql';
 import { voiceMonthlyUsedSql } from '@/app/voice/voiceMonthlyUsageSql';
 import { formatUtcUsagePeriod, MAX_HOSTED_USAGE_BUCKET_UNITS,
     RESETTABLE_HOSTED_USAGE_BUCKET_METRICS } from './hostedUsageBucket';
-import { resolveLimitTable, type LimitTable } from './accountLimits';
-import { effectivePlanColumnsSql, winningTeamJoinSql } from './accountEntitlementSql';
+import type { LimitTable } from './accountLimits';
 import { withTeamAnalyticsPoolLimit } from './accountPlanEntitlement';
 import { bucketLimit, bucketLimitIsPooledPerSeat } from './planQuotaSnapshot';
 
@@ -46,12 +44,15 @@ function grantAmountSql(ownerKind: Prisma.Sql, ownerId: Prisma.Sql,
           AND usageGrant.${id('expiresAt')} > ${storedInstant(now)})`;
 }
 
-function nearLimitSql(table: ResolvedLimitTable, now: Date): Prisma.Sql {
+export function nearLimitPredicateSql(table: ResolvedLimitTable, now: Date, hasTeam: boolean): Prisma.Sql {
     const { sql, identifier: id } = storageSql();
+    if (table.plans.size === 0) return sql.sql`FALSE`;
     const clamp = sql.raw(getDbProviderFromEnv(process.env, 'postgres') === 'sqlite' ? 'MIN' : 'LEAST');
     const period = formatUtcUsagePeriod(now);
-    const ownerKind = sql.sql`(CASE WHEN candidate.${id('id')} IS NOT NULL THEN 'team' ELSE 'account' END)`;
-    const ownerId = sql.sql`COALESCE(candidate.${id('id')}, account.${id('id')})`;
+    const ownerKind = hasTeam
+        ? sql.sql`(CASE WHEN candidate.${id('id')} IS NOT NULL THEN 'team' ELSE 'account' END)` : sql.sql`'account'`;
+    const ownerId = hasTeam
+        ? sql.sql`COALESCE(candidate.${id('id')}, account.${id('id')})` : sql.sql`account.${id('id')}`;
     const bucketPredicates = RESETTABLE_HOSTED_USAGE_BUCKET_METRICS.map(metric => {
         const base = operationalLimitSql(table, now, limits => bucketLimit(limits, metric, false) ?? 0, limits => {
             const value = bucketLimit(withTeamAnalyticsPoolLimit(table, limits), metric, false) ?? 0;
@@ -68,51 +69,12 @@ function nearLimitSql(table: ResolvedLimitTable, now: Date): Prisma.Sql {
     });
     const voiceBase = operationalLimitSql(table, now, limits => (limits.voiceMinutesPerMonth ?? 0) * 60,
         limits => sql.sql`(0 + ${(limits.voiceMinutesPerMonth ?? 0) * 60})`);
-    const voiceBlocked = sql.sql`(CASE WHEN candidate.${id('id')} IS NOT NULL
+    const voiceBlocked = hasTeam ? sql.sql`(CASE WHEN candidate.${id('id')} IS NOT NULL
         THEN candidate.${id('planVoiceBillingBlocked')}
-        ELSE account.${id('planVoiceBillingBlocked')} END)`;
+        ELSE account.${id('planVoiceBillingBlocked')} END)` : sql.sql`account.${id('planVoiceBillingBlocked')}`;
     const voiceGrant = grantAmountSql(sql.sql`'account'`, sql.sql`account.${id('id')}`, 'voice_seconds', period, now);
     const voiceLimit = sql.sql`(CASE WHEN ${voiceBlocked} THEN 0 ELSE ${voiceBase} + ${voiceGrant} END)`;
     const voiceUsed = voiceMonthlyUsedSql(sql.sql`account.${id('id')}`, period, now);
-    return sql.sql`(${sql.join(bucketPredicates, ' OR ')} OR
-        (${voiceLimit} > 0 AND ${voiceUsed} * 5 > ${voiceLimit} * 4))`;
-}
-
-type NearLimitPageInput = Readonly<{
-    env: NodeJS.ProcessEnv; now: Date; afterAccountId?: string; take: number;
-    planId?: string; source?: string; accountIds?: readonly string[];
-}>;
-type NearLimitBatchInput = Readonly<{
-    env: NodeJS.ProcessEnv; now: Date; accountIds: readonly string[];
-    take?: never; afterAccountId?: never; planId?: never; source?: never;
-}>;
-
-/** Selects near-limit Account IDs with the predicate applied before Account ID cursor and LIMIT. */
-function nearLimitAccountIdsSql(table: ResolvedLimitTable, input: NearLimitPageInput | NearLimitBatchInput): Prisma.Sql {
-    const { sql, identifier: id } = storageSql();
-    const hasTeamTier = Boolean(table.config?.teams
-        && table.plans.has(table.config.teams.limitsFromPlanId));
-    const teamJoin = hasTeamTier ? winningTeamJoinSql(table, input.now)
-        : sql.sql`LEFT JOIN ${id('Team')} candidate ON 1 = 0`;
-    const effective = effectivePlanColumnsSql(table, input.now);
-    return sql.sql`
-        SELECT account.${id('id')} FROM ${id('Account')} account ${teamJoin}
-        WHERE 1 = 1
-          AND (account.${id('plan')} IS NULL OR account.${id('plan')} IN (${sql.join([...table.plans.keys()])}))
-          ${input.afterAccountId === undefined ? sql.sql`` : sql.sql`AND account.${id('id')} > ${input.afterAccountId}`}
-          ${input.planId === undefined ? sql.sql`` : sql.sql`AND ${effective.planId} = ${input.planId}`}
-          ${input.source === undefined ? sql.sql`` : sql.sql`AND ${effective.source} = ${input.source}`}
-          ${input.accountIds === undefined ? sql.sql`` : sql.sql`AND account.${id('id')} IN (${sql.join(input.accountIds)})`}
-          AND ${nearLimitSql(table, input.now)}
-        ORDER BY account.${id('id')} ASC LIMIT ${input.take ?? input.accountIds?.length}
-    `;
-}
-
-export async function readNearLimitAccountIdsResultInTx(tx: Tx, input: NearLimitPageInput | NearLimitBatchInput):
-    Promise<Readonly<{ ok: true; accountIds: string[] }> | Readonly<{ ok: false; error: 'plan_config_unavailable' }>> {
-    const table = resolveLimitTable(input.env);
-    if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
-    if (table.plans.size === 0 || input.accountIds?.length === 0) return { ok: true, accountIds: [] };
-    const rows = await tx.$queryRaw<Array<{ id: string }>>(nearLimitAccountIdsSql(table, input));
-    return { ok: true, accountIds: rows.map(row => row.id) };
+    return sql.sql`(account.${id('plan')} IS NULL OR account.${id('plan')} IN (${sql.join([...table.plans.keys()])}))
+        AND (${sql.join(bucketPredicates, ' OR ')} OR (${voiceLimit} > 0 AND ${voiceUsed} * 5 > ${voiceLimit} * 4))`;
 }

@@ -6,7 +6,16 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { readNearLimitAccountIdsResultInTx } from './nearLimitAccounts';
+import { readEffectiveAccountPlanPageInTx } from './accountEntitlementSql';
+
+function readNearLimitSelection(input: Omit<Parameters<typeof readEffectiveAccountPlanPageInTx>[1], 'nearLimit' | 'take'> & { take?: number }) {
+    return inTx(async tx => {
+        const result = await readEffectiveAccountPlanPageInTx(tx, {
+            ...input, nearLimit: true, take: input.take ?? input.accountIds?.length ?? 1,
+        });
+        return result.ok ? { ok: true, accountIds: result.rows.map(row => row.accountId) } : result;
+    });
+}
 
 let harness: LightSqliteHarness;
 beforeAll(async () => { harness = await createLightSqliteHarness({
@@ -33,18 +42,18 @@ it('filters five resettable buckets and Voice before Account cursor and LIMIT', 
     await db.voiceConversation.create({ data: { accountId: voice.id, providerId: 'legacy_voice',
         providerConversationId: `legacy-${randomUUID()}`, durationSeconds: 3_000,
         grantPeriodKey: '2026-12', grantedBy: 'subscription' } });
-    const page = (afterAccountId?: string) => inTx(tx => readNearLimitAccountIdsResultInTx(tx, {
+    const page = (afterAccountId?: string) => readNearLimitSelection({
         env, now, afterAccountId, take: 1, planId: 'lite', source: 'manual',
-    }));
+    });
     expect(await page()).toEqual({ ok: true, accountIds: [ingress.id] });
     expect(await page(ingress.id)).toEqual({ ok: true, accountIds: [] });
-    expect(await inTx(tx => readNearLimitAccountIdsResultInTx(tx, {
+    expect(await readNearLimitSelection({
         env, now, accountIds: accounts.map(account => account.id),
-    }))).toEqual({ ok: true, accountIds: [ingress.id, voice.id] });
+    })).toEqual({ ok: true, accountIds: [ingress.id, voice.id] });
     await db.account.update({ where: { id: voice.id }, data: { planVoiceBillingBlocked: true } });
-    expect(await inTx(tx => readNearLimitAccountIdsResultInTx(tx, {
+    expect(await readNearLimitSelection({
         env, now, accountIds: accounts.map(account => account.id),
-    }))).toEqual({ ok: true, accountIds: [ingress.id] });
+    })).toEqual({ ok: true, accountIds: [ingress.id] });
 });
 
 it('uses the Team pool, ignores guests and extends the limit with a current-month grant', async () => {
@@ -59,13 +68,13 @@ it('uses the Team pool, ignores guests and extends the limit with a current-mont
     ] });
     await db.hostedUsageBucket.create({ data: { ownerKind: 'team', ownerId: team.id, period: '2026-12',
         metric: 'hosted_ingress_events', reserved: 0, settled: 45_000 } });
-    const near = () => inTx(tx => readNearLimitAccountIdsResultInTx(tx, {
+    const near = () => readNearLimitSelection({
         env, now, accountIds: [member.id, guest.id],
-    }));
+    });
     expect(await near()).toEqual({ ok: true, accountIds: [member.id] });
-    expect(await inTx(tx => readNearLimitAccountIdsResultInTx(tx, {
+    expect(await readNearLimitSelection({
         env, now, take: 1, planId: 'pro', source: 'team', accountIds: [member.id, guest.id],
-    }))).toEqual({ ok: true, accountIds: [member.id] });
+    })).toEqual({ ok: true, accountIds: [member.id] });
     await db.usageGrant.create({ data: { ownerKind: 'team', ownerId: team.id, teamId: team.id,
         meter: 'hosted_ingress_events', amount: 10_000, period: '2026-12', status: 'applied',
         expiresAt: new Date('2027-01-01T00:00:00.000Z') } });
@@ -78,9 +87,9 @@ it('reads a configured plan when Teams are not configured', async () => {
     const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, plan: 'pro' } });
     await db.hostedUsageBucket.create({ data: { ownerKind: 'account', ownerId: account.id,
         period: '2026-12', metric: 'growth_gsc_syncs', reserved: 0, settled: 26 } });
-    expect(await inTx(tx => readNearLimitAccountIdsResultInTx(tx, {
+    expect(await readNearLimitSelection({
         env, now, accountIds: [account.id],
-    }))).toEqual({ ok: true, accountIds: [account.id] });
+    })).toEqual({ ok: true, accountIds: [account.id] });
 });
 
 it('does not classify an unknown persisted plan with a fabricated base allowance', async () => {
@@ -94,13 +103,13 @@ it('does not classify an unknown persisted plan with a fabricated base allowance
         { ownerKind: 'account', ownerId: free.id,
             period: '2026-12', metric: 'hosted_ingress_events', reserved: 0, settled: 900 },
     ] });
-    expect(await inTx(tx => readNearLimitAccountIdsResultInTx(tx, {
+    expect(await readNearLimitSelection({
         env, now, accountIds: [account.id, free.id],
-    }))).toEqual({ ok: true, accountIds: [free.id] });
+    })).toEqual({ ok: true, accountIds: [free.id] });
 });
 
 it('returns a typed quota unavailable result for unreadable plan config', async () => {
-    expect(await inTx(tx => readNearLimitAccountIdsResultInTx(tx, {
+    expect(await readNearLimitSelection({
         env: { HAPPIER_PLANS__CONFIG: '{' }, now: new Date('2026-12-06T12:00:00.000Z'), take: 1,
-    }))).toEqual({ ok: false, error: 'plan_config_unavailable' });
+    })).toEqual({ ok: false, error: 'plan_config_unavailable' });
 });

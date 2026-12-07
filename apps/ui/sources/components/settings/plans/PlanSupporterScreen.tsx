@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { ActivityIndicator, Platform, Pressable, View, type LayoutChangeEvent } from 'react-native';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useIsFocused, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
@@ -86,8 +86,9 @@ export type PlanSupporterScreenProps = Readonly<{
  */
 export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props: PlanSupporterScreenProps) {
     const { cloudPlans, isCloudServer } = usePlanSurfacePresentation(props.plans);
+    const focused = useIsFocused();
     // The Cloud Plans page shows this month's quota, so its plan read asks for it.
-    const entry = useAccountPlan(selectEntry, { quota: cloudPlans });
+    const entry = useAccountPlan(selectEntry, { quota: cloudPlans, enabled: focused });
     return <PlanSupporterBody {...props} entry={entry} cloudPlans={cloudPlans} isCloudServer={isCloudServer} />;
 });
 

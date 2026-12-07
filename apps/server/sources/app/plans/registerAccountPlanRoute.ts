@@ -54,6 +54,7 @@ export function registerAccountPlanRoute(app: Fastify): void {
                 200: PlanResetRedeemResultV1Schema,
                 404: z.object({ error: z.literal('reset_token_not_found') }),
                 410: z.object({ error: z.literal('reset_token_expired') }),
+                503: z.object({ error: z.literal('plan_config_unavailable') }),
             },
         },
     }, async (request, reply) => {
@@ -63,9 +64,13 @@ export function registerAccountPlanRoute(app: Fastify): void {
             return reply.code(404).send({ error: 'reset_token_not_found' });
         }
         const result = await inTx(tx => redeemUsageResetTokenInTx(tx, {
-            accountId: request.userId, ...request.body, now: new Date(),
+            accountId: request.userId, ...request.body, env, now: new Date(),
         }));
-        if (!result.ok) return reply.code(result.error === 'reset_token_expired' ? 410 : 404).send({ error: result.error });
+        if (!result.ok) {
+            if (result.error === 'plan_config_unavailable') return reply.code(503).send({ error: result.error });
+            if (result.error === 'reset_token_expired') return reply.code(410).send({ error: result.error });
+            return reply.code(404).send({ error: result.error });
+        }
         return reply.send({ amount: result.amount, meter: result.meter,
             period: result.period, expiresAt: result.expiresAt.toISOString() });
     });

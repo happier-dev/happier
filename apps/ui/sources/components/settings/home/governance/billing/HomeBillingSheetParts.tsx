@@ -292,11 +292,11 @@ export function HomeBillingSheetBody(
 }
 
 /** Opens an owner's billing sheet as a flow sheet (`md`, a bottom sheet on phones). */
-export function showHomeBillingSheet(
+export function showHomeBillingSheet<Props extends HomeBillingSheetProps>(
   component: (
-    props: HomeBillingSheetProps & CustomModalInjectedProps,
+    props: Props & CustomModalInjectedProps,
   ) => React.ReactElement,
-  props: HomeBillingSheetProps,
+  props: Props,
 ): void {
   Modal.show({
     component,

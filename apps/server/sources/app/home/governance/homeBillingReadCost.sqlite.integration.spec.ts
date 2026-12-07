@@ -9,7 +9,7 @@ import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { readAccountEntitlementPageInTx } from '@/app/plans/accountPlanEntitlement';
 import { formatUtcUsagePeriod } from '@/app/plans/hostedUsageBucket';
-import { listHomeBillingPeopleInTx, listHomeBillingQueueInTx } from './homeGovernanceService';
+import { listHomeBillingPeopleInTx, listHomeBillingQueueInTx, previewHomeBillingBulkInTx } from './homeGovernanceService';
 
 let harness: LightSqliteHarness;
 
@@ -80,8 +80,17 @@ it('keeps sparse issue queue and near-limit People reads bounded by pages', asyn
         expect(peopleNext.result.items.map(item => item.accountId)).toEqual([rows[120]!.id]);
         expect(peopleNext.result.nextCursor).toBeNull();
         const peopleNextSelects = statements.filter(statement => /^\s*SELECT\b/i.test(statement)).length;
-        // Each People page reads authority, pre-cursor near IDs, effective plans, and returned-row details.
-        expect([peopleFirstSelects, peopleNextSelects]).toEqual([4, 4]);
+        // Each People page reads authority, the filtered effective plans, and returned-row details.
+        expect([peopleFirstSelects, peopleNextSelects]).toEqual([3, 3]);
+
+        statements.length = 0;
+        const preview = await client.$transaction(tx => previewHomeBillingBulkInTx(tx, {
+            actorAccountId: owner.id, env, now, filter: { planId: 'lite', source: 'manual', nearLimit: true },
+            meter: 'hosted_ingress_events',
+        }));
+        expect(preview).toEqual({ status: 'ok', result: { matchCount: 3 } });
+        expect(statements.filter(statement => /^\s*SELECT\b/i.test(statement))).toHaveLength(2);
+        expect(statements.filter(statement => /^\s*SELECT\s+COUNT\(\*\)/i.test(statement))).toHaveLength(1);
 
         const selectedNear = await client.$transaction(tx => listHomeBillingPeopleInTx(tx, {
             actorAccountId: owner.id, env, now,

@@ -15,10 +15,8 @@ import {
 const seats = (paidSeats: number, members: number): TeamSeatsV1 => ({
   freeSeats: 3,
   paidSeats,
-  members: Array.from({ length: members }, (_, index) => ({
-    accountId: `acc-${index}`,
-    profile: { username: null, firstName: null, lastName: null, avatarUrl: null },
-  })) as unknown as TeamSeatsV1['members'],
+  activeMemberCount: members,
+  activeGuestCount: 0,
   monthlyPrice: { amountMinor: 2400, currency: 'usd' },
   checkoutAvailable: true,
   autoApproveSeats: false,

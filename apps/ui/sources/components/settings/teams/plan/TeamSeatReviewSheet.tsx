@@ -6,6 +6,7 @@ import {
   HappierRadioChoiceList,
 } from '@happier-dev/plugin-ui/presentation';
 import type { TeamRoleV1, TeamSeatsV1 } from '@happier-dev/protocol/teams';
+import type { AccountDisplayProfileV1 } from '@happier-dev/protocol';
 
 import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -38,6 +39,7 @@ export type TeamSeatReviewSubject =
       accountId: string;
       avatarUrl: string | null;
       askedAt: string;
+      status?: TeamSeatsV1['pendingRequests'][number]['status'];
     }>
   | Readonly<{
       kind: 'guest';
@@ -48,10 +50,11 @@ export type TeamSeatReviewSubject =
       joinedAt: number;
     }>;
 
-/** A queued request names its person from their profile, which the roster or the seats read holds. */
+/** A queued request names its person from the profile its read returned. */
 export function seatRequestSubject(
-  request: Readonly<{ requestId: string; accountId: string; requestedRole: TeamRoleV1; askedAt: string }>,
-  profile: TeamSeatsV1['members'][number]['profile'] | null,
+  request: Readonly<{ requestId: string; accountId: string; requestedRole: TeamRoleV1; askedAt: string;
+    status?: TeamSeatsV1['pendingRequests'][number]['status'] }>,
+  profile: AccountDisplayProfileV1 | null,
   viewerAccountId: string,
 ): TeamSeatReviewSubject {
   return {
@@ -62,6 +65,7 @@ export function seatRequestSubject(
     accountId: request.accountId,
     avatarUrl: profile?.avatarUrl ?? null,
     askedAt: request.askedAt,
+    status: request.status,
   };
 }
 
@@ -109,6 +113,7 @@ export function TeamSeatReviewSheet(
       )
     : null;
   const request = subject.kind === 'request';
+  const recovering = request && subject.status === 'pending_confirmation';
   const charges = request || role !== 'guest';
 
   const finish = React.useCallback(
@@ -199,8 +204,10 @@ export function TeamSeatReviewSheet(
           : request
             ? t('teams.billing.reviewTitle', { name: subject.name })
             : t('teams.billing.giveTitle', { name: subject.name });
-  const subtitle =
-    phase.kind === 'done'
+  const subtitle = recovering
+    ? phase.kind === 'declined' ? t('teams.billing.declinedLead')
+      : phase.kind === 'done' ? undefined : t('teams.billing.requestAdding')
+    : phase.kind === 'done'
       ? t('teams.billing.doneLead', { team: context.team.name, count: seats })
       : phase.kind === 'adding'
         ? t('teams.billing.addingLead', {
@@ -212,7 +219,7 @@ export function TeamSeatReviewSheet(
           : request
             ? t('teams.billing.reviewLead')
             : t('teams.billing.giveLead');
-  const primaryTitle = !charges
+  const primaryTitle = recovering ? t('common.retry') : !charges
     ? t('common.done')
     : request
       ? t('teams.billing.approve', { price: seatPrice ?? '' })
@@ -251,7 +258,7 @@ export function TeamSeatReviewSheet(
         </ModalCardFooterActions>
       ) : (
         <ModalCardFooterActions
-          {...(phoneSheet || !charges ? {} : { lead: note })}
+          {...(phoneSheet || !charges || recovering ? {} : { lead: note })}
         >
           <RoundButton
             size="small"
@@ -282,6 +289,7 @@ export function TeamSeatReviewSheet(
     phase.kind,
     phoneSheet,
     primaryTitle,
+    recovering,
     request,
     setChrome,
     settled,
@@ -293,7 +301,7 @@ export function TeamSeatReviewSheet(
     <Icon name={name} size={13} color={theme.colors.text.secondary} />
   );
   const receipt =
-    seatPrice && nextTotal ? (
+    !recovering && seatPrice && nextTotal ? (
       <HappierMetadata
         presentation="leaders"
         theme={pluginTheme}

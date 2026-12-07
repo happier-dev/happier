@@ -61,13 +61,15 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
     const planEndsAt = subscription.current_period_end ? new Date(subscription.current_period_end) : null;
     if (planEndsAt && Number.isNaN(planEndsAt.getTime())) return { ok: false, reason: "provider_unavailable" };
     const desired = resolveTeamSubscriptionUnits(await countActiveTeamSeats(db, input.teamId) + 1);
-    let confirmedUnits = subscription.units;
-    if (confirmedUnits < desired) {
-        try {
-            confirmedUnits = (await input.polar.changeTeamSubscriptionUnits(subscription.id, desired)).units;
-        } catch {
-            return { ok: false, reason: "provider_unavailable" };
-        }
+    let confirmedUnits: number;
+    try {
+        confirmedUnits = await syncPolarSubscriptionUnits(
+            { changeSubscriptionUnits: (id, units) => input.polar.changeTeamSubscriptionUnits(id, units) },
+            { id: subscription.id, units: subscription.units },
+            Math.max(subscription.units, desired),
+        );
+    } catch {
+        return { ok: false, reason: "provider_unavailable" };
     }
     if (confirmedUnits < desired) return { ok: false, reason: "provider_unavailable" };
 
@@ -131,12 +133,11 @@ export async function reconcileTeamBilling(
     }
     const seated = resolveTeamSubscriptionUnits(await countActiveTeamSeats(db, teamId));
     const pendingConfirmation = subscription.units === seated + 1
-        ? await db.teamSeatRequest.count({ where: { teamId, status: "pending_confirmation" } })
-        : 0;
+        ? await db.teamSeatRequest.findFirst({ where: { teamId, status: "pending_confirmation" }, select: { id: true } })
+        : null;
     // A PATCH may have committed at Polar before its response reached us. Keep
     // that one confirmed but unpublished seat until the pending request retries.
-    const desired = pendingConfirmation > 0 && subscription.units === seated + 1
-        ? subscription.units : seated;
+    const desired = pendingConfirmation ? subscription.units : seated;
     const paidSeats = await syncPolarSubscriptionUnits(
         { changeSubscriptionUnits: (id, units) => input.polar.changeTeamSubscriptionUnits(id, units) },
         { id: subscription.id, units: subscription.units },

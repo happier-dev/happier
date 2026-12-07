@@ -2,7 +2,7 @@ import { HomeBillingPeopleListInputV1Schema, HomeBillingPeopleListResultV1Schema
 
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
-import { adjustHomeBillingCreditsInTx, applyHomeBillingBulk, authorizeHomeBillingPersonInTx, cancelHomeBillingPlanGrantInTx, grantHomeBillingResetInTx, hasHomeBillingPolarPayerInTx, listHomeBillingPeopleInTx, listHomeBillingQueueInTx, previewHomeBillingBulkInTx, readHomeBillingPersonInTx, setHomeBillingPlanGrantInTx } from '@/app/home/governance/homeGovernanceService';
+import { adjustHomeBillingCreditsInTx, applyHomeBillingBulk, authorizeHomeBillingPersonInTx, grantHomeBillingResetInTx, hasHomeBillingPolarPayerInTx, listHomeBillingPeopleInTx, listHomeBillingQueueInTx, prepareHomeBillingPlanCancellationInTx, previewHomeBillingBulkInTx, readHomeBillingPersonInTx, setHomeBillingPlanGrantInTx } from '@/app/home/governance/homeGovernanceService';
 import { cancelPolarAccountPlanSubscription, changePolarAccountPlanSubscription } from '@/app/billing/accountPlanSubscription';
 import { createPolarClient, PolarRequestError } from '@/app/billing/polarClient';
 import { createRevenueCatClient, RevenueCatRequestError } from '@/app/billing/revenueCatClient';
@@ -184,12 +184,12 @@ export function registerHomeBillingRoutes(app: Fastify): void {
         if (request.validationError) return await reply.code(400).send({ error: 'invalid_home_input' as const });
         const env = await readRequestHomeEnv(request);
         if (!isServerFeatureEnabledForRequest('plans', env)) return await reply.code(404).send({ error: 'home_plans_unavailable' as const });
-        const outcome = await inTx((tx) => cancelHomeBillingPlanGrantInTx(tx, {
+        const outcome = await inTx((tx) => prepareHomeBillingPlanCancellationInTx(tx, {
             actorAccountId: request.userId, ...request.body, env, now: new Date(),
         }));
-        if (outcome.status === 'rejected' && outcome.code === 'home_billing_provider_managed') {
-            const polarPayer = await inReadSnapshot((tx) => hasHomeBillingPolarPayerInTx(tx, request.body.accountId));
-            if (!polarPayer) return await reply.code(409).send({ error: outcome.code });
+        if (outcome.status === 'rejected') return await reply.code(homeGovernanceErrorHttpStatusV1(outcome.code)).send({ error: outcome.code });
+        if (outcome.result.kind === 'polar') {
+            const { accountId } = outcome.result;
             const config = readPlansConfig(env);
             const billingConfig = readBillingConfig(env);
             if (!config.ok || !config.config || !billingConfig.polar) {
@@ -198,7 +198,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
             const polar = createPolarClient(billingConfig.polar);
             let mutation: Awaited<ReturnType<typeof cancelPolarAccountPlanSubscription>>;
             try {
-                mutation = await cancelPolarAccountPlanSubscription(polar, request.body.accountId,
+                mutation = await cancelPolarAccountPlanSubscription(polar, accountId,
                     config.config, request.body.timing ?? 'now');
             } catch (error) {
                 if (error instanceof PolarRequestError) {
@@ -211,12 +211,12 @@ export function registerHomeBillingRoutes(app: Fastify): void {
                 return await reply.code(409).send({ error: 'home_billing_provider_managed' as const });
             }
             const refund = request.body.refundLastOrder
-                ? await refundLastVerifiedPolarOrder(request.body.accountId, { polar })
+                ? await refundLastVerifiedPolarOrder(accountId, { polar })
                 : { status: 'not_requested' as const };
             let providerRecoveryNeeded = false;
             try {
                 const revenueCat = billingConfig.revenueCat ? createRevenueCatClient(billingConfig.revenueCat.secret) : null;
-                const reconciled = await reconcileBillingForRef(request.body.accountId, { env, polar, revenueCat });
+                const reconciled = await reconcileBillingForRef(accountId, { env, polar, revenueCat });
                 providerRecoveryNeeded = reconciled.providerRecoveryNeeded === true;
             } catch (error) {
                 if (!(error instanceof PolarRequestError || error instanceof RevenueCatRequestError)) throw error;
@@ -224,7 +224,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
             }
             await inTx((tx) => recordHomeAdministrationEventInTx(tx, {
                 actor: { kind: 'account', accountId: request.userId },
-                target: { kind: 'account', id: request.body.accountId },
+                target: { kind: 'account', id: accountId },
                 detail: { action: 'billing.plan.cancel', summary: {
                     reason: request.body.reason, revoked: 0, subscriptionId: mutation.subscriptionId,
                     timing: request.body.timing ?? 'now', refundStatus: refund.status,
@@ -232,7 +232,6 @@ export function registerHomeBillingRoutes(app: Fastify): void {
             }));
             return await reply.send({ kind: 'polar' as const, subscriptionId: mutation.subscriptionId, providerRecoveryNeeded, refund });
         }
-        if (outcome.status === 'rejected') return await reply.code(homeGovernanceErrorHttpStatusV1(outcome.code)).send({ error: outcome.code });
         return await reply.send(outcome.result);
     });
 

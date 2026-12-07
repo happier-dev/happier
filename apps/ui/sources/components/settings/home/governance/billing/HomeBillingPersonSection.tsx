@@ -407,7 +407,7 @@ export function HomeBillingPersonView(
                     : t('homeGovernance.billing.person.cancelSubscription')
                 }
                 disabled={held || plans === null}
-                onPress={() => showHomeBillingCancelSheet({ subject })}
+                onPress={() => showHomeBillingCancelSheet({ subject, target: cancelTarget })}
               />
             ) : null}
           </SectionButtonRow>

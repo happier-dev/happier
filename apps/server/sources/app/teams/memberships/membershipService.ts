@@ -266,7 +266,9 @@ async function admitTeamMemberWithConfirmedRequestInTx(
                 account: { select: { status: true } },
             },
         });
-        if (created.id === proposedId && isSeatedTeamRole(created.role)) scheduleTeamSeatSyncInTx(tx, params.teamId);
+        if (created.id === proposedId && isSeatedTeamRole(created.role) && !params.confirmedSeatRequestId) {
+            scheduleTeamSeatSyncInTx(tx, params.teamId);
+        }
         return {
             ok: true,
             outcome: created.id === proposedId ? "added" : "already_member",
@@ -312,6 +314,8 @@ export async function setTeamMembershipStatusInTx(
         accountId: string;
         status: TeamMembershipStatus;
         sessionAccessImpacts?: TeamSessionAccessImpacts;
+        /** Seat confirmation supplies the verified provider quantity in this transaction. */
+        confirmedSeatRequestId?: string;
     }>,
 ): Promise<void> {
     const membershipChange = { kind: "teamMembership" as const, teamId: params.teamId };
@@ -338,7 +342,9 @@ export async function setTeamMembershipStatusInTx(
             where: { id: params.membershipId },
             data: { status: params.status },
         });
-        if (current.status !== params.status && isSeatedTeamRole(current.role)) scheduleTeamSeatSyncInTx(tx, params.teamId);
+        if (current.status !== params.status && isSeatedTeamRole(current.role) && !params.confirmedSeatRequestId) {
+            scheduleTeamSeatSyncInTx(tx, params.teamId);
+        }
         if (current.status === 'active' && params.status === 'suspended') {
             await advanceBrokerJobRevisionsForMembershipInTx(tx, {
                 teamId: params.teamId, teamMembershipId: params.membershipId, accountId: params.accountId,
@@ -431,11 +437,11 @@ export async function finalizeConfirmedTeamSeatRequestInTx(
             }, async () => {
                 await tx.teamMembership.update({ where: { id: existing.id }, data: { role: input.requestedRole } });
             });
-            scheduleTeamSeatSyncInTx(tx, input.teamId);
         } else if (existing.role === input.requestedRole && existing.status === "suspended") {
             await setTeamMembershipStatusInTx(tx, {
                 teamId: input.teamId, membershipId: existing.id,
                 accountId: input.accountId, status: "active",
+                confirmedSeatRequestId: request.id,
             });
         } else {
             throw new Error("team_seat_request_membership_changed");

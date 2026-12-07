@@ -33,7 +33,7 @@ const IDLE_ENTRY: AccountPlanEntry = Object.freeze({ data: null, status: 'idle',
 const entries = new Map<string, AccountPlanEntry>();
 const demand = new Map<string, number>();
 const quotaDemand = new Map<string, number>();
-const inFlight = new Map<string, { controller: AbortController; promise: Promise<void>; quota: boolean }>();
+const inFlight = new Map<string, { controller: AbortController; promise: Promise<void> }>();
 /** A hint that arrived while a read was in flight: the in-flight body may predate the change. */
 const rereadAfterFlight = new Set<string>();
 const listeners = new Set<() => void>();
@@ -58,8 +58,7 @@ function load(serverId: string, rerunIfStarted = false): Promise<void> {
     const quota = (quotaDemand.get(serverId) ?? 0) > 0;
     const running = inFlight.get(serverId);
     if (running) {
-        // A read started without the quota cannot answer a quota reader: read again once it lands.
-        if (rerunIfStarted || (quota && !running.quota)) rereadAfterFlight.add(serverId);
+        if (rerunIfStarted) rereadAfterFlight.add(serverId);
         return running.promise;
     }
     const current = entries.get(serverId) ?? IDLE_ENTRY;
@@ -91,11 +90,14 @@ function load(serverId: string, rerunIfStarted = false): Promise<void> {
             retirement.dispose();
             if (inFlight.get(serverId)?.controller === controller) {
                 inFlight.delete(serverId);
-                if (rereadAfterFlight.delete(serverId) && activeServerId() === serverId && (demand.get(serverId) ?? 0) > 0) void load(serverId);
+                const invalidated = rereadAfterFlight.delete(serverId);
+                // A lean response only needs a follow-up when a quota reader is still present.
+                const needsQuota = !quota && (quotaDemand.get(serverId) ?? 0) > 0;
+                if ((invalidated || needsQuota) && activeServerId() === serverId && (demand.get(serverId) ?? 0) > 0) void load(serverId);
             }
         }
     })();
-    inFlight.set(serverId, { controller, promise, quota });
+    inFlight.set(serverId, { controller, promise });
     return promise;
 }
 

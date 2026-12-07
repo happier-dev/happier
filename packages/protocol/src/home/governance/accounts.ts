@@ -119,12 +119,16 @@ export const HomeAccountListResultV1Schema = lazyZodSchema(() => z.strictObject(
 
 export type HomeAccountListResultV1 = z.infer<typeof HomeAccountListResultV1Schema>;
 
+const homeBillingPeopleSelectionShape = () => ({
+  planId: z.optional(z.string().check(z.minLength(1))),
+  source: z.optional(z.string().check(z.minLength(1))),
+  nearLimit: z.optional(z.boolean()),
+});
+
 /** Owner-only Billing People projection over reconciled Account plan columns. */
 export const HomeBillingPeopleListInputV1Schema = lazyZodSchema(() => z.strictObject({
   filter: z.strictObject({
-    planId: z.optional(z.string().check(z.minLength(1))),
-    source: z.optional(z.string().check(z.minLength(1))),
-    nearLimit: z.optional(z.boolean()),
+    ...homeBillingPeopleSelectionShape(),
     /** One page of the People list, projected in one read: only these people, still under the other filters. */
     accountIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1), z.maxLength(HOME_ACCOUNT_PAGE_LIMIT_MAX_V1))),
   }),
@@ -215,6 +219,7 @@ export type HomeBillingQueueListInputV1 = z.infer<typeof HomeBillingQueueListInp
 
 export const HomeBillingPlanCancelInputV1Schema = lazyZodSchema(() => z.strictObject({
   accountId: z.string().check(z.minLength(1)),
+  target: z.optional(z.enum(['grant', 'polar'])),
   reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
   timing: z.optional(z.enum(['now', 'period_end'])),
   refundLastOrder: z.optional(z.boolean()),
@@ -278,10 +283,7 @@ export const HomeBillingResetTokenIssueResultV1Schema = lazyZodSchema(() => z.st
 }));
 
 export const HomeBillingBulkInputV1Schema = lazyZodSchema(() => z.strictObject({
-  filter: z.strictObject({
-    planId: z.optional(z.string().check(z.minLength(1))),
-    source: z.optional(z.string().check(z.minLength(1))),
-  }),
+  filter: z.strictObject(homeBillingPeopleSelectionShape()),
   grant: z.strictObject({
     meter: z.string().check(z.minLength(1)),
     amount: z.number().check(z.int(), z.positive()),

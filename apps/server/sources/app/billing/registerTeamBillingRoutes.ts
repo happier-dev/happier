@@ -137,20 +137,22 @@ export function registerTeamBillingRoutes(
             if (!qualified.ok) return qualified;
             const billing = await readTeamBillingOfferInTx(tx, qualified.team, env);
             if (!billing) return { ok: false, error: "teams_unavailable" } as const;
-            const members = await tx.teamMembership.findMany({
+            const roles = await tx.teamMembership.groupBy({
+                by: ["role"],
                 where: { teamId, status: "active" },
-                orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-                select: { account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT } },
+                _count: { _all: true },
             });
             const requests = await tx.teamSeatRequest.findMany({
                 where: { teamId, status: { in: ["pending_approval", "pending_confirmation"] } },
                 orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-                select: { id: true, accountId: true, requestedRole: true, status: true, createdAt: true },
+                select: { id: true, accountId: true, requestedRole: true, status: true, createdAt: true,
+                    account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT } },
             });
             const pendingRequests = requests.flatMap(row =>
                 row.requestedRole !== "guest" && (row.status === "pending_approval" || row.status === "pending_confirmation")
                     ? [{ id: row.id, accountId: row.accountId, requestedRole: row.requestedRole,
-                        status: row.status, createdAt: row.createdAt.toISOString() }] : []);
+                        status: row.status, createdAt: row.createdAt.toISOString(),
+                        profile: projectAccountDisplayProfileV1(row.account) }] : []);
             const monthly = billing.offer.seatPrices.find(price => price.interval === "month");
             return { ok: true, seats: {
                 freeSeats: billing.freeSeats,
@@ -159,7 +161,8 @@ export function registerTeamBillingRoutes(
                 autoApproveSeats: billing.autoApproveSeats,
                 pendingRequests,
                 monthlyPrice: monthly ? { amountMinor: monthly.amountMinor, currency: monthly.currency } : null,
-                members: members.map(({ account }) => ({ accountId: account.id, profile: projectAccountDisplayProfileV1(account) })),
+                activeMemberCount: roles.reduce((count, row) => count + row._count._all, 0),
+                activeGuestCount: roles.find((row) => row.role === "guest")?._count._all ?? 0,
             } } as const;
         });
         if (!result.ok) return reply.code(teamErrorHttpStatusV1(result.error)).send({ error: result.error });

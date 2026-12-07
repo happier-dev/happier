@@ -183,7 +183,7 @@ describe("Account plan state on a real database", () => {
             tokenHash: createHash('sha256').update(boundaryToken).digest('hex'),
         } });
         const boundary = await inTx(tx => redeemUsageResetTokenInTx(tx, {
-            accountId: owner.id, token: boundaryToken, now: new Date('2027-01-01T00:00:00.000Z'),
+            accountId: owner.id, token: boundaryToken, env: process.env, now: new Date('2027-01-01T00:00:00.000Z'),
         }));
         expect(boundary).toMatchObject({ ok: true, period: '2027-01',
             expiresAt: new Date('2027-02-01T00:00:00.000Z') });
@@ -236,6 +236,9 @@ describe("Account plan state on a real database", () => {
         const grant = await db.usageGrant.create({ data: { ownerKind: 'account', ownerId: guest.id,
             accountId: guest.id, meter: 'hosted_ingress_events', amount: 5,
             status: 'unredeemed', expiresAt: new Date(Date.now() + DAY_MS) } });
+        const ownerGrant = await db.usageGrant.create({ data: { ownerKind: 'account', ownerId: owner.id,
+            accountId: owner.id, meter: 'hosted_ingress_events', amount: 11,
+            status: 'unredeemed', expiresAt: new Date(Date.now() + DAY_MS) } });
         process.env.HAPPIER_PROVIDER_OFFERS__CONFIG = JSON.stringify({ v: 1, offers: [{
             pluginId: 'happier.machine.vercel', descriptorId: 'vercel-account', kind: 'promo',
             url: 'https://vercel.com/signup', audience: 'no_connected_account', platformModes: ['web'],
@@ -255,7 +258,19 @@ describe("Account plan state on a real database", () => {
             const ownerPlan = await plan(owner.id);
             expect(await countActiveTeamSeats(db, team.id)).toBe(1);
             expect(ownerPlan.quota?.live?.connectedMachines).toBe(1);
-            expect(ownerPlan.quota?.meters.find(meter => meter.metric === 'hosted_ingress_events')?.limit).toBeGreaterThan(0);
+            const ingress = (snapshot: typeof ownerPlan) => snapshot.quota?.meters.find(meter => meter.metric === 'hosted_ingress_events');
+            expect(ingress(ownerPlan)?.limit).toBeGreaterThan(0);
+            expect(ownerPlan.quota?.resets).toMatchObject([{ grantId: ownerGrant.id, amount: 11 }]);
+            const redeemOwnerGrant = (accountId: string) => app.inject({ method: 'POST', url: '/v1/account/plan/resets/redeem',
+                headers: headers(accountId), payload: { grantId: ownerGrant.id },
+            });
+            expect((await redeemOwnerGrant(guest.id)).statusCode).toBe(404);
+            const ownerRedeemed = await redeemOwnerGrant(owner.id);
+            expect(ownerRedeemed.statusCode, ownerRedeemed.body).toBe(200);
+            expect((await redeemOwnerGrant(owner.id)).json()).toEqual(ownerRedeemed.json());
+            const updatedOwnerPlan = await plan(owner.id);
+            expect(updatedOwnerPlan.quota?.resets).toEqual([]);
+            expect(ingress(updatedOwnerPlan)?.remaining).toBe((ingress(ownerPlan)?.remaining ?? 0) + 11);
             const guestPlan = await plan(guest.id);
             expect(guestPlan.quota?.resets).toMatchObject([{ grantId: grant.id, amount: 5 }]);
             const offers = await app.inject({ method: 'GET', url: '/v1/provider-offers?region=NL&platformMode=web',
