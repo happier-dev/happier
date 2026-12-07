@@ -305,4 +305,45 @@ describe('Machine → Network reviewed change', () => {
       await hook.unmount();
     }
   });
+
+  it('calls reviewCurrentPosture: true on explicit first review and feeds initialPostureReview.configureInput into review', async () => {
+    const observedInspect = MachineReachabilityInspectResultV1Schema.parse({
+      machineId: 'network-machine',
+      metadataVersion: 1,
+      posture: null,
+      selections: [],
+      observation: inspected.observation,
+      initialPostureReview: {
+        kind: 'required',
+        configureInput: {
+          serverId,
+          machineId: 'network-machine',
+          change,
+          reviewedPlanDigest: plan.reviewedPlanDigest,
+          reviewedPlanBasis: plan.basis,
+        },
+      },
+    });
+    executions['machines.reachability.inspect'] = {
+      ok: true,
+      result: observedInspect,
+    };
+    const hook = await renderHook(() =>
+      useMachineNetworkReview({ serverId, machineId: 'network-machine' }),
+    );
+    try {
+      await act(async () => {
+        await hook.getCurrent().prepareObserved();
+      });
+      expect(requests).toEqual([
+        {
+          actionId: 'machines.reachability.inspect',
+          input: { serverId, machineId: 'network-machine', reviewCurrentPosture: true },
+        },
+      ]);
+      expect(hook.getCurrent().review).toEqual({ kind: 'review', plan });
+    } finally {
+      await hook.unmount();
+    }
+  });
 });

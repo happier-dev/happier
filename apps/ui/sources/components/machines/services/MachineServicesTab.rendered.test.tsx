@@ -744,6 +744,35 @@ describe('MachineServicesTab rendered production wiring', () => {
             watchId: row.watchId, expectedRevision: row.watchRevision }]));
     });
 
+    it('opens bounded health-check setup through the existing client launcher for an eligible watched service', async () => {
+        await shareWith('manage');
+        const row = service('Web');
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
+        const launchModule = await import('@/components/plugins/surfaces/launchPluginSurfaceAction');
+        const launchSpy = vi.spyOn(launchModule, 'launchPluginSurfaceAction').mockResolvedValue({
+            kind: 'settled',
+            outcome: { ok: true, result: { status: 'opened' } },
+        });
+        try {
+            const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
+            await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-more')).not.toBeNull());
+            await screen.pressByTestIdAsync('machine-service-more');
+            await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-add-check')).not.toBeNull());
+            await screen.pressByTestIdAsync('machine-service-add-check');
+            await vi.waitFor(() => expect(launchSpy).toHaveBeenCalledWith(expect.objectContaining({
+                action: { pluginId: 'happier.machine.services', localId: 'health/open-setup' },
+                input: {
+                    subject: { kind: 'machineService', machineId, serviceId: row.serviceId },
+                    monitoringMachineId: machineId,
+                },
+                clientAction: {},
+            })));
+            await screen.unmount();
+        } finally {
+            launchSpy.mockRestore();
+        }
+    });
+
     it('opens the existing terminal sheet with the exact typed service-shell launch', async () => {
         await shareWith('manage');
         const row = service('Web', { authority: 'project', lifecyclePurpose: 'deployment', environmentId: 'environment-staging',
@@ -1518,6 +1547,51 @@ describe('Add a machine → done step (#5; UI refinements ruling 2026-11-13 08:0
             await screen.pressByTestIdAsync('arrived.continue');
             expect(onStartSession).toHaveBeenCalledOnce();
             expect(router.push).not.toHaveBeenCalled();
+        } finally { await screen.unmount(); }
+    });
+
+    it('feeds admitted native discovery into the passive arrival service count while keeping Watch consent explicit', async () => {
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [] }));
+        answerAction('machines.services.discovery', () => ({
+            kind: 'snapshot',
+            failures: [],
+            candidates: [{
+                candidateId: '["happier.machine.services","systemd","ssh.service"]',
+                revision: 'rev-ssh',
+                name: 'OpenSSH',
+                adapter: { pluginId: 'happier.machine.services', localId: 'systemd' },
+                nativeResourceId: 'ssh.service',
+                observation: { phase: 'running', readiness: 'not_reported', endpoint: null },
+            }],
+        }));
+        const { MachineArrivedCard } = await import('@/components/machines/add/MachineAddPanes');
+        const screen = await renderScreen(<MachineArrivedCard testID="arrived" machineId={machineId} serverId={serverId}
+            name={machineName} facts="" next="machine" onStartSession={() => {}} onAddAnother={() => {}} />);
+        try {
+            await vi.waitFor(async () => {
+                await flushHookEffects();
+                expect(screen.getTextContent()).toContain(t('addFlows.machineFoundServices', { count: 1 }));
+            });
+            expect(homes.requestsFor('/v1/actions/machines.services.watch')).toEqual([]);
+        } finally { await screen.unmount(); }
+    });
+
+    it('keeps the passive arrival line unread rather than claiming zero services when native discovery fails', async () => {
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [] }));
+        answerActionExecution('machines.services.discovery', () => ({
+            ok: false,
+            errorCode: 'machine_offline',
+            error: 'machine_offline',
+        }));
+        const { MachineArrivedCard } = await import('@/components/machines/add/MachineAddPanes');
+        const screen = await renderScreen(<MachineArrivedCard testID="arrived" machineId={machineId} serverId={serverId}
+            name={machineName} facts="" next="machine" onStartSession={() => {}} onAddAnother={() => {}} />);
+        try {
+            await vi.waitFor(async () => {
+                await flushHookEffects();
+                expect(homes.requestsFor('/v1/actions/machines.services.discovery')).toHaveLength(1);
+            });
+            expect(screen.getTextContent()).not.toContain(t('addFlows.machineFoundServices', { count: 0 }));
         } finally { await screen.unmount(); }
     });
 });

@@ -15,6 +15,12 @@ export function inspectMachineNetwork(target: Target, change?: MachineReachabili
   });
 }
 
+export function inspectMachineNetworkCurrentPosture(target: Target, context?: Context): Promise<ActionExecuteResult> {
+  return execute('machines.reachability.inspect', { ...buildNetworkInspectInput(target), reviewCurrentPosture: true }, {
+    ...context, surface: 'ui', serverId: target.serverId,
+  });
+}
+
 export function buildHomeRelayInspectInput(target: Target, homeRelay: MachineHomeRelayTargetV1) {
   return { ...buildNetworkInspectInput(target), homeRelay };
 }

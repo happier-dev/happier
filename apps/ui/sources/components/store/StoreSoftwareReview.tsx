@@ -2,7 +2,7 @@ import * as React from 'react';
 import { StoreBrowserExtensionReview, type StoreBrowserExtensionReviewProps } from './StoreBrowserExtensionReview';
 import { ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import type { MachineSetupRecipeItemV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
+import type { MachineSetupRecipeItemV1, MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { createActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
@@ -11,8 +11,10 @@ import { openActionOperationDetail } from '@/components/inbox/actionOperations/o
 import type { MachineSetupPreparedApply, MachineSetupPreparedRemove } from '@/components/settings/machines/managed/machineSetupReview';
 import { describeMachineSetupPlanFailure, MachineSetupPlanReview, MachineSetupReviewFooter } from '@/components/settings/machines/managed/MachineSetupPlanReview';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { openMachineSetupAddItems } from '@/components/settings/machines/managed/MachineSetupAddItems';
 import { Modal } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
@@ -98,6 +100,12 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
   const machines = 'machines' in props ? props.machines : allMachines;
   const row = props.intent === 'remove' ? props.row : null;
   const preset = props.intent === 'preset' ? props.preset : null;
+  const [composedSetup, setComposedSetup] = React.useState<MachineSetupV1 | undefined>(preset?.setup);
+  const effectivePreset = React.useMemo<MachineSetupPresetInput | null>(
+    () => (preset ? { ...preset, setup: composedSetup ?? preset.setup } : null),
+    [preset, composedSetup],
+  );
+  const hasComposedApp = Boolean(effectivePreset?.setup?.items.some((item) => item.kind === 'app'));
   const recipe = props.intent === 'recipe' ? props.item : null;
   const recipeMachineId = props.intent === 'recipe' ? props.machineId : undefined;
   const pickingSetupMachine = preset !== null || recipe !== null;
@@ -222,7 +230,9 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
         isCurrent: () => binding.isCurrent() && !controller.signal.aborted };
       const setup = recipe ? await reviewMachineSetupRecipeInputs({ setup: { items: [recipe] },
         context: request.context, isCurrent: request.isCurrent, target: { machineId, executeAction: execute } }) : null;
-      const next = preset ? await prepareMachineSetupPresetApplyInput({ ...request, preset })
+      const next = effectivePreset ? await prepareMachineSetupPresetApplyInput({
+          ...request, preset: effectivePreset, ...(hasComposedApp ? { selectedMachineId: machineId } : {}),
+        })
         : recipe ? setup && await prepareMachineSetupSourcesAdditionApplyInput({
           ...request, selectedMachineId: machineId, sources: [{ kind: 'direct', setup }],
         })
@@ -243,7 +253,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
   };
   React.useEffect(() => {
     if ((row || pickingSetupMachine) && selectedId) void reviewSelection(selectedId);
-  }, [row, preset, recipe, pickingSetupMachine, selectedId, binding]);
+  }, [row, effectivePreset, recipe, pickingSetupMachine, selectedId, binding]);
   const waiting =
     approval.approvalId !== null && approval.approvalId !== undefined;
   const label = props.intent === 'remove' ? t('common.remove') : pickingSetupMachine ? t('common.use') :
@@ -270,9 +280,9 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
   const chrome = React.useMemo(
     () => ({
       kind: 'card' as const,
-      title: pickingSetupMachine ? props.name : t(props.intent === 'remove' ? 'capabilities.store.softwarePage.removeTitle' : 'capabilities.store.softwarePage.reviewTitle', {
-        name: props.name,
-      }),
+      // A review is titled by what it installs; its verb is the footer's ("Install on …"). A listing named as an action
+      // ("Install a package by name") then never reads twice (round 18 d). Removing says its verb in the title.
+      title: props.intent === 'remove' ? t('capabilities.store.softwarePage.removeTitle', { name: props.name }) : props.name,
       subtitle: t(pickingSetupMachine ? 'machinePresets.setup.tab.reviewHelp' : props.intent === 'remove' ? 'capabilities.store.softwarePage.removeDescription' : 'capabilities.store.softwarePage.reviewDescription'),
       footer,
       phonePresentation: 'sheet' as const,
@@ -308,6 +318,29 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
         </SectionContentRow>
       ) : null}
       {!prepared && replanning ? <SurfaceStateCard testID="store.software.review.loading" kind="loading" size="line" title={t('common.loading')} /> : null}
+      {effectivePreset && 'kind' in effectivePreset ? (
+        <SectionContentRow>
+          <RoundButton
+            testID="store.software.review.addItems"
+            size="small"
+            display="secondary"
+            title={t('machinePresets.setup.addItemsTitle', { name: props.name })}
+            disabled={pending || waiting || replanning}
+            onPress={() => {
+              openMachineSetupAddItems({
+                scope: props.scope,
+                name: props.name,
+                setup: effectivePreset.setup,
+                onChange: (nextSetup) => {
+                  preparation.current?.abort();
+                  setComposedSetup(nextSetup);
+                  setPrepared(null);
+                },
+              });
+            }}
+          />
+        </SectionContentRow>
+      ) : null}
       {prepared ? <MachineSetupPlanReview
         testID="store.software.review"
         prepared={prepared}

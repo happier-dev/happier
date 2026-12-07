@@ -6,6 +6,8 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { useMachineServicesList } from '@/components/machines/services/useMachineServicesList';
+import { useMachineServiceWatch } from '@/components/machines/services/useMachineServiceWatch';
+import { machineServiceWatchChoices } from '@/components/machines/services/machineServicesPresentation';
 import { MachineCliGlyphs } from '@/components/sessions/new/components/MachineCliGlyphs';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
@@ -224,7 +226,24 @@ export const MachineArrivedCard = React.memo(function MachineArrivedCard(props: 
     const styles = stylesheet;
     const router = useRouter();
     // The arrival line (ruling 08:07Z): what the first successful read of this Machine found, said here and nowhere else.
-    const { firstInventoryCount } = useMachineServicesList({ serverId: props.serverId, machineId: props.machineId, active: true });
+    const { rows, firstInventoryCount } = useMachineServicesList({ serverId: props.serverId, machineId: props.machineId, active: true });
+    const { discovery, discover } = useMachineServiceWatch({ serverId: props.serverId, machineId: props.machineId });
+    React.useEffect(() => {
+        if (discovery.kind === 'idle') discover();
+    }, [discover, discovery.kind]);
+    const arrivalCount = React.useMemo(() => {
+        if (firstInventoryCount === null) return null;
+        if (discovery.kind === 'listed') {
+            const unwatched = machineServiceWatchChoices(discovery.candidates, rows ?? []).filter((choice) => !choice.watched).length;
+            const total = firstInventoryCount + unwatched;
+            if (total > 0 || discovery.failures.length === 0) return total;
+            return null;
+        }
+        if (discovery.kind === 'unavailable') {
+            return firstInventoryCount > 0 ? firstInventoryCount : null;
+        }
+        return firstInventoryCount > 0 ? firstInventoryCount : null;
+    }, [discovery, firstInventoryCount, rows]);
     const next = props.next ?? 'session';
     const { machineId, serverId, onStartSession } = props;
     const openMachine = React.useCallback(() => {
@@ -239,7 +258,7 @@ export const MachineArrivedCard = React.memo(function MachineArrivedCard(props: 
     }, [reducedMotion, ring]);
     const ringStyle = useAnimatedStyle(() => ({ opacity: ring.value * 0.6 }));
     const inFlow = props.presentation === 'flow';
-    const foundServices = firstInventoryCount === null ? undefined : t('addFlows.machineFoundServices', { count: firstInventoryCount });
+    const foundServices = arrivalCount === null ? undefined : t('addFlows.machineFoundServices', { count: arrivalCount });
 
     return (
         <View testID={props.testID} style={styles.arrived}>

@@ -10,6 +10,7 @@ import { useScopedActionRun } from '../useScopedActionRun';
 import {
   configureMachineNetwork,
   inspectMachineNetwork,
+  inspectMachineNetworkCurrentPosture,
 } from './networkActions';
 import {
   buildNetworkConfigureInput,
@@ -27,7 +28,7 @@ export type MachineNetworkReview =
   | Readonly<{ kind: 'idle' }>
   | Readonly<{
       kind: 'preparing';
-      change: MachineReachabilityChangeV1;
+      change: MachineReachabilityChangeV1 | null;
       approval: ActionApprovalContinuation | null;
     }>
   | Readonly<{ kind: 'review'; plan: MachineReachabilityPlanV1 }>
@@ -111,10 +112,41 @@ export function useMachineNetworkReview(
     [input.machineId, input.serverId, lifetime, run],
   );
 
-  const prepareObserved = React.useCallback((input: MachineReachabilityConfigureInputV1) => {
+  const prepareObserved = React.useCallback(async (observed?: MachineReachabilityConfigureInputV1) => {
     if (inFlight()) return;
-    setReview({ kind: 'review', plan: { basis: input.reviewedPlanBasis, reviewedPlanDigest: input.reviewedPlanDigest } });
-  }, [inFlight]);
+    if (observed) {
+      setReview({ kind: 'review', plan: { basis: observed.reviewedPlanBasis, reviewedPlanDigest: observed.reviewedPlanDigest } });
+      return;
+    }
+    const target = { serverId: input.serverId, machineId: input.machineId };
+    setReview({ kind: 'preparing', change: null, approval: null });
+    const result = await run(
+      'machines.reachability.inspect',
+      { ...buildNetworkInspectInput(target), reviewCurrentPosture: true },
+      (signal) =>
+        inspectMachineNetworkCurrentPosture(target, {
+          ...(lifetime ? { expectedAccountId: lifetime.scope.accountId } : {}),
+          signal,
+        }),
+      (approval) => setReview({ kind: 'preparing', change: null, approval }),
+    );
+    if (!result) return;
+    if (!result.ok) {
+      setReview({ kind: 'failed', failure: result, plan: null });
+      return;
+    }
+    const parsed = MachineReachabilityInspectResultV1Schema.safeParse(result.result);
+    const configureInput = parsed.success ? parsed.data.initialPostureReview?.configureInput : undefined;
+    setReview(
+      configureInput
+        ? { kind: 'review', plan: { basis: configureInput.reviewedPlanBasis, reviewedPlanDigest: configureInput.reviewedPlanDigest } }
+        : {
+            kind: 'failed',
+            failure: invalidOutput('machines.reachability.inspect'),
+            plan: null,
+          },
+    );
+  }, [inFlight, input.machineId, input.serverId, lifetime, run]);
 
   const apply = React.useCallback(async () => {
     if (inFlight() || review.kind !== 'review') return;

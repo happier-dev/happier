@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { getActionSpec, PublicActionIdSchema } from '../../actions/actionSpecs.js';
+import { getActionSpec, listVoiceToolActionSpecs, PublicActionIdSchema } from '../../actions/actionSpecs.js';
+import { listActionSpecRpcRegistrations } from '../../actions/actionRpcRegistrations.generated.js';
 import { MachineIngressCapabilityV1Schema, MachineReachabilityObservationV1Schema, MachineReachabilityPostureV1Schema } from './machineReachabilityPostureV1.js';
 import { MachineReachabilityPlanBasisV1Schema } from './actionsV1.js';
 
@@ -20,6 +21,21 @@ describe('Machine ingress and demanded private-network contracts', () => {
   it('admits reachability through the original terminal public Action boundary', () => {
     for (const actionId of ['machines.reachability.inspect', 'machines.reachability.configure']) {
       expect(PublicActionIdSchema.safeParse(actionId).success).toBe(true);
+    }
+  });
+
+  it('projects reachability Actions into the Voice catalog and generated RPC registration table', () => {
+    const voiceById = new Map(listVoiceToolActionSpecs().map((spec) => [spec.id, spec]));
+    const rpcById = new Map(listActionSpecRpcRegistrations().map((row) => [row.id, row]));
+    for (const [actionId, toolName] of [
+      ['machines.reachability.inspect', 'machines_reachability_inspect'],
+      ['machines.reachability.configure', 'machines_reachability_configure'],
+    ] as const) {
+      const spec = getActionSpec(actionId);
+      expect(spec.surfaces.voice).toBe(true);
+      expect(spec.bindings?.voiceClientToolName).toBe(toolName);
+      expect(voiceById.get(actionId)).toBe(spec);
+      expect(rpcById.get(actionId)?.bindings).toEqual(spec.bindings);
     }
   });
 

@@ -161,6 +161,24 @@ describe('Machine → Security → Administrator power', () => {
     expect(card?.props).toMatchObject({ kind: 'error', reason: remedy, diagnosticCode: 'native_protocol_invalid' });
   });
 
+  it('offers in-flow Retry on a failed revoke even after saved metadata already became None', async () => {
+    const onRetry = vi.fn();
+    const result = MachineAdminAccessMutationResultV1Schema.parse({
+      status: 'unchanged',
+      policy: { version: 1, mode: 'none' },
+      metadataVersion: 9,
+      effect: { outcome: 'not_applied', reasonCode: 'denied' },
+    });
+    const screen = await render(authority({ observation: observation({ managedDropIn: 'valid' }), desiredAdminAccess: { version: 1, mode: 'none' } }), {
+      control: controls({ draftMode: 'none', save: settleAdminAccessSave({ ok: true, result }), onRetry }),
+    });
+    const card = findTestInstanceByTypeWithProps(screen, SurfaceStateCard, { testID: 'machine-security-admin-result' });
+    expect(card?.props.kind).toBe('error');
+    expect(card?.props.action?.label).toBe(t('common.retry'));
+    card?.props.action?.onPress();
+    expect(onRetry).toHaveBeenCalledOnce();
+  });
+
   it('leads with standing power the Machine observed, and says agents can’t only when isolation is in effect', () => {
     const isolated = describeAdminPowerHeadline(
       authority({

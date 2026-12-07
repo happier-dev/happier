@@ -121,6 +121,7 @@ async function render(
         onDraft: controls.onDraft ?? vi.fn(),
         onPrepare: controls.onPrepare ?? vi.fn(),
         onPrepareChange: controls.onPrepareChange ?? vi.fn(),
+        ...(controls.onPrepareObserved ? { onPrepareObserved: controls.onPrepareObserved } : {}),
         onApply: controls.onApply ?? vi.fn(),
         onCancel: controls.onCancel ?? vi.fn(),
         onOpenApproval: vi.fn(),
@@ -142,6 +143,23 @@ describe('Machine → Network page', () => {
     expect(findTestInstanceByTypeWithProps(screen, SurfaceFreshnessLine, { testID: 'machine-network-native-unavailable' })?.props.reason)
       .toBe(remedy);
     expect(findTestInstanceByTypeWithProps(screen, RoundButton, { testID: 'machine-network-close-public-ssh' })).toBeFalsy();
+  });
+
+  it('surfaces protectedNativeFirewall as Needs review to read with an explicit review entry point', async () => {
+    const onPrepareObserved = vi.fn();
+    const facts: MachineNetworkFacts = { posture: null, selections: [], observation: MachineReachabilityObservationV1Schema.parse({
+      ...observation,
+      nativeFirewall: { status: 'unavailable', requiredFact: 'protectedNativeFirewall',
+        remedy: 'Review Network to read the protected firewall table.' },
+    }) };
+    const read = { kind: 'settled' } as const;
+    const screen = await render({ ...model(read, true), ...presentMachineNetwork({ facts, read, reachable: true }) }, true,
+      { kind: 'idle' }, { onPrepareObserved } as never);
+    const line = findTestInstanceByTypeWithProps(screen, SurfaceFreshnessLine, { testID: 'machine-network-native-unavailable' });
+    expect(line?.props.reason).toBe('Needs review to read');
+    expect(line?.props.action?.onPress).toBeDefined();
+    line?.props.action?.onPress();
+    expect(onPrepareObserved).toHaveBeenCalledOnce();
   });
 
   it.each([false, true])('shows the protected Caddy recovery in failed Network review with an apply plan=%s', async applying => {

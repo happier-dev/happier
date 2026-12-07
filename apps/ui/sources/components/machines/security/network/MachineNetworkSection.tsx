@@ -57,6 +57,8 @@ type ReviewControls = Readonly<{
   onPrepare: () => void;
   /** Review a posture or an exact Join/Leave selection. A null revision denotes the first posture. */
   onPrepareChange: (change: MachineReachabilityChangeV1, savedPostureRevision?: null) => void;
+  /** Explicit first review of the current observed Network posture (including protected firewall facts). */
+  onPrepareObserved?: () => void;
   onApply: () => void;
   onCancel: () => void;
   onOpenApproval: (artifactId: string) => void;
@@ -107,7 +109,7 @@ export function MachineNetworkSection(props: MachineNetworkSectionProps) {
     if (settled) setDraft(null);
   }, [settled]);
 
-  const { prepare, apply, cancel } = controller;
+  const { prepare, prepareObserved, apply, cancel } = controller;
   const controls: ReviewControls = {
     review: controller.review,
     draft,
@@ -118,6 +120,9 @@ export function MachineNetworkSection(props: MachineNetworkSectionProps) {
     },
     onPrepareChange: (change, savedPostureRevision) => {
       void prepare(change, savedPostureRevision);
+    },
+    onPrepareObserved: () => {
+      void prepareObserved();
     },
     onApply: () => {
       void apply();
@@ -234,6 +239,7 @@ export function MachineNetworkView(
         machineName={machine}
         online={props.online}
         failureAction={failureAction}
+        onPrepareObserved={props.controls.onPrepareObserved}
       />
       <ManagementGroup
         providerTitle={providerTitle}
@@ -281,6 +287,7 @@ function NetworkFreshness(
     machineName: string;
     online: boolean | null;
     failureAction: React.ComponentProps<typeof SurfaceFreshnessLine>['action'];
+    onPrepareObserved?: () => void;
   }>,
 ) {
   const { network } = props;
@@ -314,15 +321,20 @@ function NetworkFreshness(
     );
   }
   const firewall = network.facts.observation?.nativeFirewall;
-  if (firewall?.status === 'unavailable' && firewall.remedy) {
+  if (firewall?.status === 'unavailable' && (firewall.requiredFact === 'protectedNativeFirewall' || firewall.remedy)) {
+    const needsReviewToRead = firewall.requiredFact === 'protectedNativeFirewall';
     return (
       <ItemGroup surface="none">
         <SurfaceFreshnessLine
           testID="machine-network-native-unavailable"
           tone="warning"
-          reason={firewall.remedy}
+          reason={needsReviewToRead ? 'Needs review to read' : firewall.remedy!}
           busy={network.refreshing}
-          action={network.state !== 'needsManage' && props.online === true ? props.failureAction : undefined}
+          action={network.state !== 'needsManage' && props.online === true
+            ? (needsReviewToRead && props.onPrepareObserved
+                ? { label: t('machineDetailPage.network.reviewChanges'), onPress: props.onPrepareObserved }
+                : props.failureAction)
+            : undefined}
         />
       </ItemGroup>
     );

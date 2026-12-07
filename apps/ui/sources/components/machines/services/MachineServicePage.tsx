@@ -248,7 +248,7 @@ function MachineServicePresent(props: Readonly<{
         back={props.back}
         description={meta || null}
       >
-        {investigateSubject || visible || portOpen || adopt || menuStop || menuStart || runCommand || serviceActions.shell || serviceActions.unwatch ? (
+        {investigateSubject || visible || portOpen || adopt || menuStop || menuStart || runCommand || serviceActions.shell || serviceActions.addCheck || serviceActions.unwatch ? (
           <View style={styles.controls} testID="machine-service-controls">
             {investigateSubject ? <InvestigationAgentActionButtons
               actions={investigation.actions ?? fallbackInvestigate}
@@ -289,7 +289,7 @@ function MachineServicePresent(props: Readonly<{
               disabled={control.pending !== null}
               onPress={() => control.run(visible)}
             /> : null}
-            {menuStop || menuStart || runCommand || serviceActions.shell || serviceActions.unwatch ? (
+            {menuStop || menuStart || runCommand || serviceActions.shell || serviceActions.addCheck || serviceActions.unwatch ? (
               <ServiceMoreMenu
                 serviceName={serviceName}
                 stop={menuStop}
@@ -297,6 +297,7 @@ function MachineServicePresent(props: Readonly<{
                 onRunCommand={runCommand}
                 onOpenShell={serviceActions.shell}
                 shellMembers={serviceActions.members}
+                onAddCheck={serviceActions.addCheck}
                 onUnwatch={serviceActions.unwatch}
                 disabled={control.pending !== null || serviceActions.pending}
                 onRun={control.run}
@@ -460,6 +461,7 @@ function ServiceMoreMenu(props: Readonly<{
   /** Opens the shell; with several Compose members, in the one the person picks from the row's submenu. */
   onOpenShell: ((member?: string) => void) | null;
   shellMembers: readonly string[];
+  onAddCheck: (() => Promise<void>) | null;
   onUnwatch: (() => Promise<void>) | null;
 }>) {
   const { theme } = useUnistyles();
@@ -475,6 +477,8 @@ function ServiceMoreMenu(props: Readonly<{
       } } : {}) }] : []),
     ...(props.start ? [{ id: 'start', testID: 'machine-service-start', title: t('machineServices.control.start'),
       icon: <Icon name="play" size={16} color={theme.colors.text.secondary} /> }] : []),
+    ...(props.onAddCheck ? [{ id: 'add-check', testID: 'machine-service-add-check', title: t('projects.deployments.settingsSections.addCheck'),
+      icon: <Icon name="pulse" size={16} color={theme.colors.text.secondary} /> }] : []),
     // Unwatching only stops Happier following the service; it keeps running, so it reads as "stop looking".
     ...(props.onUnwatch ? [{ id: 'unwatch', testID: 'machine-service-unwatch', title: t('machineServices.actions.unwatch'),
       icon: <Icon name="eye-slash" size={16} color={theme.colors.text.secondary} /> }] : []),
@@ -482,7 +486,7 @@ function ServiceMoreMenu(props: Readonly<{
     ...(props.stop ? [{ id: 'stop', testID: 'machine-service-stop', title: t('machineServices.control.stop'),
       category: 'stop', destructive: true,
       icon: <Icon name="stop" size={16} color={theme.colors.state.danger.foreground} /> }] : []),
-  ], [props.onRunCommand, props.onOpenShell, props.shellMembers, props.onUnwatch, props.start, props.stop,
+  ], [props.onRunCommand, props.onOpenShell, props.shellMembers, props.onAddCheck, props.onUnwatch, props.start, props.stop,
     theme.colors.text.secondary, theme.colors.state.danger.foreground]);
   return (
     <DropdownMenu
@@ -497,6 +501,7 @@ function ServiceMoreMenu(props: Readonly<{
         if (id === 'command') props.onRunCommand?.();
         else if (id === 'shell') props.onOpenShell?.();
         else if (id.startsWith('shell:')) props.onOpenShell?.(id.slice('shell:'.length));
+        else if (id === 'add-check' && props.onAddCheck) fireAndForget(props.onAddCheck(), { tag: 'MachineServices.addCheck' });
         else if (id === 'unwatch' && props.onUnwatch) fireAndForget(props.onUnwatch(), { tag: 'MachineServices.unwatch' });
         else if (id === 'stop' || id === 'start') props.onRun(id);
       }}

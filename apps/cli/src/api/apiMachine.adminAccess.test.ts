@@ -467,6 +467,38 @@ describe.runIf(process.platform !== 'win32')('administrator Action desired-first
     } finally { await h.close(); }
   });
 
+  it('consumes an unsettled native revoke on None-to-None Retry without inferring fresh elevation', async () => {
+    const h = await createHostBoundary('plain', preauthorized);
+    try {
+      const op = (id: string): RpcHandlerContext => ({ ...h.context(), localActionContext: { actionRequestId: id } });
+      h.denyRoot();
+      const failedRevoke = await h.set({ expectedMetadataVersion: 1, expectedAdminAccess: preauthorized, adminAccess: none }, op('revoke-1'));
+      expect(failedRevoke).toMatchObject({ status: 'applied', policy: none, metadataVersion: 2,
+        effect: { outcome: 'not_applied', reasonCode: 'not_preauthorized' } });
+      expect(h.launches).toEqual([]);
+
+      // While the managed drop-in remains present, None -> None Retry consumes the unsettled revoke without elevating.
+      const refusedRetry = await h.set({ expectedMetadataVersion: 2, expectedAdminAccess: none, adminAccess: none }, op('revoke-retry-1'));
+      expect(refusedRetry).toMatchObject({ status: 'unchanged', policy: none, metadataVersion: 2,
+        effect: { outcome: 'not_applied', reasonCode: 'denied' } });
+      expect(h.launches).toEqual([]);
+
+      // Once the drop-in is absent, None -> None Retry settles applied without elevating.
+      await chmod(MANAGED_SUDOERS_PATH, 0o600);
+      await rm(MANAGED_SUDOERS_PATH);
+      const settledRetry = await h.set({ expectedMetadataVersion: 2, expectedAdminAccess: none, adminAccess: none }, op('revoke-retry-2'));
+      expect(settledRetry).toMatchObject({ status: 'unchanged', policy: none, metadataVersion: 2,
+        effect: { outcome: 'applied', observation: { managedDropIn: 'absent' } } });
+      expect(h.launches).toEqual([]);
+
+      // Subsequent clean None -> None returns immediately with no extra probe.
+      const probesBeforeClean = h.counts().probes;
+      expect(await h.set({ expectedMetadataVersion: 2, expectedAdminAccess: none, adminAccess: none }, op('revoke-clean-3')))
+        .toEqual({ status: 'unchanged', policy: none, metadataVersion: 2 });
+      expect(h.counts().probes).toBe(probesBeforeClean);
+    } finally { await h.close(); }
+  });
+
   it.each(['answer', 'cancel', 'retire'] as const)('holds Ask admin reconciliation on the same admitted operation until its transient password is answered (%s)', async completion => {
     const ask = { version: 1, mode: 'ask', administratorUsername: 'ops.admin' } as const;
     const directory = await mkdtemp(join(tmpdir(), 'happier-admin-attendance-'));

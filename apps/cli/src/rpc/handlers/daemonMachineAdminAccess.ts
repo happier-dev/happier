@@ -30,6 +30,7 @@ export function registerDaemonMachineAdminAccessRpcHandlers(rpc: RpcHandlerRegis
   captureMetadataPort: () => MachineMetadataFieldPortV1;
   runActionOperation: NonNullable<ActionExecutorDeps['runActionOperation']>;
 }>): void {
+  let unsettledRevoke = false;
   for (const actionId of MACHINE_ADMIN_ACCESS_ACTION_IDS) {
     rpc.registerHandler(actionId, async (raw, ingress) => {
       const run = async (context?: RpcHandlerContext, preParsedRequest?: ReturnType<typeof MACHINE_ADMIN_ACCESS_ACTION_INPUT_SCHEMAS[typeof actionId]['parse']>) => {
@@ -64,8 +65,11 @@ export function registerDaemonMachineAdminAccessRpcHandlers(rpc: RpcHandlerRegis
         const operationId = (accepted?.actionId === actionId ? accepted.operationId : undefined)
           ?? operation?.actionRequestId ?? context?.transportRequestId;
         const previousPolicy = captured.previousPolicy;
+        const observed = options.observer.read();
+        const hasUnsettledRevoke = unsettledRevoke
+          || (observed !== null && (observed.managedDropIn !== 'absent' || observed.reasonCode === 'observationFailed'));
         if (initializeIfAbsent && result.status !== 'applied'
-          || previousPolicy?.mode === 'none' && 'policy' in result && result.policy?.mode === 'none') {
+          || previousPolicy?.mode === 'none' && 'policy' in result && result.policy?.mode === 'none' && !hasUnsettledRevoke) {
           return MachineAdminAccessMutationResultV1Schema.parse(result);
         }
         if (target && previousPolicy && operationId
@@ -137,6 +141,11 @@ export function registerDaemonMachineAdminAccessRpcHandlers(rpc: RpcHandlerRegis
           effect ??= context!.signal.aborted ? { outcome: 'not_applied', reasonCode: 'cancelled' } : { outcome: 'outcome_unknown' };
           if (effect.outcome === 'outcome_unknown') await inspect().catch(() => undefined);
           const observation = effect.outcome === 'applied' ? effect.observation : native.observation;
+          if (result.policy.mode === 'none') {
+            unsettledRevoke = effect.outcome !== 'applied' || observation?.managedDropIn !== 'absent';
+          } else if (effect.outcome === 'applied') {
+            unsettledRevoke = false;
+          }
           const readiness = effect.outcome === 'not_applied' && effect.reasonCode === 'not_preauthorized'
             ? effect : observation && resolveNativePreauthorization(observation);
           return MachineAdminAccessMutationResultV1Schema.parse({

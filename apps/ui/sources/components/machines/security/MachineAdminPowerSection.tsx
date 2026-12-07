@@ -56,6 +56,7 @@ export type MachineAdminPowerControls = Readonly<{
   onDraftMode: (mode: AdminAccessMode) => void;
   onDraftUsername: (name: string) => void;
   onSave: () => void;
+  onRetry?: () => void;
   onDiscard: () => void;
   save: MachineAdminAccessSave;
   onOpenApproval: (artifactId: string) => void;
@@ -163,6 +164,12 @@ export function MachineAdminPowerSection(
       if (saved && next && !adminAccessEqual(saved, next))
         void submit(saved, next, props.metadataVersion);
     },
+    onRetry: (() => {
+      if (save.kind !== 'failed' || !props.canManage || props.online !== true || !saved) return undefined;
+      const next = draft ? draftAdminAccess(draft.mode, draft.username) : null;
+      if (!next) return undefined;
+      return () => { void submit(saved, next, props.metadataVersion); };
+    })(),
     onDiscard: () => {
       reset();
       setDraft(null);
@@ -534,6 +541,10 @@ function AdminAccessSaveFoot(
           )}
           diagnosticCode={save.kind === 'failed' ? save.code : null}
           reason={save.kind === 'failed' ? save.message : undefined}
+          action={save.kind === 'failed' && !needsConsole && props.controls.onRetry ? {
+            label: t('common.retry'),
+            onPress: props.controls.onRetry,
+          } : undefined}
           secondaryAction={{
             label: t('common.close'),
             onPress: props.controls.onDiscard,

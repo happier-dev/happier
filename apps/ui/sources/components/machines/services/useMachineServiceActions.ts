@@ -1,10 +1,12 @@
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import * as React from 'react';
 import { MachineServiceWatchMutationResultV1Schema, type MachineServiceRowV1 } from '@happier-dev/protocol/actions/specs/machine/services';
+import { HEALTH_CHECK_SETUP_OPEN_ACTION_REF_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { launchPluginSurfaceAction } from '@/components/plugins/surfaces/launchPluginSurfaceAction';
 import { showMachineTerminalSheet } from '@/components/machines/terminal/MachineTerminalSheet';
 import { useServerScopedMachine } from '@/sync/store/hooks';
 
@@ -76,5 +78,38 @@ export function useMachineServiceActions(input: Readonly<{
     }
     if (currentKey.current === key && execution.isCurrent()) setRecord({ key, binding, pending: false, outcome });
   } : null;
-  return { command, members, shell, unwatch, pending: current?.pending ?? false, outcome: current?.outcome ?? null };
+  const addCheck = enabled && Boolean(watchId) && execution.binding ? async () => {
+    const binding = execution.binding;
+    if (!binding?.isCurrent()) return;
+    const launched = await launchPluginSurfaceAction({
+      action: HEALTH_CHECK_SETUP_OPEN_ACTION_REF_V1,
+      input: {
+        subject: { kind: 'machineService', machineId: input.machineId, serviceId: service.serviceId },
+        monitoringMachineId: input.machineId,
+      },
+      clientAction: {},
+      actionAccountLifetime: binding,
+      contributedAction: { serverId: input.serverId, machineId: input.machineId, accountLifetime: binding },
+    });
+    if (!launched.outcome.ok && currentKey.current === key && execution.isCurrent()) {
+      setRecord({
+        key,
+        binding,
+        pending: false,
+        outcome: {
+          kind: 'failed',
+          code: launched.outcome.code,
+          failure: {
+            ok: false,
+            errorCode: launched.outcome.code,
+            error: launched.outcome.message ?? launched.outcome.code,
+            details: launched.outcome.details,
+            requestId: launched.outcome.requestId,
+            failureCause: launched.outcome.failureCause,
+          },
+        },
+      });
+    }
+  } : null;
+  return { command, members, shell, unwatch, addCheck, pending: current?.pending ?? false, outcome: current?.outcome ?? null };
 }
