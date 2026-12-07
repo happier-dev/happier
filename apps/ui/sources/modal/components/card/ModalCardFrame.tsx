@@ -25,6 +25,8 @@ import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { resolveOverlayMotionPreset, useOverlayMotionAnimation } from '@/components/ui/overlays/motion/overlayMotion';
 import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
+import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
+import { resolveVerticalScrollEdgeMaskStyle } from '@/components/ui/scroll/resolveScrollEdgeMaskStyle';
 
 /** A flow sheet's one gutter: a phone bottom sheet's 20 (the question head's words stand on it too), else 24. */
 function resolveFlowSheetGutterPx(theme: Readonly<{ space: Readonly<{ s24: number }> }>, bottomSheet: boolean): number {
@@ -243,6 +245,13 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     // Choose once at presentation: publishing chrome must not retire the body's pending input.
     // Native raw/bounded content owns its inner scrolling; web keeps a scrollable host throughout.
     const [usesScrollView] = React.useState(() => Platform.OS === 'web' || (framed && !boundsContent));
+    // A scrolled body fades into the head and the footer at whichever edge has more to read, as other scrolled
+    // surfaces do, so content never meets them with no cue (REREVIEW-C-1207 #10). The mask is a web style.
+    const bodyFaded = bodyScroll === 'auto' && Platform.OS === 'web';
+    const bodyFades = useScrollEdgeFades({ enabledEdges: { top: bodyFaded, bottom: bodyFaded } });
+    const bodyMaskStyle = React.useMemo(() => bodyFaded
+        ? resolveVerticalScrollEdgeMaskStyle(bodyFades.visibility, { fadeSize: theme.space.s16 }) : null,
+    [bodyFaded, bodyFades.visibility, theme.space.s16]);
     const [bodyHeight, setBodyHeight] = React.useState(0);
     const onBodyLayout = React.useCallback((event: LayoutChangeEvent) => {
         const height = Math.round(event.nativeEvent.layout.height);
@@ -477,8 +486,10 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                         ref={bodyScrollRef}
                         testID={bodyScroll === 'auto' ? 'modal-card-body-scroll' : boundsContent ? 'modal-card-body-viewport' : undefined}
                         // Raw/overlay bodies keep their parent while publishing scrolling chrome, retaining pending input custody.
-                        style={bodyScroll === 'auto' ? styles.bodyScrollView : boundsContent ? styles.bodyBounded : styles.bodyUnscrolled}
-                        onLayout={boundsContent ? onBodyLayout : undefined}
+                        style={bodyScroll === 'auto' ? [styles.bodyScrollView, bodyMaskStyle] : boundsContent ? styles.bodyBounded : styles.bodyUnscrolled}
+                        onLayout={boundsContent ? onBodyLayout : bodyFaded ? bodyFades.onViewportLayout : undefined}
+                        {...(bodyFaded ? { onContentSizeChange: bodyFades.onContentSizeChange, onScroll: bodyFades.onScroll,
+                            onMomentumScrollEnd: bodyFades.onMomentumScrollEnd, scrollEventThrottle: 16 } : null)}
                         contentContainerStyle={bodyScroll === 'auto' ? [styles.bodyScrollContent, SCROLL_CONTENT_EDGE_CLIP]
                             : boundsContent ? [styles.bodyBounded, bodyHeight > 0 ? (fixedHeight ? { height: bodyHeight } : { maxHeight: bodyCap }) : null] : undefined}
                         scrollEnabled={bodyScroll === 'auto'}

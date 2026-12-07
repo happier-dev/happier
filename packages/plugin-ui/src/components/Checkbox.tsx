@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react';
+import { useState, type ReactElement } from 'react';
 import { View } from 'react-native';
 
 import { happierFocusRingStyle } from '../presentation/interaction/focusVisible.js';
@@ -121,6 +121,9 @@ export function Checkbox(props: CheckboxProps): ReactElement {
   // The host square has a 1/12-em ink inset; the fallback's drawn box takes 72% of its em.
   // Cancel that whitespace in layout so ink starts on the content edge and the label gap is real.
   const inkInset = host?.renderCheckboxMark ? box / 12 : (box - Math.round(box * 0.72)) / 2;
+  // The label's one line, measured: a hint that doesn't fit whole beside it wraps below that line and is clipped,
+  // so a narrow row shows the label alone instead of a stub ("n…").
+  const [labelLineHeight, setLabelLineHeight] = useState(0);
   const body = (focused: boolean, mark: ReactElement | null) => (
     <View style={{
       flexDirection: 'row',
@@ -132,9 +135,20 @@ export function Checkbox(props: CheckboxProps): ReactElement {
       <View style={{ width: box, height: box, marginHorizontal: -inkInset, alignItems: 'center', justifyContent: 'center' }}>{mark}</View>
       {/* The label reads as the choice it names (lab machine-pick-1204 o-2 "Also save as a preset"): body, in primary ink. */}
       {/* It wraps beside the box rather than cutting off: a consent label must be read whole at phone width. */}
-      {/* Beside a hint the label keeps its line and the hint alone gives way; where the label must wrap, pass no hint. */}
-      {props.label === undefined ? null : <View style={{ flexShrink: props.hint === undefined ? 1 : 0 }}><Text variant="body" value={props.label} /></View>}
-      {props.hint === undefined ? null : <View style={{ flexShrink: 1, minWidth: 0 }}><Text variant="meta" tone="muted" numberOfLines={1} value={props.hint} /></View>}
+      {/* Where the label must wrap, pass no hint. */}
+      {/* Beside a hint the label keeps its line; the hint shows only when it fits whole, never cut to a stub. */}
+      {props.label !== undefined && props.hint !== undefined ? (
+        <View style={{
+          flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.spacing.small,
+          flexShrink: 1, minWidth: 0, overflow: 'hidden', ...(labelLineHeight > 0 ? { height: labelLineHeight } : null),
+        }}>
+          <View onLayout={(event) => setLabelLineHeight(Math.ceil(event.nativeEvent.layout.height))}><Text variant="body" value={props.label} /></View>
+          <View style={{ opacity: labelLineHeight > 0 ? 1 : 0 }}><Text variant="meta" tone="muted" numberOfLines={1} value={props.hint} /></View>
+        </View>
+      ) : <>
+        {props.label === undefined ? null : <View style={{ flexShrink: 1 }}><Text variant="body" value={props.label} /></View>}
+        {props.hint === undefined ? null : <View style={{ flexShrink: 1, minWidth: 0 }}><Text variant="meta" tone="muted" numberOfLines={1} value={props.hint} /></View>}
+      </>}
     </View>
   );
   if (props.checked === null) {
