@@ -37,10 +37,12 @@ import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/acti
  * add their own derived runtime projection to its one registration scope.
  * They cannot parse, acquire, activate, or reconcile executable targets.
  */
-export type PluginUiClientExecutableDerivedScopeFactory = (input: Readonly<{
+export type PluginUiClientExecutableDerivedScopeFactory = ((input: Readonly<{
     target: PluginUiProjectedClientExecutableTarget;
     registrationScope: PluginUiClientExecutableRegistrationScope<PluginClientApi | PluginAccountApi>;
-}>) => PluginUiClientExecutableDerivedScope | null | undefined;
+}>) => PluginUiClientExecutableDerivedScope | null | undefined) & Readonly<{
+    preload?: (target: PluginUiProjectedClientExecutableTarget) => Promise<void>;
+}>;
 
 export type PluginUiClientExecutableReconciliationAttempt = Readonly<{
     activation: PluginUiClientExecutableAdmission;
@@ -242,6 +244,18 @@ async function createAcquiredClientExecutableActivation(input: Readonly<{
     if (!acquired.isCurrent() || !isCurrent(input)) {
         releaseLease();
         return null;
+    }
+    if (input.createDerivedScope?.preload) {
+        try {
+            await input.createDerivedScope.preload(target);
+        } catch (error) {
+            releaseLease();
+            throw error;
+        }
+        if (!acquired.isCurrent() || !isCurrent(input)) {
+            releaseLease();
+            return null;
+        }
     }
 
     activation = Object.freeze({

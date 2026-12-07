@@ -5,7 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierListDetailLayout, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
 import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { InboxContentList, type InboxView as InboxContentView } from '@/components/inbox/InboxContent';
+import type { InboxView as InboxContentView } from '@/components/inbox/InboxContent';
 import { createInboxItemRoute, readInboxView, resolveInboxItemPageRoute, resolveInboxNoticeOwnPageRoute, type InboxItemDetailContext, type InboxItemFocus } from '@/components/inbox/inboxItemFocus';
 import { findInboxItemForFocus, readInboxItemSelectionKey } from '@/components/inbox/inboxItemNavigation';
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
@@ -44,6 +44,8 @@ const styles = StyleSheet.create((theme) => ({
 // the Inbox list (and a phone, which never shows the pane) does not carry those screens.
 const InboxItemDetail = retryableLazy<React.ComponentProps<typeof import('@/components/inbox/detail/InboxItemDetail')['InboxItemDetail']>>(() => import('@/components/inbox/detail/InboxItemDetail')
     .then((module) => ({ default: module.InboxItemDetail })));
+const LazyInboxContentList = retryableLazy<React.ComponentProps<typeof import('@/components/inbox/InboxContent')['InboxContentList']>>(() => import('@/components/inbox/InboxContent')
+    .then((module) => ({ default: module.InboxContentList })));
 
 /**
  * Beside the detail the list keeps room for a row's title, its line and its inline answer; the
@@ -119,23 +121,26 @@ const InboxViewContent = React.memo(function InboxViewContent(props: Readonly<{
     const renderList = (onSelectItem: ((focus: InboxItemFocus) => void) | undefined) => {
         // Beside an open item the list is a narrow column and the header puts the control under the title.
         const tabs = renderTabs(phone || (onSelectItem !== undefined && focusedItem !== null));
+        const header = (
+            <>
+                <NavigationLargeTitleProvider largeTitle={phone}>
+                    <PageHeader
+                        title={t('tabs.inbox')}
+                        description={phone ? undefined : view === 'needs_you' && needsYouSummary ? needsYouSummary : t('inbox.work.pageDescription')}
+                        actions={phone ? undefined : tabs}
+                    />
+                </NavigationLargeTitleProvider>
+                {phone ? <View style={styles.phoneTabs}>{tabs}</View> : null}
+            </>
+        );
         return (
         <NavigationTitleChromeProvider showsTitle={false}>
             {/* A page of work rows with their inline answers (lab `inbox-I1`): the wide column. */}
             {/* Windowed: only the rows near the viewport mount, however many approvals wait. */}
-            <InboxContentList testID="inbox.screen" pageColumn="wide" model={model} presentation="screen" view={view}
-                focusedItem={focusedItem} onSelectItem={onSelectItem} header={(
-                    <>
-                        <NavigationLargeTitleProvider largeTitle={phone}>
-                            <PageHeader
-                                title={t('tabs.inbox')}
-                                description={phone ? undefined : view === 'needs_you' && needsYouSummary ? needsYouSummary : t('inbox.work.pageDescription')}
-                                actions={phone ? undefined : tabs}
-                            />
-                        </NavigationLargeTitleProvider>
-                        {phone ? <View style={styles.phoneTabs}>{tabs}</View> : null}
-                    </>
-                )} />
+            <React.Suspense fallback={<View testID="inbox.screen" style={{ flex: 1 }}>{header}<PaneLoadingFallback /></View>}>
+                <LazyInboxContentList testID="inbox.screen" pageColumn="wide" model={model} presentation="screen" view={view}
+                    focusedItem={focusedItem} onSelectItem={onSelectItem} header={header} />
+            </React.Suspense>
             {/* The keys run only beside the detail pane (`InboxKeyboardNavigation`), and only over rows to move through. */}
             {phone || onSelectItem === undefined || !hasRows ? null : <InboxKeyHints itemOpen={focusedItem !== null} />}
         </NavigationTitleChromeProvider>

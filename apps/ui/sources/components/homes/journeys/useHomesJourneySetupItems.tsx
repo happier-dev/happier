@@ -8,17 +8,38 @@ import { HomeMark } from '@/components/homes/HomeMark';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
 import { dismissHomeReachNudge } from '@/sync/runtime/connectivity/homeReachFailures';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { HomeAddForm } from '../add/HomeAddForm';
 import { AlreadyUseHappierTile } from './alreadyUse/AlreadyUseHappierTile';
 import type { AlreadyUsePath } from './alreadyUse/alreadyUsePaths';
 import { LaptopHomeNudgeTile } from './nudge/LaptopHomeNudgeTile';
 import { useLaptopHomeNudgeFacts } from './nudge/useLaptopHomeNudgeFacts';
-import { presentReconcileHomesSheet } from './reconcile/ReconcileHomesSheet';
-import { presentUseServiceAsHomeSheet } from './serviceHome/UseServiceAsHomeSheet';
 import { readAlreadyUseHappierOffer, useHomesReconcileStateFromHomes, useJourneyHomes, type HomesReconcileState } from './useHomesJourneyState';
 import { useJourneyAccountService } from './useJourneyAccountService';
+
+const LazyHomeAddForm = retryableLazy<React.ComponentProps<typeof import('../add/HomeAddForm')['HomeAddForm']>>(
+    () => import('../add/HomeAddForm').then((module) => ({ default: module.HomeAddForm })),
+);
+
+function openReconcileHomesSheet(input: Readonly<{ foundCount: number }>): void {
+    fireAndForget(
+        import('./reconcile/ReconcileHomesSheet').then((module) => {
+            module.presentReconcileHomesSheet(input);
+        }),
+        { tag: 'HomesJourney.presentReconcileHomesSheet' },
+    );
+}
+
+function openUseServiceAsHomeSheet(input: Readonly<{ serviceName: string; serviceUrl: string }>): void {
+    fireAndForget(
+        import('./serviceHome/UseServiceAsHomeSheet').then((module) => {
+            module.presentUseServiceAsHomeSheet(input);
+        }),
+        { tag: 'HomesJourney.presentUseServiceAsHomeSheet' },
+    );
+}
 
 /** Stable ids of the Homes journeys' Get set up items (for the host's dismissed-steps store). */
 export const HOMES_JOURNEY_SETUP_ITEM_IDS = Object.freeze({
@@ -58,7 +79,7 @@ export function useHomesJourneySetupItems(input: Readonly<{
     const layout = input.layout ?? 'card';
     const serviceUrl = service.discovery?.endpointUrl ?? service.entry.endpoint.url;
     const openServiceAsHome = React.useCallback(() => {
-        presentUseServiceAsHomeSheet({ serviceName: service.name, serviceUrl });
+        openUseServiceAsHomeSheet({ serviceName: service.name, serviceUrl });
     }, [service.name, serviceUrl]);
 
     const firstFound = canShow?.(HOMES_JOURNEY_SETUP_ITEM_IDS.reconcile) !== false && reconcile.offer
@@ -97,7 +118,7 @@ export function useHomesJourneySetupItems(input: Readonly<{
                         action={{
                             label: t('homesJourneys.reconcileSetupAction'),
                             testID: 'homes-reconcile-tile.choose',
-                            onPress: () => presentReconcileHomesSheet({ foundCount }),
+                            onPress: () => openReconcileHomesSheet({ foundCount }),
                         }}
                     />
                 ),
@@ -119,12 +140,14 @@ export function useHomesJourneySetupItems(input: Readonly<{
                     />
                 ),
                 renderPanel: ({ close }) => (
-                    <HomeAddForm
-                        layout="panel"
-                        testID="already-use-happier.panel"
-                        initialPath={pathRef.current}
-                        onClose={close}
-                    />
+                    <React.Suspense fallback={null}>
+                        <LazyHomeAddForm
+                            layout="panel"
+                            testID="already-use-happier.panel"
+                            initialPath={pathRef.current}
+                            onClose={close}
+                        />
+                    </React.Suspense>
                 ),
             });
         }
@@ -153,6 +176,6 @@ function useAutoPresentReconcile(state: HomesReconcileState): void {
         });
         if (fresh.length === 0) return;
         for (const id of offer.foundHomeIds) presentedThisRun.add(id);
-        presentReconcileHomesSheet({ foundCount: offer.foundHomeIds.length });
+        openReconcileHomesSheet({ foundCount: offer.foundHomeIds.length });
     }, [offer, profiles]);
 }

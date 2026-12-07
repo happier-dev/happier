@@ -4,9 +4,22 @@ import type { WorkBoardArtifactSummaryV1 } from '@happier-dev/protocol/boards/wo
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import type { ColumnLeadingRow } from '@/components/appShell/destinations/ColumnDestinationRows';
 
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+
 import { createBoardRoute } from './boardsRoutes';
-import { PinnedBoardNeedsYouCount } from './PinnedBoardNeedsYouCount';
 import { useWorkBoardSummaries } from './model/useWorkBoards';
+
+const LazyPinnedBoardNeedsYouCount = retryableLazy<React.ComponentProps<typeof import('./PinnedBoardNeedsYouCount')['PinnedBoardNeedsYouCount']>>(
+    () => import('./PinnedBoardNeedsYouCount').then((module) => ({ default: module.PinnedBoardNeedsYouCount })),
+);
+
+function DeferredPinnedBoardNeedsYouCount(props: Readonly<{ board: WorkBoardArtifactSummaryV1 }>): React.ReactElement {
+    return React.createElement(
+        React.Suspense,
+        { fallback: null },
+        React.createElement(LazyPinnedBoardNeedsYouCount, props),
+    );
+}
 
 const NO_PINNED: PinnedBoardRows = Object.freeze({ boards: Object.freeze([]), rows: Object.freeze([]) });
 
@@ -32,7 +45,7 @@ export function usePinnedBoardRows(enabled: boolean): PinnedBoardRows {
                 testID: `sessions-column:pinned-board:${board.id}`,
                 title: board.name,
                 icon: 'squares-four' as const,
-                rightElement: React.createElement(PinnedBoardNeedsYouCount, { board }),
+                rightElement: React.createElement(DeferredPinnedBoardNeedsYouCount, { board }),
                 selected: false,
                 onPress: () => router.push(createBoardRoute(board.id) as never),
             })),

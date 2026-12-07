@@ -18,9 +18,13 @@ import { HeaderActionsScope, useEnclosingHeaderActionsScope } from '@/components
 import { NavigationTitleChromeProvider, useNavigationChromeShowsBack, useNavigationTitleChromePublisher, useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { useRootStackRouteOptions } from '@/components/navigation/root/useRootStackRouteOptions';
 import { resolveRootStackRouteOptions } from '@/components/navigation/root/rootStackRouteOptions';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { matchWorkspaceDestinationRoute, workspaceRouteFiles } from './workspaceRoutes';
-import { SessionViewerDestinationScope } from '@/components/sessions/viewer/SessionViewerDestinationScope';
 import { HostedSessionRouteQualification } from '@/components/sessions/shell/HostedSessionRouteQualification';
+
+const LazySessionViewerDestinationScope = retryableLazy<React.ComponentProps<typeof import('@/components/sessions/viewer/SessionViewerDestinationScope')['SessionViewerDestinationScope']>>(
+    () => import('@/components/sessions/viewer/SessionViewerDestinationScope').then((module) => ({ default: module.SessionViewerDestinationScope })),
+);
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { DestinationInstanceContext, DestinationHeaderOptionsContext, useDestinationFocus, useDestinationInstance, useDestinationInstanceIdentity, useDestinationInstanceKey, useHasDestinationRoute, type DestinationInstanceContextValue, type DestinationNavigation } from './destinationInstanceContext';
 export { useDestinationInstanceKey, useDestinationNavigation, type DestinationNavigation } from './destinationInstanceContext';
@@ -135,10 +139,13 @@ export function DestinationInstanceHost(props: Readonly<{
     // A tab switch moves only focus and visibility: they reach readers through the contexts above, so the
     // chrome, the Session scope and the body below keep their elements and do not render.
     const body = React.useMemo(() => {
-        const scoped = sessionId !== null && sessionServerId !== null ? <SessionViewerDestinationScope
-            sessionId={sessionId} serverId={sessionServerId}>
-            {props.children}
-        </SessionViewerDestinationScope> : props.children;
+        const scoped = sessionId !== null && sessionServerId !== null ? (
+            <React.Suspense fallback={null}>
+                <LazySessionViewerDestinationScope sessionId={sessionId} serverId={sessionServerId}>
+                    {props.children}
+                </LazySessionViewerDestinationScope>
+            </React.Suspense>
+        ) : props.children;
         if (props.stackOwned) return scoped;
         return <DestinationNavigationChrome scopeKey={`destination:${props.tabId}`} phone={props.phone === true} navigation={props.navigation} baseOptions={baseOptions}
             identityKey={props.pathname}>

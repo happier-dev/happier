@@ -1,11 +1,17 @@
 import * as React from 'react';
 import { View, StyleSheet } from 'react-native';
 
-import { E2eePasswordRecoveryScreen } from '@/components/account/auth/emailPassword/E2eePasswordRecoveryScreen';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { FIRST_RUN_WORKFLOW_LAYER } from '@/components/ui/motion/stepMotion/StepMotionLayer';
 import { runStepMove } from '@/components/ui/motion/stepMotion/StepMotionStage';
 
-import { PreAuthOnboardingWizardEntry } from './PreAuthOnboardingWizardEntry';
+const LazyE2eePasswordRecoveryScreen = retryableLazy<React.ComponentProps<typeof import('@/components/account/auth/emailPassword/E2eePasswordRecoveryScreen')['E2eePasswordRecoveryScreen']>>(
+    () => import('@/components/account/auth/emailPassword/E2eePasswordRecoveryScreen').then((module) => ({ default: module.E2eePasswordRecoveryScreen })),
+);
+
+const LazyPreAuthOnboardingWizardEntry = retryableLazy<React.ComponentProps<typeof import('./PreAuthOnboardingWizardEntry')['PreAuthOnboardingWizardEntry']>>(
+    () => import('./PreAuthOnboardingWizardEntry').then((module) => ({ default: module.PreAuthOnboardingWizardEntry })),
+);
 
 export const PASSWORD_RECOVERY_ROUTE = '/auth/password/recover';
 
@@ -52,12 +58,14 @@ export function SignedOutRecoveryWorkflow(props: Readonly<{
             {props.children}
             {hosted !== null ? (
                 <View style={StyleSheet.absoluteFill}>
-                    <PreAuthOnboardingWizardEntry
-                        recovery={hosted === PASSWORD_RECOVERY_ROUTE ? (
-                            <E2eePasswordRecoveryScreen homeTarget={props.homeTarget} returnToWelcome={returnToWelcome} />
-                        ) : undefined}
-                        onRecoveryBack={returnToWelcome}
-                    />
+                    <React.Suspense fallback={null}>
+                        <LazyPreAuthOnboardingWizardEntry
+                            recovery={hosted === PASSWORD_RECOVERY_ROUTE ? (
+                                <LazyE2eePasswordRecoveryScreen homeTarget={props.homeTarget} returnToWelcome={returnToWelcome} />
+                            ) : undefined}
+                            onRecoveryBack={returnToWelcome}
+                        />
+                    </React.Suspense>
                 </View>
             ) : null}
         </HostedSignedOutRouteContext.Provider>

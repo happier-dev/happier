@@ -22,9 +22,9 @@ import {
   type PluginUiProjectionModel,
 } from '@/sync/domains/plugins/ui/projection';
 
-import {
+import type {
   createExternalVoiceProviderActivationScope,
-  type VoiceConversationProviderContribution,
+  VoiceConversationProviderContribution,
 } from './externalVoiceProviderActivation';
 import {
   getExternalVoiceProviderRegistration,
@@ -283,6 +283,28 @@ export async function withdrawProjectedExternalVoiceProviders(
   projectedVoiceProjections.delete(executableHost);
 }
 
+type CreateExternalVoiceProviderActivationScope = typeof createExternalVoiceProviderActivationScope;
+let cachedExternalVoiceProviderActivationScope: CreateExternalVoiceProviderActivationScope | null = null;
+let loadingExternalVoiceProviderActivationScope: Promise<CreateExternalVoiceProviderActivationScope> | null = null;
+
+function preloadExternalVoiceProviderActivationScope(): Promise<CreateExternalVoiceProviderActivationScope> {
+  if (cachedExternalVoiceProviderActivationScope) {
+    return Promise.resolve(cachedExternalVoiceProviderActivationScope);
+  }
+  if (!loadingExternalVoiceProviderActivationScope) {
+    loadingExternalVoiceProviderActivationScope = import('./externalVoiceProviderActivation')
+      .then((module) => {
+        cachedExternalVoiceProviderActivationScope = module.createExternalVoiceProviderActivationScope;
+        return module.createExternalVoiceProviderActivationScope;
+      })
+      .catch((error) => {
+        loadingExternalVoiceProviderActivationScope = null;
+        throw error;
+      });
+  }
+  return loadingExternalVoiceProviderActivationScope;
+}
+
 function createVoiceDerivedScope(input: Parameters<PluginUiClientExecutableDerivedScopeFactory>[0] & Readonly<{
   resolveContributedAction: PluginUiProjectedActionResolver;
   readNavigationBinding?: () => PluginSurfaceDestinationNavigationBinding | null | undefined;
@@ -292,11 +314,15 @@ function createVoiceDerivedScope(input: Parameters<PluginUiClientExecutableDeriv
 }>): ReturnType<PluginUiClientExecutableDerivedScopeFactory> {
   if (input.target.voiceProviders.length === 0) return null;
   if ('kind' in input.target.authority || !('voiceProviders' in input.registrationScope.api)) return null;
+  const createScope = cachedExternalVoiceProviderActivationScope;
+  if (!createScope) {
+    throw new Error('external_voice_provider_activation_not_preloaded');
+  }
   const authority = input.target.authority;
   const declarations: readonly VoiceConversationProviderContribution[] = input.target.voiceProviders
     .map((provider) => provider.declaration);
   const { platform } = input.target.target;
-  const scope = createExternalVoiceProviderActivationScope({
+  const scope = createScope({
     pluginId: input.target.pluginId,
     occurrenceId: input.target.occurrenceId,
     declarations,
@@ -347,19 +373,28 @@ export function createProjectedExternalVoiceProviderDerivedScopeFactory(input: R
   });
   const resolveContributedAction = input.resolveContributedAction
     ?? createPluginUiProjectedActionResolver(input.actionProjection?.actionsById);
-  return (activation) => {
-    // The complete-set composition can retain this exact registration
-    // while AppShell replaces its catalog publication. The registration
-    // owns the activation lifetime once claimed.
-    if (!activation.registrationScope.isCurrent()) {
-      throw new Error('projected_external_voice_provider_scope_stale');
-    }
-    return createVoiceDerivedScope({
-      ...activation,
-      resolveContributedAction,
-      readNavigationBinding: input.readNavigationBinding,
-      createInvocationUi: input.createInvocationUi,
-      pluginUiProjection: input.actionProjection,
-    });
-  };
+  const factory: PluginUiClientExecutableDerivedScopeFactory = Object.assign(
+    (activation: Parameters<PluginUiClientExecutableDerivedScopeFactory>[0]) => {
+      // The complete-set composition can retain this exact registration
+      // while AppShell replaces its catalog publication. The registration
+      // owns the activation lifetime once claimed.
+      if (!activation.registrationScope.isCurrent()) {
+        throw new Error('projected_external_voice_provider_scope_stale');
+      }
+      return createVoiceDerivedScope({
+        ...activation,
+        resolveContributedAction,
+        readNavigationBinding: input.readNavigationBinding,
+        createInvocationUi: input.createInvocationUi,
+        pluginUiProjection: input.actionProjection,
+      });
+    },
+    {
+      preload: async (target: Parameters<NonNullable<PluginUiClientExecutableDerivedScopeFactory['preload']>>[0]) => {
+        if (target.voiceProviders.length === 0 || 'kind' in target.authority) return;
+        await preloadExternalVoiceProviderActivationScope();
+      },
+    },
+  );
+  return factory;
 }

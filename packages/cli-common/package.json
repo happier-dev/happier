@@ -78,6 +78,12 @@
       "import": "./dist/connectedAccounts/tokenEndpointFailure.js",
       "default": "./dist/connectedAccounts/tokenEndpointFailure.js"
     },
+    "./connectedAccounts/purposeBinding": {
+      "happier-source": "./src/connectedAccounts/purposeBinding.ts",
+      "types": "./dist/connectedAccounts/purposeBinding.d.ts",
+      "import": "./dist/connectedAccounts/purposeBinding.js",
+      "default": "./dist/connectedAccounts/purposeBinding.js"
+    },
     "./agents/gh": {
       "happier-source": "./src/agents/gh.ts",
       "types": "./dist/agents/gh.d.ts",

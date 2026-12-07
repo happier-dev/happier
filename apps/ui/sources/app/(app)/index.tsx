@@ -8,8 +8,12 @@ import { MainView } from '@/components/navigation/shell/MainView';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { WorkspacePhoneHomeArrivalContext, WorkspaceShellWillHostRoutesContext } from '@/components/appShell/workspace/WorkspaceRouteHostingContext';
 import { clearPendingSetupIntent } from '@/sync/domains/pending/pendingSetupIntent';
-import { PreAuthOnboardingWizardEntry } from '@/components/onboarding/preAuth/PreAuthOnboardingWizardEntry';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { HostedSignedOutRouteContext } from '@/components/onboarding/preAuth/SignedOutRecoveryWorkflow';
+
+const LazyPreAuthOnboardingWizardEntry = retryableLazy<React.ComponentProps<typeof import('@/components/onboarding/preAuth/PreAuthOnboardingWizardEntry')['PreAuthOnboardingWizardEntry']>>(
+    () => import('@/components/onboarding/preAuth/PreAuthOnboardingWizardEntry').then((module) => ({ default: module.PreAuthOnboardingWizardEntry })),
+);
 import { usePendingSetupIntent } from '@/components/onboarding/state/usePendingSetupIntent';
 import { isAuthenticatedRootDeepLinkRedirectAllowed } from '@/auth/routing/authenticatedRootDeepLinkRedirectAllowed';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -160,10 +164,20 @@ export function Home() {
 
     if (signedOutHosted) return null;
     if (firstRun) {
-        return <PersonalHomeBootstrapContent><PreAuthOnboardingWizardEntry /></PersonalHomeBootstrapContent>;
+        return (
+            <PersonalHomeBootstrapContent>
+                <React.Suspense fallback={null}>
+                    <LazyPreAuthOnboardingWizardEntry />
+                </React.Suspense>
+            </PersonalHomeBootstrapContent>
+        );
     }
     if (!keepBootstrapShell && (!isAuthenticated || !homeVisible)) {
-        return !isAuthenticated || interactive.current ? <PreAuthOnboardingWizardEntry /> : null;
+        return !isAuthenticated || interactive.current ? (
+            <React.Suspense fallback={null}>
+                <LazyPreAuthOnboardingWizardEntry />
+            </React.Suspense>
+        ) : null;
     }
     // Expo keeps the public step long enough to capture it. The retained workspace owns the next Home.
     if (!keepBootstrapShell && workspaceWillHostHome && destinationInstance === null) return null;

@@ -5,8 +5,12 @@ import { t } from '@/text';
 import type { KeyboardCommandId } from '@/keyboard/types';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { SidebarFooterPopoverButton, type SidebarFooterDestination, type SidebarFooterPopoverContentProps, type SidebarFooterPopoverTrigger } from '../sidebarFooter/SidebarFooterPopoverButton';
-import { SidebarMachinesPopoverContent } from '../sidebarFooter/SidebarMachinesPopoverContent';
+
+const LazySidebarMachinesPopoverContent = retryableLazy<React.ComponentProps<typeof import('../sidebarFooter/SidebarMachinesPopoverContent')['SidebarMachinesPopoverContent']>>(
+    () => import('../sidebarFooter/SidebarMachinesPopoverContent').then((module) => ({ default: module.SidebarMachinesPopoverContent })),
+);
 import { RAIL_POPOVER_ROSTER_MAX_HEIGHT_PX, RAIL_POPOVER_ROSTER_WIDTH_PX } from '../sidebarFooter/sidebarFooterLayout';
 import { AppRailBadge, AppRailMenuCount } from './AppRailBadge';
 import { AppRailIcon } from './AppRailIcon';
@@ -55,7 +59,9 @@ export const AppRailMachines = React.memo(function AppRailMachines(props: Readon
         writeMachinesRailSeen(scope, buildMachinesRailSeen(fleetRef.current, Date.now()));
     }, []);
     const renderMachines = React.useCallback((content: SidebarFooterPopoverContentProps) => (
-        <SidebarMachinesPopoverContent {...content} guardSeenAt={previousGuardSeenAtRef.current.at} />
+        <React.Suspense fallback={null}>
+            <LazySidebarMachinesPopoverContent {...content} guardSeenAt={previousGuardSeenAtRef.current.at} />
+        </React.Suspense>
     ), []);
     const renderIcon = React.useCallback((open: boolean) => <AppRailIcon name="desktop" active={open || props.selected === true} />, [props.selected]);
     const signal = rail.signal;

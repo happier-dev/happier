@@ -6,8 +6,12 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
-import { InboxContentList } from './InboxContent';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import type { FloatingOverlayScrollProps } from '@/components/ui/overlays/FloatingOverlay';
+
+const LazyInboxContentList = retryableLazy<React.ComponentProps<typeof import('./InboxContent')['InboxContentList']>>(
+    () => import('./InboxContent').then((module) => ({ default: module.InboxContentList })),
+);
 import { countInbox } from './inboxCounts';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
@@ -41,19 +45,22 @@ const OpenInboxPopoverContent = React.memo(function OpenInboxPopoverContent(prop
     const openInbox = React.useCallback(() => { close(); onOpenInbox(); }, [close, onOpenInbox]);
     // The number the rail badge that opened this shows: everything in the Inbox.
     const inboxCount = model.artifactSource.phase === 'current' ? countInbox(model) : null;
+    const header = (
+        <View style={styles.header}>
+            <Text accessibilityRole="header" style={styles.title}>{t('tabs.inbox')}</Text>
+            {inboxCount !== null && inboxCount > 0 ? <Text testID="inbox.popover.count" style={styles.count}>{String(inboxCount)}</Text> : null}
+            <View style={styles.grow} />
+            <HappierPressable testID="inbox.popover.open" accessibilityRole="button" accessibilityLabel={t('inbox.openInbox')} onPress={openInbox} style={({ pressed }) => [styles.openAction, pressed ? styles.openActionPressed : null]}>
+                <Text style={styles.openLabel}>{t('inbox.openInbox')}</Text>
+                <Icon name="caret-right" size={14} color={theme.colors.text.tertiary} />
+            </HappierPressable>
+        </View>
+    );
     return (
-        <InboxContentList model={model} onBeforeNavigate={close} onOpenInbox={openInbox} presentation="popover"
-            testID="inbox.popover.list" scrollProps={props.scrollProps} header={
-            <View style={styles.header}>
-                <Text accessibilityRole="header" style={styles.title}>{t('tabs.inbox')}</Text>
-                {inboxCount !== null && inboxCount > 0 ? <Text testID="inbox.popover.count" style={styles.count}>{String(inboxCount)}</Text> : null}
-                <View style={styles.grow} />
-                <HappierPressable testID="inbox.popover.open" accessibilityRole="button" accessibilityLabel={t('inbox.openInbox')} onPress={openInbox} style={({ pressed }) => [styles.openAction, pressed ? styles.openActionPressed : null]}>
-                    <Text style={styles.openLabel}>{t('inbox.openInbox')}</Text>
-                    <Icon name="caret-right" size={14} color={theme.colors.text.tertiary} />
-                </HappierPressable>
-            </View>
-        } />
+        <React.Suspense fallback={header}>
+            <LazyInboxContentList model={model} onBeforeNavigate={close} onOpenInbox={openInbox} presentation="popover"
+                testID="inbox.popover.list" scrollProps={props.scrollProps} header={header} />
+        </React.Suspense>
     );
 });
 
