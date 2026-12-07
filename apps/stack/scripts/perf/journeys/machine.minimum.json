@@ -95,7 +95,7 @@
       "id": "overview-plugin-tabs",
       "consumer": "useMachinePagePluginCatalog",
       "reason": "feature",
-      "why": "Read bounded plugin catalog sections for Machine page plugin tabs (post-5b1116fdf01f).",
+      "why": "Read the bounded UI and Resource catalog sections that supply the Machine plugin tabs. Equal registry content reuses the admitted section framing.",
       "rpc": [
         { "endpoint": "RPC daemon.extensions.contributionRegistryProjection.describe", "count": 1, "bytes": 16384 }
       ]

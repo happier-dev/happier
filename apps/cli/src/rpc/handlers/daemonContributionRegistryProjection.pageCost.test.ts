@@ -161,9 +161,12 @@ it('keeps Describe pages local to their advertised revision and fitting bodies f
             RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, { machineId: 'r393', locale: 'en' }));
         expect(Object.keys(full.projection.actionsById)).toHaveLength(616);
         invalidateDaemonContributionRegistryProjectionCache();
-        const rebuilt = DaemonProjectionDeferredSectionsResponseSchema.parse(await read({}));
-        expect(rebuilt.projectionDigest).toBe(admitted.projectionDigest);
-        expect(rebuilt.sections).toEqual(admitted.sections);
+        const equal = await measure('equal-content-manifest', 1, async () => {
+            const rebuilt = DaemonProjectionDeferredSectionsResponseSchema.parse(await read({}));
+            expect(rebuilt.projectionDigest).toBe(admitted.projectionDigest);
+            expect(rebuilt.sections).toEqual(admitted.sections);
+        });
+        expect.soft(equal.actionBodySerializations).toBe(0);
         generation++;
         await measure('changed-generation-manifest', 1, async () => {
             const changed = DaemonProjectionDeferredSectionsResponseSchema.parse(await read({}));

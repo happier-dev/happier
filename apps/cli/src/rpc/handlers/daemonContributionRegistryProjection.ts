@@ -1506,6 +1506,12 @@ async function withProjectionBuild<T>(
             const response = full ? Object.freeze({ ...content,
                 projectionDigest: createHash('sha256').update(JSON.stringify(content)).digest('hex'),
             }) : content;
+            const previous = lease.runtimeRegistry ? projectionBuildsByKey.get(contextKey) : undefined;
+            if (full && previous && previous.response.projectionDigest === response.projectionDigest) {
+                const build = Object.freeze({ ...previous, inputKey: prepared.inputKey });
+                projectionBuildsByKey.set(contextKey, build);
+                return build;
+            }
             const deferredSections = new Map<boolean, ReturnType<typeof buildDeferredDaemonProjectionSections>>();
             const build = Object.freeze({ inputKey: prepared.inputKey, response,
                 ...(full ? { readDeferredSections: (bindingOverlay: boolean) => {
