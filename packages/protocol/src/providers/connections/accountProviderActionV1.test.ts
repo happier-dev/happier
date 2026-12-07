@@ -167,6 +167,30 @@ describe('shared Provider Account Action producer', () => {
     expect(row.writes).toBe(0);
   });
 
+  it('describes an inherited-name companion credential as bound only where its own binding exists', async () => {
+    const contributionKey = 'external.provider.example/example';
+    const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_companion', source: { kind: 'contribution', contributionKey },
+      role: 'named', displayName: 'Companion key', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 });
+    const credential = DEEPSEEK_PROVIDER_CONTRIBUTION.credential;
+    const row = accountRow({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection],
+      secretBindingsByConnectionId: { [connection.id]: { account: { apiKey: 'secret_primary' }, byMachineId: {
+        'machine-primary': { apiKey: 'secret_primary' },
+        'machine-companion': { toString: 'secret_companion' },
+      } } } });
+    row.setDefinitions([{ contributionKey, provenance: 'external', definition: ProviderContributionV1Schema.parse({
+      ...DEEPSEEK_PROVIDER_CONTRIBUTION, id: 'example', legacyProfileMigrations: undefined, credential: { ...credential,
+        transports: credential.transports.map(transport => ({ ...transport, additionalCredentials: [{
+          slotId: 'toString', destination: { kind: 'httpHeader', name: 'x-companion-key', format: 'raw' },
+        }] })),
+      },
+    }) }]);
+
+    expect(await row.execute(parseProviderActionRequestV1('providers.connections.describe', { connectionId: connection.id }), {}))
+      .toMatchObject({ ok: true, result: { status: 'success', connections: [{ credential: { accountBound: true,
+        additionalCredentials: [{ slotId: 'toString', accountBound: false, boundMachineIds: ['machine-companion'] }],
+      } }] } });
+  });
+
   it.each(['providers.connections.create_custom', 'providers.connections.enable_detected', 'providers.probe'] as const)(
     'presents selected Saved Secret authority as a typed reference in the neighboring %s review', actionId => {
       const savedSecretId = 'ss_private_reference';

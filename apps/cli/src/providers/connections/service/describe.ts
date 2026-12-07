@@ -4,7 +4,7 @@ import { resolveProviderGrantV1 } from '@happier-dev/protocol/providers/settings
 import { resolveProviderManagedRuntimeFromContributionV1 } from '@happier-dev/protocol/providers/contributions';
 import { providerEndpointPolicySecurityFactsV1 } from '@happier-dev/protocol/providers/contributions';
 import { resolveEffectiveProviderEndpointV1 } from '@happier-dev/protocol/providers/connections/v1';
-import { projectAvailableProviderContributionsV1, readProviderAdditionalCredentialSlotsV1, projectProviderManagedConnectedAccountPurposeV1 as projectManagedConnectedAccountPurpose } from '@happier-dev/protocol/providers/connections/sourceFactsV1';
+import { projectAvailableProviderContributionsV1, projectProviderCredentialBindingViewV1, projectProviderManagedConnectedAccountPurposeV1 as projectManagedConnectedAccountPurpose } from '@happier-dev/protocol/providers/connections/sourceFactsV1';
 import { describeAccountProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
 import type { ProviderErrorV1, ProviderRuntimeStateFileV1 } from '@happier-dev/protocol';
 
@@ -319,22 +319,8 @@ export async function describeProviderConnections(
           machineState,
           effectiveState,
         },
-        credential: connection.deployment.kind === 'external'
-          && credentialDefinition
-          ? {
-              required: credentialDefinition.required,
-              accountBound: Boolean(credentialBindings?.account?.[credentialDefinition.slotId]),
-              boundMachineIds: Object.entries(credentialBindings?.byMachineId ?? {})
-                .filter(([, slots]) => Boolean(slots[credentialDefinition.slotId]))
-                .map(([machineId]) => machineId)
-                .sort(),
-              ...(credentialDefinition.authorityDescription ? { authorityDescription: credentialDefinition.authorityDescription } : {}),
-              ...(readProviderAdditionalCredentialSlotsV1(credentialDefinition).length ? { additionalCredentials: readProviderAdditionalCredentialSlotsV1(credentialDefinition).map(slot => ({ ...slot,
-                accountBound: Boolean(credentialBindings?.account?.[slot.slotId]), boundMachineIds: Object.entries(credentialBindings?.byMachineId ?? {}).filter(([, slots]) => slots[slot.slotId]).map(([id]) => id).sort() })) } : {}),
-              ...('keyUrl' in credentialDefinition && credentialDefinition.keyUrl
-                ? { keyUrl: credentialDefinition.keyUrl }
-                : {}),
-            }
+        credential: connection.deployment.kind === 'external' && credentialDefinition
+          ? projectProviderCredentialBindingViewV1(credentialDefinition, credentialBindings)
           : null,
         teamCredentialSourceOffer: resolved && supportsTeamProviderConnectionDeployment(resolved.record.deployment) && credentialDefinition
           ? {

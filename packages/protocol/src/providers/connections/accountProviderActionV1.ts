@@ -19,7 +19,7 @@ import { prepareProviderConnectionCreationV1 } from './creationV1.js';
 import { composeProviderSettingsV1, splitProviderSettingsV1, type ProviderConnectionsCatalogV1,
   type ProviderConnectionsCatalogSnapshotV1 } from './connectionRowsV1.js';
 import { DaemonProviderConnectionViewV1Schema, type DaemonProviderConnectionViewV1, type DaemonProviderConnectionsDescribeResponseV1 } from '../../rpc/providers.js';
-import { projectProviderManagedConnectedAccountPurposeV1, readProviderConnectionSourceFactsV1, projectAvailableProviderContributionsV1, isProviderConnectionCredentialSlotDeclaredV1, readProviderAdditionalCredentialSlotsV1 } from './sourceFactsV1.js';
+import { projectProviderManagedConnectedAccountPurposeV1, readProviderConnectionSourceFactsV1, projectAvailableProviderContributionsV1, isProviderConnectionCredentialSlotDeclaredV1, readProviderAdditionalCredentialSlotsV1, projectProviderCredentialBindingViewV1 } from './sourceFactsV1.js';
 import { assessProviderEndpoint, normalizeProviderEndpointUrlSyntax, ProviderEndpointSafetyError } from '../safety/url.js';
 import { createProviderCustomCopyTemplateV1 } from './customCopyV1.js';
 import { compareProviderCanonicalStringsV1 } from '../canonicalOrderV1.js';
@@ -155,7 +155,7 @@ export function describeAccountProviderConnectionV1(settings: ProviderSettingsV1
   const source = sourceFor(connection, definitions);
   const contribution = source && 'kind' in source.definition ? source.definition : null;
   const credential = source?.definition.credential;
-  const bindings = settings.secretBindingsByConnectionId[connection.id];
+  const bindings = readOwnRecordValue(settings.secretBindingsByConnectionId, connection.id);
   const accountGrant = settings.accountGrants.find(grant => grant.connectionId === connection.id);
   const accountState = resolveAccountConnectionGrant(connection, source, accountGrant).state;
   const identity = connection.source.kind === 'contribution' ? parseProviderContributionIdentityV1(connection.source.contributionKey)?.identity : null;
@@ -180,12 +180,7 @@ export function describeAccountProviderConnectionV1(settings: ProviderSettingsV1
     manualModelPolicy: source?.definition.catalog.manualModelPolicy ?? 'catalog-only', compatibility: [],
     grants: { accountEnabled: accountState === 'valid', accountState, enabledMachineIds: settings.machineGrants.filter(grant => grant.connectionId === connection.id).map(grant => grant.machineId),
       machineState: 'absent', effectiveState: 'absent' },
-    credential: credential ? { required: credential.required, accountBound: Boolean(bindings?.account?.apiKey),
-      boundMachineIds: Object.entries(bindings?.byMachineId ?? {}).filter(([, slots]) => slots.apiKey).map(([id]) => id),
-      ...(credential.authorityDescription ? { authorityDescription: credential.authorityDescription } : {}),
-      ...(readProviderAdditionalCredentialSlotsV1(credential).length ? { additionalCredentials: readProviderAdditionalCredentialSlotsV1(credential).map(slot => ({ ...slot,
-        accountBound: Boolean(bindings?.account?.[slot.slotId]), boundMachineIds: Object.entries(bindings?.byMachineId ?? {}).filter(([, slots]) => slots[slot.slotId]).map(([id]) => id) })) } : {}),
-      ...('keyUrl' in credential && credential.keyUrl ? { keyUrl: credential.keyUrl } : {}) } : null,
+    credential: credential ? projectProviderCredentialBindingViewV1(credential, bindings) : null,
     deployment: connection.deployment.kind === 'managedLocal' ? { kind: 'managedLocal', targetMachineId: connection.gatewayPlacement?.kind === 'machine' ? connection.gatewayPlacement.machineId : null,
       effects: managed && identity ? { implementationIdentity: identity, protocols: contribution?.endpointTemplates.filter(endpoint => managed.endpointTemplateIds.includes(endpoint.id)).map(endpoint => endpoint.protocol) ?? [],
         connectedAccountPurposes: managed.connectedAccounts.filter(declaration => connection.purposeBindingDefaults?.[declaration.purpose])

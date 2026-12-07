@@ -271,7 +271,7 @@ const { ProviderConnectionDetailScreen } = await import('./ProviderConnectionDet
 
 /** Populate the genuine Account HTTP leaf for tests that write saved configuration. */
 function installDetailCatalog(input: { serverId?: string; saved?: ReturnType<typeof ProviderConnectionV1Schema.parse>;
-    catalogSource?: 'manual' | 'probe' } = {}) {
+    catalogSource?: 'manual' | 'probe'; accountApiKeyRef?: string } = {}) {
     const view = state.connection!;
     const saved = input.saved ?? ProviderConnectionV1Schema.parse({ v: 1,
         id: view.connectionId, source: { kind: 'custom', template: buildCustomProviderTemplate({
@@ -283,7 +283,9 @@ function installDetailCatalog(input: { serverId?: string; saved?: ReturnType<typ
         contributionKey: saved.source.kind === 'contribution' ? saved.source.contributionKey : null };
     return installProviderConnectionsCatalogHttpBoundary({ home: account.home,
         serverId: input.serverId ?? account.serverId,
-        catalog: ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [saved] }) });
+        catalog: ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [saved],
+            ...(input.accountApiKeyRef ? { secretBindingsByConnectionId: { [saved.id]: { account: { apiKey: input.accountApiKeyRef } } } } : {}),
+        }) });
 }
 
 function accountCatalogWrites() {
@@ -3779,13 +3781,28 @@ describe('ProviderConnectionDetailScreen', () => {
                     destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } },
         ];
         const usd = { unit: 'usd', utilizationPct: null, resetsAt: null, status: 'ok', source: 'provider_api', confidence: 'exact', details: {} };
-        function installUsageConnection() {
-            installBundledProviderDeclarationsRpcBoundary(providerHarness, { [OPENROUTER]: { usageSources } });
+        function installUsageConnection(billingSlotId = 'managementKey', accountApiKeyRef?: string) {
+            installBundledProviderDeclarationsRpcBoundary(providerHarness, { [OPENROUTER]: { usageSources: usageSources.map(source =>
+                source.billingCredential ? { ...source, billingCredential: { ...source.billingCredential, slotId: billingSlotId } } : source) } });
             return installDetailCatalog({ saved: ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_a',
                 source: { kind: 'contribution', contributionKey: OPENROUTER },
-                role: 'default', displayName: 'OpenRouter', displayNameMode: 'automatic', revision: 0, createdAt: 1, updatedAt: 1 }) });
+                role: 'default', displayName: 'OpenRouter', displayNameMode: 'automatic', revision: 0, createdAt: 1, updatedAt: 1 }), accountApiKeyRef });
         }
         const usageRequests = () => providerHarness.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH);
+
+        it('offers to add an inherited-name billing slot without preselecting a nonexistent key', async () => {
+            installUsageConnection('valueOf', 'happier:shared-secret:v1:inference-key');
+            const { Modal } = await import('@/modal');
+            const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
+            const billingRow = 'provider-connection-usage:billing-key:valueOf';
+            await waitForHomeGovernance(() => expect(screen.findByTestId(billingRow)).not.toBeNull());
+
+            expect(Boolean(screen.findByTestId(`${billingRow}.saved`))).toBe(false);
+            await screen.pressByTestIdAsync(`${billingRow}.choose`);
+            const picker = vi.mocked(Modal.show).mock.calls.at(-1)?.[0];
+            expect(picker?.props?.request).toMatchObject({ intent: 'link' });
+            expect(picker?.props?.request).not.toHaveProperty('current');
+        });
 
         it('shows the declared balance and lifetime spend on a managed Gateway detail', async () => {
             const gateway = 'happier.provider.cliproxyapi/cliproxyapi';

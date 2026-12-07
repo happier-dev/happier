@@ -3,7 +3,7 @@ import type { ProviderUsageSourceV1 } from '@happier-dev/protocol/providers/cont
 import type { ProviderConnectedAccountUsageSourceV1 } from '@happier-dev/protocol/rpc/providers';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { SavedSecretSlotBindingsV1 } from '@happier-dev/protocol/providers/settings/v1';
-import { resolveSavedSecretSlotBindingIdV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
+import { readSavedSecretSlotBindingIdAtScopeV1, resolveSavedSecretSlotBindingIdV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
@@ -74,22 +74,22 @@ export const ProviderConnectionUsageSection = React.memo(function ProviderConnec
         identity: props.identity, secretBindings: props.secretBindings, active: props.active, invoke: refreshProviderConnectionUsage,
     });
     const { secretBindings, machineId } = props;
+    const isBillingKeySaved = React.useCallback(
+        (slotId: string) => readSavedSecretSlotBindingIdAtScopeV1(secretBindings, null, slotId) !== null,
+        [secretBindings],
+    );
     const presentation = React.useMemo(() => presentProviderConnectionUsage({
         sources: props.sources,
         connectedAccountPlanLabel: props.connectedAccountPlanLabel,
         isBillingSlotBound: (slotId) => machineId
             ? resolveSavedSecretSlotBindingIdV1(secretBindings, machineId, slotId) !== null
-            : Boolean(secretBindings?.account?.[slotId]),
+            : isBillingKeySaved(slotId),
         view: usage.view,
-    }), [props.sources, props.connectedAccountPlanLabel, machineId, secretBindings, usage.view]);
+    }), [props.sources, props.connectedAccountPlanLabel, machineId, secretBindings, isBillingKeySaved, usage.view]);
     const approvalHref = usage.pendingApproval?.href ?? null;
     const onOpenApproval = React.useMemo(
         () => approvalHref ? () => router.pushRetainingCurrent(approvalHref as never) : null,
         [approvalHref, router],
-    );
-    const isBillingKeySaved = React.useCallback(
-        (slotId: string) => Boolean(secretBindings?.account?.[slotId]),
-        [secretBindings],
     );
     return (
         <ProviderConnectionUsageSectionView

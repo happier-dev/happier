@@ -9,6 +9,8 @@ import type { DaemonProviderConnectionsDescribeResponseV1, DaemonProviderConnect
 import { normalizeProviderContributionKeyV1 } from '../contributionIdentityV1.js';
 import type { PluginLocalizedStringV2 } from '../../plugins/contributions/publicTypes.js';
 import { providerEndpointPolicySecurityFactsV1 } from '../endpointPolicyV1.js';
+import { readSavedSecretSlotBindingIdAtScopeV1 } from '../settings/operationsV1.js';
+import type { SavedSecretSlotBindingsV1 } from '../settings/v1.js';
 
 /** Public managed-purpose facts shared by Account, Machine and gateway presentation. */
 export function projectProviderManagedConnectedAccountPurposeV1(
@@ -43,6 +45,26 @@ export function readProviderAdditionalCredentialSlotsV1(credential: ProviderCont
     }
   }
   return [...slots.values()];
+}
+
+/** Account and Machine descriptions publish the same saved binding facts. */
+export function projectProviderCredentialBindingViewV1(
+  credential: NonNullable<ProviderContributionV1['credential'] | CustomProviderTemplateV1['credential']>,
+  bindings: SavedSecretSlotBindingsV1 | undefined,
+): NonNullable<DaemonProviderConnectionViewV1['credential']> {
+  const machineIds = Object.keys(bindings?.byMachineId ?? {}).sort();
+  const projectSlot = (slotId: string) => ({
+    accountBound: readSavedSecretSlotBindingIdAtScopeV1(bindings, null, slotId) !== null,
+    boundMachineIds: machineIds.filter(machineId => readSavedSecretSlotBindingIdAtScopeV1(bindings, machineId, slotId) !== null),
+  });
+  const additionalCredentials = readProviderAdditionalCredentialSlotsV1(credential).map(slot => ({ ...slot, ...projectSlot(slot.slotId) }));
+  return {
+    required: credential.required,
+    ...projectSlot(credential.slotId),
+    ...(credential.authorityDescription ? { authorityDescription: credential.authorityDescription } : {}),
+    ...('keyUrl' in credential && credential.keyUrl ? { keyUrl: credential.keyUrl } : {}),
+    ...(additionalCredentials.length ? { additionalCredentials } : {}),
+  };
 }
 
 /** The unconfigured declaration list is the same Account and machine authoring projection. */

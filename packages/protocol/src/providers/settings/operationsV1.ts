@@ -326,10 +326,18 @@ export function resolveSavedSecretSlotBindingIdV1(
 ): string | null {
   const machineId = ProviderMachineIdSchema.parse(machineIdInput);
   const credentialSlot = ProviderLocalIdSchema.parse(credentialSlotId);
-  const machineBindings = readOwnRecordValue(bindings?.byMachineId, machineId);
-  return readOwnRecordValue(machineBindings, credentialSlot)
-    ?? readOwnRecordValue(bindings?.account, credentialSlot)
-    ?? null;
+  return readSavedSecretSlotBindingIdAtScopeV1(bindings, machineId, credentialSlot)
+    ?? readSavedSecretSlotBindingIdAtScopeV1(bindings, null, credentialSlot);
+}
+
+/** Read an admitted slot at one scope. A null Machine ID selects the Account. */
+export function readSavedSecretSlotBindingIdAtScopeV1(
+  bindings: SavedSecretSlotBindingsV1 | null | undefined,
+  machineId: string | null,
+  credentialSlotId: string,
+): string | null {
+  const slots = machineId === null ? bindings?.account : readOwnRecordValue(bindings?.byMachineId, machineId);
+  return readOwnRecordValue(slots, credentialSlotId) ?? null;
 }
 
 export function removeProviderMachineGrantV1(

@@ -1905,6 +1905,31 @@ describe('provider connection service', () => {
     expect(h.localInstallations).not.toHaveBeenCalled();
   });
 
+  it('describes an inherited-name companion credential as absent until the Machine binds it', async () => {
+    const h = harness();
+    const base = contribution();
+    const credential = base.definition.credential!;
+    h.providersByContributionKey.set(contributionKey, { ...base, definition: ProviderContributionV1Schema.parse({
+      ...base.definition, credential: { ...credential, transports: credential.transports.map(transport => ({
+        ...transport, additionalCredentials: [{ slotId: 'toString',
+          destination: { kind: 'httpHeader', name: 'x-companion-key', format: 'raw' } }],
+      })) },
+    }) });
+    const connectionId = ProviderConnectionIdSchema.parse('pc_companion');
+    const request = { connectionId, machineId: 'machine-a' };
+    expect(await h.service.create({ action: 'createContribution', ...request,
+      contributionKey, displayName: null, savedSecretId: 'secret_api', enable: false })).toMatchObject({ status: 'success' });
+    expect(await h.service.describe(request)).toMatchObject({ status: 'success', connections: [{ credential: { accountBound: true,
+      additionalCredentials: [{ slotId: 'toString', accountBound: false, boundMachineIds: [] }],
+    } }] });
+
+    expect(await h.service.bindSecret({ action: 'bindSecret', ...request,
+      credentialSlotId: 'toString', savedSecretId: 'secret_api', scope: 'machine' })).toMatchObject({ status: 'success' });
+    expect(await h.service.describe(request)).toMatchObject({ status: 'success', connections: [{ credential: { accountBound: true,
+      additionalCredentials: [{ slotId: 'toString', accountBound: false, boundMachineIds: ['machine-a'] }],
+    } }] });
+  });
+
   it('projects the probe runtime owner identity without deriving it from connection revision or display fields', async () => {
     const h = harness();
     await expect(h.service.create({

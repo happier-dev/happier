@@ -7,6 +7,8 @@ import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { areProviderContributionKeysEqualV1, parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ProviderUsageSourceV1 } from '@happier-dev/protocol/providers/contributions';
+import { readOwnRecordValue } from '@happier-dev/protocol/providers/ownRecordValue';
+import { readSavedSecretSlotBindingIdAtScopeV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { PROVIDER_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import {
@@ -472,9 +474,8 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         if (!selectedTargetServerMatchesActiveAccount) return;
         const accountLifetime = captureActiveServerAccountScopeLifetime();
         if (!accountLifetime?.isCurrent()) return;
-        const bindings = storedConnection ? query.catalog?.secretBindingsByConnectionId[storedConnection.id] : undefined;
-        const current = scope === 'account' ? bindings?.account?.[credentialSlotId]
-            : targetMachineId ? bindings?.byMachineId?.[targetMachineId]?.[credentialSlotId] : undefined;
+        const bindings = storedConnection ? readOwnRecordValue(query.catalog?.secretBindingsByConnectionId, storedConnection.id) : undefined;
+        const current = readSavedSecretSlotBindingIdAtScopeV1(bindings, scope === 'account' ? null : targetMachineId, credentialSlotId);
         void presentConnectSheet({ service: { kind: 'key', keyKind: 'apiKey' }, intent: 'link', scope: accountLifetime.scope, ...(connectionContributionKey ? { bindingTarget: { kind: 'provider', contributionKey: connectionContributionKey, slot: credentialSlotId } } : {}), ...(current ? { current } : {}) }).then(result => {
             if (result.kind === 'dismissed' || !accountLifetime.isCurrent()) return;
             invalidateProbe();
@@ -1604,7 +1605,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                     connectionId={connection.connectionId}
                     {...providerConnectionUsageAuthority({ sources: usageSources, connection: storedConnection,
                         declaration: usageDeclaration, machineId,
-                        secretBindings: query.catalog?.secretBindingsByConnectionId[connection.connectionId] })}
+                        secretBindings: readOwnRecordValue(query.catalog?.secretBindingsByConnectionId, connection.connectionId) })}
                     providerName={presentation.title}
                     serverId={serverId}
                     scope={addressedScope}
