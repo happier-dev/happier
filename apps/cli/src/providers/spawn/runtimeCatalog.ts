@@ -266,6 +266,9 @@ export async function resolveProviderRuntimeCatalogSelectionObservation(
       if (managedDeployment.managedRuntime.sharing !== 'connectionMachine') throw unavailable();
       return readProviderRuntimeCatalogSelectionProjection(input, record, placement.machineId);
     }
+    if (input.readModelProjection) {
+      return readProviderRuntimeCatalogSelectionProjection(input, record, input.machineId);
+    }
     const managedSources = endpointTemplates.map((endpointTemplate) => ({
       implementationIdentity: managedDeployment.implementationIdentity,
       managedRuntime: managedDeployment.managedRuntime,

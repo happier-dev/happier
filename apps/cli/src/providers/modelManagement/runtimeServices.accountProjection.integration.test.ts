@@ -343,7 +343,32 @@ it('explicit requester Refresh probes A managed source on B without B Account re
     await expect(access(join(gateway.directory, 'gateway-started'))).resolves.toBeUndefined();
     expect(refreshed, JSON.stringify(refreshed)).toMatchObject({ status: 'success', groups: [{ rows:
       expect.arrayContaining([expect.objectContaining({ descriptor: expect.objectContaining({ id: 'refreshed-a' }) })]) }] });
+    const readModelProjection = createAccountScopedProviderModelProjectionReader({
+      serverUrl: 'https://requester-projection.invalid',
+      readCredentials: async () => credentials,
+      readAccountSettingsSnapshot: async () => fixture.snapshot,
+      isCurrent: () => current,
+      localAdmittedProjection: { machineId: fixture.machineId, read: (projection, signal) =>
+        services.projectModelsForAccount(projection, { ...context, signal }) },
+    });
+    const readLaunchObservation = () => resolveProviderRuntimeCatalogSelectionObservation({
+      selection: { v: 1, updatedAt: 1, ref: { agentTargetKey: fixture.agentTargetKey,
+        providerConnectionId: request.sourceConnectionId, modelId: 'refreshed-a' } },
+      machineId: fixture.machineId,
+      accountSettings: fixture.snapshot.settings,
+      providerSettings: fixture.providerSettings,
+      registry: fixture.contributes,
+      savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(fixture.snapshot),
+      dnsEvidenceByEndpointUrl: new Map(),
+      resolveManagedPurposeBindingIntent: requesterPurposes.resolveBindingIntent,
+      runtimeStateStore: createRuntimeProviderServices({ machineId: fixture.machineId,
+        happyHomeDir: join(gateway.directory, 'requester-launch-home') }).runtimeStore,
+      readModelProjection,
+      signal: context.signal,
+    });
+    await expect(readLaunchObservation()).resolves.toMatchObject({ model: { id: 'refreshed-a' } });
     current = false;
+    await expect(readLaunchObservation()).rejects.toMatchObject({ code: 'provider_authorization_changed' });
     await expect(services.projectModelsForAccount({ ...request, forceRefresh: true }, context))
       .resolves.toMatchObject({ status: 'error', error: { code: 'provider_authorization_changed' } });
   } finally { await fixture.cleanup(); }
