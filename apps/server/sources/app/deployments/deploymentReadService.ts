@@ -18,21 +18,8 @@ import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import type { Tx } from '@/storage/inTx';
 import { evaluateApiTokenGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { deploymentFailure, resolveDeploymentEnvironmentAdmissionInTx, projectDeploymentSourceAdmission, projectDeploymentSourceAdmissionRead,
+import { deploymentFailure, resolveDeploymentEnvironmentAdmissionInTx, projectDeploymentSourceAdmission,
     canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, admitDeploymentDefinitionMachinesInTx, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
-import {
-    capturePostgresBatchEnvironmentsInTx,
-    capturePostgresDeploymentEnvironmentAccessInTx,
-    capturePostgresDeploymentEnvironmentInventoryPageInTx,
-    capturePostgresDeploymentReceiptReadInTx,
-    capturePostgresLoadedEnvironmentInTx,
-    evaluateCapturedArtifactHeaderReadability,
-    evaluateCapturedDeploymentContent,
-    isPostgresDeploymentDialect,
-    type HydratedEnvironmentRow,
-    type MaterializedInventoryCandidate,
-} from './deploymentPg17Capture';
-import { readCachedServerIdentityIdForHotPath } from '@/app/serverIdentity/serverIdentity';
 import { loadDeploymentEnvironmentForReadInTx, loadDeploymentEnvironmentInTx, projectDeploymentEnvironmentHeader, readDeploymentDatabasePolicyInTx,
     readDeploymentEnvironmentRequiredSecretUsesInTx, readDeploymentPreviewTemplateEnvironmentId } from './deploymentEnvironmentService';
 import { readEnvironmentSecretGrantCoverageInTx } from './environmentSecretGrantRepository';
@@ -55,7 +42,7 @@ import { resolveEffectiveMachineAccessForMachinesInTx } from '@/app/machines/mac
 import { serializeMachinePresence } from '@/app/machines/machineSerialization';
 import type { Prisma } from '@prisma/client';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { readProjectSourcesCustodyInTx, resolveProjectSourcesAccessInTx, type ProjectSourceAccessResult } from '@/app/projects/sources/projectSourceService';
+import { readProjectSourcesCustodyInTx, resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
 import { resolveProjectSourceQueryScopeInTx } from '@/app/projects/sources/projectSourceQuery';
 import { deploymentInProgressStates } from './deploymentAcceptedExecution';
 import { readDeploymentDomainEnvironmentIdsForMachineInTx, projectDeploymentDomainMachineReferences, projectDeploymentDomainHeader,
@@ -106,25 +93,6 @@ export async function readDeploymentEnvironmentAccessInTx(tx: Tx, actorAccountId
 ): Promise<DeploymentEnvironmentAccessResultV1> {
     const environmentIds = [...new Set(input.environmentIds)];
     if (!environmentIds.length) return { ok: true, items: [] };
-    if (isPostgresDeploymentDialect() && environmentIds.length <= 16_000) {
-        const cachedServerId = readCachedServerIdentityIdForHotPath(process.env);
-        if (cachedServerId !== null && cachedServerId !== input.serverId) {
-            return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.access.server', causeKind: 'server_mismatch' });
-        }
-        const captured = await capturePostgresDeploymentEnvironmentAccessInTx(tx, actorAccountId, environmentIds, authentication);
-        if (captured.serverIdentity !== input.serverId) {
-            return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.access.server', causeKind: 'server_mismatch' });
-        }
-        const items: Extract<DeploymentEnvironmentAccessResultV1, { ok: true }>['items'] = [];
-        for (const environmentId of environmentIds) {
-            const environment = captured.environments.get(environmentId);
-            const source = environment ? captured.sources.get(environment.projectSourceId) : undefined;
-            if (!environment || !source?.ok) continue;
-            items.push({ environmentId, read: true,
-                deploy: canDeployDeploymentEnvironment(projectDeploymentSourceAdmission(source), environment) });
-        }
-        return { ok: true, items };
-    }
     if (await readCurrentServerIdentityId(process.env, tx) !== input.serverId) return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.access.server', causeKind: 'server_mismatch' });
     const environments = new Map<string, Readonly<{ id: string; projectSourceId: string; deletedAt: Date | null; deployerMode: string;
         principals: readonly DeploymentEnvironmentPrincipalRow[] }>>();
@@ -162,25 +130,7 @@ export async function readDeploymentEnvironmentControllerInTx(tx: Tx, actorAccou
         environmentId: input.environmentId, environmentAdmission: 'pre_open' }).ok) {
         return deploymentFailure('deployment_access_denied', { phase: 'deployment.environment.controller.grant', causeKind: 'access_denied' });
     }
-    let loaded: Awaited<ReturnType<typeof loadDeploymentEnvironmentInTx>>;
-    if (isPostgresDeploymentDialect()) {
-        const cachedServerId = readCachedServerIdentityIdForHotPath(process.env);
-        if (cachedServerId !== null && cachedServerId !== input.serverId) {
-            return deploymentFailure('deployment_unavailable', { phase: 'deployment.source.admission.server', causeKind: 'server_mismatch' });
-        }
-        const captured = await capturePostgresLoadedEnvironmentInTx(tx, actorAccountId, input.environmentId, authentication);
-        if (!captured.row) {
-            return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.load', causeKind: 'not_found' });
-        }
-        if (captured.serverIdentity !== input.serverId) {
-            return deploymentFailure('deployment_unavailable', { phase: 'deployment.source.admission.server', causeKind: 'server_mismatch' });
-        }
-        const source = projectDeploymentSourceAdmissionRead(captured.sources.get(captured.row.projectSourceId));
-        if (!source.ok) return source;
-        loaded = { ok: true as const, row: captured.row, admission: source.admission };
-    } else {
-        loaded = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
-    }
+    const loaded = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
     if (!loaded.ok) return loaded;
     if (loaded.row.deletedAt || !canDeployDeploymentEnvironment(loaded.admission, loaded.row)) {
         return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.controller.access',
@@ -336,33 +286,10 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
 ) {
     const registryEnvironment = registryRead?.environmentId === input.environmentId ? registryRead : undefined;
     const acceptedEnvironment = acceptedEnvironmentRead(acceptedRead, input.environmentId);
-    let loaded: Awaited<ReturnType<typeof loadDeploymentEnvironmentForReadInTx>>;
-    if (isPostgresDeploymentDialect() && !acceptedEnvironment && !registryEnvironment) {
-        const cachedServerId = readCachedServerIdentityIdForHotPath(process.env);
-        if (cachedServerId !== null && cachedServerId !== input.serverId) {
-            return deploymentFailure('deployment_unavailable', { phase: 'deployment.source.admission.server', causeKind: 'server_mismatch' });
-        }
-        const captured = await capturePostgresLoadedEnvironmentInTx(tx, actorAccountId, input.environmentId, authentication);
-        if (!captured.row) {
-            return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.load', causeKind: 'not_found' });
-        }
-        if (captured.serverIdentity !== input.serverId) {
-            return deploymentFailure('deployment_unavailable', { phase: 'deployment.source.admission.server', causeKind: 'server_mismatch' });
-        }
-        const source = captured.sources.get(captured.row.projectSourceId);
-        if (source?.ok) {
-            loaded = { ok: true as const, row: captured.row, admission: projectDeploymentSourceAdmission(source), linkGrantOnly: false as const, grantedLinkIds: undefined };
-        } else {
-            loaded = await loadDeploymentEnvironmentForReadInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication, {
-                linkGrant: { kind: 'environment' },
-            });
-        }
-    } else {
-        loaded = await loadDeploymentEnvironmentForReadInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication, {
-            acceptedRead: acceptedEnvironment ?? registryEnvironment,
-            linkGrant: { kind: 'environment' },
-        });
-    }
+    const loaded = await loadDeploymentEnvironmentForReadInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication, {
+        acceptedRead: acceptedEnvironment ?? registryEnvironment,
+        linkGrant: { kind: 'environment' },
+    });
     if (!loaded.ok) return loaded;
     const pending = readDeploymentPendingContent(loaded.row);
     if (!pending.ok) return pending;
@@ -501,59 +428,6 @@ export async function readDeploymentReceiptInTx(tx: Tx, actorAccountId: string,
     authentication: DeploymentAuthentication = {},
     acceptedRead?: AcceptedDeploymentRead,
 ) {
-    if (isPostgresDeploymentDialect() && !acceptedRead) {
-        const cachedServerId = readCachedServerIdentityIdForHotPath(process.env);
-        if (cachedServerId !== null && cachedServerId !== input.serverId) {
-            return deploymentFailure('deployment_unavailable', { phase: 'deployment.source.admission.server', causeKind: 'server_mismatch' });
-        }
-        const captured = await capturePostgresDeploymentReceiptReadInTx(tx, actorAccountId, input.deploymentId, authentication);
-        const row = captured.deployment;
-        if (!row || (input.environmentId !== undefined && input.environmentId !== row.environmentId)) {
-            return deploymentFailure('deployment_unavailable', { phase: 'deployment.receipt.read', causeKind: row ? 'access_denied' : 'not_found' });
-        }
-        const envRow = captured.environment;
-        if (!envRow) {
-            return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.load', causeKind: 'not_found' });
-        }
-        if (captured.serverIdentity !== input.serverId) {
-            return deploymentFailure('deployment_unavailable', { phase: 'deployment.source.admission.server', causeKind: 'server_mismatch' });
-        }
-        const source = captured.sources.get(envRow.projectSourceId);
-        if (source?.ok) {
-            const admission = projectDeploymentSourceAdmission(source);
-            if (!admission.canDeployMember && !await hasReceiptLinkGrantInTx(tx, row.targetLinkId, actorAccountId, authentication)) {
-                return deploymentFailure('deployment_unavailable', { phase: 'deployment.receipt.read', causeKind: 'access_denied' });
-            }
-            if (hasDeploymentReceiptContentV1(row)) {
-                const contentResult = evaluateCapturedDeploymentContent({
-                    capture: captured.artifact,
-                    actorAccountId,
-                    actorStatus: captured.actorStatus,
-                    projectSourceId: envRow.projectSourceId,
-                    admittedSource: source,
-                    owner: admission.owner,
-                    reference: row,
-                    expectedStoredKind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
-                    access: 'read',
-                    ownerAccountAdminGrant: captured.ownerAccountAdminGrant,
-                });
-                if (contentResult.status === 'failure') return contentResult.failure;
-                if (contentResult.status === 'fallback') {
-                    const fallbackFailure = await admitDeploymentStoredContentInTx(
-                        tx, actorAccountId, admission.owner, row, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, 'read',
-                    );
-                    if (fallbackFailure) return fallbackFailure;
-                }
-            }
-            const deployment = projectDeploymentReceiptHeader(row);
-            return {
-                ok: true,
-                deployment,
-                cancellable: canDeployDeploymentEnvironment(admission, envRow)
-                    && deployment.cancelRequestedAtMs === undefined && canTransitionDeploymentV1(deployment.state, 'outcome_unknown'),
-            } satisfies ReturnType<typeof DeploymentReceiptGetResultV1Schema.parse>;
-        }
-    }
     const row = await tx.deployment.findUnique({ where: { id: input.deploymentId } });
     if (!row || (input.environmentId !== undefined && input.environmentId !== row.environmentId)) return deploymentFailure('deployment_unavailable', { phase: 'deployment.receipt.read', causeKind: row ? 'access_denied' : 'not_found' });
     const admitted = acceptedEnvironmentRead(acceptedRead, row.environmentId, row.id);
@@ -676,373 +550,14 @@ async function readLinkGrantedEnvironmentIdsInTx(
     return [...envIds];
 }
 
-async function listDeploymentEnvironmentsPostgresInTx(
-    tx: Tx,
-    actorAccountId: string,
-    input: DeploymentEnvironmentListInputV1,
-    authentication: DeploymentAuthentication,
-    cursor: string | undefined,
-    limit: number,
-) {
-    const cachedServerId = readCachedServerIdentityIdForHotPath(process.env);
-    if (cachedServerId !== null && cachedServerId !== input.serverId) {
-        return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.list.server', causeKind: 'server_mismatch' });
-    }
-    type AdmittedCandidate = Readonly<{
-        candidate: MaterializedInventoryCandidate;
-        admission: DeploymentSourceAdmission;
-        sourceResult: Extract<ProjectSourceAccessResult, { ok: true }> | null;
-        grantedLinkIds: ReadonlySet<string> | undefined;
-        actorStatus: Awaited<ReturnType<typeof capturePostgresDeploymentEnvironmentInventoryPageInTx>>['actorStatus'];
-        artifacts: Awaited<ReturnType<typeof capturePostgresDeploymentEnvironmentInventoryPageInTx>>['artifacts'];
-    }>;
-    const admittedRows: AdmittedCandidate[] = [];
-    let projectSourceFailure: Extract<Awaited<ReturnType<typeof resolveDeploymentEnvironmentAdmissionInTx>>, { ok: false }> | null = null;
-    let windowCursor = cursor;
-    let windowCount = 0;
-    let lastWindowExhausted = true;
-    const admitWindow = async (
-        captured: Awaited<ReturnType<typeof capturePostgresDeploymentEnvironmentInventoryPageInTx>>,
-    ): Promise<AdmittedCandidate[]> => {
-        const unsourced = captured.candidates.filter(entry => !captured.sources.get(entry.environment.projectSourceId)?.ok);
-        const linkGrantAdmissions = new Map<string, DeploymentSourceAdmission>();
-        const grantedLinkIdsByEnvironment = new Map<string, ReadonlySet<string>>();
-        if (unsourced.length > 0) {
-            const envGrantees = await readEnvironmentReceiptLinkGranteesInTx(
-                tx, unsourced.map(entry => entry.environment.id), actorAccountId, authentication,
-            );
-            const matched = unsourced.flatMap(entry => {
-                const links = envGrantees.get(entry.environment.id);
-                const grantedIds = links ? [...links].flatMap(([linkId, accounts]) => accounts.has(actorAccountId) ? [linkId] : []) : [];
-                return grantedIds.length > 0 ? [{ entry, grantedIds: new Set(grantedIds) }] : [];
-            });
-            if (matched.length > 0) {
-                const custodies = await readProjectSourcesCustodyInTx(
-                    tx, [...new Set(matched.map(({ entry }) => entry.environment.projectSourceId))], { includeDeleted: true },
-                );
-                for (const { entry, grantedIds } of matched) {
-                    const custody = custodies.get(entry.environment.projectSourceId);
-                    if (!custody) continue;
-                    linkGrantAdmissions.set(entry.environment.id, { ...custody, canManage: false, canDeployMember: false, effectivePrincipals: [] });
-                    grantedLinkIdsByEnvironment.set(entry.environment.id, grantedIds);
-                }
-            }
-        }
-        const fallbackArtifactIds = new Set<string>();
-        const linkArtifactsByEnv = new Map<string, string[]>();
-        const initialReadable = new Map<string, 'ok' | 'denied' | 'fallback'>();
-        const eligible: Array<{
-            entry: MaterializedInventoryCandidate;
-            admission: DeploymentSourceAdmission;
-            sourceResult: Extract<NonNullable<ReturnType<typeof captured.sources.get>>, { ok: true }> | null;
-            grantedLinkIds: ReadonlySet<string> | undefined;
-        }> = [];
-        for (const entry of captured.candidates) {
-            const source = captured.sources.get(entry.environment.projectSourceId);
-            const grantedLinkIds = grantedLinkIdsByEnvironment.get(entry.environment.id);
-            const admission = source?.ok ? projectDeploymentSourceAdmission(source) : linkGrantAdmissions.get(entry.environment.id) ?? null;
-            if (!admission) continue;
-            eligible.push({ entry, admission, sourceResult: source?.ok ? source : null, grantedLinkIds });
-            if (grantedLinkIds) {
-                const linkArtIds = entry.grantedLinks
-                    .filter(link => grantedLinkIds.has(link.id))
-                    .map(link => link.contentArtifactId);
-                linkArtifactsByEnv.set(entry.environment.id, linkArtIds);
-                for (const artifactId of linkArtIds) {
-                    if (initialReadable.has(artifactId)) continue;
-                    const status = evaluateCapturedArtifactHeaderReadability({
-                        capture: captured.artifacts[artifactId] ?? null,
-                        actorAccountId,
-                        actorStatus: captured.actorStatus,
-                        projectSourceId: entry.environment.projectSourceId,
-                        admittedSource: null,
-                        expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
-                    });
-                    initialReadable.set(artifactId, status);
-                    if (status === 'fallback') fallbackArtifactIds.add(artifactId);
-                }
-            } else {
-                const artifactId = entry.environment.contentArtifactId;
-                const key = `${entry.environment.projectSourceId}:${artifactId}`;
-                if (!initialReadable.has(key)) {
-                    const status = evaluateCapturedArtifactHeaderReadability({
-                        capture: captured.artifacts[artifactId] ?? null,
-                        actorAccountId,
-                        actorStatus: captured.actorStatus,
-                        projectSourceId: entry.environment.projectSourceId,
-                        admittedSource: source?.ok ? source : null,
-                        expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
-                    });
-                    initialReadable.set(key, status);
-                    if (status === 'fallback') fallbackArtifactIds.add(artifactId);
-                }
-            }
-        }
-        const fallbackHeaders = fallbackArtifactIds.size > 0
-            ? new Map((await readArtifactHeadersForCallerInTx(tx, { actorAccountId, artifactIds: [...fallbackArtifactIds] }))
-                .map(item => [item.artifactId, item.read.ok]))
-            : null;
-        const result: AdmittedCandidate[] = [];
-        for (const { entry, admission, sourceResult, grantedLinkIds } of eligible) {
-            if (grantedLinkIds) {
-                const linkArtIds = linkArtifactsByEnv.get(entry.environment.id) ?? [];
-                const anyOk = linkArtIds.some(artifactId => {
-                    const status = initialReadable.get(artifactId);
-                    return status === 'ok' || (status === 'fallback' && fallbackHeaders?.get(artifactId) === true);
-                });
-                if (!anyOk) continue;
-            } else {
-                const key = `${entry.environment.projectSourceId}:${entry.environment.contentArtifactId}`;
-                const status = initialReadable.get(key);
-                const ok = status === 'ok' || (status === 'fallback' && fallbackHeaders?.get(entry.environment.contentArtifactId) === true);
-                if (!ok) continue;
-            }
-            result.push({
-                candidate: entry,
-                admission,
-                sourceResult,
-                grantedLinkIds,
-                actorStatus: captured.actorStatus,
-                artifacts: captured.artifacts,
-            });
-        }
-        return result;
-    };
-
-    while (admittedRows.length <= limit) {
-        const captured = await capturePostgresDeploymentEnvironmentInventoryPageInTx(
-            tx,
-            actorAccountId,
-            {
-                projectSourceId: input.projectSourceId,
-                includeDeleted: input.includeDeleted,
-                dataTargetLinks: input.dataTargetLinks,
-                cursor: windowCursor,
-                limit,
-            },
-            authentication,
-        );
-        windowCount++;
-        if (windowCount === 1) {
-            if (captured.serverIdentity !== input.serverId) {
-                return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.list.server', causeKind: 'server_mismatch' });
-            }
-            if (input.projectSourceId) {
-                const source = projectDeploymentSourceAdmissionRead(captured.sources.get(input.projectSourceId));
-                if (!source.ok) projectSourceFailure = source;
-            }
-        }
-        if (captured.candidates.length === 0) {
-            lastWindowExhausted = true;
-            break;
-        }
-        admittedRows.push(...await admitWindow(captured));
-        if (captured.candidates.length <= limit) {
-            lastWindowExhausted = true;
-            break;
-        }
-        lastWindowExhausted = false;
-        windowCursor = captured.candidates.at(-1)!.environment.id;
-    }
-
-    if (projectSourceFailure && admittedRows.length === 0) return projectSourceFailure;
-
-    let totalCount = 0;
-    let totalComplete = true;
-    const countAdmitted = (rows: readonly AdmittedCandidate[]) => {
-        for (const item of rows) {
-            const header = projectDeploymentListRow(() => projectDeploymentEnvironmentHeader(
-                item.candidate.environment, input.serverId, item.admission,
-                undefined, undefined, item.grantedLinkIds ? { contentRedacted: true } : undefined,
-            ));
-            if (header) totalCount++;
-            else totalComplete = false;
-        }
-    };
-    if (input.includeTotal) {
-        if (!cursor && lastWindowExhausted && admittedRows.length <= limit) {
-            countAdmitted(admittedRows);
-        } else {
-            let countCursor: string | undefined;
-            for (;;) {
-                const countCaptured = await capturePostgresDeploymentEnvironmentInventoryPageInTx(
-                    tx,
-                    actorAccountId,
-                    {
-                        projectSourceId: input.projectSourceId,
-                        includeDeleted: input.includeDeleted,
-                        dataTargetLinks: false,
-                        cursor: countCursor,
-                        limit: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1,
-                    },
-                    authentication,
-                );
-                if (countCaptured.candidates.length === 0) break;
-                countAdmitted(await admitWindow(countCaptured));
-                if (countCaptured.candidates.length <= ARTIFACT_LIST_PAGE_MAX_ITEMS_V1) break;
-                countCursor = countCaptured.candidates.at(-1)!.environment.id;
-            }
-        }
-    }
-
-    const hasNext = admittedRows.length > limit;
-    const selected = admittedRows.slice(0, limit);
-    const items: ReturnType<typeof projectDeploymentEnvironmentHeader>[] = [];
-    const projectSources = new Map<string, Pick<DeploymentSourceAdmission['source'], 'id' | 'name'>>();
-    const currentDeployments: ReturnType<typeof projectDeploymentReceiptHeader>[] = [];
-    const servingDeployments: ReturnType<typeof projectDeploymentReceiptHeader>[] = [];
-    const liveAddressDomains: ReturnType<typeof projectDeploymentDomainHeader>[] = [];
-    const runtimeTargetLinks: ReturnType<typeof projectDeploymentTargetHeader>[] = [];
-    const receiptGranteeLinkIds = selected.flatMap(({ candidate, admission, grantedLinkIds }) => {
-        if (admission.canDeployMember || grantedLinkIds) return [];
-        const row = candidate.environment;
-        return [...row.deployments, ...(row.runtimeTargetLink?.activeDeployment ? [row.runtimeTargetLink.activeDeployment] : [])]
-            .map(receipt => receipt.targetLinkId);
-    });
-    const receiptLinkGrantees = receiptGranteeLinkIds.length > 0
-        ? await readReceiptLinkGranteesInTx(tx, { linkIds: receiptGranteeLinkIds }, actorAccountId, authentication)
-        : new Map<string, ReadonlySet<string>>();
-    let coverage: 'complete' | 'partial' = 'complete';
-    const dataTargetLinks: ReturnType<typeof projectDeploymentTargetHeader>[] = [];
-    const fallbackDataLinks: Array<{ owner: DeploymentSourceAdmission['owner']; link: MaterializedInventoryCandidate['dataTargetLinks'][number] }> = [];
-
-    for (const entry of selected) {
-        const { candidate, admission: source, sourceResult, grantedLinkIds, actorStatus, artifacts } = entry;
-        const row = candidate.environment;
-        const mayReadReceipt = (targetLinkId: string) => source.canDeployMember
-            || (grantedLinkIds?.has(targetLinkId) ?? receiptLinkGrantees.get(targetLinkId)?.has(actorAccountId));
-        if (row.runtimeTargetLink && row.runtimeTargetLink.environmentId !== row.id) { coverage = 'partial'; continue; }
-        const hidePreviewRelation = Boolean(grantedLinkIds && row.previewTargetLinkId && !grantedLinkIds.has(row.previewTargetLinkId));
-        const visibleRow = grantedLinkIds
-            ? {
-                ...row,
-                principals: [],
-                telemetryMachineId: null,
-                buildMachineId: null,
-                edgeMachineId: null,
-                runtimeTargetLinkId: row.runtimeTargetLinkId && grantedLinkIds.has(row.runtimeTargetLinkId)
-                    ? row.runtimeTargetLinkId
-                    : null,
-                ...(hidePreviewRelation ? {
-                    purpose: 'standard' as const,
-                    previewTemplateEnvironmentId: null,
-                    previewRepositoryId: null,
-                    previewPullRequestId: null,
-                    previewTargetLinkId: null,
-                    previewCompanionOfEnvironmentId: null,
-                } : {}),
-            }
-            : row;
-        const environment = projectDeploymentListRow(() => projectDeploymentEnvironmentHeader(visibleRow, input.serverId, source,
-            undefined, undefined, grantedLinkIds ? { contentRedacted: true } : undefined));
-        if (!environment) { coverage = 'partial'; continue; }
-        items.push(environment);
-        if (!grantedLinkIds) {
-            projectSources.set(row.projectSourceId, projectDeploymentSourcePresentation(source.source));
-        }
-        for (const receipt of row.deployments) {
-            if (!mayReadReceipt(receipt.targetLinkId)) continue;
-            const projected = projectDeploymentListRow(() => projectDeploymentReceiptHeader(receipt));
-            if (projected) currentDeployments.push(projected);
-            else coverage = 'partial';
-        }
-        for (const domain of row.domains) {
-            if (grantedLinkIds && (!domain.targetLinkId || !grantedLinkIds.has(domain.targetLinkId))) continue;
-            const projected = projectDeploymentListRow(() => projectDeploymentDomainHeader(domain));
-            if (projected) liveAddressDomains.push(projected);
-            else coverage = 'partial';
-        }
-        if (row.runtimeTargetLink && (!grantedLinkIds || grantedLinkIds.has(row.runtimeTargetLink.id))) {
-            const link = row.runtimeTargetLink;
-            const projected = projectDeploymentListRow(() => projectDeploymentTargetHeader(link));
-            if (projected) runtimeTargetLinks.push(projected);
-            else coverage = 'partial';
-            if (projected && link.activeDeployment && mayReadReceipt(link.activeDeployment.targetLinkId)) {
-                const receipt = projectDeploymentListRow(() => projectDeploymentReceiptHeader(link.activeDeployment!));
-                if (receipt) servingDeployments.push(receipt);
-                else coverage = 'partial';
-            }
-        }
-        if (input.dataTargetLinks) {
-            for (const link of candidate.dataTargetLinks) {
-                if (grantedLinkIds && !grantedLinkIds.has(link.id)) continue;
-                const evaluated = evaluateCapturedDeploymentContent({
-                    capture: artifacts[link.contentArtifactId] ?? null,
-                    actorAccountId,
-                    actorStatus,
-                    projectSourceId: row.projectSourceId,
-                    admittedSource: sourceResult,
-                    owner: source.owner,
-                    reference: link,
-                    expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
-                    access: 'read',
-                });
-                if (evaluated.status === 'ok') {
-                    const projected = projectDeploymentListRow(() => projectDeploymentTargetHeader(link));
-                    if (projected) dataTargetLinks.push(projected);
-                    else coverage = 'partial';
-                } else if (evaluated.status === 'fallback') {
-                    fallbackDataLinks.push({ owner: source.owner, link });
-                }
-            }
-        }
-    }
-    if (fallbackDataLinks.length > 0) {
-        const artifactIds = [...new Set(fallbackDataLinks.map(entry => entry.link.contentArtifactId))];
-        const reads = new Map((await readArtifactHeadersForCallerInTx(tx, { actorAccountId, artifactIds }))
-            .map(item => [item.artifactId, item.read]));
-        const failures = await admitDeploymentStoredContentReadsInTx(tx, reads, fallbackDataLinks.map(({ owner, link }) => ({
-            owner,
-            reference: link,
-            expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
-            access: 'read' as const,
-        })));
-        for (const [index, { link }] of fallbackDataLinks.entries()) {
-            if (failures[index] !== null) continue;
-            const projected = projectDeploymentListRow(() => projectDeploymentTargetHeader(link));
-            if (projected) dataTargetLinks.push(projected);
-            else coverage = 'partial';
-        }
-    }
-    const last = selected.at(-1)?.candidate.environment;
-    const nextCursor = hasNext && last
-        ? items.at(-1)?.id === last.id ? last.id : sealDeploymentReadCursor(actorAccountId, input, last.id)
-        : null;
-    return {
-        ok: true as const,
-        items,
-        projectSources: [...projectSources.values()],
-        currentDeployments,
-        runtimeTargetLinks,
-        coverage,
-        ...(!input.includeTotal || !totalComplete || coverage === 'partial' ? {} : { totalCount }),
-        servingDeployments,
-        liveAddressDomains,
-        ...(input.dataTargetLinks ? { dataTargetLinks } : {}),
-        nextCursor,
-    };
-}
-
 /** Source and exact Machine selectors reach the relational owner before pagination, never private bodies. */
 export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: string, input: DeploymentEnvironmentListInputV1,
     authentication: DeploymentAuthentication = {},
 ) {
+    if (await readCurrentServerIdentityId(process.env, tx) !== input.serverId) return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.list.server', causeKind: 'server_mismatch' });
     let cursor: string | undefined;
     try { cursor = openDeploymentReadCursor(actorAccountId, input); }
     catch { return refuseDeploymentReadCursor(); }
-    if (isPostgresDeploymentDialect()
-        && input.projection !== 'activity'
-        && input.environmentIds === undefined
-        && input.machineId === undefined
-        && input.previewTemplateEnvironmentId === undefined
-        && input.previewRepositoryId === undefined
-        && input.previewPullRequestIds === undefined
-        && input.previewRepository === undefined
-        && input.previewCompanionOfEnvironmentId === undefined) {
-        const limit = Math.min(input.limit ?? ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1);
-        return listDeploymentEnvironmentsPostgresInTx(tx, actorAccountId, input, authentication, cursor, limit);
-    }
-    if (await readCurrentServerIdentityId(process.env, tx) !== input.serverId) return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.list.server', causeKind: 'server_mismatch' });
     if (input.machineId) {
         const access = await resolveEffectiveMachineAccessForMachinesInTx(tx, { accountIds: [actorAccountId], machineIds: [input.machineId] });
         if (!access.get(input.machineId)?.get(actorAccountId)) return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.list.machine_access', causeKind: 'access_denied' });
@@ -1087,11 +602,11 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
         // history. Ordinary inventory retains its incumbent receipt projection.
         deployments: input.environmentIds === undefined
             ? { where: { state: { not: DEPLOYMENT_SKIPPED_STATE_V1 } },
-                orderBy: [{ requestedAt: 'desc' as const }, { id: 'desc' as const }], take: 1 } : false,
-        domains: input.environmentIds === undefined ? { where: { deletedAt: null }, orderBy: { id: 'asc' as const } } : false,
-        runtimeTargetLink: { include: { machines: { orderBy: { position: 'asc' as const } },
+                orderBy: [{ requestedAt: 'desc' }, { id: 'desc' }], take: 1 } : false,
+        domains: input.environmentIds === undefined ? { where: { deletedAt: null }, orderBy: { id: 'asc' } } : false,
+        runtimeTargetLink: { include: { machines: { orderBy: { position: 'asc' } },
             activeDeployment: input.environmentIds === undefined } },
-    } satisfies Prisma.DeploymentEnvironmentInclude;
+    } as const;
     const readRows = (where: Prisma.DeploymentEnvironmentWhereInput) => tx.deploymentEnvironment.findMany({
         where, orderBy: { id: 'desc' }, take: limit + 1, include: hydratedInclude,
     });
@@ -1468,33 +983,10 @@ export async function listDeploymentReceiptsInTx(tx: Tx, actorAccountId: string,
     acceptedRead?: AcceptedDeploymentRead,
 ) {
     const { serverId, environmentId, teardownRequestKey, ...history } = input;
-    let loaded: Awaited<ReturnType<typeof loadDeploymentEnvironmentForReadInTx>>;
-    if (isPostgresDeploymentDialect() && teardownRequestKey === undefined && !acceptedRead && environmentId !== undefined) {
-        const cachedServerId = readCachedServerIdentityIdForHotPath(process.env);
-        if (cachedServerId !== null && cachedServerId !== serverId) {
-            return deploymentFailure('deployment_unavailable', { phase: 'deployment.source.admission.server', causeKind: 'server_mismatch' });
-        }
-        const captured = await capturePostgresLoadedEnvironmentInTx(tx, actorAccountId, environmentId, authentication);
-        if (!captured.row) {
-            return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.load', causeKind: 'not_found' });
-        }
-        if (captured.serverIdentity !== serverId) {
-            return deploymentFailure('deployment_unavailable', { phase: 'deployment.source.admission.server', causeKind: 'server_mismatch' });
-        }
-        const source = captured.sources.get(captured.row.projectSourceId);
-        if (source?.ok) {
-            loaded = { ok: true as const, row: captured.row, admission: projectDeploymentSourceAdmission(source), linkGrantOnly: false as const, grantedLinkIds: undefined };
-        } else {
-            loaded = await loadDeploymentEnvironmentForReadInTx(tx, actorAccountId, serverId, environmentId, authentication, {
-                linkGrant: { kind: 'environment' },
-            });
-        }
-    } else {
-        loaded = await loadDeploymentEnvironmentForReadInTx(tx, actorAccountId, serverId, environmentId, authentication, {
-            acceptedRead: teardownRequestKey === undefined ? acceptedEnvironmentRead(acceptedRead, environmentId) : undefined,
-            linkGrant: teardownRequestKey === undefined ? { kind: 'environment' } : undefined,
-        });
-    }
+    const loaded = await loadDeploymentEnvironmentForReadInTx(tx, actorAccountId, serverId, environmentId, authentication, {
+        acceptedRead: teardownRequestKey === undefined ? acceptedEnvironmentRead(acceptedRead, environmentId) : undefined,
+        linkGrant: teardownRequestKey === undefined ? { kind: 'environment' } : undefined,
+    });
     if (!loaded.ok) return loaded;
     if (teardownRequestKey !== undefined) {
         if (!canTeardownDeploymentEnvironment(loaded.admission, loaded.row)) return deploymentFailure('deployment_access_denied');
@@ -1579,42 +1071,26 @@ export async function readDeploymentReceiptsBatchInTx(
 ): Promise<DeploymentReceiptReadBatchResultV1> {
     const environmentIds = [...new Set(input.environmentIds)];
     if (!environmentIds.length) return { ok: true as const, results: [] };
-    let environments: Map<string, Readonly<{ id: string; projectSourceId: string }>>;
-    let sources: ReadonlyMap<string, ProjectSourceAccessResult>;
-    if (isPostgresDeploymentDialect() && environmentIds.length <= 16_000) {
-        const cachedServerId = readCachedServerIdentityIdForHotPath(process.env);
-        if (cachedServerId !== null && cachedServerId !== input.serverId) {
-            return deploymentFailure('deployment_unavailable', { phase: 'deployment.receipt.batch.server', causeKind: 'server_mismatch' });
-        }
-        const captured = await capturePostgresBatchEnvironmentsInTx(tx, actorAccountId, environmentIds, authentication);
-        if (captured.serverIdentity !== input.serverId) {
-            return deploymentFailure('deployment_unavailable', { phase: 'deployment.receipt.batch.server', causeKind: 'server_mismatch' });
-        }
-        environments = captured.environments;
-        if (!environments.size) return { ok: true as const, results: [] };
-        sources = captured.sources;
-    } else {
-        if (await readCurrentServerIdentityId(process.env, tx) !== input.serverId) {
-            return deploymentFailure('deployment_unavailable', { phase: 'deployment.receipt.batch.server', causeKind: 'server_mismatch' });
-        }
-        environments = new Map<string, Readonly<{ id: string; projectSourceId: string }>>();
-        for (const ids of portableQueryChunks({ values: environmentIds, bindingsPerValue: 1, fixedBindings: 1 })) {
-            const rows = await tx.deploymentEnvironment.findMany({
-                where: { id: { in: [...ids] } },
-                select: { id: true, projectSourceId: true },
-            });
-            for (const row of rows) environments.set(row.id, row);
-        }
-        if (!environments.size) return { ok: true as const, results: [] };
-
-        sources = await resolveProjectSourcesAccessInTx(
-            tx,
-            actorAccountId,
-            [...new Set([...environments.values()].map(row => row.projectSourceId))],
-            authentication,
-            { includeDeleted: true },
-        );
+    if (await readCurrentServerIdentityId(process.env, tx) !== input.serverId) {
+        return deploymentFailure('deployment_unavailable', { phase: 'deployment.receipt.batch.server', causeKind: 'server_mismatch' });
     }
+    const environments = new Map<string, Readonly<{ id: string; projectSourceId: string }>>();
+    for (const ids of portableQueryChunks({ values: environmentIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.deploymentEnvironment.findMany({
+            where: { id: { in: [...ids] } },
+            select: { id: true, projectSourceId: true },
+        });
+        for (const row of rows) environments.set(row.id, row);
+    }
+    if (!environments.size) return { ok: true as const, results: [] };
+
+    const sources = await resolveProjectSourcesAccessInTx(
+        tx,
+        actorAccountId,
+        [...new Set([...environments.values()].map(row => row.projectSourceId))],
+        authentication,
+        { includeDeleted: true },
+    );
 
     const envIdsNeedingLinkGrants: string[] = [];
     for (const row of environments.values()) {

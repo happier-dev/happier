@@ -21,16 +21,7 @@ import { admitHostedIngressEventInTx } from '@/app/plans/accountPlanEntitlement'
 import { disableDeploymentEnvironmentAutomationsInTx } from '@/app/automations/automationDeploymentEnvironment';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
-import { admitDeploymentMachinesInTx, deploymentFailure, canAdmitHostedDeployment, canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, projectDeploymentSourceAdmissionRead, type DeploymentAuthentication, type DeploymentFailure } from './deploymentAdmission';
-import {
-    capturePostgresDeploymentCreateContextInTx,
-    capturePostgresDeploymentTransitionContextInTx,
-    evaluateCapturedDeploymentContent,
-    isPostgresDeploymentDialect,
-    lockAndReadPostgresDeploymentEnvironmentInTx,
-    resolveKnownPersonalSourceAudience,
-} from './deploymentPg17Capture';
-import { readCachedServerIdentityIdForHotPath } from '@/app/serverIdentity/serverIdentity';
+import { admitDeploymentMachinesInTx, deploymentFailure, canAdmitHostedDeployment, canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, type DeploymentAuthentication } from './deploymentAdmission';
 import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, lockDeploymentEnvironmentInTx, lockDeploymentEnvironmentsInTx, updateDeploymentEnvironmentInTx,
     type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import type { DeploymentHostedDeployAdmissionInputV1, DeploymentHostedRollbackAdmissionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -234,44 +225,8 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     executionBinding?: ExternalActionExecutionAuthorizationBindingV1,
     admitted?: { environment: AdmittedDeploymentEnvironment; repeatedReceipt: Receipt | null },
 ) {
-    const prepared = 'contentArtifactId' in input ? input : null;
-    const requestKey = input.requestKey ?? randomUUID();
-    const rollbackOfDeploymentId = 'deploymentId' in input ? input.deploymentId : null;
-    const reviewed = executionBinding?.deploymentCandidatePublication?.reviewed;
-    const pendingInput = operation === 'deploy' && 'whenBusy' in input && input.whenBusy === 'supersede' ? input : undefined;
-
-    let pg17: Awaited<ReturnType<typeof capturePostgresDeploymentCreateContextInTx>> | null = null;
-    let loaded: Awaited<ReturnType<typeof loadDeploymentEnvironmentInTx>>;
-    if (!admitted && isPostgresDeploymentDialect()) {
-        const lockedEnv = await lockAndReadPostgresDeploymentEnvironmentInTx(tx, input.environmentId);
-        if (!lockedEnv) {
-            return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.load', causeKind: 'not_found' });
-        }
-        const cachedServerId = readCachedServerIdentityIdForHotPath(process.env);
-        if (cachedServerId !== null && cachedServerId !== input.serverId) {
-            return deploymentFailure('deployment_unavailable', { phase: 'deployment.source.admission.server', causeKind: 'server_mismatch' });
-        }
-        pg17 = await capturePostgresDeploymentCreateContextInTx(tx, {
-            actorAccountId,
-            environment: lockedEnv,
-            requestKey,
-            targetLinkId: input.targetLinkId,
-            reviewedArtifactId: reviewed?.contentArtifactId,
-            rollbackOfDeploymentId: operation === 'rollback' ? rollbackOfDeploymentId : null,
-            receiptArtifactId: prepared?.contentArtifactId,
-            includeEnvArtifact: Boolean(pendingInput?.pendingDeploy),
-            authentication,
-        });
-        if (pg17.serverIdentity !== input.serverId) {
-            return deploymentFailure('deployment_unavailable', { phase: 'deployment.source.admission.server', causeKind: 'server_mismatch' });
-        }
-        const source = projectDeploymentSourceAdmissionRead(pg17.sources.get(lockedEnv.projectSourceId));
-        if (!source.ok) return source;
-        loaded = { ok: true as const, row: pg17.environment, admission: source.admission };
-    } else {
-        if (!admitted) await lockDeploymentEnvironmentInTx(tx, input.environmentId);
-        loaded = admitted?.environment ?? await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
-    }
+    if (!admitted) await lockDeploymentEnvironmentInTx(tx, input.environmentId);
+    const loaded = admitted?.environment ?? await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
     if (!loaded.ok) return loaded;
     if (!(operation === 'teardown' ? canTeardownDeploymentEnvironment(loaded.admission, loaded.row)
         : canDeployDeploymentEnvironment(loaded.admission, loaded.row))) return deploymentFailure('deployment_access_denied');
@@ -293,21 +248,23 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     } else if (hostedCredential) {
         return deploymentFailure('unsupported_action');
     }
+    const prepared = 'contentArtifactId' in input ? input : null;
     if (!prepared && (!hosted || (operation !== 'deploy' && operation !== 'rollback'))) return deploymentFailure('unsupported_action');
     const authoredIntentDigest = prepared ? undefined : deploymentIntentDigest(input);
+    const requestKey = input.requestKey ?? randomUUID();
     const actionOperationId = input.actionOperationId ?? requestKey;
     const removeEnvironment = operation === 'teardown' && 'removeEnvironment' in input && input.removeEnvironment === true;
     if (removeEnvironment && !loaded.admission.canManage) return deploymentFailure('deployment_access_denied');
+    const rollbackOfDeploymentId = 'deploymentId' in input ? input.deploymentId : null;
     const restoreBackupId = 'restoreBackupId' in input ? input.restoreBackupId ?? null : null;
     const promotedFromDeploymentId = 'sourceDeploymentId' in input ? input.sourceDeploymentId : null;
     const approvalProfileId = operation === 'deploy' && 'approvalProfileId' in input ? input.approvalProfileId ?? null : null;
+    const reviewed = executionBinding?.deploymentCandidatePublication?.reviewed;
     if (reviewed && (!prepared || !isDeepStrictEqual(projectDeploymentReviewedCandidateV1(prepared), reviewed))) {
         return deploymentFailure('deployment_conflict');
     }
     // Promotion checks the same key for source provenance under the destination lock.
-    const repeated = admitted ? admitted.repeatedReceipt
-        : pg17 ? pg17.repeated
-        : await readDeploymentReceiptByRequestKeyInTx(tx, input.environmentId, requestKey);
+    const repeated = admitted ? admitted.repeatedReceipt : await readDeploymentReceiptByRequestKeyInTx(tx, input.environmentId, requestKey);
     if (repeated) {
         // Artifact identity pins the prepared intent. Its head versions may have
         // advanced through this same receipt's signed stage writer.
@@ -325,14 +282,11 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
         }
         return receiptResult(repeated, loaded.row.revision);
     }
-    if (reviewed && (pg17 ? pg17.reviewedDuplicate
-        : Boolean(await tx.deployment.findFirst({ where: { contentArtifactId: reviewed.contentArtifactId }, select: { id: true } })))) {
+    if (reviewed && await tx.deployment.findFirst({ where: { contentArtifactId: reviewed.contentArtifactId }, select: { id: true } })) {
         return deploymentFailure('deployment_conflict');
     }
-    const link = pg17
-        ? pg17.link
-        : await tx.deploymentTargetLink.findFirst({ where: { id: input.targetLinkId, environmentId: input.environmentId },
-            include: { machines: { orderBy: { position: 'asc' } } } });
+    const link = await tx.deploymentTargetLink.findFirst({ where: { id: input.targetLinkId, environmentId: input.environmentId },
+        include: { machines: { orderBy: { position: 'asc' } } } });
     // Retired associations still identify the exact retained native resources.
     if (!link || (prepared && link.revision !== prepared.expectedTargetLinkRevision)
         || link.deletedAt && !isRetainedTeardownTarget(operation, loaded.row, link)) return deploymentFailure('deployment_conflict');
@@ -344,9 +298,8 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     }) : null;
     if (accepted && !accepted.ok) return accepted;
     if (accepted && requiresBuilder && !buildMachineId) return deploymentFailure('deployment_access_denied');
-    const busy = pg17
-        ? (pg17.busyDeploymentId ? { id: pg17.busyDeploymentId } : null)
-        : await tx.deployment.findFirst({ where: { environmentId: input.environmentId, state: { in: deploymentInProgressStates() } }, select: { id: true } });
+    const busy = await tx.deployment.findFirst({ where: { environmentId: input.environmentId, state: { in: deploymentInProgressStates() } }, select: { id: true } });
+    const pendingInput = operation === 'deploy' && 'whenBusy' in input && input.whenBusy === 'supersede' ? input : undefined;
     if (busy && !pendingInput) return { ok: false as const, error: 'deployment_in_progress' as const, deploymentId: busy.id,
         href: `/deployments/environments/${encodeURIComponent(input.environmentId)}/deployments/${encodeURIComponent(busy.id)}` };
     if ((prepared && !pendingInput && loaded.row.revision !== prepared.expectedRevision)
@@ -366,12 +319,10 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     let rollbackSource: Receipt | null = null;
     if (operation === 'rollback') {
         if (!rollbackOfDeploymentId) return deploymentFailure('deployment_invalid');
-        const source = pg17 ? pg17.rollbackSource
-            : await tx.deployment.findFirst({ where: { id: rollbackOfDeploymentId, environmentId: input.environmentId } });
+        const source = await tx.deployment.findFirst({ where: { id: rollbackOfDeploymentId, environmentId: input.environmentId } });
         if (!source || !isDeploymentRollbackSourceEligibleV1(DeploymentStateV1Schema.parse(source.state))) return deploymentFailure('deployment_conflict');
-        const lineageRows = pg17 ? pg17.lineageRows
-            : await tx.deploymentTargetLink.findMany({ where: { environmentId: input.environmentId },
-                select: { id: true, environmentId: true, predecessorTargetLinkId: true } });
+        const lineageRows = await tx.deploymentTargetLink.findMany({ where: { environmentId: input.environmentId },
+            select: { id: true, environmentId: true, predecessorTargetLinkId: true } });
         if (!getDeploymentTargetLinkLineageV1({ ...link, predecessorTargetLinkId: link.predecessorTargetLinkId ?? undefined },
             lineageRows.map(target => ({ ...target, predecessorTargetLinkId: target.predecessorTargetLinkId ?? undefined }))).has(source.targetLinkId)) {
             return deploymentFailure('deployment_conflict');
@@ -389,58 +340,21 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
             ? [{ machineId: link.machineId, installationId: link.installationId, role: 'target' as const }] : []),
         ...link.machines.filter(machine => operation !== 'teardown' || teardownMachines.includes(machine.machineId))
             .map(machine => ({ machineId: machine.machineId, installationId: machine.installationId, role: 'target' as const })),
-    ], pg17?.preloadedMachines);
+    ]);
     if (!admittedMachines.ok) return admittedMachines;
     // Batch receipt + pending environment content admissions into one Artifact header read when pendingDeploy is set.
-    let contentFailure: DeploymentFailure | null | undefined;
-    let pendingModeFailure: DeploymentFailure | null | undefined;
-    if (!hostedAdmission && prepared) {
-        const rawSource = pg17?.sources.get(loaded.row.projectSourceId);
-        const admittedSource = rawSource?.ok ? rawSource : null;
-        const receiptEval = pg17 ? evaluateCapturedDeploymentContent({
-            capture: pg17.receiptArtifact,
-            actorAccountId,
-            actorStatus: pg17.actorStatus,
-            projectSourceId: loaded.row.projectSourceId,
-            admittedSource,
-            owner: loaded.admission.owner,
-            reference: prepared,
-            expectedStoredKind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
-            access: 'write',
-            preserveOwnerMode: true,
-            ownerAccountAdminGrant: pg17.receiptOwnerAccountAdminGrant,
-        }) : { status: 'fallback' as const };
-        const pendingEval = pendingInput?.pendingDeploy
-            ? (pg17 ? evaluateCapturedDeploymentContent({
-                capture: pg17.envArtifact,
-                actorAccountId,
-                actorStatus: pg17.actorStatus,
-                projectSourceId: loaded.row.projectSourceId,
-                admittedSource,
-                owner: loaded.admission.owner,
-                reference: loaded.row,
-                expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
-                access: 'read',
-                pendingDeploy: pendingInput.pendingDeploy,
-            }) : { status: 'fallback' as const })
-            : null;
-        if (receiptEval.status === 'fallback' || pendingEval?.status === 'fallback') {
-            const contentAdmissions = await admitDeploymentStoredContentsInTx(tx, actorAccountId, loaded.admission.owner, [
-                { reference: prepared, expectedStoredKind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, preserveOwnerMode: true },
-                ...(pendingInput?.pendingDeploy ? [{
-                    reference: loaded.row,
-                    expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
-                    access: 'read' as const,
-                    pendingDeploy: pendingInput.pendingDeploy,
-                }] : []),
-            ]);
-            contentFailure = contentAdmissions[0];
-            pendingModeFailure = contentAdmissions[1];
-        } else {
-            contentFailure = receiptEval.status === 'failure' ? receiptEval.failure : null;
-            pendingModeFailure = pendingEval?.status === 'failure' ? pendingEval.failure : null;
-        }
-    }
+    const contentAdmissions = hostedAdmission || !prepared ? [] : await admitDeploymentStoredContentsInTx(tx, actorAccountId, loaded.admission.owner, [
+        { reference: prepared, expectedStoredKind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, preserveOwnerMode: true },
+        ...(pendingInput?.pendingDeploy ? [{
+            // This field belongs to the Environment, not to an independently owned
+            // Team receipt Artifact, whose Account may use a different content mode.
+            reference: loaded.row,
+            expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+            access: 'read' as const,
+            pendingDeploy: pendingInput.pendingDeploy,
+        }] : []),
+    ]);
+    const contentFailure = contentAdmissions[0];
     if (contentFailure) return contentFailure;
     let domainCollectorAudiences: ReadonlyMap<string, readonly string[]> | undefined;
     if (operation === 'teardown' && !selectiveTeardown) {
@@ -449,6 +363,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
         if (!domains.ok) return domains.error === 'unsupported_action' ? retainedDomainTeardownFailure() : domains;
         domainCollectorAudiences = domains.collectorAudiences;
     }
+    const pendingModeFailure = contentAdmissions[1];
     if (pendingModeFailure) return pendingModeFailure;
     let takePending = false;
     if (operation === 'deploy' && prepared) {
@@ -464,9 +379,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
         if ('skipped' in pending) return receiptResult(pending.skipped, loaded.row.revision);
         takePending = pending.take;
     }
-    const accountIds = (pg17
-        ? resolveKnownPersonalSourceAudience(loaded.admission.source, loaded.admission.owner, actorAccountId, pg17.actorStatus === 'active')
-        : undefined) ?? await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source]);
+    const accountIds = await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source]);
     let environmentRevision = loaded.row.revision;
     if (operation === 'promote') {
         if (!('destinationContent' in input)) return deploymentFailure('deployment_invalid');
@@ -555,37 +468,14 @@ export async function transitionDeploymentInTx(tx: Tx, actorAccountId: string, i
 ) {
     if (input.kind === 'cancel') return requestCancelDeploymentInTx(tx, actorAccountId, input, authentication, onStopAccepted);
     await lockDeploymentEnvironmentInTx(tx, input.environmentId);
-    let row: DeploymentTransitionRow | null;
-    let machine: Readonly<{
-        installationId: string | null;
-        installationPublicKey: Uint8Array | null;
-        revokedAt: Date | null;
-        replacedByMachineId: string | null;
-    }> | null;
-    let pg17Transition: Readonly<{ now: Date; serverIdentity: string | null; ownerAccountActive: boolean }> | undefined;
-    if (isPostgresDeploymentDialect()) {
-        const captured = await capturePostgresDeploymentTransitionContextInTx(tx, {
-            deploymentId: input.deploymentId,
-            environmentId: input.environmentId,
-            machineId: input.machineId,
-        });
-        row = captured.row;
-        machine = captured.machine;
-        pg17Transition = {
-            now: captured.now,
-            serverIdentity: captured.serverIdentity,
-            ownerAccountActive: captured.ownerAccountActive,
-        };
-    } else {
-        row = await readDeploymentTransitionRowInTx(tx, input);
-        machine = row ? await tx.machine.findUnique({ where: { id: input.machineId },
-            select: { installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true } }) : null;
-    }
+    const row = await readDeploymentTransitionRowInTx(tx, input);
     if (!row || row.actionOperationId !== input.actionOperationId) return deploymentFailure('deployment_unavailable', { phase: 'deployment.transition.receipt', causeKind: row ? 'access_denied' : 'not_found' });
     const acceptedExecution = readDeploymentAcceptedExecution(row);
     if (!acceptedExecution) return deploymentFailure('deployment_access_denied');
     const link = row.targetLink;
     if (link.environmentId !== input.environmentId) return deploymentFailure('deployment_conflict');
+    const machine = await tx.machine.findUnique({ where: { id: input.machineId },
+        select: { installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true } });
     const isMember = link.machines.some(member => member.machineId === input.machineId && member.installationId === input.installationId);
     const isController = acceptedExecution.controller.machineId === input.machineId
         && acceptedExecution.controller.installationId === input.installationId;
@@ -604,7 +494,7 @@ export async function transitionDeploymentInTx(tx: Tx, actorAccountId: string, i
             requestBodyDigest: computeDeploymentTransitionRequestDigestV1(body) } }, proof,
         publicKey: machine.installationPublicKey })) return deploymentFailure('deployment_access_denied');
     return await transitionAdmittedDeploymentInTx(tx, actorAccountId, row, input, {
-        acceptedExecution, isController, isMember, authentication, executionBinding, forwardManagedWebhook, pg17Transition,
+        acceptedExecution, isController, isMember, authentication, executionBinding, forwardManagedWebhook,
     });
 }
 
@@ -617,18 +507,16 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
         executionBinding?: ExternalActionExecutionAuthorizationBindingV1;
         forwardManagedWebhook?: ForwardManagedPluginWebhookOperation;
         hosted?: HostedDeploymentReceipt;
-        pg17Transition?: Readonly<{ now: Date; serverIdentity: string | null; ownerAccountActive: boolean }>;
     }>,
 ) {
-    const { acceptedExecution, isController, isMember, authentication, executionBinding, forwardManagedWebhook, hosted, pg17Transition } = authority;
+    const { acceptedExecution, isController, isMember, authentication, executionBinding, forwardManagedWebhook, hosted } = authority;
     const removeEnvironment = row.operation === 'teardown' && DeploymentTeardownDispositionV1Schema.safeParse(row.teardownProof).success;
     const removedReplay = removeEnvironment && row.state === 'succeeded' && input.state === 'succeeded';
     const link = row.targetLink.environmentId === input.environmentId ? row.targetLink : null;
     if (!link) return deploymentFailure('deployment_conflict');
     // The signed captured role owns this admitted receipt write. Grant withdrawal
     // takes effect at the next admission, without stranding its running receipt.
-    const currentServerId = pg17Transition ? pg17Transition.serverIdentity : await readCurrentServerIdentityId(process.env, tx);
-    if (currentServerId !== input.serverId) {
+    if (await readCurrentServerIdentityId(process.env, tx) !== input.serverId) {
         return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.custody.server', causeKind: 'server_mismatch' });
     }
     if (row.environment.deletedAt && row.operation !== 'teardown') {
@@ -655,9 +543,7 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
         if (!content) return deploymentFailure('deployment_conflict');
         if (!input.contentUpdate) return receiptResult(row, loaded.row.revision);
         if (row.revision !== input.expectedRevision || row.cancelRequestedAt) return deploymentFailure('deployment_conflict');
-        const accountIds = pg17Transition && loaded.owner.kind === 'account' && loaded.source.audience.length === 0
-        ? (pg17Transition.ownerAccountActive ? [loaded.owner.accountId] : [])
-        : await resolveProjectSourceAudienceInTx(tx, [loaded.source]);
+        const accountIds = await resolveProjectSourceAudienceInTx(tx, [loaded.source]);
         const updated = await updateDeploymentStoredContentInTx(tx, actorAccountId, loaded, content, input.contentUpdate,
             DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, [], accountIds);
         if (!updated.ok) return updated;
@@ -787,9 +673,7 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
     if (activatesJoining
         && !await haveDeploymentMembershipRoutesInTx(tx, { environmentId: row.environmentId,
             targetLinkId: link.id, members: joining, mode: 'join' })) return deploymentFailure('deployment_conflict');
-    const accountIds = pg17Transition && loaded.owner.kind === 'account' && loaded.source.audience.length === 0
-        ? (pg17Transition.ownerAccountActive ? [loaded.owner.accountId] : [])
-        : await resolveProjectSourceAudienceInTx(tx, [loaded.source]);
+    const accountIds = await resolveProjectSourceAudienceInTx(tx, [loaded.source]);
     const revokeAppMachines = input.teardownProof ? await prepareDeploymentAppMachineRevocationInTx(tx, {
         environmentId: loaded.row.id,
         ...(!removeEnvironment ? { targetLinkId: link.id,
@@ -813,7 +697,7 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
         && input.telemetryMachineId && input.telemetryMachineId === loaded.row.telemetryMachineId
         && input.telemetryTokenHash && input.telemetryTokenHash !== loaded.row.telemetryTokenHash
         ? { machineId: input.telemetryMachineId, tokenHash: input.telemetryTokenHash } : null);
-    const now = pg17Transition?.now ?? await readTransactionDatabaseTime(tx);
+    const now = await readTransactionDatabaseTime(tx);
     let contentUpdate = input.contentUpdate;
     if (hosted?.outcome) {
         const opened = await readPlainDeploymentReceiptContentInTx(tx, actorAccountId, loaded.owner, nextContent);

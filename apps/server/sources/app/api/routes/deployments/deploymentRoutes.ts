@@ -47,7 +47,6 @@ import { readDeploymentExecutionBindingFromRequest, readDeploymentExecutionEffec
 import { readDeploymentEnvironmentInTx, readDeploymentReceiptInTx, readDeploymentEnvironmentAccessInTx, readDeploymentApprovalEnvironmentInTx,
     readDeploymentEnvironmentControllerInTx,
     listDeploymentEnvironmentsInTx, listDeploymentReceiptsInTx, readDeploymentReceiptsBatchInTx, readDeploymentMachineReferencesInTx, readDeploymentTelemetryAssignmentsInTx } from '@/app/deployments/deploymentReadService';
-import { isPostgresDeploymentDialect } from '@/app/deployments/deploymentPg17Capture';
 import type { Fastify } from '../../types';
 import { registerEnvironmentSecretLaunchAdmissionRoute } from './environmentSecretLaunchAdmissionRoute';
 import { registerDeploymentDomainRoutes } from './deploymentDomainRoutes';
@@ -144,9 +143,8 @@ export function registerDeploymentRoutes(app: Fastify): void {
         }), inputs['deployments.domains.page']), response: responses(outputs['deployments.domains.page']) },
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send(invalid);
-        const singleStatementRead = isPostgresDeploymentDialect() && request.query.domainIds === undefined;
         const result = await inReadSnapshot(tx => listDeploymentDomainPageInTx(tx, request.userId, request.query,
-            readTeamOperationAuthenticationFromRequest(request)), singleStatementRead ? { singleStatementRead: true } : undefined);
+            readTeamOperationAuthenticationFromRequest(request)));
         return reply.code(status(result)).send(result);
     });
     app.get('/v1/deployments/data-services', {
@@ -157,7 +155,7 @@ export function registerDeploymentRoutes(app: Fastify): void {
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send(invalid);
         const result = await inReadSnapshot(tx => listDeploymentDataPageInTx(tx, request.userId, request.query,
-            readTeamOperationAuthenticationFromRequest(request)), isPostgresDeploymentDialect() ? { singleStatementRead: true } : undefined);
+            readTeamOperationAuthenticationFromRequest(request)));
         return reply.code(status(result)).send(result);
     });
 
@@ -211,9 +209,8 @@ export function registerDeploymentRoutes(app: Fastify): void {
         schema: { body: DeploymentEnvironmentAccessInputV1Schema, response: responses(DeploymentEnvironmentAccessResultV1Schema) },
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send(invalid);
-        const singleStatementRead = isPostgresDeploymentDialect() && request.body.environmentIds.length <= 16_000;
         const result = await inReadSnapshot(tx => readDeploymentEnvironmentAccessInTx(tx, request.userId, request.body,
-            readTeamOperationAuthenticationFromRequest(request)), singleStatementRead ? { singleStatementRead: true } : undefined);
+            readTeamOperationAuthenticationFromRequest(request)));
         return reply.code(status(result)).send(result);
     });
     // A scoped CI token needs this one content-free routing read before it seals
@@ -226,7 +223,7 @@ export function registerDeploymentRoutes(app: Fastify): void {
         if (request.validationError) return reply.code(400).send(invalid);
         const result = await inReadSnapshot(tx => readDeploymentEnvironmentControllerInTx(tx, request.userId,
             { ...request.query, ...request.params }, readTeamOperationAuthenticationFromRequest(request),
-            request.apiTokenPrincipal?.grant), isPostgresDeploymentDialect() ? { singleStatementRead: true } : undefined);
+            request.apiTokenPrincipal?.grant));
         return reply.code(status(result)).send(result);
     });
     app.post('/v1/deployments/targets/list', { preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
