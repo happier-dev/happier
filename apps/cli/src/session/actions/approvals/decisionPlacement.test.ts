@@ -109,4 +109,38 @@ describe('where a deciding CLI carries an approved decision', () => {
       }),
     ).toEqual({ kind: 'local' });
   });
+
+  // A person's own terminal confirmation of their own Account deletion. The
+  // effect is client-placed, so without a terminal executor it had no owner.
+  function accountDeleteAsk(origin: Readonly<Record<string, unknown>> = {}) {
+    const surface = origin.surface ?? 'cli';
+    const parsed = ApprovalRequestV2Schema.safeParse({
+      v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface }, requestedSurface: surface,
+      approval: { flow: 'deferred', result: 'required' },
+      actionId: 'account.delete', actionArgs: { serverId: 'home', accountId: 'owner' },
+      summary: 'Delete your Account on this Home',
+      executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
+        serverId: 'home', serverIdentityId: 'srv_home', accountId: 'owner',
+        actionId: 'account.delete', requestId: 'delete-request', ...origin },
+    });
+    if (!parsed.success) throw new Error(`fixture: ${parsed.error.message}`);
+    return parsed.data;
+  }
+  const terminal = { hostsMachineExecution: false, hasClientPort: false,
+    executesTerminalClientAction: (actionId: string) => actionId === 'account.delete' };
+
+  it('performs a terminal-confirmed self-deletion in the terminal that executes it', () => {
+    expect(resolveCliApprovalDecisionPlacement({ request: accountDeleteAsk(), ...terminal })).toEqual({ kind: 'local' });
+  });
+
+  it.each([
+    ['without a terminal executor', {}, { executesTerminalClientAction: undefined }],
+    ['for an automation-authority origin', { authority: 'account_automation' }, {}],
+    ['for an MCP-originated Ask', { surface: 'mcp' }, {}],
+    ['for an API-token principal origin', { principalId: 'principal-1', credentialId: 'token-1' }, {}],
+  ] as const)('keeps a client-placed deletion unavailable %s', (_label, origin, overrides) => {
+    expect(resolveCliApprovalDecisionPlacement({ request: accountDeleteAsk(origin), ...terminal, ...overrides }))
+      .toEqual({ kind: 'unavailable' });
+  });
 });

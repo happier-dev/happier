@@ -20,7 +20,7 @@ import { createDaemonPluginActionExecutor, createPluginActionExecutor, isPluginA
 import { createCommittedContributedActionSchemaReader, createCommittedInputTypeDeps } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import type { CliActionExactHomeTarget } from './createCliActionDeps';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
-import { createCliLocalServiceClientActionExecutor } from './cliActionDeps/localServices';
+import { createCliTerminalClientActionExecutor } from './cliActionDeps/terminalClientActions';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps, RuntimeActionExecute, ActionId } from '@happier-dev/protocol';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { relaysWorkflowDeploymentBackup } from './controllerDeploymentDispatch';
@@ -66,6 +66,8 @@ type CliActionExecutorParams = Parameters<typeof createCliActionExecutorHarness>
     teamCredentialUsageExport?: ActionExecutorDeps['teamCredentialUsageExport'];
     prepareLocalServiceStartApproval?: ActionExecutorDeps['prepareLocalServiceStartApproval'];
     clientActionExecute?: ActionExecutorDeps['clientActionExecute'];
+    /** Standalone terminal Account lifecycle effect; daemons keep reverse client delivery. */
+    accountLifecycleAction?: ActionExecutorDeps['accountLifecycleAction'];
     organizationPolicy?: ActionExecutorDeps['organizationPolicy'];
     machineManagedInstallationRespond?: ActionExecutorDeps['machineManagedInstallationRespond'];
     confidentialSecretFill?: ActionExecutorDeps['confidentialSecretFill'];
@@ -355,7 +357,9 @@ export function createCliActionHost(params: CliActionExecutorParams):
       ...(params.sessionActionConfirmation ? { sessionActionConfirmation: params.sessionActionConfirmation } : {}),
       ...(params.teamCredentialUsageExport ? { teamCredentialUsageExport: params.teamCredentialUsageExport } : {}),
       ...(params.machineManagedInstallationRespond ? { machineManagedInstallationRespond: params.machineManagedInstallationRespond } : {}),
-      clientActionExecute: createCliLocalServiceClientActionExecutor(params.clientActionExecute),
+      clientActionExecute: createCliTerminalClientActionExecutor(params.clientActionExecute,
+        { accountLifecycle: params.accountLifecycleAction !== undefined }),
+      ...(params.accountLifecycleAction ? { accountLifecycleAction: params.accountLifecycleAction } : {}),
       ...(params.organizationPolicy ? { organizationPolicy: params.organizationPolicy } : {}),
       ...(params.confidentialSecretFill ? { confidentialSecretFill: params.confidentialSecretFill } : {}),
       ...(params.confidentialActionInputs ? { confidentialActionInputs: params.confidentialActionInputs } : {}),

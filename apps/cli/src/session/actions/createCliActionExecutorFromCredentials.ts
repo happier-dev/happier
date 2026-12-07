@@ -184,6 +184,7 @@ import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secret
 import { createCliPersonalSavedSecretActionExecute } from '@/settings/secrets/personalSavedSecretActionHost';
 import { readApprovalRequesterDecisionV1, readLiveCliApprovalOriginScope, resolveApprovalExecutor, type ApprovalRequestV2, type StoredApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { resolveCliApprovalDecisionPlacement } from './approvals/decisionPlacement';
+import { isCliTerminalAccountLifecycleActionId } from './cliActionDeps/terminalClientActions';
 import { ExternalActionExecutionAuthorizationV1Schema, isExternalActionDeploymentWorkflowActionIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isApprovalDecisionReviewerBindingV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isMachineTerminalActionId } from '@happier-dev/protocol/actions/specs/machineTerminal';
@@ -1132,12 +1133,18 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   }
   const machineAdmissionTransport = daemonMachineAdmissionTransport ?? params.machineAdmissionTransport;
   const approvalServerApiUrl = fixedServerApiUrl ?? resolveServerHttpBaseUrl();
+  // A standalone terminal performs its person's own Account lifecycle effect;
+  // daemons and owned runtimes keep their client delivery.
+  const terminalAccountLifecycle = !configuration.isDaemonProcess && !machineAdmissionTransport
+    && !params.machineActionDirectTargetTransport && params.pluginActionExecutionOwner !== 'current_process'
+    && !params.clientActionExecute && !getDaemonClientActionExecutor(approvalServerId);
   // One placement decision for an approved replay: the pre-consent reviewer refusal
   // and the replay itself read the same answer about where (and whether) it mints.
   const resolveApprovalReplayPlacement = (request: ApprovalRequestV2 | StoredApprovalRequestV2) => resolveCliApprovalDecisionPlacement({ request,
     hostsMachineExecution: Boolean(machineAdmissionTransport || params.machineActionDirectTargetTransport
       || params.pluginActionExecutionOwner === 'current_process'),
-    hasClientPort: Boolean(params.clientActionExecute || getDaemonClientActionExecutor(approvalServerId)) });
+    hasClientPort: Boolean(params.clientActionExecute || getDaemonClientActionExecutor(approvalServerId)),
+    ...(terminalAccountLifecycle ? { executesTerminalClientAction: isCliTerminalAccountLifecycleActionId } : {}) });
   const resolveActionServerApiUrl = (): string => fixedServerApiUrl ?? resolveServerHttpBaseUrl();
   // One-shot CLI commands explicitly opt in to share one scoped identity cache across calls
   // (admitCliReportedAccountMode still runs on every hit and fresh-authority paths always hit
@@ -1350,6 +1357,13 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         credentials, serverId: approvalServerId, serverIdentityId, serverUrl: approvalServerApiUrl,
       }) } : {}),
       clientActionExecute: params.clientActionExecute ?? getDaemonClientActionExecutor(approvalServerId),
+      ...(terminalAccountLifecycle && hasStoredSessionCredentialProvenance(credentials) ? {
+        accountLifecycleAction: (async args => (await import('./cliActionDeps/accountLifecycle')).createCliAccountLifecycleAction({
+          credentials, serverId: approvalServerId, serverHttpBaseUrl: resolveActionServerApiUrl,
+          retireLocalSignIn: async signal => (await import('@/cli/commands/auth/retireActiveHomeSignIn'))
+            .retireActiveHomeSignInFor(credentials, approvalServerId, signal) })(args)
+          ) satisfies NonNullable<ActionExecutorDeps['accountLifecycleAction']>,
+      } : {}),
       confidentialSecretFill: params.confidentialSecretFill ?? getDaemonConfidentialSecretFillExecutor(approvalServerId),
       confidentialActionInputs: params.confidentialActionInputs ?? getDaemonConfidentialActionInputsExecutor(approvalServerId, savedSecretOperationContext),
       resolveSessionSecretRequestTarget: getDaemonSessionSecretRequestTargetResolver(approvalServerId),

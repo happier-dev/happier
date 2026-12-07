@@ -1,4 +1,3 @@
-import { clientActionUnavailable } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { isLocalServicePresentationActionIdV1 } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { DaemonLocalServiceLauncherOpenPreviewResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { buildLocalServiceDeclarationPreviewLandingUrlV1, DaemonLocalServicePreviewOpenOrCreateResponseV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
@@ -30,14 +29,6 @@ export type CliLocalServiceHost = Readonly<{
   withProjectHome: CliProjectAdmission['withProjectHome'];
   executionRunActionFailure: (code: string, message?: string, details?: unknown) => Readonly<{ ok: false; errorCode: string; error: string; details?: unknown }>;
 }>;
-export function createCliLocalServiceClientActionExecutor(
-  fallback?: ActionExecutorDeps['clientActionExecute'],
-): NonNullable<ActionExecutorDeps['clientActionExecute']> {
-  return async args => args.context.surface === 'cli' && args.context.authority === 'present_user'
-    && isLocalServicePresentationActionIdV1(args.actionId) ? await args.execute()
-    : fallback ? await fallback(args) : clientActionUnavailable(args.actionId);
-}
-
 function destinationUrl(target: BrowserViewTargetV1 | undefined, serverId: string): string | null {
   if (target?.kind === 'externalUrl') return target.url;
   return target?.kind === 'localServicePreview' ? buildLocalServiceDeclarationPreviewLandingUrlV1(configuration.webappUrl,

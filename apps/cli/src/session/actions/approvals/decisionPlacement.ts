@@ -1,3 +1,4 @@
+import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import {
   resolveApprovalExecutor,
   type ApprovalRequestV2,
@@ -26,15 +27,29 @@ export function resolveCliApprovalDecisionPlacement(
     hostsMachineExecution: boolean;
     /** A client port is reachable from this process for client-placed replays. */
     hasClientPort: boolean;
+    /** Client-placed Actions this terminal performs itself for its signed-in person. */
+    executesTerminalClientAction?: (actionId: string) => boolean;
   }>,
 ): CliApprovalDecisionPlacement {
   const executor = resolveApprovalExecutor(input.request);
   if (executor.kind === 'unavailable') return { kind: 'unavailable' };
   const origin = input.request.executionOriginV1;
+  // Only the person's own unsigned terminal invocation returns to a terminal
+  // executor; automation, agents, API-token principals and signed carriers keep
+  // their existing placement.
+  const terminalClientAction =
+    executor.kind === 'app' &&
+    executor.placement === 'client' &&
+    origin.surface === 'cli' &&
+    !origin.principalId &&
+    !origin.credentialId &&
+    isPresentUserHostInvocation({ ...origin, actionCaller: origin.caller }) &&
+    input.executesTerminalClientAction?.(input.request.actionId) === true;
   const remoteClientReplay =
     executor.kind === 'app' &&
     executor.placement === 'client' &&
-    !input.hasClientPort;
+    !input.hasClientPort &&
+    !terminalClientAction;
   const forwardedSessionAsk =
     executor.kind === 'app' &&
     !remoteClientReplay &&
