@@ -20,6 +20,7 @@ import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/des
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { createCredentialAccountEncryptionCurrentness, registerConnectedAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 
 // r1116a Claude Team Session controls captured 2026-11-16, with the source
 // capability supplied by the Muse catalog producer. The displayed currentValue
@@ -214,6 +215,7 @@ describe('Session Team runtime catalog', () => {
     const selectedModel = resource.providerModels[0]!;
     const home = Fastify();
     let materialOpens = 0;
+    let encryptionReads = 0;
     home.post('/v1/teams/credential-resources/entitled/list', (request, reply) => {
       const input = TeamCredentialResourceReadInputV1Schema.parse(request.body);
       expect(input.executionMachineId).toBe(worker.machineId);
@@ -226,7 +228,12 @@ describe('Session Team runtime catalog', () => {
       }
       return { resources: [resource], nextCursor: null };
     });
-    home.get('/v1/account/encryption', () => ({ mode: 'plain', updatedAt: 1 }));
+    home.get('/v1/account/encryption', () => {
+      encryptionReads++;
+      return { mode: 'plain', updatedAt: 1 };
+    });
+    home.get('/v1/account/encryption/currentness', () => ({ mode: 'plain', version: 1,
+      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
     home.post('/v2/teams/team/credential-resources/resource/direct-material', (request, reply) => {
       expect(TeamCredentialDirectMaterialOpenRequestV1Schema.parse(request.body)).toEqual({
         resourceId: resource.id, consumer: { kind: 'session', sessionId: 'session' },
@@ -247,6 +254,11 @@ describe('Session Team runtime catalog', () => {
       });
     });
     const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: 'https://home.test' });
+    const currentness = createCredentialAccountEncryptionCurrentness({ accountId: 'recipient',
+      serverBaseUrl: 'https://home.test', readToken: () => recipient.token });
+    currentness.connected({ refresh: false });
+    const unregisterCurrentness = registerConnectedAccountEncryptionCurrentness({ accountId: 'recipient',
+      token: recipient.token, serverBaseUrl: 'https://home.test' }, currentness);
     const homeDomainAction = createAccountServerActionDeps({ credentials: recipient, token: recipient.token,
       serverId: 'home', serverHttpBaseUrl: 'https://home.test' }).homeDomainAction!;
     const { kind: _kind, ...ref } = selectedModel.selection;
@@ -265,6 +277,8 @@ describe('Session Team runtime catalog', () => {
       happyHomeDir: worker.happyHomeDir, controller, resolveTrustRoots: () => [],
     });
     try {
+      await currentness.readWitness();
+      const beforeOpenEncryptionReads = encryptionReads;
       await expect(homeDomainAction({ actionId: 'teams.credentials.entitled.list',
         input: { teamId: resource.teamId, resourceId: resource.id, executionMachineId: worker.machineId, application: selectedModel.application },
         context: { surface: 'cli' },
@@ -275,12 +289,13 @@ describe('Session Team runtime catalog', () => {
       })).resolves.toMatchObject({ teamModelRow: { availability: 'available', selection: selectedModel.selection } });
       const binding = await open('recipient');
       try {
+        expect(encryptionReads - beforeOpenEncryptionReads).toBe(0);
         expect(binding.providerBinding.upstream.normalizedUrl).toBe('https://provider.test/v1');
         expect(binding.additionalRedactionValues).toContain('synthetic-provider-key');
       } finally { await binding.cleanup(); }
       await expect(open('foreign')).rejects.toMatchObject({ code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
       expect(materialOpens).toBe(1);
-    } finally { restoreHttp(); await home.close(); await worker.cleanup(); }
+    } finally { unregisterCurrentness(); currentness.dispose(); restoreHttp(); await home.close(); await worker.cleanup(); }
   });
   it.each([
     { deliveryMode: 'direct', readiness: { kind: 'limit_reached', metric: 'inference_requests', resetsAtUtc: '2026-10-29T00:00:00.000Z' }, code: null },
