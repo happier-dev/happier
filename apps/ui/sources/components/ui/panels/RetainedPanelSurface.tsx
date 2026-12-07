@@ -4,6 +4,7 @@ import { Freeze } from 'react-freeze';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { PluginSurfaceFocusEligibilityProvider, useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { resolveOverlayPointerEvents } from '@/components/ui/overlays/resolveOverlayPointerEvents';
 
 /**
  * `flow` fills the height its host gives it (a pane). `content` takes its own content's height, for a surface that sits
@@ -120,6 +121,7 @@ export const RetainedPanelSurface = React.memo((props: Readonly<{
     const [frozen, setFrozen] = React.useState(!active);
     const mode = props.mode ?? 'flow';
     const isWeb = Platform.OS === 'web';
+    const pointer = resolveOverlayPointerEvents(active ? props.activePointerEvents ?? 'auto' : 'none');
     const attachScrollRoot = useRetainedWebScroll(active, isWeb);
 
     // Activation resets both flags during render so revealing a surface costs one commit.
@@ -159,13 +161,14 @@ export const RetainedPanelSurface = React.memo((props: Readonly<{
             <WebInertView
                 ref={attachScrollRoot}
                 testID={props.testID}
-                pointerEvents={active ? props.activePointerEvents ?? 'auto' : 'none'}
+                pointerEvents={pointer.nativePointerEvents}
                 inert={isWeb && !active ? true : undefined}
                 aria-hidden={isWeb && !active ? true : undefined}
                 accessibilityElementsHidden={isWeb ? undefined : !active}
                 importantForAccessibility={isWeb ? undefined : active ? 'auto' : 'no-hide-descendants'}
                 style={[
                     StyleSheet.absoluteFillObject,
+                    pointer.webStyle,
                     {
                         opacity: active ? 1 : 0,
                         display: isWeb ? (active ? 'flex' : 'none') : 'flex',
@@ -181,13 +184,14 @@ export const RetainedPanelSurface = React.memo((props: Readonly<{
         <WebInertView
             ref={attachScrollRoot}
             testID={props.testID}
-            pointerEvents={active ? props.activePointerEvents ?? 'auto' : 'none'}
+            pointerEvents={pointer.nativePointerEvents}
             inert={isWeb && !active ? true : undefined}
             aria-hidden={isWeb && !active ? true : undefined}
             accessibilityElementsHidden={isWeb ? undefined : !active}
             importantForAccessibility={isWeb ? undefined : active ? 'auto' : 'no-hide-descendants'}
             style={[
                 mode === 'content' ? { minWidth: 0 } : { flex: 1, minHeight: 0, minWidth: 0 },
+                pointer.webStyle,
                 !active ? { display: 'none' } : null,
             ]}
         >

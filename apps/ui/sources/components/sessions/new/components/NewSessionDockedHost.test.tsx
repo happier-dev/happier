@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -285,12 +286,12 @@ describe('web shell Docked composer', () => {
   it('leaves the page outside the retained composer clickable and blocks the hidden panel', async () => {
     const { screen, input } = await openDockedDraft('Interactive composer');
     const wrapper = () => screen.findAllHostsByTestId('new-session-docked-surface')[0]!;
-    expect(wrapper().props.pointerEvents).toBe('box-none');
+    expect(StyleSheet.flatten(wrapper().props.style).pointerEvents).toBe('box-none');
     expect(input()?.props.editable).not.toBe(false);
     await act(async () => input()!.props.onChangeText('Still interactive'));
     expect(input()?.props.value).toBe('Still interactive');
     await act(async () => iconButton(screen, 'new-session-docked-collapse')[0]!.props.onPress());
-    expect(wrapper().props.pointerEvents).toBe('none');
+    expect(StyleSheet.flatten(wrapper().props.style).pointerEvents).toBe('none');
     await screen.unmount();
   });
 

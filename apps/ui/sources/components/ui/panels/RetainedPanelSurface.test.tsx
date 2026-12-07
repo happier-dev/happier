@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
+import { Platform, StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
 import { describe, expect, it } from 'vitest';
 import { createStore } from 'zustand/vanilla';
@@ -18,6 +18,31 @@ declare global {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 describe('RetainedPanelSurface', () => {
+    it.each(['absolute-overlay', 'flow', 'content'] as const)('preserves overlay hit routing through active and hidden %s surfaces on web and native', async mode => {
+        const originalPlatform = Platform.OS;
+        try {
+            for (const platform of ['web', 'ios'] as const) {
+                Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
+                const panel = (active: boolean) => <RetainedPanelSurface isActive={active} activePointerEvents="box-none" mode={mode} testID="pointer-surface"><></></RetainedPanelSurface>;
+                const tree = await renderScreen(panel(true));
+                try {
+                    for (const active of [true, false, true]) {
+                        await tree.update(panel(active));
+                        const surface = tree.findHostByTestId('pointer-surface')!;
+                        const expected = active ? 'box-none' : 'none';
+                        if (platform === 'web') {
+                            expect(StyleSheet.flatten(surface.props.style).pointerEvents).toBe(expected);
+                            expect(surface.props.pointerEvents).toBeUndefined();
+                        } else {
+                            expect(surface.props.pointerEvents).toBe(expected);
+                        }
+                    }
+                } finally { await tree.unmount(); }
+            }
+        } finally {
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
+        }
+    });
     it.each([false, true])('retains responsive measurements through hidden layouts with suspension %s', async suspendWhenHidden => {
         let initializations = 0;
         function MeasuredBody() {
@@ -68,7 +93,8 @@ describe('RetainedPanelSurface', () => {
         expect(effects).toBe(1);
         await tree.update(panel(false));
         expect(effects).toBe(0);
-        expect(tree.findHostByTestId('activity-panel')?.props.pointerEvents).toBe('none');
+        const hiddenSurface = tree.findHostByTestId('activity-panel')!;
+        expect(Platform.OS === 'web' ? StyleSheet.flatten(hiddenSurface.props.style).pointerEvents : hiddenSurface.props.pointerEvents).toBe('none');
         renders = 0;
         await act(async () => { store.setState({ value: 3 }); });
         expect(renders).toBe(0);
@@ -210,7 +236,8 @@ describe('RetainedPanelSurface', () => {
 
             const inactiveSurface = tree.findHostByTestId('retained-panel-under-test');
             if (!inactiveSurface) throw new Error('Expected the retained panel surface');
-            expect(inactiveSurface.props.pointerEvents).toBe('none');
+            expect(StyleSheet.flatten(inactiveSurface.props.style).pointerEvents).toBe('none');
+            expect(inactiveSurface.props.pointerEvents).toBeUndefined();
             expect(inactiveSurface.props.inert).toBe(true);
             expect(inactiveSurface.props['aria-hidden']).toBe(true);
             expect(tracker.unmounts).toBe(0);
@@ -226,10 +253,11 @@ describe('RetainedPanelSurface', () => {
             const activeSurface = tree.findHostByTestId('retained-panel-under-test');
             if (!activeSurface) throw new Error('Expected the retained panel surface');
             expect(activeSurface.props).toMatchObject({
-                pointerEvents: 'auto',
+                pointerEvents: undefined,
                 inert: undefined,
                 'aria-hidden': undefined,
             });
+            expect(StyleSheet.flatten(activeSurface.props.style).pointerEvents).toBe('auto');
             expect(tracker.mounts).toBe(1);
             expect(tracker.unmounts).toBe(0);
             expect(tree.findByType('FocusEligibilityProbe').props.eligible).toBe(true);
