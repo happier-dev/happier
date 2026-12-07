@@ -12383,7 +12383,7 @@ export async function startDaemonSessionControlRuntime(
               elapsedMs: Math.max(0, Date.now() - requesterStartedAt), requesterRuntimeBound: Boolean(requesterRuntime) },
             postAgentDiscussionMessage: async (request, witness, options) => await relayDiscussionAgentPublication(
               credentials, serverHttpBaseUrl, { request, witness }, options?.signal),
-            createExecutor: (getCurrentTurnWorkDepth, isCallerCurrent, postAgentDiscussionMessage, accountPluginActions) =>
+            createExecutor: (getCurrentTurnWorkDepth, isCallerCurrent, postAgentDiscussionMessage, knownExecutionPlacement) =>
               createExternalActionExecutor(
                 credentials,
                 getCurrentTurnWorkDepth,
@@ -12394,7 +12394,7 @@ export async function startDaemonSessionControlRuntime(
                 undefined,
                 undefined,
                 postAgentDiscussionMessage,
-                accountPluginActions,
+                knownExecutionPlacement,
               ),
             prepareExternalActionAuthorization: createSessionAccountActionAuthorizationPreparer(
               credentials, requesterRuntime, serverHttpBaseUrl,

@@ -33,7 +33,7 @@ import { invokeHostAdmittedSignedReviewedChildV1 } from '@happier-dev/protocol/a
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isDeploymentBackupConfigureNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { arePluginMachineMaterializationRefsEqual } from "@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1";
-import { getActionSpec } from "@happier-dev/protocol/actions/actionSpecs";
+import { getActionSpec, type ActionExecutionPlacement } from "@happier-dev/protocol/actions/actionSpecs";
 import { resolveRuntimeActionExecutionFamily } from "@happier-dev/protocol/actions/executor/dispatch";
 import { callExactMachineRpc } from "@/session/transport/rpc/machineRpc";
 import { isRpcError } from '@happier-dev/protocol/rpcErrors';
@@ -123,7 +123,15 @@ export type DaemonExternalActionExecutorFactory = (credentials: Parameters<typeo
     >[0]['getCurrentTurnWorkDepth'], isSessionActionCallerCurrent?: () => Promise<boolean>, managedAgentStartMachineId?: string, requesterRuntime?: RequesterSessionRuntimeContext | null, managedPolicyAction?: Readonly<{
       managedMachineAction?: NonNullable<ActionExecutorDeps['managedMachineAction']>;
       hostActionApprovalLifetime: NonNullable<ActionExecutorDeps['hostActionApprovalLifetime']>;
-    }>, requesterAccountContext?: RequesterAccountActionContext, sessionStopEffect?: ActionExecutorDeps['sessionStop'], postAgentDiscussionMessage?: Parameters<typeof createCliActionExecutorFromCredentials>[0]['postAgentDiscussionMessage'], accountPluginActions?: Readonly<{ accountPluginActions: true }>) => DaemonExternalActionExecutor;
+    }>, requesterAccountContext?: RequesterAccountActionContext, sessionStopEffect?: ActionExecutorDeps['sessionStop'], postAgentDiscussionMessage?: Parameters<typeof createCliActionExecutorFromCredentials>[0]['postAgentDiscussionMessage'],
+      /** The invoked Action's placement when the caller already read its descriptor; a fact, never a grant. */
+      knownExecutionPlacement?: ActionExecutionPlacement) => DaemonExternalActionExecutor;
+
+/** The placement half of the Account realm decision; credential admission stays with the factory. */
+export function offersAccountPluginRealm(actionId: string, knownExecutionPlacement?: ActionExecutionPlacement): boolean {
+  return actionId === 'action.spec.get' || actionId === 'action.spec.search'
+    || knownExecutionPlacement === undefined || knownExecutionPlacement === 'account';
+}
 
 export function createDaemonExternalActionExecution({
   readGuestHomeHostIdentity,
@@ -230,8 +238,20 @@ resolveServerFeaturesSnapshot?: () =>
     requesterAccountContext?: RequesterAccountActionContext,
     sessionStopEffect?: ActionExecutorDeps['sessionStop'],
     postAgentDiscussionMessage?: Parameters<typeof createCliActionExecutorFromCredentials>[0]['postAgentDiscussionMessage'],
-    accountPluginActions?: Readonly<{ accountPluginActions: true }>,
+    knownExecutionPlacement?: ActionExecutionPlacement,
   ): DaemonExternalActionExecutor => {
+    // The one decision for this credential's Account plugin realm. It is offered
+    // exactly where the Account owner can admit the caller: requester custody, or
+    // an admitted root for this credential's own Account (any ingress, including
+    // API tokens, whose grants Home already enforced). A foreign root keeps
+    // Machine-only dispatch. A known non-Account placement skips a redundant read.
+    const usesAccountPluginRealm = (actionId: string, context: RpcActionExecutorContext | undefined) => {
+      if (requesterAccountContext) return true;
+      const authorization = context?.externalActionExecutionAuthorization;
+      if (authorization && !readRequesterAccountActionContext(authorization)
+        && authorization.binding.accountId !== readPreviewAccountIdFromToken(credentials.token)) return false;
+      return offersAccountPluginRealm(actionId, knownExecutionPlacement);
+    };
     const invoke = async (
       actionId: Parameters<ReturnType<typeof createCliActionExecutorFromCredentials>['execute']>[0],
       input: unknown,
@@ -1462,9 +1482,9 @@ resolveServerFeaturesSnapshot?: () =>
           : {}),
         pluginActionExecutionOwner: 'current_process',
         organizationPolicy: configuration.organizationPolicy,
-        // Admitted requester custody owns portable Account Actions, including
+        // Admitted Account custody owns portable Account Actions, including
         // preparation reads before a reviewed child Action is dispatched.
-        ...(requesterAccountContext ? { accountPluginActions: true as const } : accountPluginActions),
+        ...(usesAccountPluginRealm(actionId, context) ? { accountPluginActions: true as const } : {}),
         ...(params.pluginChangeService ? { pluginChangeService: params.pluginChangeService } : {}),
         revalidatePluginActionCallerMaterialization: async (reference) => {
           const lease = await acquireDaemonPluginRuntimeRegistryLease();

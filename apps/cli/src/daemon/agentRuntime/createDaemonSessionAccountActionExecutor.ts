@@ -1,6 +1,6 @@
 import { projectSessionActionIssuerRefusal } from '@/api/externalActionIssuerRefusal';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { getActionSpec, requiresRequesterAppReview, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, requiresRequesterAppReview, resolveActionExecutionPlacementForInput, type ActionExecutionPlacement } from '@happier-dev/protocol/actions/actionSpecs';
 import { SessionSpawnNewAgentAuthoringInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { AgentStartSessionCallerV1Schema, readAgentStartCallerWorkDepthV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
@@ -133,7 +133,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
   initialStartDiagnostic?: ActionStartDiagnosticV1;
   createExecutor: (getCurrentTurnWorkDepth: (turnId?: string) => number | undefined,
     isCallerCurrent: () => Promise<boolean>, postAgentDiscussionMessage?: DiscussionAgentPublisher,
-    options?: Readonly<{ accountPluginActions: true }>) => Pick<ReturnType<typeof createActionExecutor>, 'execute' | 'prepare'>;
+    /** This operation's already-read placement; the executor owns the Account realm decision. */
+    knownExecutionPlacement?: ActionExecutionPlacement) => Pick<ReturnType<typeof createActionExecutor>, 'execute' | 'prepare'>;
   /** Existing Session RPC transport to the actual current client, with this operation's admitted witness. */
   postAgentDiscussionMessage?: (request: DiscussionAgentPublisherRequestV1, witness: SessionActionOperation['witness'],
     options?: Readonly<{ signal?: AbortSignal }>) => Promise<unknown>;
@@ -373,9 +374,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       !turnId || turnId === witness.turnId ? witness.workDepth : undefined;
     // The caller supplies no placement fact. Read the same current descriptor
     // under the actual captured requester Home before granting Machine effects.
-    let accountPluginActions = operation.actionId === 'action.spec.get' || operation.actionId === 'action.spec.search';
     if (operation.actionId === 'action.invoke') {
-      const reader = params.createExecutor(getCurrentTurnWorkDepth, isCallerCurrent, undefined, { accountPluginActions: true });
+      const reader = params.createExecutor(getCurrentTurnWorkDepth, isCallerCurrent);
       const actual = await readContributedActionExecutionPlacement(operation.input,
         request => reader.execute('action.spec.get', request, context));
       if (!actual) return { ok: false, errorCode: 'invalid_action_input', error: 'invalid_action_input' };
@@ -383,7 +383,6 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       // Account custody is the sole new override. In particular, a client
       // contribution retains the wrapper's incumbent Machine authorization.
       if (actual.placement === 'account') executionPlacement = 'account';
-      accountPluginActions = executionPlacement === 'account';
     }
     // Origin-required Session RPCs retain the authenticated source Machine
     // channel. Wrapping them in an external root loses native Session authority
@@ -657,7 +656,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         }
       : undefined;
     const executor = params.createExecutor(getCurrentTurnWorkDepth, isCallerCurrent, postAgentDiscussionMessage,
-      accountPluginActions ? { accountPluginActions: true } : undefined);
+      executionPlacement);
     // The original Home preparer verified this protected source tuple against
     // the installed Session host's proof. It is not the selected receiver: a
     // remote controller must still sign its own approvals through that receiver.
@@ -676,7 +675,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         kind: 'machine' as const, machineId: requesterHistoryWorkspace.machineId, project: requesterHistoryWorkspace,
       } } : {}),
       ...(observationSetup ? { requiredContributedActionDangerLevel: 'safe' } : {}),
-      ...(operation.actionId === ACTION_INVOKE_ACTION_ID_V1 && accountPluginActions ? {
+      ...(operation.actionId === ACTION_INVOKE_ACTION_ID_V1 && executionPlacement === 'account' ? {
         executeOrdinaryChildAction: (actionId, input, options) => {
           const parsed = StrictJsonValueSchema.safeParse(input);
           const target = options?.externalActionTarget;

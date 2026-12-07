@@ -161,7 +161,7 @@ import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/ac
 import { requirePresentUser } from '../../../../server/sources/app/api/utils/requirePresentUser';
 import { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
-import { projectAdmittedExternalActionMachineContext } from '@/daemon/externalActions/execution';
+import { offersAccountPluginRealm, projectAdmittedExternalActionMachineContext } from '@/daemon/externalActions/execution';
 import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
 import * as processIdentity from '@/daemon/processIdentity';
 
@@ -581,7 +581,8 @@ async function fixture(metadataLayout: 0 | 1 = 1, observeSubtreeQuery?: () => Pr
         return 'ok' in result ? projectSessionActionIssuerRefusal(result, storage.state.machineId, authority.signal)
           : { authorization: result.authorization, target };
       } }),
-    createExecutor: (_depth, _current, _post, options) => {
+    // Stands in for the installed factory; it reuses the factory's realm decision.
+    createExecutor: (_depth, _current, _post, placement) => { const build = (actionId: string) => {
       const accountPorts = createAccountServerActionDeps({ token, credentials, serverId,
         serverIdentityId: storage.state.homeId, serverHttpBaseUrl,
         externalActionMachineRequestPrivateKey: installation.secretKey,
@@ -605,9 +606,10 @@ async function fixture(metadataLayout: 0 | 1 = 1, observeSubtreeQuery?: () => Pr
             acquireRuntimeRegistryLease: () => clientAction.runtime.controller.acquireRuntimeRegistry(),
           }),
         } : {}),
-        ...options,
+        ...(offersAccountPluginRealm(actionId, placement) ? { accountPluginActions: true as const } : {}),
       });
-      return { execute: (actionId, input, context) => executor.execute(actionId, input,
+      return executor; };
+      return { execute: (actionId, input, context) => build(actionId).execute(actionId, input,
         { ...context, ...(bypassActionInterception ? { bypassActionInterception: true } : {}),
           ...(accountMachine?.executionRunTargetMachineId ? { executionRunTargetMachineId: accountMachine.executionRunTargetMachineId } : {}) }) };
     },
@@ -1858,12 +1860,16 @@ export function activate(api) {
       const admitted = await f.prepare(operation, sessionActionOrigin);
       return admitted && { ...admitted, verifyMachineAdmissionCurrent: isCallerCurrent };
     } } : {}),
-    createExecutor: (_depth, _current, _post, options) => ({
-      execute: (id, input, context) => createExecutor(options).execute(id, input,
-        projectAdmittedExternalActionMachineContext(context, storage.state.machineId, 'plain')),
-      prepare: (id, input, context, prepareOptions) => createExecutor(options).prepare(id, input,
-        projectAdmittedExternalActionMachineContext(context, storage.state.machineId, 'plain'), prepareOptions),
-    }),
+    // Stands in for the installed factory; it reuses the factory's realm decision.
+    createExecutor: (_depth, _current, _post, placement) => {
+      const options = (id: string) => offersAccountPluginRealm(id, placement) ? { accountPluginActions: true as const } : undefined;
+      return {
+        execute: (id, input, context) => createExecutor(options(id)).execute(id, input,
+          projectAdmittedExternalActionMachineContext(context, storage.state.machineId, 'plain')),
+        prepare: (id, input, context, prepareOptions) => createExecutor(options(id)).prepare(id, input,
+          projectAdmittedExternalActionMachineContext(context, storage.state.machineId, 'plain'), prepareOptions),
+      };
+    },
   });
   const operation = f.operation('action.invoke', { action: { pluginId, localId: 'echo' }, input: { key: 'machine' } });
   try {

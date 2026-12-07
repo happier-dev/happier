@@ -240,3 +240,65 @@ it.each(['authored', 'github', 'native-custodian-use', 'native-foreign-use', 'cl
     }
     expect(JSON.stringify(result)).not.toContain(sentinel);
 });
+
+it('runs an Account-placed plugin Action through the installed default ingress executor for its own Account only', async () => {
+    onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); boundary.control = null; });
+    const homeId = 'srv_account_placement';
+    const serverUrl = 'https://session-home.test';
+    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 0,
+        provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`, encryption: null };
+    const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
+        credentials, accountActionCredentials: credentials, requesterCredentials: credentials,
+        externalActionAccountId: 'requester', ordinaryAccountSession: true, homeServerIdentityId: homeId,
+        machineAccess: { custodianAccountId: 'requester', role: 'manage' },
+        resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId: 'machine' }),
+    });
+    const app = fastify() as unknown as AppFastify;
+    enableExternalActionHttpBody(app);
+    onTestFinished(async () => { await app.close(); });
+    const authored = await registerAuthoredAccountActionRelease(app, 'requester');
+    const restoreHttp = installAxiosFastifyAdapter({ app, origin: serverUrl });
+    onTestFinished(restoreHttp);
+    const portableHome = axios.create();
+    const readHome = vi.mocked(axios.get).getMockImplementation();
+    const writeHome = vi.mocked(axios.post).getMockImplementation();
+    const requestHome = vi.mocked(axios.request).getMockImplementation();
+    if (!readHome || !writeHome || !requestHome) throw new Error('Missing installed Home HTTP fixture');
+    const pluginPaths = new Set<string>(Object.values(PluginAvailabilityActionHttpPathsV1));
+    const isPortableRead = (url: string) => {
+        const path = new URL(url).pathname;
+        return pluginPaths.has(path) || path.startsWith('/v1/artifacts');
+    };
+    // Home is the HTTP boundary; preserve the installed fixture's ordinary routes.
+    vi.mocked(axios.get).mockImplementation((...args) => isPortableRead(String(args[0])) ? portableHome.get(...args) : readHome(...args));
+    vi.mocked(axios.post).mockImplementation((...args) => isPortableRead(String(args[0])) ? portableHome.post(...args) : writeHome(...args));
+    vi.mocked(axios.request).mockImplementation(config => isPortableRead(String(config.url)) ? portableHome.request(config) : requestHome(config));
+    const owner = h.daemon.externalActionIngressOwner;
+    if (!owner) throw new Error('Missing installed ingress');
+    const target = { kind: 'machine' as const, machineId: 'machine' };
+    const action = { pluginId: authored.pluginId, localId: 'echo' };
+    const run = async (accountId: string, actionId: 'action.invoke' | 'action.spec.search', input: unknown) => {
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: `default-ingress-${accountId}-${actionId}`, target, input });
+        // A signed root without sealed requester custody: the HTTP API / SDK / PAT ingress shape.
+        const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-root', binding: {
+            serverIdentityId: homeId, accountId, custodianAccountId: 'requester', authentication: { kind: 'account', tokenEpoch: 0 },
+            accountEncryptionMode: 'plain', actionId, requestId: envelope.requestId,
+            machineId: 'machine', installationId: h.f.installation.installationId, target,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        } });
+        return await owner.executor.execute(actionId, input, { surface: 'cli', authority: 'account_automation',
+            actionCaller: { kind: 'host' }, serverId: 'session-home', serverIdentityId: homeId, actionRequestId: envelope.requestId,
+            defaultSessionMachineId: 'machine', externalActionTarget: target, externalActionExecutionAuthorization: root,
+            // Ingress installs its Machine approval signer; a safe read never signs.
+            signExternalActionApprovalInput: () => { throw new Error('Unexpected approval signature for a safe read'); } });
+    };
+    const invoked = await run('requester', 'action.invoke', { action, input: { key: 'own-account' } });
+    expect(invoked, JSON.stringify(invoked)).toMatchObject({ ok: true, result: { key: 'own-account', surface: 'cli' } });
+    const searched = await run('requester', 'action.spec.search', { query: 'Echo personal input' });
+    expect(searched, JSON.stringify(searched)).toMatchObject({ ok: true });
+    expect(JSON.stringify(searched)).toContain(`${authored.pluginId}`);
+    // Another Account's root has no requester custody here: this Account's realm is never lent to it.
+    const foreign = await run('someone-else', 'action.invoke', { action, input: { key: 'foreign-account' } });
+    expect(foreign, JSON.stringify(foreign)).toMatchObject({ ok: false });
+    expect(JSON.stringify(foreign)).not.toContain('foreign-account');
+});
