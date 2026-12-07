@@ -70,12 +70,12 @@ can connect to Anthropic-compatible endpoints. Its
 [custom model configuration](https://www.codebuddy.ai/docs/cli/models) also
 supports OpenAI Chat Completions and Responses.
 
-Happier does not yet bind its Provider connections to CodeBuddy Sessions.
-CodeBuddy's saved model configuration can override process endpoint and key
-values; managed product configuration can also combine routing and security
-policy. Happier preserves that policy rather than clearing it to force another
-route. Configure custom models through CodeBuddy itself and select the model
-its ACP server advertises.
+You can pick a Provider connection for a CodeBuddy Session. The Session then
+starts on that connection's endpoint, key and the model you chose, and the model
+or environment settings saved in CodeBuddy do not send it somewhere else.
+Connections CodeBuddy cannot use, such as ones without a bearer key, show as
+unavailable. To use an endpoint Happier does not offer, configure custom models
+through CodeBuddy itself and select the model its ACP server advertises.
 
 ## When it goes wrong
 
