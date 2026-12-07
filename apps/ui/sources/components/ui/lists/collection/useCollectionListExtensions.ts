@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { CollectionField } from '@happier-dev/plugin-ui';
-import { admitPluginListFilterFieldV1, admitPluginListFilterFieldValueV1, type AdmittedPluginListFilterFieldV1 } from '@happier-dev/plugin-sdk/ui';
+import { admitPluginListFilterFieldV1, admitPluginListFilterFieldValueV1, type AdmittedPluginListFilterFieldV1 } from '@happier-dev/protocol/collections/filter/pluginListFilterFieldV1';
 import type { PluginCollectionListExtensionV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import { useAppShellCollectionListExtensionProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';

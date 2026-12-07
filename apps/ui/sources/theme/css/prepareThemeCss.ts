@@ -1,5 +1,4 @@
-import { isThemeSurfaceAddress, THEME_SURFACE_REGISTRY } from '@happier-dev/plugin-sdk/ui';
-import type { SurfaceAddress } from '@happier-dev/plugin-sdk/ui';
+import { isThemeSurfaceAddress, THEME_SURFACE_REGISTRY, type SurfaceAddress } from '@happier-dev/plugin-sdk/ui/theme-surfaces';
 import { convertNativeDeclaration } from './nativeDeclarations';
 import type { NativeDeclarationStyle } from './nativeDeclarations';
 import { decodeThemeCssEscapes, resolveThemeCssResourceAtRule, themeCssResourceRejection, type ThemeCssKind } from './themeCssResourcePolicy';

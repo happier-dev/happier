@@ -40,9 +40,13 @@ const ENGINE_CHANGED: ReadonlySet<SessionAuthoringFieldId> = new Set([
  * Who runs the step besides its engine (the composer's chips: service, permissions, approvals): always at the
  * card's foot, quiet while inherited and marked once the step changes them (owner 11-17, WF-REDESIGN-1116).
  */
-const FOOT_SESSION_FIELDS: readonly SessionAuthoringFieldId[] = Object.freeze(
-  SESSION_COMPOSER_CHIP_FIELDS.filter((field) => !(WORKFLOW_ENGINE_FIELD_IDS as readonly string[]).includes(field)),
-);
+let cachedFootSessionFields: readonly SessionAuthoringFieldId[] | null = null;
+function readFootSessionFields(): readonly SessionAuthoringFieldId[] {
+  cachedFootSessionFields ??= Object.freeze(
+    SESSION_COMPOSER_CHIP_FIELDS.filter((field) => !(WORKFLOW_ENGINE_FIELD_IDS as readonly string[]).includes(field)),
+  );
+  return cachedFootSessionFields;
+}
 
 /** The Session fields a step sets itself, other than its engine: each is a marked chip at its card's foot. */
 export function listWorkflowStepSessionChanges(
@@ -150,10 +154,10 @@ export function WorkflowStepOptionChips(
 ): React.ReactElement {
   const changedFields = React.useMemo(() => listWorkflowStepSessionChanges(props.step), [props.step]);
   const changedSet = React.useMemo(() => new Set(changedFields), [changedFields]);
-  const sessionFields = React.useMemo(
-    () => [...FOOT_SESSION_FIELDS, ...changedFields.filter((field) => !FOOT_SESSION_FIELDS.includes(field))],
-    [changedFields],
-  );
+  const sessionFields = React.useMemo(() => {
+    const footFields = readFootSessionFields();
+    return [...footFields, ...changedFields.filter((field) => !footFields.includes(field))];
+  }, [changedFields]);
   const workspaceChange = props.changes.find((change) => change.id === 'workspace');
   const latest = React.useRef(props.onChangeExecutionField);
   latest.current = props.onChangeExecutionField;

@@ -8,7 +8,7 @@ import type { Metadata } from '@happier-dev/session-core/state';
 
 import { resolvePath } from '@/utils/path/pathUtils';
 
-import { formatMCPTitle } from '@/components/tools/renderers/system/MCPToolView';
+import { formatMCPTitle } from '@/components/tools/renderers/system/mcpToolTitle';
 import { t } from '@/text';
 
 type PendingRequestTool = Readonly<{

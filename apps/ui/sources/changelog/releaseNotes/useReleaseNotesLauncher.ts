@@ -2,8 +2,22 @@ import * as React from 'react';
 import { useRouter } from 'expo-router';
 
 import { Modal } from '@/modal';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+import type { ReleaseNotesStorySurfaceProps } from '@/components/changelog/releaseNotes/ReleaseNotesStorySurface';
 
-import { ReleaseNotesStorySurface } from '@/components/changelog/releaseNotes';
+const LazyReleaseNotesStorySurface = retryableLazy(() =>
+    import('@/components/changelog/releaseNotes/ReleaseNotesStorySurface').then((module) => ({
+        default: module.ReleaseNotesStorySurface,
+    })),
+);
+
+function ReleaseNotesStoryModalSurface(props: ReleaseNotesStorySurfaceProps) {
+    return React.createElement(
+        React.Suspense,
+        { fallback: null },
+        React.createElement(LazyReleaseNotesStorySurface, props),
+    );
+}
 
 import { isReleaseNotesStoryCardsEnabled } from './featureGate';
 import { resolveReleaseNotesLaunchOutcome } from './launchPolicy';
@@ -41,7 +55,7 @@ export function useReleaseNotesLauncher(): UseReleaseNotesLauncherResult {
         };
 
         modalId = Modal.show({
-            component: ReleaseNotesStorySurface,
+            component: ReleaseNotesStoryModalSurface,
             phonePresentation: 'sheet',
             onRequestClose: markSeenAndClose,
             props: {

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Platform, StyleProp, View, ViewStyle } from 'react-native';
 import { HappierPressable, type HappierPressableProps, HappierSurfaceGradientLayer, happierMaterialGradient, useHappierMaterialColorResolver, resolveThemeSurfaceAddress, resolveHappierThemeSurfaceStyle, useHappierThemeSurfaceOverridesEnabled, useThemeSurfaceInspectionBinding } from '@happier-dev/plugin-ui/presentation';
-import { themeSurfaceDataSet, type SurfaceAddress } from '@happier-dev/plugin-sdk/ui';
+import { themeSurfaceDataSet, type SurfaceAddress } from '@happier-dev/plugin-sdk/ui/theme-surfaces';
 
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { normalizeNodeForView } from '@/components/ui/rendering/normalizeNodeForView';

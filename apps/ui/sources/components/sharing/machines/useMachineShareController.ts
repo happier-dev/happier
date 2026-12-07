@@ -11,7 +11,6 @@ import { MachineAccessGrantsListResponseV1Schema, MachineAccessRefusalV1Schema, 
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { createActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { presentActionApproval } from '@/components/approvals/actionApprovalPresentation';
-import { confirmActionReview } from '@/components/approvals/ActionConfirmationReview';
 import { sessionAccessSubjectKey } from '@/components/sessions/access/projectSessionAccessEditorSnapshot';
 import { useSessionAccessDirectory } from '@/components/sessions/access/useSessionAccessDirectory';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -154,6 +153,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
                 t(grant.data.level === 'admin' ? 'machines.sharing.manage' : 'machines.sharing.use')}`,
                 trust.lead, trust.detail].join('\n\n');
         }
+        const { confirmActionReview } = await import('@/components/approvals/ActionConfirmationReview');
         return confirmActionReview({ actionId, actionArgs: input, preview,
             principalNames: new Map(names.current),
             title: presentation.title ?? t('approvals.untitled'), summary: message,

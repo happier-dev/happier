@@ -30,7 +30,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { resolveConfiguredAcpAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { useActiveServerAccountScope, useSetting } from '@/sync/domains/state/storage';
-import { openAgentAddModal, type OpenAgentAddModalParams } from '../add/agentAddModalConfig';
+import type { OpenAgentAddModalParams } from '../add/agentAddModalConfig';
 import { buildAgentCollection, filterAgentCollectionByQuery, isCommandAgentDefinition, resolveAgentRowAttention, resolveSelectedAgentCollectionId, type AgentCollectionRow } from './agentCollectionModel';
 import { CollectionIndexRow } from '@/components/ui/lists/collection/CollectionIndexRow';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
@@ -114,8 +114,12 @@ const ADD_AGENT_MENU_MAX_WIDTH_PX = 384;
  */
 export function useOpenAgentBrowse() {
     const callbacks = useAgentAddContinuations();
-    return React.useCallback((seed?: Readonly<Pick<OpenAgentAddModalParams, 'initialModeKey' | 'sourceId' | 'query' | 'initialSelection'>>) =>
-        openAgentAddModal({ ...seed, ...callbacks }), [callbacks]);
+    return React.useCallback((seed?: Readonly<Pick<OpenAgentAddModalParams, 'initialModeKey' | 'sourceId' | 'query' | 'initialSelection'>>) => {
+        fireAndForget(
+            import('../add/agentAddModalConfig').then((module) => module.openAgentAddModal({ ...seed, ...callbacks })),
+            { tag: 'AgentCollectionList.openAgentAddModal' },
+        );
+    }, [callbacks]);
 }
 
 /** The same native continuation routes for the Add dialog and a Store listing. */

@@ -4,7 +4,7 @@ import { SessionQuestionHandlerV1Schema, type SessionQuestionHandlerV1 } from '@
 
 import { knownTools } from '@/components/tools/catalog';
 import { inferToolNameForRendering } from '@/components/tools/normalization/policy/toolNameInference';
-import { formatMCPTitle, formatMCPToolSubtitle } from '@/components/tools/renderers/system/MCPToolView';
+import { formatMCPTitle, formatMCPToolSubtitle } from '@/components/tools/renderers/system/mcpToolTitle';
 import { t } from '@/text';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveAskUserQuestionAnsweredByLabel } from '@/components/tools/renderers/workflow/askUserQuestionCardState';
@@ -12,7 +12,11 @@ import { resolveToolDisplayTitle } from '@happier-dev/session-core/tools';
 import type { KnownToolDefinition } from '@/components/tools/catalog/_types';
 import { resolveToolWorkKind } from './toolWorkKind';
 
-const KNOWN_TOOL_KEYS = Object.keys(knownTools);
+let cachedKnownToolKeys: string[] | null = null;
+function readKnownToolKeys(): string[] {
+    cachedKnownToolKeys ??= Object.keys(knownTools);
+    return cachedKnownToolKeys;
+}
 
 export type ToolHeaderTextPresentation = Readonly<{
     normalizedToolName: string;
@@ -112,7 +116,7 @@ export function resolveToolHeaderTextPresentation(params: {
         toolName: tool.name,
         toolInput: tool.input,
         toolDescription: tool.description,
-        knownToolKeys: KNOWN_TOOL_KEYS,
+        knownToolKeys: readKnownToolKeys(),
     });
     const normalizedToolName = inferred.normalizedToolName;
     const usedInferenceFallback = inferred.source !== 'original' && inferred.normalizedToolName !== tool.name;

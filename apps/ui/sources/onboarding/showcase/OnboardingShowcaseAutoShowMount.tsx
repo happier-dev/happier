@@ -5,8 +5,23 @@ import { useAuth } from '@/auth/context/AuthContext';
 import { isHomeArrivalSettled, subscribeHomeArrival } from '@/components/hub/homeArrival';
 import { getCurrentReleaseId } from '@/changelog/releaseNotes/manifestRuntime';
 import { setLastSeenReleaseId } from '@/changelog/releaseNotes/storage';
-import { OnboardingShowcaseStorySurface } from '@/components/onboarding/showcase';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+import type { OnboardingShowcaseStorySurfaceProps } from '@/components/onboarding/showcase/OnboardingShowcaseStorySurface';
 import { Modal, useModal } from '@/modal';
+
+const LazyOnboardingShowcaseStorySurface = retryableLazy(() =>
+    import('@/components/onboarding/showcase/OnboardingShowcaseStorySurface').then((module) => ({
+        default: module.OnboardingShowcaseStorySurface,
+    })),
+);
+
+function OnboardingShowcaseStoryModalSurface(props: OnboardingShowcaseStorySurfaceProps) {
+    return (
+        <React.Suspense fallback={null}>
+            <LazyOnboardingShowcaseStorySurface {...props} />
+        </React.Suspense>
+    );
+}
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { getPendingTerminalConnect } from '@/sync/domains/pending/pendingTerminalConnect';
 import { usePendingSetupIntent } from '@/components/onboarding/state/usePendingSetupIntent';
@@ -82,7 +97,7 @@ function ShowcaseHomeObserver({ showcase, setCompleted }: Readonly<{
         };
 
         modalId = Modal.show({
-            component: OnboardingShowcaseStorySurface,
+            component: OnboardingShowcaseStoryModalSurface,
             phonePresentation: 'sheet',
             onRequestClose: markSeenAndClose,
             props: {
