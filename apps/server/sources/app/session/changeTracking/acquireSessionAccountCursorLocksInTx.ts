@@ -1,3 +1,4 @@
+import { isSessionCollaborationEnabled } from '@/app/session/access/sessionAccess';
 import { resolveCurrentSessionRecipientAccountIdsBySessionInTx } from '@/app/session/access/sessionRecipients';
 import {
   getTransactionContext,
@@ -128,22 +129,151 @@ export async function readSessionAccountCursorAudienceInTx(
   return { projectionSessionIds, accountIds };
 }
 
+type PostgresCursorAudienceGrant = Readonly<{
+  principalKind: string;
+  accountId: string | null;
+}>;
+
+type PostgresCursorAudienceRow = Readonly<{
+  sessionId: string;
+  ownerAccountId: string | null;
+  grants: readonly PostgresCursorAudienceGrant[] | null;
+}>;
+
+const POSTGRES_CURSOR_AUDIENCE_SINGLE_STATEMENT_MAX_SESSIONS = 500;
+
+/**
+ * Single-statement MVCC audience discovery for PostgreSQL pre-transaction lock
+ * preparation: collapses SessionFollowEdge + Session + SessionShare into one
+ * atomic pooled read without opening an interactive REPEATABLE READ transaction.
+ * Returns null whenever any collective (team/group) grant is present so the
+ * caller falls back to the full repeatable-read membership census.
+ */
+async function readSingleStatementPostgresCursorAudience(
+  seedSessionIds: readonly string[],
+  additionalAccountIds: readonly string[],
+): Promise<Readonly<{
+  projectionSessionIds: readonly string[];
+  accountIds: readonly string[];
+}> | null> {
+  const collaborationEnabled = isSessionCollaborationEnabled();
+  const rows = await inReadSnapshot(
+    (tx) =>
+      typeof tx.$queryRawUnsafe === 'function'
+        ? tx.$queryRawUnsafe<PostgresCursorAudienceRow[]>(
+            `WITH seed_ids AS (
+           SELECT unnest($1::text[]) AS id
+         ),
+         edges AS (
+           SELECT "sourceSessionId", "destinationSessionId"
+           FROM "SessionFollowEdge"
+           WHERE "sourceSessionId" = ANY($1::text[])
+              OR "sourceExecutionRunSessionId" = ANY($1::text[])
+              OR ("relation" = 'manager' AND "destinationSessionId" = ANY($1::text[]))
+         ),
+         proj_ids AS (
+           SELECT id FROM seed_ids
+           UNION
+           SELECT "destinationSessionId" AS id FROM edges
+           UNION
+           SELECT "sourceSessionId" AS id FROM edges WHERE "sourceSessionId" IS NOT NULL
+         )
+         SELECT
+           p.id AS "sessionId",
+           s."accountId" AS "ownerAccountId",
+           CASE WHEN s."id" IS NULL THEN '[]'::jsonb ELSE COALESCE(
+             (SELECT jsonb_agg(jsonb_build_object(
+               'principalKind', g."principalKind",
+               'accountId', g."sharedWithUserId"
+             ))
+              FROM "SessionShare" g
+              LEFT JOIN "Team" t ON t."id" = g."teamId"
+              LEFT JOIN "TeamGroup" tg ON tg."id" = g."teamGroupId"
+              LEFT JOIN "Team" tgt ON tgt."id" = tg."teamId"
+              WHERE g."sessionId" = p.id
+                AND (
+                  g."principalKind" = 'account'
+                  OR ($2::boolean AND g."principalKind" = 'team' AND t."archivedAt" IS NULL)
+                  OR ($2::boolean AND g."principalKind" = 'group' AND tg."archivedAt" IS NULL AND tgt."archivedAt" IS NULL)
+                )
+             ),
+             '[]'::jsonb
+           ) END AS "grants"
+         FROM proj_ids p
+         LEFT JOIN "Session" s ON s."id" = p.id`,
+            seedSessionIds,
+            collaborationEnabled,
+          )
+        : Promise.resolve(null),
+    { singleStatementRead: true },
+  );
+  if (!Array.isArray(rows)) return null;
+  const projectionSessionIds = new Set<string>(seedSessionIds);
+  const accountIds = new Set<string>(additionalAccountIds);
+  for (const row of rows) {
+    projectionSessionIds.add(row.sessionId);
+    if (typeof row.ownerAccountId === 'string' && row.ownerAccountId.length > 0) {
+      accountIds.add(row.ownerAccountId);
+    }
+    const grants = Array.isArray(row.grants) ? row.grants : [];
+    for (const grant of grants) {
+      if (grant.principalKind === 'team' || grant.principalKind === 'group') {
+        return null;
+      }
+      if (grant.principalKind === 'account' && typeof grant.accountId === 'string' && grant.accountId.length > 0) {
+        accountIds.add(grant.accountId);
+      }
+    }
+  }
+  return {
+    projectionSessionIds: [...projectionSessionIds].sort(),
+    accountIds: [...accountIds].sort(),
+  };
+}
+
 /** Discover outside the mutation snapshot; each attempt locks that one census. */
 export async function prepareSessionAccountCursorLocks(
   sessionIds: readonly string[],
   additionalAccountIds: readonly string[] = [],
   options?: SessionAccountCursorLockOptions,
 ): Promise<(tx: Tx) => Promise<void>> {
-  if (getDbProviderFromEnv(process.env, 'postgres') === 'sqlite')
-    return async () => {};
-  const audience = await inReadSnapshot((tx) =>
-    readSessionAccountCursorAudienceInTx(
-      tx,
-      sessionIds,
-      additionalAccountIds,
-      options,
-    ),
+  const dialect = resolveDbSqlDialect(
+    getDbProviderFromEnv(process.env, 'postgres'),
   );
+  if (dialect === 'sqlite')
+    return async () => {};
+  const ids = [...new Set(sessionIds)].sort();
+  let fastAudience: Readonly<{
+    projectionSessionIds: readonly string[];
+    accountIds: readonly string[];
+  }> | null = null;
+  if (
+    dialect === 'postgres' &&
+    !options?.includeLifecyclePublications &&
+    !options?.readAdditionalAccountIdsInTx &&
+    ids.length <= POSTGRES_CURSOR_AUDIENCE_SINGLE_STATEMENT_MAX_SESSIONS
+  ) {
+    fastAudience =
+      ids.length === 0
+        ? {
+            projectionSessionIds: [],
+            accountIds: [...new Set(additionalAccountIds)].sort(),
+          }
+        : await readSingleStatementPostgresCursorAudience(
+            ids,
+            additionalAccountIds,
+          );
+  }
+  const audience =
+    fastAudience ??
+    (await inReadSnapshot((tx) =>
+      readSessionAccountCursorAudienceInTx(
+        tx,
+        sessionIds,
+        additionalAccountIds,
+        options,
+      ),
+    ));
   return async (tx) => {
     await fenceSessionAccountCursorAudienceInTx(
       tx,

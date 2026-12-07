@@ -1,17 +1,20 @@
 import type { PendingSessionRowChangeHintV1 } from '@happier-dev/protocol/sessions/board/changeHint';
 import { buildPendingChangedUpdate, eventRouter } from '@/app/events/eventRouter';
 import {
-    loadSessionTranscriptPublicationRecipientProjection,
+    SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT,
     projectSessionTranscriptPublicationPendingProjection,
 } from '@/app/session/sessionTranscriptPublicationPolicy';
+import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
+import { ExecutionRunIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
 import { log } from '@/utils/logging/log';
 import { mapPendingActivationAuthorization, readPendingActivationTargetsInTx, type PendingActivationTarget } from './pendingActivationAuthorization';
 import { SESSION_ACCESS_SESSION_BATCH_SIZE } from '@/app/session/access/sessionAccess';
 import type { ParticipantExecutionRunRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
-import { inReadSnapshot, type Tx } from '@/storage/inTx';
+import { getDbProviderFromEnv } from '@/config/databaseProvider';
+import { db } from '@/storage/db';
+import { inTx, type Tx } from '@/storage/inTx';
 import { readPendingManagedWakeTargetInTx } from '@/app/machines/managed/managedWake';
-import { listQueuedExecutionRunPendingTargetsForSessions } from '@/app/session/pending/queuedExecutionRunPendingTargets';
 import { PendingActivationRequestedEphemeralV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 export function buildPendingActivationRequestHint(
@@ -30,11 +33,16 @@ type PendingActivationPublicationState = Readonly<{
     target: PendingActivationTarget | undefined;
 }>;
 
+function readSnapshotIsolationLevel(): 'RepeatableRead' | 'Serializable' {
+    return getDbProviderFromEnv(process.env, 'postgres') === 'postgres' ? 'RepeatableRead' : 'Serializable';
+}
+
 async function loadPendingActivationPublicationState(sessionId: string): Promise<PendingActivationPublicationState> {
-    return inReadSnapshot(async tx => {
-        const { publications, targets } = await readPendingActivationPublicationsInTx(tx, [sessionId]);
+    return inTx(async tx => {
+        const reader = tx.session ? tx : db;
+        const { publications, targets } = await readPendingActivationPublicationsInTx(reader, [sessionId]);
         return { publication: publications.get(sessionId) ?? null, target: targets.get(sessionId) };
-    });
+    }, { readOnly: true, isolationLevel: readSnapshotIsolationLevel() });
 }
 
 export async function loadPendingActivationPublicationInTx(tx: Tx, sessionId: string) {
@@ -90,19 +98,46 @@ export async function emitPendingChanged(params: {
     activationTarget?: PendingActivationTarget;
 }): Promise<void> {
     if (params.recipientCursors.length === 0 && !params.activationTarget) return;
-    const sessionRead = loadSessionTranscriptPublicationRecipientProjection(params.sessionId);
-    const [session, activationState, ownerRunTargets] = await Promise.all([
-        sessionRead,
-        loadPendingActivationPublicationState(params.sessionId),
-        // The feed hint's owner-scoped projection, pushed so the owner's hosting process needs no
-        // feed read to learn its queued Execution Run targets. Only the Session owner receives it.
-        sessionRead.then(row => row
-            ? listQueuedExecutionRunPendingTargetsForSessions({ accountId: row.accountId, sessionIds: [params.sessionId] })
-            : []),
-    ]);
+    if (typeof params.sessionId !== 'string' || !params.sessionId) return;
+    // Capture publication facts, activation state, and queued Execution Run targets in one
+    // single-statement read without pinning a second interactive transaction on the common
+    // non-waiting path. Only a waiting activation opens a repeatable read snapshot to pair
+    // the Session row with its admitted target.
+    const session = await inTx(tx => (tx.session ? tx : db).session.findUnique({
+        where: { id: params.sessionId },
+        select: withSessionContentSelect({
+            ...SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT,
+            id: true,
+            pendingActivationRequestId: true,
+            pendingActivationRequestedAt: true,
+            pendingActivationStatus: true,
+            pendingActivationFailureCode: true,
+            pendingActivationManagedTarget: true,
+            pendingMessages: {
+                where: { status: 'queued', targetExecutionRunId: { not: null } },
+                orderBy: [{ position: 'asc' }],
+                select: { targetExecutionRunId: true },
+            },
+        }),
+    }).then(decodeSessionStoredContent), {
+        readOnly: true,
+        singleStatementRead: true,
+        isolationLevel: readSnapshotIsolationLevel(),
+    });
     if (!session) return;
+    const mappedActivation = mapPendingActivationAuthorization(session);
+    const activationState: PendingActivationPublicationState = mappedActivation?.status === 'waiting'
+        ? await loadPendingActivationPublicationState(params.sessionId)
+        : { publication: mappedActivation ?? null, target: undefined };
     const pendingActivationAuthorization = activationState.publication;
-    const pendingExecutionRunIds = ownerRunTargets.map(target => target.runId);
+    const seenRunIds = new Set<string>();
+    const pendingExecutionRunIds: string[] = [];
+    for (const row of session.pendingMessages ?? []) {
+        const parsed = ExecutionRunIdSchema.safeParse(row.targetExecutionRunId);
+        if (!parsed.success || seenRunIds.has(parsed.data)) continue;
+        seenRunIds.add(parsed.data);
+        pendingExecutionRunIds.push(parsed.data);
+    }
     const rawProjection = {
         pendingCount: params.pendingCount,
         ...(typeof params.pendingBlockedCount === 'number' ? { pendingBlockedCount: params.pendingBlockedCount } : {}),
@@ -212,7 +247,10 @@ async function publishPendingActivationHint(
     }
     const controllerPublication = params.activationTarget.managedControllerPublication;
     if (!controllerPublication) return;
-    const managedWakeTargetV1 = await inReadSnapshot(tx => readPendingManagedWakeTargetInTx(tx, params.sessionId));
+    const managedWakeTargetV1 = await inTx(
+        tx => readPendingManagedWakeTargetInTx(tx.session ? tx : db, params.sessionId),
+        { readOnly: true, isolationLevel: readSnapshotIsolationLevel() },
+    );
     if (managedWakeTargetV1) eventRouter.emitUpdate({
         userId: controllerPublication.accountId,
         payload: buildPendingChangedUpdate({ sessionId: params.sessionId, pendingCount: params.pendingCount,

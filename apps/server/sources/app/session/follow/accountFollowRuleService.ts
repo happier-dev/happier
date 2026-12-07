@@ -11,6 +11,10 @@ import { SESSION_FOLLOW_ZERO_FRONTIER_V1, type SessionFollowFrontierV1 } from '@
 import type { FollowReceiverRefV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { listReservedAccountScopedKvRowsInTx, readReservedAccountScopedKvRowInTx, mutateReservedAccountScopedKvRowInTx,
     type ReservedAccountScopedKvRowDomain, type ReservedAccountScopedKvRowFailure } from '@/app/kv/reservedAccountScopedKvRow';
+import { decodeAccountScopedKvJson } from '@/app/kv/accountScopedKv';
+import { deriveAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountContentKeyAdmission';
+import { getActivePrismaRuntime } from '@/storage/prisma';
+import { getDbProviderFromEnv, resolveDbSqlDialect } from '@/config/databaseProvider';
 import { resolveEffectiveSessionAccess } from '@/app/session/access/sessionAccess';
 import { mayInjectSessionContextForSourcesInTx } from '@/app/session/access/sessionContextInjection';
 import { readSessionMessageSeqBeforeInTx } from '@/app/session/messages/readSessionMessageSeqBeforeInTx';
@@ -72,20 +76,129 @@ async function admitAccount(tx: Tx, input: ProjectionScope): Promise<SessionFoll
     return accountActive ? null : 'account_inactive';
 }
 
+type JoinedAccountFollowRuleRow = Readonly<{
+    status: string;
+    encryptionMode: string;
+    publicKey: string | null;
+    contentPublicKey: Uint8Array | null;
+    contentPublicKeySig: Uint8Array | null;
+    kvKey: string | null;
+    kvVersion: number | bigint | null;
+    kvValue: Uint8Array | null;
+    kvCreatedAt: Date | string | number | bigint | null;
+}>;
+
+const FOLLOW_RULE_PREFIX_UPPER_BOUND =
+    SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1.slice(0, -1)
+    + String.fromCharCode(SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1.charCodeAt(SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1.length - 1) + 1);
+
+function toFollowRuleCreatedAtDate(value: Date | string | number | bigint): Date {
+    if (value instanceof Date) return value;
+    return new Date(typeof value === 'bigint' ? Number(value) : value);
+}
+
+/**
+ * Single-query Account admission + encryption currentness + Follow rule KV census.
+ * Replaces three sequential reads (Account.status, Account encryption fields, UserKVStore.findMany)
+ * on the hot session read-batch and session listing paths across PostgreSQL, SQLite, and MySQL.
+ */
+async function tryReadJoinedAccountFollowRuleProjectionRowsInTx(
+    tx: Tx,
+    input: ProjectionScope,
+): Promise<Readonly<{ handled: true; value: AccountFollowRuleProjectionRows }> | Readonly<{ handled: false }>> {
+    if (typeof tx.$queryRaw !== 'function') return { handled: false };
+    const prisma = getActivePrismaRuntime();
+    const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
+    const quote = dialect === 'mysql' ? '`' : '"';
+    const identifier = (name: string) => prisma.raw(`${quote}${name}${quote}`);
+    const prefixPredicate = dialect === 'sqlite'
+        ? prisma.sql`kv.${identifier('key')} >= ${SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1} AND kv.${identifier('key')} < ${FOLLOW_RULE_PREFIX_UPPER_BOUND}`
+        : prisma.sql`kv.${identifier('key')} LIKE ${`${SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1}%`}`;
+    const rawRows = await tx.$queryRaw<JoinedAccountFollowRuleRow[]>(prisma.sql`
+        SELECT
+            CAST(a.${identifier('status')} AS ${prisma.raw(dialect === 'mysql' ? 'CHAR' : 'TEXT')}) AS ${identifier('status')},
+            a.${identifier('encryptionMode')},
+            a.${identifier('publicKey')},
+            a.${identifier('contentPublicKey')},
+            a.${identifier('contentPublicKeySig')},
+            kv.${identifier('key')} AS ${identifier('kvKey')},
+            kv.${identifier('version')} AS ${identifier('kvVersion')},
+            kv.${identifier('value')} AS ${identifier('kvValue')},
+            kv.${identifier('createdAt')} AS ${identifier('kvCreatedAt')}
+        FROM ${identifier('Account')} a
+        LEFT JOIN ${identifier('UserKVStore')} kv
+            ON kv.${identifier('accountId')} = a.${identifier('id')}
+            AND ${prefixPredicate}
+        WHERE a.${identifier('id')} = ${input.accountId}
+        ORDER BY kv.${identifier('key')} ASC
+    `);
+    if (!Array.isArray(rawRows)) return { handled: false };
+    const first = rawRows[0];
+    if (!first) return { handled: true, value: null };
+    const accountActive = input.collectiveAccessSnapshot?.accountActive ?? isActiveHomeAccountStatus(first.status);
+    if (!accountActive) return { handled: true, value: null };
+    const currentness = deriveAccountEncryptionCurrentnessFromRow(first);
+    if (currentness.status !== 'ready') {
+        return { handled: true, value: { status: 'account-inconsistent', reason: currentness.reason } };
+    }
+    const mode = currentness.currentness.encryptionMode;
+    const rows: Array<{ physicalKey: string; revision: number; envelope: SessionFollowRuleStoredRowV1 | null }> = [];
+    for (const row of rawRows) {
+        if (row.kvKey === null || !row.kvKey.startsWith(SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1)) continue;
+        let envelope: SessionFollowRuleStoredRowV1 | null = null;
+        if (row.kvValue !== null) {
+            let decoded: unknown;
+            try {
+                decoded = decodeAccountScopedKvJson(row.kvValue);
+            } catch {
+                return { handled: true, value: { status: 'invalid-stored-content' } };
+            }
+            const parsed = accountFollowRuleRowDomain.parseStoredEnvelope(decoded);
+            if (parsed === null) {
+                return { handled: true, value: { status: 'invalid-stored-content' } };
+            }
+            envelope = accountFollowRuleRowDomain.restoreStoredFacts
+                ? accountFollowRuleRowDomain.restoreStoredFacts(parsed, {
+                    createdAt: row.kvCreatedAt === null ? new Date(0) : toFollowRuleCreatedAtDate(row.kvCreatedAt),
+                })
+                : parsed;
+            try {
+                accountFollowRuleRowDomain.assertEnvelopeForMode(envelope, mode);
+            } catch {
+                return { handled: true, value: { status: 'account-mode-mismatch' } };
+            }
+        }
+        rows.push({ physicalKey: row.kvKey, revision: Number(row.kvVersion ?? 0), envelope });
+    }
+    return {
+        handled: true,
+        value: {
+            status: 'listed',
+            mode,
+            rows,
+            nextCursor: null,
+            complete: true,
+            diagnostics: [],
+        },
+    };
+}
+
 /** Content-free private membership for the existing batched Session projection, not another rule census. */
 export async function readAccountFollowRuleReceiverCountsInTx(tx: Tx, input: ProjectionScope): Promise<ReadonlyMap<string, number> | null> {
-    if (await admitAccount(tx, input)) return null;
-    // Receiver counts need admitted envelopes, not each retained rule's creation instant.
-    const listed = await listReservedAccountScopedKvRowsInTx(tx, {
-        accountId: input.accountId, physicalPrefix: SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1, domain: accountFollowRuleRowDomain,
-    });
-    return projectAccountFollowRuleReceiverCounts(listed);
+    return projectAccountFollowRuleReceiverCounts(await readAccountFollowRuleProjectionRowsInTx(tx, input));
 }
 
 export type AccountFollowRuleProjectionRows = Awaited<ReturnType<typeof listAccountFollowRuleRowsInTx>> | null;
 
 /** One private census for a containing read that needs both receiver counts and inception facts. */
 export async function readAccountFollowRuleProjectionRowsInTx(tx: Tx, input: ProjectionScope): Promise<AccountFollowRuleProjectionRows> {
+    if (input.authentication.sessionRuntimePrincipal
+        || input.authentication.apiTokenGrant && isApiTokenGrantRestrictedV1(input.authentication.apiTokenGrant)) {
+        return null;
+    }
+    if (input.collectiveAccessSnapshot?.accountActive === false) return null;
+    const joined = await tryReadJoinedAccountFollowRuleProjectionRowsInTx(tx, input);
+    if (joined.handled) return joined.value;
     if (await admitAccount(tx, input)) return null;
     return listAccountFollowRuleRowsInTx(tx, input);
 }

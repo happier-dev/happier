@@ -1,10 +1,11 @@
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
-import { getDbProviderFromEnv } from "@/config/databaseProvider";
+import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
 import type { AccountStoredContentCompatibilityEvaluation } from "@/app/clientCompatibility/accountStoredContentCompatibility";
 import { resolveSessionHostReferencesForAuthenticationInTx } from "@/app/session/pluginCollectionHostReferenceAdapter";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { listQueuedExecutionRunPendingTargetsForSessions } from "@/app/session/pending/pendingMessageService";
 import { ChangeKindSchema, readAuthoritativeSessionDeletionChangeV1, type ChangesResponse } from '@happier-dev/protocol/changes';
+import { ExecutionRunIdSchema, SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { isPairedProviderAccountUsageChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
 import { projectAccountKvChangeHint } from './accountKvChangeHint';
 import { PluginDomainDataCollectionChangeHintSchema } from '@happier-dev/protocol/changes/pluginDomain';
@@ -220,6 +221,147 @@ export type AccountChangesPageRead =
  * deletion fact when that is what happened) but carries none of the Session's
  * change facts.
  */
+type PostgresAccountChangesPageRow = Readonly<{
+    cursor: number;
+    kind: string;
+    entityId: string;
+    changedAtIso: string;
+    hint: unknown;
+}>;
+
+type PostgresPendingTargetRow = Readonly<{
+    sessionId: string;
+    runId: string;
+}>;
+
+type PostgresAccountChangesSnapshotRow = Readonly<{
+    seq: number | bigint;
+    changesFloor: number | bigint;
+    rows: readonly PostgresAccountChangesPageRow[] | null;
+    pendingTargets: readonly PostgresPendingTargetRow[] | null;
+}>;
+
+async function readAccountChangesSnapshotPostgres(input: Readonly<{
+    accountId: string;
+    after: number;
+    readThroughSnapshot: boolean;
+    sessionId: string | undefined;
+    selectedKinds: readonly string[] | undefined;
+    hiddenKinds: readonly string[];
+    take: number;
+}>): Promise<
+    | Readonly<{
+        status: 'ok';
+        account: Readonly<{ seq: number; changesFloor: number }>;
+        readRows: AccountChangeRowFacts[];
+        pendingRunIdsBySessionId: ReadonlyMap<string, string[]>;
+    }>
+    | Readonly<{ status: 'account-not-found' }>
+    | null
+> {
+    const result = await inReadSnapshot(
+        tx => typeof tx.$queryRawUnsafe === 'function'
+            ? tx.$queryRawUnsafe<PostgresAccountChangesSnapshotRow[]>(
+                `WITH acct AS (
+                    SELECT "seq", "changesFloor"
+                    FROM "Account"
+                    WHERE "id" = $1
+                ),
+                page AS (
+                    SELECT c."cursor", c."kind", c."entityId", c."changedAt", c."hint"
+                    FROM "AccountChange" c
+                    CROSS JOIN acct
+                    WHERE c."accountId" = $1
+                      AND acct."seq" > $2::integer
+                      AND acct."changesFloor" <= $2::integer
+                      AND c."cursor" > $2::integer
+                      AND (NOT $3::boolean OR c."cursor" <= acct."seq")
+                      AND ($4::text IS NULL OR c."entityId" = $4::text)
+                      AND ($5::text[] IS NULL OR c."kind" = ANY($5::text[]))
+                      AND ($6::text[] IS NULL OR NOT (c."kind" = ANY($6::text[])))
+                    ORDER BY c."cursor" ASC, c."kind" ASC, c."entityId" ASC
+                    LIMIT $7::integer
+                ),
+                pending_targets AS (
+                    SELECT p."sessionId", p."targetExecutionRunId", p."position"
+                    FROM "SessionPendingMessage" p
+                    INNER JOIN "Session" s ON s."id" = p."sessionId"
+                    WHERE p."sessionId" IN (SELECT DISTINCT "entityId" FROM page WHERE "kind" = 'session')
+                      AND s."accountId" = $1
+                      AND p."status" = 'queued'
+                      AND p."targetExecutionRunId" IS NOT NULL
+                )
+                SELECT
+                    acct."seq",
+                    acct."changesFloor",
+                    COALESCE(
+                        (SELECT jsonb_agg(
+                            jsonb_build_object(
+                                'cursor', page."cursor",
+                                'kind', page."kind",
+                                'entityId', page."entityId",
+                                'changedAtIso', to_char(page."changedAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                                'hint', page."hint"
+                            )
+                            ORDER BY page."cursor" ASC, page."kind" ASC, page."entityId" ASC
+                        ) FROM page),
+                        '[]'::jsonb
+                    ) AS "rows",
+                    COALESCE(
+                        (SELECT jsonb_agg(
+                            jsonb_build_object(
+                                'sessionId', pt."sessionId",
+                                'runId', pt."targetExecutionRunId"
+                            )
+                            ORDER BY pt."sessionId" ASC, pt."position" ASC
+                        ) FROM pending_targets pt),
+                        '[]'::jsonb
+                    ) AS "pendingTargets"
+                FROM acct`,
+                input.accountId,
+                input.after,
+                input.readThroughSnapshot,
+                input.sessionId ?? null,
+                input.selectedKinds === undefined ? null : [...input.selectedKinds],
+                input.hiddenKinds.length === 0 ? null : [...input.hiddenKinds],
+                input.take,
+            )
+            : Promise.resolve(null),
+        { singleStatementRead: true },
+    );
+    if (!Array.isArray(result)) return null;
+    const snapshot = result[0];
+    if (!snapshot) return { status: 'account-not-found' };
+    const rawRows = Array.isArray(snapshot.rows) ? snapshot.rows : [];
+    const readRows: AccountChangeRowFacts[] = rawRows.map(row => ({
+        cursor: Number(row.cursor),
+        kind: row.kind,
+        entityId: row.entityId,
+        changedAt: new Date(row.changedAtIso),
+        hint: row.hint ?? null,
+    }));
+    const pendingRunIdsBySessionId = new Map<string, string[]>();
+    const rawTargets = Array.isArray(snapshot.pendingTargets) ? snapshot.pendingTargets : [];
+    const seen = new Set<string>();
+    for (const target of rawTargets) {
+        const parsedSession = SessionIdSchema.safeParse(target.sessionId);
+        const parsedRun = ExecutionRunIdSchema.safeParse(target.runId);
+        if (!parsedSession.success || !parsedRun.success) continue;
+        const key = `${parsedSession.data}\u0000${parsedRun.data}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const existing = pendingRunIdsBySessionId.get(parsedSession.data);
+        if (existing) existing.push(parsedRun.data);
+        else pendingRunIdsBySessionId.set(parsedSession.data, [parsedRun.data]);
+    }
+    return {
+        status: 'ok',
+        account: { seq: Number(snapshot.seq), changesFloor: Number(snapshot.changesFloor) },
+        readRows,
+        pendingRunIdsBySessionId,
+    };
+}
+
 export async function readAccountChangesPage(input: Readonly<{
     accountId: string;
     after: number;
@@ -242,6 +384,62 @@ export async function readAccountChangesPage(input: Readonly<{
         ...(selectedKinds === undefined ? {} : { in: [...selectedKinds] }),
         ...(hiddenKinds.length === 0 ? {} : { notIn: hiddenKinds }),
     } };
+
+    // On PostgreSQL, one MVCC statement atomically captures Account.seq, Account.changesFloor,
+    // AccountChange rows, and queued Execution Run targets with 0 interactive transactions and
+    // no second Account floor re-read (retention advances changesFloor and deletes rows atomically).
+    if (resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres') {
+        const pgSnapshot = await readAccountChangesSnapshotPostgres({
+            accountId: userId,
+            after,
+            readThroughSnapshot,
+            sessionId,
+            selectedKinds,
+            hiddenKinds,
+            take: supportsFull ? limit + 1 : limit,
+        });
+        if (pgSnapshot !== null) {
+            if (pgSnapshot.status === 'account-not-found') return { status: 'account-not-found' } as const;
+            const { account, readRows, pendingRunIdsBySessionId } = pgSnapshot;
+            if (after > account.seq) {
+                return { status: 'cursor-gone', currentCursor: account.seq, changesFloor: account.changesFloor, reason: 'cursor-in-future' } as const;
+            }
+            if (after < account.changesFloor) {
+                return { status: 'cursor-gone', currentCursor: account.seq, changesFloor: account.changesFloor, reason: 'cursor-behind-floor' } as const;
+            }
+            if (after === account.seq) {
+                return projectAccountChangesPage({
+                    visibleRows: [],
+                    after,
+                    nextCursor: after,
+                    ...(supportsFull ? { full: false } : {}),
+                    pendingRunIdsBySessionId: EMPTY_PENDING_RUN_IDS,
+                    sessionAccessResolutions: supportsFull ? [] : undefined,
+                });
+            }
+            const { rows, full } = cutAccountChangesPage(readRows, limit, { supportsFull });
+            const visibleRows = supportsFull ? rows.filter(row => isAccountChangeRowVisibleToCompatibility(row, compatibility)) : rows;
+            const hasSessionAccessRows = visibleRows.some(
+                row => row.kind === 'session' && row.entityId.trim().length > 0,
+            );
+            const sessionAccessResolutions = !compatibility.supportsSessionAccessWitnessProtocol
+                ? undefined
+                : hasSessionAccessRows
+                    ? await inReadSnapshot(tx => readAccountChangeRowsSessionAccess(tx, userId, visibleRows, input.readAuthentication))
+                    : [];
+            const nextCursor = readThroughSnapshot && !full
+                ? account.seq
+                : rows.length > 0 ? rows[rows.length - 1]!.cursor : after;
+            return projectAccountChangesPage({
+                visibleRows,
+                after,
+                nextCursor,
+                ...(supportsFull ? { full } : {}),
+                pendingRunIdsBySessionId,
+                sessionAccessResolutions,
+            });
+        }
+    }
 
     const readSingle = <T>(operation: (tx: Tx) => Promise<T>): Promise<T> =>
         inReadSnapshot(operation, { singleStatementRead: true });
