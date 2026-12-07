@@ -2697,7 +2697,12 @@ async function probeChangedTests(git, dispatch, commit, files) {
     args: ['--worker-changed-tests', `--tree=${tree}`, `--files=${JSON.stringify(files)}`],
     retry: result => result.status !== 0 });
   const envelope = run.stdout?.split('\n').find(line => line.startsWith(CHANGED_TESTS_RESULT));
-  const results = run.status === 0 && envelope ? JSON.parse(envelope.slice(CHANGED_TESTS_RESULT.length)) : null;
+  let results;
+  try {
+    results = run.status === 0 && envelope ? JSON.parse(envelope.slice(CHANGED_TESTS_RESULT.length)) : null;
+  } catch (error) {
+    throw new Error(`Worker ${run.worker ?? 'unavailable'} returned an invalid changed-tests result.`, { cause: error });
+  }
   if (results?.tree !== tree || !Array.isArray(results.rows)
     || !isDeepStrictEqual(results.rows.map(row => row.file).sort(), [...files].sort())
     || !results.rows.every(row => ['pass', 'fail', 'unavailable'].includes(row.status))) {
@@ -2711,14 +2716,15 @@ function notifyChangedTests({ repo, git, head, attribution, status, rows, contex
   const author = attribution ? git(['show', '-s', '--format=%an', attribution]).trim() : '';
   const addressees = lane ?? 'P03 ORCH, Systemic';
   const stamp = new Date().toISOString().replace('T', ' ').slice(0, 16);
-  postBoardEntry(repo, `### ${stamp} UTC — P03-COMMIT-CHECKS → ${addressees} — URGENT — Changed tests ${status} at ${head.slice(0, 11)}\n\n${context}${author && !lane ? ` Route to ${author}.` : ''}\n\n`
+  const priority = status === 'INCOMPLETE' ? 'HOLD' : 'URGENT';
+  postBoardEntry(repo, `### ${stamp} UTC — P03-COMMIT-CHECKS → ${addressees} — ${priority} — Changed tests ${status} at ${head.slice(0, 11)}\n\n${context}${author && !lane ? ` Route to ${author}.` : ''}\n\n`
     + rows.map(row => `- ${inlineCode(row.file)} ${row.status}. ${row.detail ?? ''}`).join('\n') + '\n\n');
 }
 
 async function attributeChangedTests({ repo, git, dispatch, checked, touched, rows }) {
   const groups = new Map();
   for (const row of rows) {
-    const commit = row.status === 'fail' ? touched.find(candidate => candidate.files.includes(row.file))?.commit : undefined;
+    const commit = touched.find(candidate => candidate.files.includes(row.file))?.commit;
     const group = groups.get(commit) ?? [];
     group.push(row);
     groups.set(commit, group);
@@ -2727,17 +2733,25 @@ async function attributeChangedTests({ repo, git, dispatch, checked, touched, ro
     let confirmed = [];
     if (commit) {
       try {
-        confirmed = commit === checked ? group : (await probeChangedTests(git, dispatch, commit, group.map(row => row.file)))
-          .rows.filter(row => row.status === 'fail');
+        if (commit === checked) confirmed = group;
+        else {
+          const replay = await probeChangedTests(git, dispatch, commit, group.map(row => row.file));
+          confirmed = replay.rows.filter(row => row.status === 'fail');
+          const unavailable = replay.rows.filter(row => row.status === 'unavailable');
+          if (unavailable.length) notifyChangedTests({ repo, git, head: checked, status: 'INCOMPLETE', rows: unavailable,
+            context: `Worker ${inlineCode(replay.worker)} could not verify the attribution tree for ${inlineCode(commit)}.` });
+        }
       } catch (error) {
-        console.error(`[rolling-changed-tests] could not attribute ${checked} to ${commit}: ${redactFailureDiagnostic(error.message)}`);
+        const detail = redactFailureDiagnostic(error.message);
+        console.error(`[rolling-changed-tests] could not attribute ${checked} to ${commit}: ${detail}`);
+        notifyChangedTests({ repo, git, head: checked, rows: [], status: 'INCOMPLETE', context: detail });
       }
     }
     if (confirmed.length) notifyChangedTests({ repo, git, head: checked, attribution: commit, status: 'RED', rows: confirmed,
       context: `The changed tests also fail on ${inlineCode(commit)}, the commit that last changed them.` });
     const unresolved = group.filter(row => !confirmed.some(result => result.file === row.file));
     if (unresolved.length) notifyChangedTests({ repo, git, head: checked, rows: unresolved,
-      status: unresolved.some(row => row.status === 'fail') ? 'RED' : 'INCOMPLETE',
+      status: 'RED',
       context: `Checked coalesced HEAD ${inlineCode(checked)}. ${commit ? `A failure on test change ${inlineCode(commit)} could not be confirmed.` : 'No exact author attribution is available.'}` });
   }
 }
@@ -2768,16 +2782,24 @@ async function rollingChangedTests(repo, env = process.env) {
         } catch (error) {
           const detail = redactFailureDiagnostic(error.message);
           appendFileSync(join(state, 'verdicts.log'), `${new Date().toISOString()} CHANGED-TESTS-INCOMPLETE head=${checked} base=${base} ${detail}\n`);
-          if (existsSync(join(repo, BOARD_PATH))) postRollingStall(repo, checked, 'Changed-test verification unavailable', detail);
+          if (existsSync(join(repo, BOARD_PATH))) notifyChangedTests({ repo, git, head: checked, status: 'INCOMPLETE', rows: [], context: detail });
           return 75;
         }
-        const failed = results.rows.filter(row => row.status !== 'pass');
-        const status = failed.some(row => row.status === 'fail') ? 'RED' : failed.length ? 'INCOMPLETE' : 'GREEN';
-        appendFileSync(join(state, 'verdicts.log'), `${new Date().toISOString()} CHANGED-TESTS-${status} scope=${CHANGED_TESTS_LANE} head=${checked} base=${base} tree=${results.tree} worker=${results.worker} coalesced=${touched.length > 1} ${JSON.stringify(results.rows)}\n`);
-        if (failed.length && existsSync(join(repo, BOARD_PATH))) {
-          if (exact) notifyChangedTests({ repo, git, head: checked, attribution: checked, status, rows: failed,
-            context: `Commit ${inlineCode(checked)} added or changed these tests. The worker checked its exact tree.` });
-          else await attributeChangedTests({ repo, git, dispatch, checked, touched, rows: failed });
+        const failed = results.rows.filter(row => row.status === 'fail');
+        const unavailable = results.rows.filter(row => row.status === 'unavailable');
+        const record = (status, rows) => appendFileSync(join(state, 'verdicts.log'),
+          `${new Date().toISOString()} CHANGED-TESTS-${status} scope=${CHANGED_TESTS_LANE} head=${checked} base=${base} tree=${results.tree} worker=${results.worker} coalesced=${touched.length > 1} ${JSON.stringify(rows)}\n`);
+        if (failed.length) record('RED', failed);
+        if (unavailable.length) record('INCOMPLETE', unavailable);
+        if (!failed.length && !unavailable.length) record('GREEN', results.rows);
+        if (existsSync(join(repo, BOARD_PATH))) {
+          if (unavailable.length) notifyChangedTests({ repo, git, head: checked, status: 'INCOMPLETE', rows: unavailable,
+            context: `Worker ${inlineCode(results.worker)} could not complete these tests on ${inlineCode(checked)}.` });
+          if (failed.length) {
+            if (exact) notifyChangedTests({ repo, git, head: checked, attribution: checked, status: 'RED', rows: failed,
+              context: `Commit ${inlineCode(checked)} added or changed these tests. The worker checked its exact tree.` });
+            else await attributeChangedTests({ repo, git, dispatch, checked, touched, rows: failed });
+          }
         }
       }
       const checkpoint = rollingHeadPath(state, CHANGED_TESTS_LANE);

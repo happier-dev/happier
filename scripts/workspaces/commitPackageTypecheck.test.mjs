@@ -1741,6 +1741,9 @@ if [ "$1" = --heavyweight-admission ]; then
   while [ "$1" != -- ]; do shift; done
   shift
   [ "$2" = scripts/workspaces/commitGateTypecheck.mjs ] || [ "$2" = scripts/workspaces/commitPackageTypecheck.mjs ] || { printf 'unstable admission entry: %s\\n' "$2" >&2; exit 95; }
+  if [ "$3" = --changed-tests-admitted ] && [ -n "\${FIXTURE_CHANGED_TEST_WORKER_RESULT-}" ]; then
+    exec "$1" "$FIXTURE_CHANGED_TEST_WORKER_RESULT"
+  fi
   exec "$@"
 fi
 printf 'attempted mirror dispatch\\n' >> ${JSON.stringify(mirrorLog)}
@@ -1840,6 +1843,44 @@ test('changed test needs the missing hunk', () => assert.equal(value, true));
   assert.match(verdicts[1], /anotherAssertion\.test\.mjs/u);
   assert.match(verdicts[1], /changedAssertion\.test\.mjs/u);
   assert.equal(readFileSync(join(state, 'rolling-head-changed-tests'), 'utf8'), latest);
+});
+
+test('rolling changed tests publish worker setup faults separately from confirmed failures', { skip: process.platform === 'win32' }, async t => {
+  const { repo, state, bin, write, git } = await exactTreeWorkerFixture(t, { verifyCompiler: false });
+  const realFailure = 'scripts/workspaces/realFailure.test.mjs';
+  const missingInput = 'scripts/workspaces/missingInput.test.mjs';
+  await write(realFailure, 'export {};');
+  await write(missingInput, 'export {};');
+  git('add', '--', realFailure, missingInput);
+  git('commit', '-qm', 'Add changed tests\n\nLane: FIXTURE-OWNER');
+  const checked = git('rev-parse', 'HEAD');
+  await write(BOARD_PATH, '# Fixture board\n');
+  // Substitute the admitted worker process; the controller still uses real Git transfer and parses its envelope.
+  const output = 'worker-result.mjs';
+  await write(output, `
+const { tree, files } = JSON.parse(process.env.HAPPIER_ROLLING_TEST_REQUEST);
+const rows = files.map(file => file === ${JSON.stringify(realFailure)}
+  ? { file, status: 'fail', detail: 'Assertion failed' }
+  : { file, status: 'unavailable', detail: 'Generated client missing' });
+console.log('HAPPIER_ROLLING_CHANGED_TESTS ' + JSON.stringify({ tree, rows }));
+`);
+  const entry = fileURLToPath(new URL('./commitPackageTypecheck.mjs', import.meta.url));
+  const env = { ...process.env, GIT_SSH_VARIANT: 'ssh', PATH: `${bin}:${process.env.PATH}`, HAPPIER_COMMIT_TYPECHECK_DIR: state,
+    FIXTURE_CHANGED_TEST_WORKER_RESULT: join(repo, output) };
+  delete env.NODE_TEST_CONTEXT;
+  const run = spawnSync(process.execPath, [entry, '--rolling-changed-tests'], { cwd: repo, env, encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  const ledger = readFileSync(join(state, 'verdicts.log'), 'utf8');
+  const red = ledger.split('\n').find(line => line.includes(' CHANGED-TESTS-RED '));
+  const incomplete = ledger.split('\n').find(line => line.includes(' CHANGED-TESTS-INCOMPLETE '));
+  assert.match(red ?? '', new RegExp(`head=${checked}.*realFailure`, 'u'));
+  assert.doesNotMatch(red, /missingInput/u);
+  assert.match(incomplete ?? '', /worker=test-worker.*missingInput.*Generated client missing/u);
+  const posts = readFileSync(join(repo, BOARD_PATH), 'utf8').split(/(?=^### )/mu);
+  assert.match(posts.find(post => post.includes('Changed tests RED')) ?? '', /FIXTURE-OWNER[^\n]*RED[\s\S]*realFailure/u);
+  const fault = posts.find(post => post.includes('Changed tests INCOMPLETE')) ?? '';
+  assert.match(fault, /Systemic[^\n]*INCOMPLETE[\s\S]*test-worker[\s\S]*Generated client missing/u);
+  assert.doesNotMatch(fault, /FIXTURE-OWNER|realFailure/u);
 });
 
 test('an exact-tree worker reads the Git payload even when the source mirror cannot flush', { skip: process.platform === 'win32' }, async t => {

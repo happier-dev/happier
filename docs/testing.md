@@ -885,8 +885,10 @@ on its own Git tree, even if later source-only commits have landed. When several
 test-changing commits accumulate, the worker checks the changed tests that still
 exist at the newest HEAD. The verdict records the checked tree. A coalesced
 failure is routed to a test author only if it also fails on that author's exact
-test-changing commit. The rolling log and P03 board surface unavailable worker
-checks and test lanes that need a separate environment.
+test-changing commit. The rolling log and P03 board name the worker in
+INCOMPLETE reports for configuration, collection, and suite setup failures.
+A batch can report both RED test outcomes and INCOMPLETE worker checks. The
+worker checks each Vitest file through its owning config and project.
 
 For Protocol and Plugin SDK declarations, the controller admits the original
 comparison, materializing one exact Git tree at a time. The dispatcher removes

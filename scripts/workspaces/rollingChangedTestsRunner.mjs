@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { readFile, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { join, relative } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { redactFailureDiagnostic } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { readWorkspacePackages } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
@@ -26,47 +27,61 @@ async function nodeTest(cwd, path) {
   });
 }
 
-async function integrationTest(workspace, root, file, script) {
-  // Use the owning package's configs and let Vitest decide which ones collect
-  // this file. The UI and server integration commands own several configs.
+function integrationConfigs(workspace, script) {
   const configs = new Set();
   for (const [name, command] of Object.entries(workspace.scripts)) {
     if (name !== script && !name.startsWith(`${script}:`)) continue;
     for (const match of command.matchAll(/(?:^|\s)(?:--config(?:=|\s+)|-c\s+)(vitest\.[\w.-]+\.config\.[cm]?[jt]s)(?=\s|$)/gu)) configs.add(match[1]);
   }
-  if (!configs.size) return false;
+  return [...configs];
+}
+
+const diagnostic = error => redactFailureDiagnostic(error?.message ?? String(error)).replace(/\s+/gu, ' ');
+
+async function runFocusedVitest(root, file, configs) {
   const require = createRequire(join(root, 'package.json'));
   const { createVitest } = await import(pathToFileURL(require.resolve('vitest/node')).href);
   const cwd = process.cwd();
   const previousExit = process.exitCode;
+  let passed = false;
+  let unavailable;
   try {
     process.chdir(root);
-    let matched = false;
     for (const config of configs) {
-      let outcome;
       try {
-        const vitest = await createVitest('test', { root, config: join(root, config), run: true, watch: false, allowOnly: false });
+        const vitest = await createVitest('test', { root, config, run: true, watch: false, allowOnly: false });
         try {
-          if (!(await vitest.globTestSpecifications([file])).some(spec => spec.moduleId === file)) continue;
-          outcome = await vitest.start([file]);
+          const specs = (await vitest.globTestSpecifications([file])).filter(spec => resolve(spec.moduleId) === file);
+          if (!specs.length) continue;
+          await vitest.init();
+          const { testModules, unhandledErrors } = await vitest.runTestSpecifications(specs);
+          const tests = testModules.flatMap(module => [...module.children.allTests()]);
+          // Collection and suite-setup failures can mark the module failed without a test outcome.
+          const completed = tests.filter(test => test.diagnostic());
+          const failed = completed.find(test => test.result().state === 'failed');
+          if (failed) return { status: 'fail', detail: diagnostic(failed.result().errors[0] ?? 'Vitest test failed.') };
+          const error = unhandledErrors[0] ?? testModules.flatMap(module => module.errors())[0];
+          if (error || testModules.some(module => module.state() === 'failed')) {
+            unavailable ??= error ? diagnostic(error) : `Suite setup failed in ${config}.`;
+          }
+          passed ||= completed.some(test => test.result().state === 'passed');
         } finally {
           await vitest.close();
         }
       } catch (error) {
-        throw Object.assign(new Error(`Could not run ${config}: ${error.message}`), { code: 'TEST_CONFIG_UNAVAILABLE' });
+        unavailable ??= diagnostic(error);
       }
-      const { testModules, unhandledErrors } = outcome;
-      if (unhandledErrors.length || testModules.some(module => module.state() === 'failed')) throw new Error(`Vitest failed in ${config}.`);
-      matched ||= testModules.some(module => module.moduleId === file && module.state() === 'passed');
     }
-    return matched;
   } finally {
     process.exitCode = previousExit;
     process.chdir(cwd);
   }
+  if (unavailable || !passed) return { status: 'unavailable', detail: unavailable ?? 'No owning Vitest project ran a test in this file.' };
+  return { status: 'pass' };
 }
 
 export async function runChangedTests({ worktree, installDir, tree, files }) {
+  worktree = await realpath(worktree);
   const dirs = [...(await readWorkspacePackages(worktree)).values()].map(workspace => relative(worktree, workspace.root)).filter(Boolean);
   await mountCapturedWorkspaceDependencies({ sourceDir: installDir, captureDir: worktree, workspaceDirs: dirs, capturedOnly: true });
   process.chdir(worktree);
@@ -82,6 +97,7 @@ async function runFiles(worktree, dirs, files, tree) {
   const load = path => import(pathToFileURL(join(worktree, 'scripts/testing', path)).href);
   const rows = [];
   let lanes;
+  const unitPreparation = new Map();
   for (const file of files) {
     process.stderr.write(`[rolling-changed-tests] ${tree} ${file}\n`);
     const source = await readFile(join(worktree, file), 'utf8');
@@ -102,14 +118,26 @@ async function runFiles(worktree, dirs, files, tree) {
     const lane = lanes.classifyTestFile(lanes.context, file);
     const workspace = lanes.manifests.find(candidate => candidate.workspaceDirectory === ownerDir);
     try {
-      if (UNIT_LANES.has(lane) && workspace) {
-        const { runWorkspaceUnitProjects } = await load('runWorkspaceUnitProjects.ts');
-        await runWorkspaceUnitProjects({ rootDir: worktree, workspaces: [workspace], filters: [join(worktree, file)] });
-      } else if (INTEGRATION_SCRIPTS.has(lane) && workspace) {
-        if (!await integrationTest(workspace, join(worktree, ownerDir), join(worktree, file), INTEGRATION_SCRIPTS.get(lane))) {
-          rows.push({ file, status: 'unavailable', detail: `No ${lane} config ran this file on the worker.` });
-          continue;
+      if ((UNIT_LANES.has(lane) || INTEGRATION_SCRIPTS.has(lane)) && workspace) {
+        const root = join(worktree, ownerDir);
+        const packageConfig = join(root, 'vitest.config.ts');
+        const isUnit = UNIT_LANES.has(lane);
+        const configs = isUnit
+          ? [existsSync(packageConfig) ? packageConfig : join(worktree, 'vitest.config.ts')]
+          : integrationConfigs(workspace, INTEGRATION_SCRIPTS.get(lane)).map(config => join(root, config));
+        try {
+          if (isUnit && workspace.scripts['test:unit:prepare'] !== undefined) {
+            if (!unitPreparation.has(ownerDir)) {
+              const { runPnpmCommand } = await load('lib/runPnpmCommand.ts');
+              unitPreparation.set(ownerDir, runPnpmCommand({ id: ownerDir, args: ['--dir', root, 'run', '--silent', 'test:unit:prepare'] }, worktree));
+            }
+            await unitPreparation.get(ownerDir);
+          }
+          rows.push({ file, ...await runFocusedVitest(root, join(worktree, file), configs) });
+        } catch (error) {
+          rows.push({ file, status: 'unavailable', detail: diagnostic(error) });
         }
+        continue;
       } else if (JOURNEY_LANES.has(lane)) {
         const { planAffectedTestCommands } = await load('runAffectedTests.ts');
         const { runPnpmCommand } = await load('lib/runPnpmCommand.ts');
