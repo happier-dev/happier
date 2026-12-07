@@ -599,7 +599,9 @@ describe('first-party Agent link identities and host owner metadata', () => {
         const surface = resolution?.executionSurfaces.externalSession;
         if (!surface?.listCandidates || !surface.resolveLinkIdentity) throw new Error('Missing registered Claude source');
         const fixture = FIRST_PARTY_AGENT_LINK_FIXTURES[0];
-        const probe = await fixture.prepare({ root, env, listCandidates: async source => {
+        const linkSourceKind = contributes.agentDefinitionsById.get(fixture.agentId)?.richDefinition?.definition
+          .surfaces?.externalSession?.sources.find(source => source.resumeOnly !== true)?.sourceKind;
+        const probe = await fixture.prepare({ root, env, linkSourceKind, listCandidates: async source => {
           const listed = await surface.listCandidates!({ source: ExternalSessionsSourceSchema.parse(source), limit: 5 });
           return listed.candidates;
         } });
