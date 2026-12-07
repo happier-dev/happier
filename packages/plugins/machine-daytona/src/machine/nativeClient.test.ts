@@ -25,6 +25,7 @@ function vendor() {
       if (loseCreate) throw new Error('response lost');
       return Response.json(dto());
     }
+    if (url.pathname.endsWith('/last-activity') && method === 'POST') return new Response(null, { status: 204 });
     if (url.pathname.endsWith('/start')) { state = 'started'; return Response.json(dto()); }
     if (url.pathname.endsWith('/stop')) { state = 'stopped'; return Response.json(dto()); }
     if (method === 'DELETE') {
@@ -46,6 +47,26 @@ function vendor() {
 }
 const launch = { snapshot: 'daytona-small' };
 describe('Daytona HTTP leaf qualification', () => {
+  it('uses a renewable stop-only inactivity ceiling for finite Runs while preserving persistent Machines', async () => {
+    const v = vendor();
+    const observedAt = Date.now();
+    try {
+      const client = createDaytonaNativeClient(v.request, undefined, observedAt);
+      const acquired = await client.acquire(launch, 'managed', true);
+      if (acquired.kind !== 'bound') throw new Error('Missing native resource');
+      const create = v.calls.find(call => call.method === 'POST' && call.path === '/api/sandbox');
+      expect(create?.body).toMatchObject({ autoStopInterval: 60, autoPauseInterval: 0, autoDeleteInterval: -1 });
+      expect(create?.body).not.toHaveProperty('ttlMinutes');
+      const renewedAt = Date.now();
+      const renewal = await client.renew(acquired.resource.value);
+      expect(renewal).toMatchObject({ kind: 'renewed',
+        nativeExpiry: expect.any(Number), renewAt: expect.any(Number) });
+      if (renewal.kind !== 'renewed') throw new Error('Missing native renewal');
+      expect(renewal.nativeExpiry).toBeGreaterThanOrEqual(renewedAt + 3_600_000);
+      expect(renewal.renewAt).toBeLessThanOrEqual(renewedAt + 900_000 + 10_000);
+      expect(v.calls).toContainEqual({ path: '/api/sandbox/sandbox-owned/last-activity', method: 'POST', body: undefined });
+    } finally { v.cleanup(); }
+  });
   it('preserves a typed HTTP refusal during a native read', async () => {
     const refusal = new PluginError({ code: 'plugin_fetch_interceptor_failed', message: 'Interceptor activation failed',
       details: { phase: 'activation' } });

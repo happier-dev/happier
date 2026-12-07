@@ -685,6 +685,7 @@ it.each(['complete', 'missing-project'] as const)('provisions Vercel from the ad
     expect(admitted.kind).toBe('admitted');
     const keys = tweetnacl.sign.keyPair();
     const calls: string[] = [];
+    let sandboxStatus: 'running' | 'stopped' = 'running';
     const fakeVercelFetch = vi.fn<typeof fetch>(async (url, init) => {
         const location = new URL(String(url));
         calls.push(location.href);
@@ -695,7 +696,8 @@ it.each(['complete', 'missing-project'] as const)('provisions Vercel from the ad
         const name = `happier-${managedId}`;
         const session = { id: 'session-1', sourceSandboxName: name, projectId, createdAt: 1 };
         const sandbox = { name, createdAt: 1, currentSessionId: session.id, persistent: true,
-            status: 'running', tags: { 'happier-managed-id': managedId } };
+            status: sandboxStatus, currentSnapshotId: sandboxStatus === 'stopped' ? 'snapshot-1' : undefined,
+            tags: { 'happier-managed-id': managedId } };
         if (location.pathname === `/v2/teams/${teamId}`) return Response.json({ id: teamId, billing: { plan: 'pro' } });
         if (location.pathname === `/v2/sandboxes/${name}` && init?.method === 'GET')
             return calls.filter(call => new URL(call).pathname === '/v4/sandboxes').length
@@ -708,6 +710,12 @@ it.each(['complete', 'missing-project'] as const)('provisions Vercel from the ad
             return Response.json({ command: { id: 'command-1', sessionId: session.id, exitCode: null } });
         if (location.pathname === `/v2/sandboxes/sessions/${session.id}/cmd/command-1`)
             return Response.json({ command: { id: 'command-1', sessionId: session.id, exitCode: 0 } });
+        if (location.pathname === `/v2/sandboxes/sessions/${session.id}/stop` && init?.method === 'POST') {
+            sandboxStatus = 'stopped';
+            return Response.json({});
+        }
+        if (location.pathname === '/v2/sandboxes/snapshots/snapshot-1')
+            return Response.json({ snapshot: { id: 'snapshot-1', status: 'created', sourceSessionId: session.id, createdAt: 1 } });
         if (location.pathname.endsWith('/cmd/command-1/logs'))
             return new Response(JSON.stringify({ stream: 'stdout', data: encodeBase64(keys.publicKey, 'base64url') }) + '\n');
         throw new Error(`Unexpected Vercel request: ${location.href}`);
@@ -740,6 +748,18 @@ it.each(['complete', 'missing-project'] as const)('provisions Vercel from the ad
                 value: { teamId, projectId, name: `happier-${row.id}` },
             } } },
         });
+        const observedAt = new Date();
+        await db.managedMachine.update({ where: { id: row.id }, data: {
+            createdAt: new Date(observedAt.getTime() - 10 * 60_000),
+        } });
+        await db.machine.update({ where: { id: enrolled.id }, data: { active: true, lastActiveAt: observedAt,
+            managedActivityKind: 'idle', managedActivityIdleSince: new Date(observedAt.getTime() - 6 * 60_000) } });
+        worker.wake();
+        await worker.settled();
+        expect(onError.mock.calls.map(([error]) => error instanceof Error ? error.message : String(error))).toEqual([]);
+        expect(calls.some(url => new URL(url).pathname === '/v2/sandboxes/sessions/session-1/stop')).toBe(true);
+        expect((await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).observation)
+            .toMatchObject({ power: 'stopped' });
     } finally { await worker.stop(); }
 });
 

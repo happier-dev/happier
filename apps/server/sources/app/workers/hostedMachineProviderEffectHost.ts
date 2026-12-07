@@ -54,7 +54,7 @@ export function createManagedMachineProviderEffectContext(input: Policy & Readon
 }
 
 type Provider = Readonly<{ manifest: Readonly<{ id: string; contributes: Readonly<{
-    machineProvisioners?: readonly Readonly<{ id: string; actions?: Readonly<{ acquire: string; destroy?: string }>;
+    machineProvisioners?: readonly Readonly<{ id: string; actions?: Readonly<{ acquire: string; destroy?: string; power?: string; renew?: string }>;
         reconciliation?: Readonly<{ action: string }>;
         bootstrapTransport?: Readonly<{ kind: string; exec: string }> }>[] }> }>;
     activateAccount: (api: PluginAccountApi, target?: Readonly<{ artifactId: string; exportName: string }>) => void }>;
@@ -65,19 +65,16 @@ export class HostedPresetRecoveryExhausted extends Error {
     constructor() { super('provider_unavailable'); }
 }
 
-export async function runManagedMachineProviderSandboxProvision(input: Policy & Readonly<{
+export function openManagedMachineProviderEffectHost(input: Policy & Readonly<{
     plugin: Provider; pluginId: string; localId: string; bindMaterializer(context: PluginInvocationContext): Materialize;
-    choices: Record<string, unknown>; managedId: string; signal: AbortSignal; fetch: typeof fetch;
-    retainedResult?: AcquireResultV1;
-    recoverUnreportedSubmission?: boolean; requestId?: string;
-    reportResult(result: AcquireResultV1): Promise<void>;
+    signal: AbortSignal; fetch: typeof fetch;
 }>) {
     const context = createManagedMachineProviderEffectContext({
         ...input, materialize: (...args) => materialize(...args),
     });
     const materialize = input.bindMaterializer(context);
     const provisioner = input.plugin.manifest.contributes.machineProvisioners?.find(item => item.id === input.localId);
-    if (provisioner?.bootstrapTransport?.kind !== 'native') throw new PluginError({ code: 'provider_unavailable' });
+    if (!provisioner) throw new PluginError({ code: 'provider_unavailable' });
     const handlers = new Map<string, (value: never, context: PluginInvocationContext) => unknown>();
     input.plugin.activateAccount({
         actions: { register(id, handler) { handlers.set(id, handler as (value: never, context: PluginInvocationContext) => unknown); } },
@@ -89,7 +86,20 @@ export async function runManagedMachineProviderSandboxProvision(input: Policy & 
         if (!handler) throw new PluginError({ code: 'provider_unavailable' });
         return await handler(value as never, context) as Record<string, unknown>;
     };
-    if (!provisioner.actions?.acquire) throw new PluginError({ code: 'provider_unavailable' });
+    return { context, provisioner, invoke };
+}
+
+export async function runManagedMachineProviderSandboxProvision(input: Policy & Readonly<{
+    plugin: Provider; pluginId: string; localId: string; bindMaterializer(context: PluginInvocationContext): Materialize;
+    choices: Record<string, unknown>; managedId: string; signal: AbortSignal; fetch: typeof fetch;
+    retainedResult?: AcquireResultV1;
+    recoverUnreportedSubmission?: boolean; requestId?: string;
+    reportResult(result: AcquireResultV1): Promise<void>;
+}>) {
+    const { context, provisioner, invoke } = openManagedMachineProviderEffectHost(input);
+    if (provisioner.bootstrapTransport?.kind !== 'native' || !provisioner.actions?.acquire) {
+        throw new PluginError({ code: 'provider_unavailable' });
+    }
     const report = async (value: unknown, previous?: AcquireResultV1) => {
         const result = AcquireResultV1Schema.parse(value);
         if (!sameStrictJsonValue(result, previous)) await input.reportResult(result);
@@ -104,7 +114,7 @@ export async function runManagedMachineProviderSandboxProvision(input: Policy & 
     let result = input.recoverUnreportedSubmission || input.retainedResult?.kind === 'unknown'
         ? await recoverByCorrelation()
         : input.retainedResult ?? await report(await invoke(provisioner.actions.acquire,
-            { managedId: input.managedId, launch: input.choices }));
+            { managedId: input.managedId, launch: input.choices, finiteRun: true }));
     let unresolvedObservations = 0;
     while (result.kind === 'pending' || result.kind === 'unknown') {
         if (result.kind === 'unknown') {

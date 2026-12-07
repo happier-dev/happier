@@ -1,5 +1,5 @@
 import { decodeBase64, defineProtocolObject, defineProtocolString, defineProtocolNumber, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
-import { readMachineProvisionerCredentialRefusal, isMachineProvisionerCreateRefusal, projectMachineProvisionerActionFailure, buildMachineProvisionerDaemonStartScript, buildMachineProvisionerShellCommand, observeMachineProvisionerNativeRead, projectMachineProvisionerDeleteReadback, type MachineProvisionerAcquireResultV1, type MachineProvisionerBootstrapCarrierV1, type MachineProvisionerCheckResultV1, type MachineProvisionerDestroyResultV1, type MachineProvisionerNativeExecResultV1, type MachineProvisionerObservationV1, type MachineProvisionerPowerResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { readMachineProvisionerCredentialRefusal, isMachineProvisionerCreateRefusal, projectMachineProvisionerActionFailure, buildMachineProvisionerDaemonStartScript, buildMachineProvisionerShellCommand, observeMachineProvisionerNativeRead, projectMachineProvisionerDeleteReadback, type MachineProvisionerAcquireResultV1, type MachineProvisionerBootstrapCarrierV1, type MachineProvisionerCheckResultV1, type MachineProvisionerDestroyResultV1, type MachineProvisionerNativeExecResultV1, type MachineProvisionerObservationV1, type MachineProvisionerPowerResultV1, type MachineProvisionerRenewResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { BILLING, CONTRIBUTION, DaytonaLaunchSchema, DaytonaOperationSchema, DaytonaResourceSchema, ROLE_SCHEMAS, reference, type DaytonaLaunch, type DaytonaOperation, type DaytonaResource } from './schemas.js';
 
 // Daytona v0.226 stable docs, OpenAPI 1.0 / Toolbox v0.0.0-dev, checked 2026-11-01.
@@ -61,12 +61,13 @@ export function createDaytonaNativeClient(request: typeof fetch, signal?: AbortS
       return valid ? { available: true } : { available: false, code: 'credential_unavailable' };
     } catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ available: false, code: code(error) })); }
   }
-  async function acquire(input: DaytonaLaunch, managedId: string): Promise<Acquisition> {
+  async function acquire(input: DaytonaLaunch, managedId: string, finiteRun = false): Promise<Acquisition> {
     const launch = DaytonaLaunchSchema.parse(input);
     const operation = { kind: 'acquire', name: 'happier-' + managedId, managedId } as const;
     try {
       const native = identity(await http(DAYTONA_API + '/sandbox', 'POST', { ...launch, name: operation.name,
-        labels: { 'happier-managed-id': managedId }, autoStopInterval: 0, autoPauseInterval: 0, autoDeleteInterval: -1 }), operation);
+        labels: { 'happier-managed-id': managedId }, autoStopInterval: finiteRun ? 60 : 0,
+        autoPauseInterval: 0, autoDeleteInterval: -1 }), operation);
       return { kind: 'bound', resource: { ...reference(resource(native, managedId)), origin: 'created' as const } };
     } catch (error) { return projectMachineProvisionerActionFailure(error, () => {
       if (error instanceof NativeError && isMachineProvisionerCreateRefusal(error.status, [409])) return { kind: 'rejected', code: error.code === 'credential_unavailable' ? 'credential_unavailable' : 'provider_unavailable' };
@@ -144,6 +145,11 @@ export function createDaytonaNativeClient(request: typeof fetch, signal?: AbortS
       return { kind: 'confirmed' };
     } catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown', code: code(error) })); }
   }
+  async function renew(value: DaytonaResource): Promise<MachineProvisionerRenewResultV1> {
+    await http(path(value.sandboxId) + '/last-activity', 'POST');
+    const now = Date.now();
+    return { kind: 'renewed', nativeExpiry: now + 3_600_000, renewAt: now + 900_000 };
+  }
   async function cleanup(operation: DaytonaOperation): Promise<{ kind: 'confirmed' } | { kind: 'unknown'; code: string }> {
     if (operation.kind !== 'delete') return { kind: 'unknown', code: 'invalid_request' };
     const observation = await inspect(operation.resource);
@@ -167,5 +173,5 @@ export function createDaytonaNativeClient(request: typeof fetch, signal?: AbortS
       return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown', code: code(error) }));
     }
   }
-  return { check, acquire, recover, bootstrap, inspect, exec, putFile, power, destroy, cleanup };
+  return { check, acquire, recover, bootstrap, inspect, exec, putFile, power, renew, destroy, cleanup };
 }

@@ -1,12 +1,12 @@
 import tweetnacl from 'tweetnacl';
-import { HostedPresetRecoveryExhausted, runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
+import { HostedPresetRecoveryExhausted, openManagedMachineProviderEffectHost, runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcquireResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { randomBytes } from 'node:crypto';
 import { reportManagedAcquire, submitManagedAcquire } from '@/app/machines/managed/managedMutations';
-import { ManagedMachineError } from '@/app/machines/managed/managedRows';
+import { ManagedMachineError, readStoredOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 import { mintManagedMachineSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
 import { readRuntimeWorkerWakeSecretInTx } from './hostedWorkerExecution';
 import { createHostedMachineMaterializer, hostedMachineProvisionerTargets,
@@ -23,6 +23,12 @@ import {
     type HostedPresetControllerJobCapability,
 } from '@/app/machines/managed/hostedPresetController';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { db } from '@/storage/db';
+import { RetentionV1Schema } from '@happier-dev/protocol/machines/managed/retentionV1';
+import { MachineProvisionerPowerResultV1Schema, MachineProvisionerRenewResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { resolvePresenceTimeoutConfig } from '@/app/presence/timeout';
+import { decideHostedMachineLifecycle } from './hostedMachineLifecycleDecision';
+import { reportManagedStoppedObservationInTx } from '@/app/machines/managed/managedMutations';
 import { warn } from '@/utils/logging/log';
 import { failAutomationRunWithoutContentInTx } from '@/app/automations/automationRunSucceeded';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -34,6 +40,148 @@ export type HostedPresetSandboxProvisioner = (input: Readonly<{
     presetContent?: Extract<Awaited<ReturnType<typeof admitHostedPresetSandbox>>, { presetContent: unknown }>['presetContent'];
     signal: AbortSignal;
 }>) => Promise<Omit<Parameters<typeof enrollHostedPresetSandboxInTx>[1], 'job' | 'managedId'>>;
+
+async function openHostedProvider(input: Readonly<{
+    managedId: string; requesterAccountId: string; requestId: string;
+    pluginId: string; localId: string; resourceId: string; resourceRevision: number;
+}>) {
+    const targetKey = readHostedMachineProvisionerTargetKey(input.pluginId, input.localId);
+    if (!targetKey) throw new ManagedMachineError('provider_unavailable');
+    const credential = await inReadSnapshot(async tx => {
+        const minted = await mintManagedMachineSecretUseInTx(tx, {
+            managedMachineId: input.managedId, requesterAccountId: input.requesterAccountId,
+            resourceId: input.resourceId, expectedRevision: input.resourceRevision,
+            jobId: input.requestId, workerIdentity: 'runtime_worker', hostedPreset: true,
+            expiresAt: new Date(Date.now() + 60_000),
+        });
+        if (!minted.ok) return null;
+        const grant = await readRuntimeWorkerWakeSecretInTx(tx, minted.value);
+        return grant.ok ? grant.value.secretValue : null;
+    });
+    if (credential === null) throw new ManagedMachineError('provider_unavailable');
+    const target = hostedMachineProvisionerTargets[targetKey];
+    const provider = await target.load();
+    const policy = readHostedMachineNetworkPolicy(target, provider.PLUGIN);
+    return { target, provider, policy, credential,
+        savedSecret: { resourceId: input.resourceId, resourceRevision: input.resourceRevision } };
+}
+
+const hostedLifecyclePageSize = 32;
+
+function readHostedLifecyclePage(homeId: string, after?: string) {
+    return db.managedMachine.findMany({
+        where: { homeId, presetId: { not: null }, controllerMachineId: null,
+            creationState: 'active', archivedAt: null, allocation: 'bound', desired: 'start',
+            enrolledMachineId: { not: null }, ...(after ? { id: { gt: after } } : {}) },
+        orderBy: { id: 'asc' }, take: hostedLifecyclePageSize,
+        select: { id: true, homeId: true, custodianAccountId: true, admittedActionRequestId: true,
+            launch: true, bootstrapCredentialRef: true, retention: true, createdAt: true,
+            enrolledMachineId: true, observation: true,
+            enrolledMachine: { select: { active: true, lastActiveAt: true,
+                managedActivityKind: true, managedActivityIdleSince: true } } },
+    });
+}
+type HostedLifecycleRow = Awaited<ReturnType<typeof readHostedLifecyclePage>>[number];
+
+async function runHostedLifecycleNativeEffect(input: Readonly<{
+    row: HostedLifecycleRow; effect: 'renew' | 'stop'; signal: AbortSignal; fetch: typeof fetch;
+}>): Promise<number | 'stopped' | undefined> {
+    const stored = ManagedMachinePresetStoredContentV1Schema.safeParse(readStoredOpaquePresetLaunch(input.row.launch).content);
+    const content = stored.success && stored.data.t === 'plain' ? stored.data.v : undefined;
+    const nativeResult = content?.nativeResult;
+    const ref = input.row.bootstrapCredentialRef as { resourceId?: unknown; resourceRevision?: unknown } | null;
+    if (!content || nativeResult?.kind !== 'bound' || typeof ref?.resourceId !== 'string'
+        || typeof ref.resourceRevision !== 'number') throw new ManagedMachineError('provider_unavailable');
+    const { target, provider, policy, credential, savedSecret } = await openHostedProvider({
+        managedId: input.row.id, requesterAccountId: input.row.custodianAccountId,
+        requestId: input.row.admittedActionRequestId,
+        pluginId: content.launch.provider.pluginId, localId: content.launch.provider.localId,
+        resourceId: ref.resourceId, resourceRevision: ref.resourceRevision,
+    });
+    const { provisioner, invoke } = openManagedMachineProviderEffectHost({
+        plugin: provider.PLUGIN, pluginId: provider.PLUGIN.manifest.id, localId: target.localId,
+        signal: input.signal, fetch: input.fetch, ...policy,
+        bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, savedSecret),
+    });
+    const resource = nativeResult.resource.value;
+    if (input.effect === 'renew') {
+        const action = provisioner.actions?.renew;
+        if (!action) return undefined;
+        const result = MachineProvisionerRenewResultV1Schema.parse(await invoke(action, { resource }));
+        if (result.kind === 'renewed') return result.renewAt ?? result.nativeExpiry;
+        if (result.kind === 'unnecessary') return undefined;
+        throw new ManagedMachineError('provider_unavailable');
+    }
+    const action = provisioner.actions?.power;
+    if (!action) throw new ManagedMachineError('provider_unavailable');
+    const result = MachineProvisionerPowerResultV1Schema.parse(await invoke(action, { resource, intent: 'stop' }));
+    if (result.kind !== 'confirmed') throw new ManagedMachineError('provider_unavailable');
+    await inTx(async tx => {
+        const current = await tx.managedMachine.findUnique({ where: { id: input.row.id } });
+        if (!current || current.desired !== 'start' || current.archivedAt !== null) return;
+        await reportManagedStoppedObservationInTx(tx, current, { observedAt: Date.now() }, { hostedRetentionStop: true });
+    });
+    return 'stopped';
+}
+
+async function runHostedLifecycleSweep(input: Readonly<{
+    homeId: string; signal: AbortSignal; fetch: typeof fetch;
+    nextRenewAt: Map<string, number>; retryDelayMs: number;
+    onError(error: unknown): void;
+}>): Promise<number | undefined> {
+    let earliest: number | undefined;
+    const consider = (at: number | undefined) => {
+        if (at !== undefined && (earliest === undefined || at < earliest)) earliest = at;
+    };
+    const presenceTimeoutMs = resolvePresenceTimeoutConfig().machineTimeoutMs;
+    const seen = new Set<string>();
+    let after: string | undefined;
+    do {
+        const page = await readHostedLifecyclePage(input.homeId, after);
+        await Promise.all(page.map(async row => {
+            seen.add(row.id);
+            if (!row.enrolledMachine || input.signal.aborted) return;
+            try {
+                const now = Date.now();
+                const retention = RetentionV1Schema.parse(row.retention);
+                const machine = row.enrolledMachine;
+                const activity = machine.managedActivityKind === 'idle' && machine.managedActivityIdleSince
+                    ? { kind: 'idle' as const, since: machine.managedActivityIdleSince.getTime() }
+                    : machine.managedActivityKind === 'busy' || machine.managedActivityKind === 'unknown'
+                        ? { kind: machine.managedActivityKind } : null;
+                const decision = decideHostedMachineLifecycle({ now, createdAt: row.createdAt.getTime(),
+                    active: machine.active, lastActiveAt: machine.lastActiveAt?.getTime() ?? null,
+                    activity, retention, presenceTimeoutMs });
+                if (decision.kind === 'stop') {
+                    await runHostedLifecycleNativeEffect({ row, effect: 'stop',
+                        signal: input.signal, fetch: input.fetch });
+                    input.nextRenewAt.delete(row.id);
+                    return;
+                }
+                consider(decision.nextAt);
+                const scheduledRenewal = input.nextRenewAt.get(row.id);
+                if (scheduledRenewal !== undefined && scheduledRenewal > now) {
+                    if (Number.isFinite(scheduledRenewal)) consider(scheduledRenewal);
+                    return;
+                }
+                const renewedAt = await runHostedLifecycleNativeEffect({ row, effect: 'renew',
+                    signal: input.signal, fetch: input.fetch });
+                if (typeof renewedAt === 'number') {
+                    input.nextRenewAt.set(row.id, renewedAt);
+                    consider(renewedAt);
+                } else {
+                    input.nextRenewAt.set(row.id, Number.POSITIVE_INFINITY);
+                }
+            } catch (error) {
+                input.onError(error);
+                consider(Date.now() + input.retryDelayMs);
+            }
+        }));
+        after = page.length === hostedLifecyclePageSize ? page.at(-1)?.id : undefined;
+    } while (after && !input.signal.aborted);
+    for (const id of input.nextRenewAt.keys()) if (!seen.has(id)) input.nextRenewAt.delete(id);
+    return earliest;
+}
 
 export function createHostedPresetSandboxProvisioner(options: Readonly<{
     env?: NodeJS.ProcessEnv;
@@ -53,25 +201,11 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
             }
             const { resourceId } = ref;
             const resourceRevision = ref.resourceRevision;
-            const targetKey = readHostedMachineProvisionerTargetKey(launch.provider.pluginId, launch.provider.localId);
-            if (!targetKey) throw new ManagedMachineError('provider_unavailable');
-            const credential = await inReadSnapshot(async tx => {
-                const minted = await mintManagedMachineSecretUseInTx(tx, {
-                    managedMachineId: managed.id, requesterAccountId: job.requesterAccountId,
-                    resourceId, expectedRevision: resourceRevision,
-                    jobId: job.requestId, workerIdentity: 'runtime_worker', hostedPreset: true,
-                    expiresAt: new Date(Date.now() + 60_000),
-                });
-                if (!minted.ok) return null;
-                const grant = await readRuntimeWorkerWakeSecretInTx(tx, minted.value);
-                if (!grant.ok) return null;
-                return grant.value.secretValue;
+            const { target, provider, policy, credential } = await openHostedProvider({
+                managedId: managed.id, requesterAccountId: job.requesterAccountId, requestId: job.requestId,
+                pluginId: launch.provider.pluginId, localId: launch.provider.localId, resourceId, resourceRevision,
             });
-            if (credential === null) throw new ManagedMachineError('provider_unavailable');
-            const target = hostedMachineProvisionerTargets[targetKey];
-            const provider = await target.load();
             const { PLUGIN: plugin } = provider;
-            const policy = readHostedMachineNetworkPolicy(target, plugin);
             // Legacy hosted aliases resolve through the bundled target. Retain its
             // canonical identity with the provider's qualified native result.
             const opened = { ...content.data.v, launch: { ...launch, provider: {
@@ -161,6 +295,8 @@ export function startHostedPresetWorker(options: Readonly<{
     let dirty = false;
     let redisAvailable = false;
     let retryPending = false;
+    let lifecycleNextAt: number | undefined;
+    const nextRenewAt = new Map<string, number>();
     let deadline: ReturnType<typeof setTimeout> | undefined;
     const recoveryDelayMs = options.fallbackPollMs ?? 5_000;
     const onError = options.onError ?? ((error: unknown) => warn(
@@ -172,8 +308,8 @@ export function startHostedPresetWorker(options: Readonly<{
     const jobs = new Map<string, Promise<void>>();
 
     function scheduleRecovery(): void {
-        const needsRecovery = options.serverRole === 'worker' && !controller.signal.aborted
-            && (!redisAvailable || retryPending);
+        const needsRecovery = (options.serverRole === 'worker' || options.serverRole === 'all') && !controller.signal.aborted
+            && (!redisAvailable || retryPending || lifecycleNextAt !== undefined);
         if (!needsRecovery) {
             clearTimeout(deadline);
             deadline = undefined;
@@ -182,7 +318,10 @@ export function startHostedPresetWorker(options: Readonly<{
                 deadline = undefined;
                 retryPending = false;
                 wake();
-            }, recoveryDelayMs);
+            }, Math.max(0, Math.min(
+                !redisAvailable || retryPending ? recoveryDelayMs : Number.POSITIVE_INFINITY,
+                lifecycleNextAt === undefined ? Number.POSITIVE_INFINITY : lifecycleNextAt - Date.now(),
+            )));
             deadline.unref();
         }
     }
@@ -220,6 +359,7 @@ export function startHostedPresetWorker(options: Readonly<{
                 });
                 if (!binding.bound) throw new ManagedMachineError('admission_unavailable');
             });
+            wake();
         } catch (error) {
             if (error instanceof HostedPresetRecoveryExhausted) {
                 onError(error);
@@ -260,6 +400,8 @@ export function startHostedPresetWorker(options: Readonly<{
                 after = page.next;
             } while (after && !controller.signal.aborted);
         }
+        lifecycleNextAt = await runHostedLifecycleSweep({ homeId, signal: controller.signal,
+            fetch: options.fetch ?? fetch, nextRenewAt, retryDelayMs: recoveryDelayMs, onError });
     }
 
     function wake(): void {

@@ -36,6 +36,7 @@ import * as logging from '@/utils/logging/log';
 import { resolveRedisAdapterValidationRedisUrl } from '../../../../scripts/resolveRedisAdapterValidationRedisUrl';
 import { startPresenceRedisWorker } from '@/app/presence/presenceRedisQueue';
 import { encodeAutomationRunCause } from '@/app/automations/automationRunCauseCodec';
+import { subscribeHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol';
 
 const redisBoundary = vi.hoisted(() => ({ client: null as Redis | null }));
@@ -577,9 +578,13 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
         const peerDeadlines = createMachinePresenceDeadlineOwner();
         vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
         vi.setSystemTime(base);
+        const hostedWakes = vi.fn();
+        const unsubscribeHostedWake = subscribeHostedPresetWake(hostedWakes);
         try {
             const alive = getSocketHandler(publisher, 'machine-alive');
-            await alive({ machineId: machine.id, time: base, managedActivity: { kind: 'busy' } });
+            await alive({ machineId: machine.id, time: base, managedActivityChanged: true,
+                managedActivity: { kind: 'busy' } });
+            expect(hostedWakes).toHaveBeenCalledOnce();
             expect.soft(await db.machine.findUniqueOrThrow({ where: { id: machine.id },
                 select: { active: true, lastActiveAt: true, updatedAt: true,
                     managedActivityKind: true, managedActivityIdleSince: true } }))
@@ -624,6 +629,7 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
                 { type: 'machine-activity', id: machine.id, active: false, activeAt: base + 300_000 },
             ]));
         } finally {
+            unsubscribeHostedWake();
             eventRouter.removeConnection(owner.id, connection);
             await peerDeadlines.stop();
             await stopLocalMachinePresenceTimeout();

@@ -53,7 +53,7 @@ describe('managed provider effect host', () => {
             managedId: 'managed-1', requestId: 'original-request', recoverUnreportedSubmission: true }))
             .rejects.toMatchObject({ code: 'provider_unavailable' });
         expect(acquire).not.toHaveBeenCalled();
-        expect(reconcile).toHaveBeenCalledOnce();
+        expect(reconcile).toHaveBeenCalledTimes(3);
         expect(reports).toHaveBeenCalledWith(unknown);
     });
     it('spends a purpose capture only on its exact origin and method and refuses redirects', async () => {
@@ -198,6 +198,7 @@ describe('managed provider effect host', () => {
 
     it('enrolls a sandbox whose guest CLI lacks installation-public-key while PQC is off', async () => {
         const key = new Uint8Array(32).fill(11);
+        const acquire = vi.fn(async () => ({ kind: 'bound', resource: nativeRef({ sandboxId: 'one' }) }));
         const result = await runManagedMachineProviderSandboxProvision({
             ...policy, reportResult, bindMaterializer: () => policy.materialize,
             fetch: vi.fn<typeof globalThis.fetch>(), choices: {}, managedId: 'managed-1',
@@ -207,7 +208,7 @@ describe('managed provider effect host', () => {
                     bootstrapTransport: { kind: 'native', exec: 'exec' },
                 }] } },
                 activateAccount(api) {
-                    api.actions.register('acquire', async () => ({ kind: 'bound', resource: nativeRef({ sandboxId: 'one' }) }));
+                    api.actions.register('acquire', acquire);
                     api.actions.register('exec', async (input: { argv: string[] }) => {
                         const hasSupportedBootstrap = input.argv[0] === 'sh' && input.argv[1] === '-c'
                             && input.argv[2]?.includes('installation-ed25519.pem');
@@ -221,6 +222,7 @@ describe('managed provider effect host', () => {
             },
         });
         expect(result).toEqual({ nativeResource: { sandboxId: 'one' }, installationPublicKey: key });
+        expect(acquire).toHaveBeenCalledWith({ managedId: 'managed-1', launch: {}, finiteRun: true }, expect.anything());
     });
 
     it('does not destroy a resource shared with another worker when bootstrap fails', async () => {

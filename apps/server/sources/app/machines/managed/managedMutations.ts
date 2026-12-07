@@ -460,22 +460,30 @@ export async function admitManagedControl(params: Readonly<{
 }
 
 /** Publish the provider's stopped fact from an installed controller's Project read. */
-export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredManagedMachine, report: ManagedControllerStoppedObservationV1) {
+export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredManagedMachine,
+    report: Pick<ManagedControllerStoppedObservationV1, 'observedAt'>,
+    options: Readonly<{ hostedRetentionStop?: true }> = {}) {
     if (!hasBoundManagedLifecycle(row) || row.creationState !== 'active' || row.archivedAt !== null || row.desired === 'delete') {
         throw new ManagedMachineError('resource_mismatch');
     }
     // Observation was validated when written; publication consumes that field without re-projecting the row.
     const previous = row.observation as ManagedMachineV1['observation'] | null;
-    if (previous?.power === 'stopped' || (previous && previous.observedAt >= report.observedAt)) return;
+    if ((previous?.power === 'stopped' && !options.hostedRetentionStop)
+        || (previous && previous.observedAt >= report.observedAt && !options.hostedRetentionStop)) return;
     const admitted = previous?.power === 'running' ? readManagedAdmissionState(row.admittedInput) : null;
     const { submittedEffect, ...retained } = admitted ?? {};
     // A wake that already reached running cannot become pending again when a Project sees a later vendor Stop.
     // A read of an already stopped workspace above leaves a newly submitted wake to its own operation.
     const current = await tx.managedMachine.update({ where: { id: row.id }, data: {
         observation: { ...previous, observedAt: report.observedAt, availability: 'present', power: 'stopped' },
+        ...(options.hostedRetentionStop ? { desired: 'stop', desiredWhen: 'now', desiredAfterMs: null } : {}),
         ...(submittedEffect?.intent === 'start' || submittedEffect?.intent === 'resume' ? { admittedInput: retained } : {}),
     } });
     await invalidateManagedMachineInTx(tx, current);
+    if (options.hostedRetentionStop && row.enrolledMachineId) {
+        const offline = await markManagedMachineOfflineInTx(tx, row.enrolledMachineId);
+        if (offline) afterTx(tx, () => { void publishInactiveMachines([offline]); });
+    }
 }
 
 /** Store native resize observation under the active admitted job, without re-admitting approved work. */

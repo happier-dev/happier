@@ -18,6 +18,7 @@ import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { afterTx, inTx, type Tx } from "@/storage/inTx";
 import { markAccountsChanged } from "@/app/changes/markAccountChanged";
 import { recordMachineAlive } from "@/app/presence/presenceRecorder";
+import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { replayWorkflowRunMachineWakes } from '@/app/workflows/workflowRunMachineRouting';
 import { rearmParkedAutomationReplyHandoffsForMachine } from '@/app/automations/automationReplyHandoffService';
 import { submitMachineRemoteAlerts } from '@/app/activity/remoteAlerts/submitMachineRemoteAlerts';
@@ -138,6 +139,7 @@ export async function observeMachineAliveFromSocket(input: Readonly<{
             publishManagedGuestActivityAvailable({ accountId: userId, machineId, installationId: activityInstallation }),
         ]);
         for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason;
+        emitHostedPresetWake();
     } else {
         await publication;
     }

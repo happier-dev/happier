@@ -5,7 +5,7 @@ import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin
 import {
   MachineProvisionerBootstrapCarrierV1Schema, MachineProvisionerCheckResultV1Schema,
   MachineProvisionerObservationV1Schema, MachineProvisionerOptionsResultV1Schema,
-  MachineProvisionerPowerResultV1Schema, MachineProvisionerNativeExecResultV1Schema,
+  MachineProvisionerPowerResultV1Schema, MachineProvisionerRenewResultV1Schema, MachineProvisionerNativeExecResultV1Schema,
   MachineProvisionerPutFileResultV1Schema, type MachineProvisionerAuthorDefinitionV1, type MachineProvisionerOptionsResultV1,
 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { ACCOUNT_ID, ACCOUNT_PURPOSE, ORIGINS, connectedAccountRuntime, connectedAccountPortableRuntime, nativeFetch } from './account.js';
@@ -28,7 +28,7 @@ export const MACHINE_PROVISIONER = {
   launchSchema: DaytonaLaunchSchema.jsonSchema, resourceSchema: DaytonaResourceSchema.jsonSchema,
   resourceIdPath: 'sandboxId', resourceIdentityPath: 'sandboxId', platforms: ['darwin', 'linux', 'win32'], prerequisites: [], browserReachable: true,
   billing: BILLING, retention,
-  actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy' },
+  actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', renew: 'renew', destroy: 'destroy' },
   bootstrapTransport: { kind: 'native', exec: 'exec', putFile: 'put-file' },
   reconciliation: { nativeOperationSchema: DaytonaOperationSchema.jsonSchema, action: 'reconcile', cleanup: 'observe-cleanup' },
   preparation: { inputSchema: DaytonaPreparationInputSchema.jsonSchema, artifactSchema: DaytonaPreparedArtifactSchema.jsonSchema,
@@ -73,7 +73,7 @@ export const PLUGIN = definePlugin({
           } }], location: [], network: [], duration: [] } };
       } },
     acquire: { ...defaults, title: 'Create Daytona sandbox', confirmation, dangerLevel: 'writesRemote', inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: RECONCILIATION.result,
-      async run(input, context) { return input.managedId ? runtime(context).acquire(input.launch, input.managedId) : { kind: 'rejected' as const, code: 'invalid_request' as const }; } },
+      async run(input, context) { return input.managedId ? runtime(context).acquire(input.launch, input.managedId, input.finiteRun === true) : { kind: 'rejected' as const, code: 'invalid_request' as const }; } },
     reconcile: { ...defaults, title: 'Recover Daytona sandbox', dangerLevel: 'safe', inputSchema: RECONCILIATION.input, resultSchema: RECONCILIATION.result,
       async run(input, context) { return runtime(context).recover('nativeOperation' in input ? input.nativeOperation : { kind: 'acquire', name: 'happier-' + input.correlation.managedId, managedId: input.correlation.managedId }); } },
     bootstrap: { ...defaults, title: 'Prepare Daytona guest', confirmation, dangerLevel: 'writesRemote', inputSchema: ROLE_SCHEMAS.bootstrapInput, resultSchema: MachineProvisionerBootstrapCarrierV1Schema,
@@ -82,6 +82,10 @@ export const PLUGIN = definePlugin({
       async run(input, context) { return runtime(context).inspect(input.resource); } },
     power: { ...defaults, title: 'Change Daytona power', confirmation, dangerLevel: 'writesRemote', inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) { return runtime(context).power(input.resource, input.intent); } },
+    renew: { ...defaults, title: 'Keep an active Daytona sandbox available', confirmation: {
+      title: 'Keep this Daytona sandbox available?', body: 'Renews the provider auto-stop timer while this Happier Run is active. Daytona runtime charges continue.'
+    }, dangerLevel: 'writesRemote', inputSchema: ROLE_SCHEMAS.renewInput, resultSchema: MachineProvisionerRenewResultV1Schema,
+      async run(input, context) { return runtime(context).renew(input.resource); } },
     destroy: { ...defaults, title: 'Delete Daytona sandbox', confirmation, dangerLevel: 'destructive', inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
       async run(input, context) { return runtime(context).destroy(input); } },
     'observe-cleanup': { ...defaults, title: 'Observe Daytona deletion', dangerLevel: 'safe', inputSchema: RECONCILIATION.cleanupInput, resultSchema: RECONCILIATION.cleanupResult,
