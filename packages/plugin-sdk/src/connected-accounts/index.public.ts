@@ -33,7 +33,11 @@ export {
     publicOAuthClientUnavailable,
     requestOAuthEndpoint,
 } from './oauthAuthorizationCode.js';
-export { classifyConnectedAccountTokenEndpointFailure, parseConnectedAccountTokenEndpointFailure } from './projections.js';
+export {
+    CONNECTED_ACCOUNT_SCOPE_SWITCH_REQUIRES_RECONNECT,
+    classifyConnectedAccountTokenEndpointFailure,
+    parseConnectedAccountTokenEndpointFailure,
+} from './projections.js';
 export {
     PROVIDER_LIMIT_EVIDENCE_CLASSIFIER_PROJECTION_V1,
     classifyProviderLimitEvidence,

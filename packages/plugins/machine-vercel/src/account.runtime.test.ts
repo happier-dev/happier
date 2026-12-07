@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { CONNECTED_ACCOUNT_SCOPE_SWITCH_REQUIRES_RECONNECT } from '@happier-dev/plugin-sdk/connected-accounts';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { ConnectedAccountAuthenticationContext, ConnectedAccountCredentialStore, ConnectedAccountMutationContext, ConnectedAccountReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { HttpRequest, HttpResponse } from '@happier-dev/plugin-sdk/http';
@@ -104,7 +105,7 @@ describe('activated Vercel vendor Connected Account', () => {
 
       h.respond({ error: { code: 'forbidden' } }, 403);
       await expect(h.runtime.prepareScopeChange?.(request, h.read)).resolves.toMatchObject({
-        status: 'refused', diagnostic: { code: 'scope_switch_requires_reconnect' },
+        status: 'refused', diagnostic: { code: CONNECTED_ACCOUNT_SCOPE_SWITCH_REQUIRES_RECONNECT },
       });
       const calls = h.requests.length;
       await expect(h.runtime.prepareScopeChange?.({ ...request, values: { teamId: 'team_unlisted' } }, h.read))
@@ -115,7 +116,7 @@ describe('activated Vercel vendor Connected Account', () => {
         ...h.read.configuration, target: { ...h.read.configuration.target, modeId: 'oauth' },
       } };
       await expect(h.runtime.prepareScopeChange?.({ values: request.values }, oauth)).resolves.toMatchObject({
-        status: 'refused', diagnostic: { code: 'scope_switch_requires_reconnect' },
+        status: 'refused', diagnostic: { code: CONNECTED_ACCOUNT_SCOPE_SWITCH_REQUIRES_RECONNECT },
       });
       h.respond({ id: targetTeam, name: 'Next team' });
       await expect(h.runtime.prepareScopeChange?.({ values: request.values,

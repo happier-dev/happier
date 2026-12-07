@@ -5,6 +5,8 @@ export type {
     AgentConnectedAccountPurposeTeamResourceDefault,
 } from '@happier-dev/protocol/account/settings/connected-services';
 
+export { CONNECTED_ACCOUNT_SCOPE_SWITCH_REQUIRES_RECONNECT } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+
 import type {
     AuthCallbackCreateInput,
     AuthCallbackWaitInput,

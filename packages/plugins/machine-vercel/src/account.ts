@@ -1,5 +1,5 @@
 import { PluginError, type PluginAccountApi } from '@happier-dev/plugin-sdk';
-import { CONNECTED_ACCOUNT_SCOPE_SWITCH_REQUIRES_RECONNECT } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { CONNECTED_ACCOUNT_SCOPE_SWITCH_REQUIRES_RECONNECT } from '@happier-dev/plugin-sdk/connected-accounts';
 import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import type {
   ConnectedAccountHealthResult, ConnectedAccountMaterialization, ConnectedAccountMaterializationRequest,

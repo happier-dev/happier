@@ -895,8 +895,10 @@
 | `./actions` | `SystemTaskJsonObject` | type | any |
 | `./actions` | `SystemTaskJsonPrimitive` | type | any |
 | `./actions` | `SystemTaskJsonValue` | type | any |
+| `./actions` | `TEAM_LIST_ACTION_ID_V1` | value | any |
 | `./actions` | `TeamsActionInputById` | type | any |
 | `./actions` | `TeamsActionResultById` | type | any |
+| `./actions` | `TeamsPageV1Schema` | value | any |
 | `./actions` | `ThemesActionInputById` | type | any |
 | `./actions` | `ThemesActionResultById` | type | any |
 | `./actions` | `TodoSessionLinkActionInputById` | type | any |
@@ -1680,6 +1682,7 @@
 | `./connected-accounts` | `CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1` | value | any |
 | `./connected-accounts` | `CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1` | value | any |
 | `./connected-accounts` | `CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV` | value | any |
+| `./connected-accounts` | `CONNECTED_ACCOUNT_SCOPE_SWITCH_REQUIRES_RECONNECT` | value | any |
 | `./connected-accounts` | `CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES` | value | any |
 | `./connected-accounts` | `ConnectedAccountAccessTokenFingerprint` | type | any |
 | `./connected-accounts` | `ConnectedAccountActionFormSelectionV1` | type | any |

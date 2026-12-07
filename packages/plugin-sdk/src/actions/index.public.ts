@@ -11,6 +11,7 @@ export {
     WORKFLOW_RUN_START_ACTION_ID_V1,
 } from './hostActionIds.js';
 export { measureApprovalPostLength, parseQualifiedPluginActionId } from './socialPosting.js';
+export { TEAM_LIST_ACTION_ID_V1, TeamsPageV1Schema } from './teamDirectory.js';
 export {
     CanvasCommentAskAgentInputV1Schema,
     CanvasCommentListInputV1Schema,
