@@ -84,7 +84,7 @@ export const COMMUNITY_INDEX_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.
     inputSchema: lazyZodSchema(() => z.strictObject({ ...CommunityIndexCreatorParamsV1Schema.shape, ...CommunityIndexFollowInputV1Schema.shape })) }),
   homeDomainActionRow({ id: ids.following, title: 'List followed Store creators',
     description: 'Read live Community listings from creators you follow.', cliPath: ['store', 'following', 'list'],
-    approval: { result: 'not_required' }, safety: 'safe', sideEffectClass: 'read',
+    approval: { result: 'none' }, safety: 'safe', sideEffectClass: 'read',
     method: 'GET', path: `${root}/following`, inputSchema: z.strictObject({}), outputSchema: CommunityIndexFollowingV1Schema }),
   { ...homeDomainActionRow({ ...presentUserReport, id: ids.report, title: 'Report Store listing',
     description: 'Send a report or copyright notice to the Community Index operator.',

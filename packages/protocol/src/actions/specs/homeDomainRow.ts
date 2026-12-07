@@ -1,4 +1,5 @@
 import type { z } from '../../zodRuntimePolicy.js';
+import type { ActionServerTransport } from './definition.js';
 
 import type { ActionInputFieldHint, PreNormalizedActionSpec } from '../actionSpecs.js';
 
@@ -58,7 +59,7 @@ type HomeDomainActionRowInput<
    * families are intent-shaped; the directory family is resource-shaped and
    * declares its own verb per row.
    */
-  method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  method?: ActionServerTransport['method'];
   preservePathFieldsInBody?: true;
   path: string;
   /**
