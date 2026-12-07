@@ -43,6 +43,7 @@ export const nativePasswordTranslationsEnglish = { en: {
         cloudTermsConsent: 'I agree to the Happier Cloud Terms of Service and acknowledge the Privacy Policy.',
         cloudTeamTermsConsent: 'I agree to the Happier Cloud Terms before creating my first Team.',
         cloudAlwaysOnTermsConsent: 'I agree to the Happier Cloud Terms before enabling Always-On for the first time.',
+        cloudBackupVaultTermsConsent: 'I agree to the Happier Cloud Terms before using Backup Vault for the first time.',
         cloudTermsRequired: 'Accept the Terms of Service to create your Happier Cloud account.',
         signUpWithEmail: 'Sign up with email',
         accountProtection: 'Account protection',

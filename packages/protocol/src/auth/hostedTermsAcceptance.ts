@@ -8,3 +8,13 @@ export const HostedTermsAcceptanceSchema = z.strictObject({
 });
 
 export type HostedTermsAcceptance = z.infer<typeof HostedTermsAcceptanceSchema>;
+
+export const HostedTermsOptInContextSchema = z.enum([
+    'hosted_secret_delegation', 'always_on', 'cloud_machine', 'provider_key_attachment', 'backup_vault', 'team_creation',
+]);
+export type HostedTermsOptInContext = z.infer<typeof HostedTermsOptInContextSchema>;
+export const HostedTermsOptInInputSchema = z.strictObject({
+    context: HostedTermsOptInContextSchema,
+    termsAcceptance: HostedTermsAcceptanceSchema,
+});
+export const HostedTermsOptInStatusSchema = z.strictObject({ accepted: z.boolean() });

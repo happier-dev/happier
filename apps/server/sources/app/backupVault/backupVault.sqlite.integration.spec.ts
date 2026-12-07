@@ -152,6 +152,7 @@ describe('Backup Vault B2 admission', () => {
     });
 
     it('issues a short-lived key restricted to the authenticated Account prefix after checking B2 usage and verified entitlement', async () => {
+        process.env.HAPPIER_CANONICAL_SERVER_URL = 'https://api.happier.dev';
         const config = readBackupVaultConfig(process.env);
         if (!config.ok || !config.config) throw new Error('missing fixture tier');
         await inTx(tx => writeVerifiedAccountBackupVaultInTx(tx, accountId, {
@@ -178,9 +179,18 @@ describe('Backup Vault B2 admission', () => {
         const app = createAuthenticatedTestApp();
         registerBackupVaultRoutes(app, { env: process.env, fetchImpl });
         try {
-            const response = await app.inject({ method: 'POST', url: '/v1/account/backup-vault/credentials',
+            const missingTerms = await app.inject({ method: 'POST', url: '/v1/account/backup-vault/credentials',
                 headers: { 'x-test-user-id': accountId }, payload: { requestedBytes: 5 * GB } });
+            expect(missingTerms.statusCode).toBe(403);
+            expect(missingTerms.json()).toEqual({ error: 'terms_acceptance_required' });
+            expect(fetchImpl).not.toHaveBeenCalled();
+            const response = await app.inject({ method: 'POST', url: '/v1/account/backup-vault/credentials',
+                headers: { 'x-test-user-id': accountId }, payload: { requestedBytes: 5 * GB,
+                    termsAcceptance: { version: '2026-12-06' } } });
             expect(response.statusCode).toBe(200);
+            expect(await db.accountLegalAcceptance.findMany({ where: { accountId } })).toEqual([
+                expect.objectContaining({ termsVersion: '2026-12-06', context: 'backup_vault', acceptedAt: expect.any(Date) }),
+            ]);
             expect(response.json()).toMatchObject({ endpoint: 'https://s3.us-east-005.backblazeb2.com',
                 bucket: 'vault-fixture', prefix: `accounts/${accountId}/vault`,
                 accessKeyId: 'scoped-id', secretAccessKey: 'scoped-secret' });

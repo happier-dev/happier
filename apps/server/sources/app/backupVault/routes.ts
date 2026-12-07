@@ -1,14 +1,19 @@
 import type { Fastify } from '@/app/api/types';
 import { z } from 'zod/mini';
-import { inReadSnapshot } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { readAccountBackupVaultInTx } from '@/app/plans/accountPlanAddOns';
 import { readBackupVaultConfig } from '@/app/plans/backupVaultConfig';
 import { readPlansConfig } from '@/app/plans/plansConfig';
 import { readAccountVerifiedMailboxInTx } from '@/app/auth/verifiedMailboxEvidence';
 import { backupVaultPrefix, openBackupVaultB2, readBackupVaultB2Config } from './b2';
 import { isBackupVaultInReadGraceInTx, markBackupVaultAttached, wasBackupVaultAttachedInTx } from './lifecycle';
+import { HostedTermsAcceptanceSchema } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { acceptHostedTermsOptInInTx, HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 
-const RequestSchema = z.strictObject({ requestedBytes: z.number().check(z.int(), z.minimum(0)) });
+const RequestSchema = z.strictObject({
+    requestedBytes: z.number().check(z.int(), z.minimum(0)),
+    termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
+});
 
 export function registerBackupVaultRoutes(app: Fastify, deps: Readonly<{ env: NodeJS.ProcessEnv; fetchImpl?: typeof fetch }>): void {
     app.post('/v1/account/backup-vault/credentials', {
@@ -41,6 +46,16 @@ export function registerBackupVaultRoutes(app: Fastify, deps: Readonly<{ env: No
                     || await readAccountVerifiedMailboxInTx(tx, request.userId) !== null;
             });
             if (!mayAttach) return reply.code(409).send({ error: 'vault_verified_email_required' });
+        }
+        try {
+            await inTx(tx => acceptHostedTermsOptInInTx(tx, {
+                accountId: request.userId, context: 'backup_vault', acceptance: request.body.termsAcceptance, env: deps.env,
+            }));
+        } catch (error) {
+            if (error instanceof HostedTermsOptInRequiredError) {
+                return reply.code(403).send({ error: 'terms_acceptance_required' });
+            }
+            throw error;
         }
         const prefix = backupVaultPrefix(request.userId);
         try {

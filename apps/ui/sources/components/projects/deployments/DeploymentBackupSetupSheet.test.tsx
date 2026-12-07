@@ -10,6 +10,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { formatAutomationScheduleLabel } from '@/components/automations/list/automationListFormatting';
 import { t } from '@/text';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
+import { BACKUP_VAULT_DESTINATION_REF_V1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -41,6 +42,33 @@ function environmentDetail() {
 }
 
 describe('Backup destination setup fields', () => {
+    it('records a specific first Vault Terms opt-in before configuring Vault backups', async () => {
+        const serverId = await homes.addHome({ serverUrl: 'https://api.happier.dev' });
+        const path = '/v1/account/legal/terms-acceptance';
+        homes.answer(serverId, `GET ${path}?context=backup_vault`, { body: { accepted: false } });
+        homes.answer(serverId, `POST ${path}`, { body: { accepted: true } });
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.show).mockImplementationOnce(config => {
+            queueMicrotask(() => (config.props as { onDecision: (accepted: boolean) => void }).onDecision(true));
+            return 'vault-terms';
+        });
+        const detail = environmentDetail();
+        const vault = { ...destination, pluginId: BACKUP_VAULT_DESTINATION_REF_V1.pluginId,
+            definition: { ...destination.definition, id: BACKUP_VAULT_DESTINATION_REF_V1.localId } };
+        const configure = vi.fn<ConfigureProps['configure']>(async draft => ({ kind: 'configured',
+            environmentId: detail.environment.id, revision: 2,
+            configuration: DeploymentBackupConfigurationV1Schema.parse(draft.configuration) }));
+        const screen = await renderScreen(<DeploymentBackupSetupSheet detail={detail} destination={vault}
+            sourceChoices={[{ kind: 'dump', sourceId: 'database', service: 'database', consistency: 'logical' }]}
+            machine="Controller" review={{ pendingId: null, request() {}, open() {} }} configure={configure}
+            onChanged={() => {}} onClose={() => {}} testID="setup" />);
+        await act(async () => screen.findAllByType(HappierInputField).find(entry => entry.props.field.path === 'layout')!.props.onChange('modern'));
+        await screen.pressByTestIdAsync('setup.save');
+        expect(configure).toHaveBeenCalledOnce();
+        expect(homes.requests.map(request => request.path).filter(value => value.includes(path))).toEqual([
+            `${path}?context=backup_vault`, path,
+        ]);
+    });
     it.each([
         { defaults: undefined, retention: { kind: 'keepEverything' as const } },
         { defaults: { values: { retainPreviousDeployments: 1, backupRetention: { kind: 'keep' as const, daily: 14 } },

@@ -1,15 +1,9 @@
 import type { Tx } from '@/storage/inTx';
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
-import { HAPPIER_CLOUD_TERMS_VERSION, type HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { HAPPIER_CLOUD_TERMS_VERSION, type HostedTermsAcceptance, type HostedTermsOptInContext } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { resolveConfiguredCanonicalServerUrl } from '@/app/serverUrls/effectiveServerUrls';
 
-export type TermsAcceptanceContext =
-    | 'signup'
-    | 'hosted_secret_delegation'
-    | 'always_on'
-    | 'cloud_machine_or_provider'
-    | 'backup_vault'
-    | 'team_creation';
+export type TermsAcceptanceContext = 'signup' | HostedTermsOptInContext;
 
 export class HostedTermsOptInRequiredError extends Error {
     constructor() {

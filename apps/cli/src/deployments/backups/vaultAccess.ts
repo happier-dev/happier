@@ -2,7 +2,7 @@ import { z } from 'zod/mini';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isAccountIdForStorageKey } from '@happier-dev/protocol/auth/accountIdForStorageKey';
 
-const RefusalSchema = z.object({ error: z.enum(['vault_entitlement_required', 'vault_quota_exceeded', 'vault_unavailable']) });
+const RefusalSchema = z.object({ error: z.enum(['vault_entitlement_required', 'vault_quota_exceeded', 'vault_unavailable', 'terms_acceptance_required']) });
 
 const ResponseSchema = z.strictObject({
   endpoint: z.url(), region: z.string().check(z.minLength(1)), bucket: z.string().check(z.minLength(1)),

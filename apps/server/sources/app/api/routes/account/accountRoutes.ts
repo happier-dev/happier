@@ -21,6 +21,7 @@ import { registerAccountPetLibraryRoutes } from "@/app/pets/accountPetLibraryRou
 import { registerSessionDraftRoutes } from "@/app/account/sessionDrafts/registerSessionDraftRoutes";
 import { registerAccountDirectoryLinkRoutes, registerAccountDirectoryRoutes } from "@/app/accountDirectory/accountDirectoryRoutes";
 import { registerSavedSecretResourceRoutes } from "./registerSavedSecretResourceRoutes";
+import { registerTermsAcceptanceRoutes } from '@/app/legal/termsAcceptanceRoutes';
 import { registerProfileRowsRoutes } from './registerProfileRowsRoutes';
 import { registerProfileTransferRoutes } from './registerProfileTransferRoutes';
 import { registerPromptLibraryRoutes } from '@/app/account/prompts/registerPromptLibraryRoutes';
@@ -42,6 +43,7 @@ export function accountRoutes(app: Fastify): void {
     registerAccountSettingsRoutes(app);
     registerPrivateLabelRecipientCensusRoute(app);
     registerSavedSecretResourceRoutes(app);
+    registerTermsAcceptanceRoutes(app);
     registerProfileRowsRoutes(app);
     registerProfileTransferRoutes(app);
     registerPromptLibraryRoutes(app);

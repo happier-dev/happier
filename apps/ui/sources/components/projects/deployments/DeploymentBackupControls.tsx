@@ -57,7 +57,9 @@ import { sourceWord } from './DeploymentCreationDefaultsRows';
 import { formatAutomationScheduleLabel } from '@/components/automations/list/automationListFormatting';
 import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { WORKFLOWS_NEW_ROUTE } from '@/components/workflows/workflowsRoutes';
-import { SFTP_BACKUP_DESTINATION_REF_V1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
+import { SFTP_BACKUP_DESTINATION_REF_V1, isBackupVaultDestinationRefV1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
+import { ensureHostedTermsOptIn } from '@/components/account/auth/ensureHostedTermsOptIn';
+import { tLoose } from '@/text';
 import { BACKUP_RECEIVER_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
 import { MachineSetupV1Schema } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { useMachineListForServer } from '@/sync/store/hooks';
@@ -662,6 +664,8 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
   const submit = React.useCallback((intent: BackupConfigurePreparation['intent']) => {
     if (!configuration || !configure || busy || configured) return;
     void change.press(async () => {
+      if (isBackupVaultDestinationRefV1({ pluginId: destination.pluginId, localId: destination.definition.id })
+        && !await ensureHostedTermsOptIn('backup_vault', tLoose('settingsAccount.nativePassword.cloudBackupVaultTermsConsent'))) return { ok: true };
       let next: DeploymentBackupConfigureResultV1;
       try { next = await configure({ intent, ...(destinationSetup ? { destinationSetup } : {}), configuration, backupBindings: bindings,
         explicit: { backupDestination: { pluginId: destination.pluginId, localId: destination.definition.id },
@@ -695,10 +699,15 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
     destination, bindings, destinationSetup, onClose]);
   const saveIntent = React.useCallback(() => {
     if (!intent || !complete || !configuration) return;
-    const { ownership: _ownership, ...authored } = configuration;
-    intent.onIntent({ configuration: authored, prefix, bindings });
-    onClose();
-  }, [intent, complete, configuration, prefix, bindings, onClose]);
+    void change.press(async () => {
+      if (isBackupVaultDestinationRefV1(configuration.destinationRef)
+        && !await ensureHostedTermsOptIn('backup_vault', tLoose('settingsAccount.nativePassword.cloudBackupVaultTermsConsent'))) return { ok: true };
+      const { ownership: _ownership, ...authored } = configuration;
+      intent.onIntent({ configuration: authored, prefix, bindings });
+      onClose();
+      return { ok: true };
+    });
+  }, [intent, complete, configuration, prefix, bindings, onClose, change.press]);
   const chooseSecret = async (role: CredentialRole) => {
     if (!props.lifetime) return;
     const controller = new AbortController();
