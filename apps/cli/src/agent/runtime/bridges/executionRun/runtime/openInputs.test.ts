@@ -134,25 +134,13 @@ describe('resolveExecutionRunChildSelection', () => {
             .toThrow(expect.objectContaining({ code: 'execution_run_child_choice_required' }));
     });
 
-    it('inherits a known parent before the summary default, and uses that default when the parent is unavailable', () => {
-        const summaryDefault = ProviderBoundModelRefSchema.parse({ agentTargetKey: providerSelection.agentTargetKey,
-            providerConnectionId: 'pc_summary_default', modelId: 'summary-model' });
-        expect(resolveExecutionRunChildSelection({ backendTarget: codexTarget, lifecycle: 'attached',
-            parent: appliedParent, fallbackSelection: summaryDefault })).toMatchObject({
-            modelId: 'applied-model', modelSelection: providerSelection, selectionSource: 'inherited',
-        });
-        expect(resolveExecutionRunChildSelection({ backendTarget: codexTarget, lifecycle: 'attached',
-            parent: { status: 'unavailable' }, fallbackSelection: summaryDefault })).toMatchObject({
-            modelId: 'summary-model', modelSelection: summaryDefault, selectionSource: 'independent',
-        });
-        expect(resolveExecutionRunChildSelection({ backendTarget: codexTarget, lifecycle: 'attached',
-            parent: { status: 'applied', backendTarget: codexTarget, modelId: null, connectedServices: null },
-            fallbackSelection: summaryDefault })).toMatchObject({
-            modelId: 'summary-model', modelSelection: summaryDefault, selectionSource: 'independent',
-        });
-        expect(resolveExecutionRunChildSelection({ backendTarget: codexTarget, lifecycle: 'attached',
-            parent: { status: 'unavailable' }, modelId: 'chosen-model', fallbackSelection: summaryDefault })).toMatchObject({
-            modelId: 'chosen-model', modelSelection: { ...summaryDefault, modelId: 'chosen-model' },
+    it('does not infer an attached child route from a chosen model when the parent is unavailable', () => {
+        const request = { backendTarget: codexTarget, lifecycle: 'attached', parent: { status: 'unavailable' },
+            modelId: 'chosen-model' } as const;
+        expect(() => resolveExecutionRunChildSelection(request))
+            .toThrow(expect.objectContaining({ code: 'execution_run_parent_selection_unavailable' }));
+        expect(resolveExecutionRunChildSelection({ ...request, connectedServices: null })).toMatchObject({
+            modelId: 'chosen-model', connectedServices: null, selectionSource: 'explicit',
         });
     });
     it('uses the child Agent Account default only after an explicit choice, without inheriting parent credentials', () => {

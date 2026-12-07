@@ -126,8 +126,6 @@ export type ExecutionRunChildSelectionInput = Readonly<{
     parent?: ExecutionRunAppliedParentSelection;
     childSelection?: 'agentDefault';
     agentDefaultSelection?: ProviderBoundModelRef | null;
-    /** Host-resolved summary default; ordinary attached children still require applied parent custody. */
-    fallbackSelection?: ProviderBoundModelRef;
 }>;
 
 /** Only omissions that inherit parent custody need to join its startup. */
@@ -209,9 +207,6 @@ function resolveExecutionRunChildSelectionInput(input: ExecutionRunChildSelectio
                 ...input, targetKey: resolveBackendTargetKeyV2(input.backendTarget),
                 profileId: undefined, connectedServices: input.connectedServices,
             }, { directParentCustody: true });
-        } else if (!hasExplicitCredentialRoute && input.fallbackSelection) {
-            return resolveExecutionRunChildSelectionInput({ ...input, lifecycle: 'independent',
-                modelSelection: { ...input.fallbackSelection, modelId: modelId ?? input.fallbackSelection.modelId } });
         }
         throw childSelectionRefusal('execution_run_parent_selection_unavailable',
             'The parent applied model and route are unavailable. Choose an explicit child model and route.');
@@ -243,10 +238,6 @@ function resolveExecutionRunChildSelectionInput(input: ExecutionRunChildSelectio
             connectedServices: projectInheritedConnectedServices(parent.connectedServices, input.backendTarget, sameAgent, input.agentCatalogEntry),
             inheritedFromDifferentAgent: !sameAgent,
         };
-    }
-    if (!parentModelId && !modelId && input.fallbackSelection) {
-        return resolveExecutionRunChildSelectionInput({ ...input, lifecycle: 'independent',
-            modelSelection: input.fallbackSelection });
     }
     const inheritedTeam = parent.teamCredentialModel
         ? TeamCredentialProviderModelSelectionV1Schema.parse(parent.teamCredentialModel)

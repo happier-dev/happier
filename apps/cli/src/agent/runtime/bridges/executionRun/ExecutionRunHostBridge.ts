@@ -2842,7 +2842,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             ? await Promise.resolve().then(() => this.sessionInteractionHost?.readAppliedChildSelection?.({ waitForReady: true }))
               .catch(() => ({ status: 'unavailable' as const })) ?? { status: 'unavailable' as const }
             : { status: 'unavailable' as const };
-          if (params.modelId === undefined && params.modelSelection === undefined && params.teamCredentialModel === undefined
+          if (parent.status === 'applied'
+            && params.modelId === undefined && params.modelSelection === undefined && params.teamCredentialModel === undefined
             && params.childSelection === undefined && !params.profileId && params.connectedServices === undefined
             && !params.connectedServicesDefaultServiceIds?.length
             && !readExecutionRunAppliedParentModelId(parent) && input.modelSelector?.backendTargetKey
@@ -2852,16 +2853,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             throw createExecutionRunCodedError('execution_run_parent_selection_unavailable',
               'The parent applied model and route are unavailable. Choose an explicit child model and route.');
           }
-          const needsDefaultRoute = params.childSelection === 'agentDefault' || ((parent.status !== 'applied'
-            || (!readExecutionRunAppliedParentModelId(parent) && params.modelId === undefined))
-            && params.modelSelection === undefined && params.teamCredentialModel === undefined
-            && params.connectedServices === undefined && !params.connectedServicesDefaultServiceIds?.length);
+          const needsDefaultRoute = params.childSelection === 'agentDefault';
           const accountSettings = params.accountSettings ?? (needsDefaultRoute ? await this.resolveAccountSettings?.() : undefined);
           const selectionTarget = params.runnerAgentTarget ?? params.backendTarget;
-          const agentTargetKey = resolveBackendTargetKeyV2(selectionTarget);
           const agentDefaultSelection = needsDefaultRoute
             ? resolveExecutionRunAgentDefaultSelection({ backendTarget: selectionTarget, accountSettings }) : null;
-          const defaultModelId = params.modelId ?? input.modelSelector?.modelId;
           summarySelection = resolveExecutionRunChildSelection({
             backendTarget: selectionTarget, lifecycle: 'attached', parent,
             ...(resolution.engineRegistry ? {
@@ -2873,10 +2869,6 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             teamCredentialModel: params.teamCredentialModel, connectedServices: params.connectedServices,
             connectedServicesDefaultServiceIds: params.connectedServicesDefaultServiceIds,
             childSelection: params.childSelection, agentDefaultSelection,
-            ...(defaultModelId ? { fallbackSelection: {
-              ...(agentDefaultSelection ?? { agentTargetKey, providerConnectionId: null }),
-              modelId: defaultModelId,
-            } } : {}),
           });
           const { selectionSource: _source, inheritedFromDifferentAgent: _differentAgent, ...selectionInputs } = summarySelection;
           params = { ...params, ...selectionInputs, ...(accountSettings ? { accountSettings } : {}) };

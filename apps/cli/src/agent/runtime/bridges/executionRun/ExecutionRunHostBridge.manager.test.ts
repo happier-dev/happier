@@ -595,15 +595,23 @@ it('stamps generated retained initial input with host admission that has a deter
   } finally { await manager.dispose(); }
 });
 
-it('refuses attached omission before Run effects when the applied parent is unavailable', async () => {
+it.each([
+  { intent: 'agent' },
+  { intent: 'scm_diff_summary', modelId: 'chosen-model' },
+] as const)('refuses attached $intent before Run effects when the applied parent is unavailable', async choice => {
   const createRuntime = vi.fn(() => createTestExecutionRunHostRuntime());
+  const resolveAccountSettings = vi.fn(async () => accountSettingsParse({}));
   const manager = createExecutionRunManager({
     parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: process.cwd(), createRuntime, sendAcp: async () => {},
     sessionInteractionHost: createManagerParentHost('parent_session_1', { status: 'unavailable' }),
+    resolveAccountSettings,
   });
   try {
     await expect(manager.start({
-      sessionId: 'parent_session_1', intent: 'agent',
+      sessionId: 'parent_session_1', ...choice,
+      ...(choice.intent === 'scm_diff_summary' ? {
+        intentInput: { cwd: defaultExecutionRunManagerTestCwd, source: { kind: 'workingTree' }, outputs: ['summary'] },
+      } : {}),
       backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
       permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
     })).rejects.toMatchObject({
@@ -611,6 +619,7 @@ it('refuses attached omission before Run effects when the applied parent is unav
       details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } },
     });
     expect(createRuntime).not.toHaveBeenCalled();
+    expect(resolveAccountSettings).not.toHaveBeenCalled();
   } finally {
     await manager.dispose();
   }
