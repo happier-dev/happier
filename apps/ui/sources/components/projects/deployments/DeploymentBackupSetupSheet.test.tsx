@@ -44,6 +44,7 @@ function environmentDetail() {
 describe('Backup destination setup fields', () => {
     it('records a specific first Vault Terms opt-in before configuring Vault backups', async () => {
         const serverId = await homes.addHome({ serverUrl: 'https://api.happier.dev' });
+        const otherServerId = await homes.addHome({ serverUrl: 'https://self-hosted.example' });
         const path = '/v1/account/legal/terms-acceptance';
         homes.answer(serverId, `GET ${path}?context=backup_vault`, { body: { accepted: false } });
         homes.answer(serverId, `POST ${path}`, { body: { accepted: true } });
@@ -52,7 +53,8 @@ describe('Backup destination setup fields', () => {
             queueMicrotask(() => (config.props as { onDecision: (accepted: boolean) => void }).onDecision(true));
             return 'vault-terms';
         });
-        const detail = environmentDetail();
+        const baseDetail = environmentDetail();
+        const detail = { ...baseDetail, environment: { ...baseDetail.environment, serverId } };
         const vault = { ...destination, pluginId: BACKUP_VAULT_DESTINATION_REF_V1.pluginId,
             definition: { ...destination.definition, id: BACKUP_VAULT_DESTINATION_REF_V1.localId } };
         const configure = vi.fn<ConfigureProps['configure']>(async draft => ({ kind: 'configured',
@@ -68,6 +70,7 @@ describe('Backup destination setup fields', () => {
         expect(homes.requests.map(request => request.path).filter(value => value.includes(path))).toEqual([
             `${path}?context=backup_vault`, path,
         ]);
+        expect(homes.requests.some(request => request.serverId === otherServerId && request.path.includes(path))).toBe(false);
     });
     it.each([
         { defaults: undefined, retention: { kind: 'keepEverything' as const } },

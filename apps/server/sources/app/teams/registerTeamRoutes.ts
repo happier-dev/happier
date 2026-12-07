@@ -6,6 +6,8 @@ import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, TEAM_USAGE_GET_ACTION_ID_V1
 import { TeamUsageResponseV1Schema, readServerEnabledBit } from '@happier-dev/protocol';
 
 import type { Fastify } from "@/app/api/types";
+import { z } from 'zod/mini';
+import { requirePresentUser, PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
@@ -33,7 +35,7 @@ import { readTeamSharedResourcesSummaryInTx } from './sharedResources';
 import { readTeamQuotaSnapshotInTx } from '@/app/plans/planQuotaSnapshot';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { resolveServerFeaturesForGating } from '@/app/features/catalog/serverFeatureGate';
-import { acceptHostedTermsOptInInTx, HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
+import { acceptHostedTermsOptInInTx, HostedTermsOptInRequiredError, requiresHappierCloudTerms } from '@/app/legal/termsAcceptance';
 
 /**
  * The Team lifecycle transports.
@@ -196,10 +198,11 @@ export function registerTeamRoutes(
     });
 
     teamsApp.post(homeDomainActionPathForMethod("teams.create", "POST"), {
-        preHandler: app.authenticate,
+        preHandler: requiresHappierCloudTerms(env) ? [app.authenticate, requirePresentUser] : app.authenticate,
         config: { rateLimit: resolveApiHotEndpointRateLimit(env, "account.settings") },
         attachValidation: true,
-        schema: { body: TeamCreateInputV1Schema, response: { 200: TeamSummaryV1Schema, ...TEAM_ERROR_RESPONSES } },
+        schema: { body: TeamCreateInputV1Schema, response: { 200: TeamSummaryV1Schema, ...TEAM_ERROR_RESPONSES,
+            403: z.union([TeamErrorV1Schema, PresentUserRequiredResponseSchema]) } },
     }, async (request, reply) => {
         if (request.validationError) return sendTeamError(reply, "invalid_team_input");
 

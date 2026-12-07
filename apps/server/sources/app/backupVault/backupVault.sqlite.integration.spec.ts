@@ -184,6 +184,13 @@ describe('Backup Vault B2 admission', () => {
             expect(missingTerms.statusCode).toBe(403);
             expect(missingTerms.json()).toEqual({ error: 'terms_acceptance_required' });
             expect(fetchImpl).not.toHaveBeenCalled();
+            const scopedHeaders = { 'x-test-user-id': accountId, 'x-test-auth-token-kind': 'api_token' };
+            const forged = await app.inject({ method: 'POST', url: '/v1/account/backup-vault/credentials',
+                headers: scopedHeaders, payload: { requestedBytes: 5 * GB,
+                    termsAcceptance: { version: '2026-12-06' } } });
+            expect(forged.statusCode).toBe(403);
+            expect(await db.accountLegalAcceptance.count({ where: { accountId } })).toBe(0);
+            expect(fetchImpl).not.toHaveBeenCalled();
             const response = await app.inject({ method: 'POST', url: '/v1/account/backup-vault/credentials',
                 headers: { 'x-test-user-id': accountId }, payload: { requestedBytes: 5 * GB,
                     termsAcceptance: { version: '2026-12-06' } } });
@@ -199,6 +206,11 @@ describe('Backup Vault B2 admission', () => {
                 capabilities: ['listAllBucketNames', 'listFiles', 'readFiles', 'writeFiles', 'deleteFiles'],
             });
             expect(calls.some(call => call.path.endsWith('/b2_create_key') && JSON.stringify(call.body).includes(otherId))).toBe(false);
+            const unattended = await app.inject({ method: 'POST', url: '/v1/account/backup-vault/credentials',
+                headers: { 'x-test-user-id': accountId, 'x-test-auth-token-kind': 'terminal' },
+                payload: { requestedBytes: 5 * GB } });
+            expect(unattended.statusCode).toBe(200);
+            expect(await db.accountLegalAcceptance.count({ where: { accountId } })).toBe(1);
         } finally { await app.close(); }
     });
 

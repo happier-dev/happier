@@ -94,6 +94,15 @@ describe("Team routes (SQLite integration)", () => {
             expect(missing.json()).toEqual({ error: "terms_acceptance_required" });
             expect(await db.team.count({ where: { name: "Cloud team" } })).toBe(0);
 
+            const forged = await cloudApp.inject({ method: "POST", url: "/v1/teams/create",
+                headers: { "x-test-user-id": owner.id, "x-test-auth-token-kind": "api_token" },
+                payload: { v: 1, name: "Cloud team", requestKey: crypto.randomUUID(),
+                    termsAcceptance: { version: "2026-12-06" } },
+            });
+            expect(forged.statusCode).toBe(403);
+            expect(await db.accountLegalAcceptance.count({ where: { accountId: owner.id } })).toBe(0);
+            expect(await db.team.count({ where: { name: "Cloud team" } })).toBe(0);
+
             const accepted = await create({ version: "2026-12-06" });
             expect(accepted.statusCode, accepted.body).toBe(200);
             expect(await db.accountLegalAcceptance.findMany({ where: { accountId: owner.id } })).toEqual([

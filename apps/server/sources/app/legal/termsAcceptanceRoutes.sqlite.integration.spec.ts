@@ -52,4 +52,16 @@ describe('Happier Cloud first-use Terms acceptance', () => {
             expect(await db.accountLegalAcceptance.count({ where: { accountId: account.id } })).toBe(0);
         } finally { await app.close(); }
     });
+    it('refuses a scoped token claiming a new human assent', async () => {
+        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' }, select: { id: true } });
+        const app = createAuthenticatedTestApp();
+        registerTermsAcceptanceRoutes(app, { ...process.env, HAPPIER_CANONICAL_SERVER_URL: 'https://api.happier.dev' });
+        try {
+            const response = await app.inject({ method: 'POST', url: '/v1/account/legal/terms-acceptance',
+                headers: { 'x-test-user-id': account.id, 'x-test-auth-token-kind': 'api_token' },
+                payload: { context: 'backup_vault', termsAcceptance: { version: '2026-12-06' } } });
+            expect(response.statusCode).toBe(403);
+            expect(await db.accountLegalAcceptance.count({ where: { accountId: account.id } })).toBe(0);
+        } finally { await app.close(); }
+    });
 });

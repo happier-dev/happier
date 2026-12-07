@@ -3,6 +3,7 @@ import { HAPPIER_CLOUD_TERMS_VERSION, HostedTermsOptInContextSchema, HostedTerms
 import type { Fastify } from '@/app/api/types';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { acceptHostedTermsOptInInTx, requiresHappierCloudTerms } from './termsAcceptance';
+import { requirePresentUser, PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
 
 const PATH = '/v1/account/legal/terms-acceptance';
 
@@ -18,9 +19,9 @@ export function registerTermsAcceptanceRoutes(app: Fastify, env: NodeJS.ProcessE
         }));
         return reply.send({ accepted: row !== null });
     });
-    app.post(PATH, { preHandler: app.authenticate, schema: {
+    app.post(PATH, { preHandler: requiresHappierCloudTerms(env) ? [app.authenticate, requirePresentUser] : app.authenticate, schema: {
         body: HostedTermsOptInInputSchema,
-        response: { 200: HostedTermsOptInStatusSchema },
+        response: { 200: HostedTermsOptInStatusSchema, 403: PresentUserRequiredResponseSchema },
     } }, async (request, reply) => {
         await inTx(tx => acceptHostedTermsOptInInTx(tx, {
             accountId: request.userId,

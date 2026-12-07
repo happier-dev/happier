@@ -665,7 +665,7 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
     if (!configuration || !configure || busy || configured) return;
     void change.press(async () => {
       if (isBackupVaultDestinationRefV1({ pluginId: destination.pluginId, localId: destination.definition.id })
-        && !await ensureHostedTermsOptIn('backup_vault', tLoose('settingsAccount.nativePassword.cloudBackupVaultTermsConsent'))) return { ok: true };
+        && !await ensureHostedTermsOptIn(serverId, 'backup_vault', tLoose('settingsAccount.nativePassword.cloudBackupVaultTermsConsent'))) return { ok: true };
       let next: DeploymentBackupConfigureResultV1;
       try { next = await configure({ intent, ...(destinationSetup ? { destinationSetup } : {}), configuration, backupBindings: bindings,
         explicit: { backupDestination: { pluginId: destination.pluginId, localId: destination.definition.id },
@@ -696,18 +696,18 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
       return { ok: true };
     });
   }, [configuration, configure, busy, configured, change.press, scheduleChange.press, props.defaults, onChanged, onConfigured,
-    destination, bindings, destinationSetup, onClose]);
+    destination, bindings, destinationSetup, onClose, serverId]);
   const saveIntent = React.useCallback(() => {
     if (!intent || !complete || !configuration) return;
     void change.press(async () => {
       if (isBackupVaultDestinationRefV1(configuration.destinationRef)
-        && !await ensureHostedTermsOptIn('backup_vault', tLoose('settingsAccount.nativePassword.cloudBackupVaultTermsConsent'))) return { ok: true };
+        && !await ensureHostedTermsOptIn(serverId, 'backup_vault', tLoose('settingsAccount.nativePassword.cloudBackupVaultTermsConsent'))) return { ok: true };
       const { ownership: _ownership, ...authored } = configuration;
       intent.onIntent({ configuration: authored, prefix, bindings });
       onClose();
       return { ok: true };
     });
-  }, [intent, complete, configuration, prefix, bindings, onClose, change.press]);
+  }, [intent, complete, configuration, prefix, bindings, onClose, change.press, serverId]);
   const chooseSecret = async (role: CredentialRole) => {
     if (!props.lifetime) return;
     const controller = new AbortController();
