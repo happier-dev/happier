@@ -24,7 +24,11 @@ afterEach(async () => {
     await db.simpleCache.deleteMany();
 });
 
-it('counts changed-plan Accounts and actual Always-On slots after verified purchases', async () => {
+it.each([
+    { edit: 'both capacities', limits: { includedManagedServers: 0, includedServerMonitors: 0 }, managedOver: 1, monitorOver: 1 },
+    { edit: 'only managed server capacity', limits: { includedManagedServers: 0 }, managedOver: 1, monitorOver: 0 },
+    { edit: 'only monitor capacity', limits: { includedServerMonitors: 0 }, managedOver: 0, monitorOver: 1 },
+])('counts both Always-On enrollments and impact after editing $edit', async ({ limits, managedOver, monitorOver }) => {
     const accounts = await Promise.all([0, 1].map(() => db.account.create({ data: {
         publicKey: randomUUID(), plan: 'pro', planSource: 'polar',
     } })));
@@ -58,15 +62,15 @@ it('counts changed-plan Accounts and actual Always-On slots after verified purch
             serverMonitors: null }) } });
     const candidate = { ...config,
         plans: config.plans.map(plan => plan.id === 'pro'
-            ? { ...plan, limits: { ...plan.limits, includedManagedServers: 0, includedServerMonitors: 0 } }
+            ? { ...plan, limits: { ...plan.limits, ...limits } }
             : plan) };
     const result = await inReadSnapshot(tx => previewPlanConfigImpactInTx(tx, {
         env: { HAPPIER_PLANS__CONFIG: JSON.stringify(config) }, candidate, now: new Date('2026-12-06T12:00:00.000Z'),
     }));
     expect(result).toMatchObject({ status: 'ok', affectedAccounts: 3,
         plans: [{ planId: 'pro', affectedAccounts: 3, affectedTeams: 1 }],
-        alwaysOn: { managedServers: { enrolled: 2, overLimit: 1 },
-            serverMonitors: { configured: 1, overLimit: 1 } },
+        alwaysOn: { managedServers: { enrolled: 2, overLimit: managedOver },
+            serverMonitors: { configured: 1, overLimit: monitorOver } },
     });
 });
 

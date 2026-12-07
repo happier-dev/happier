@@ -50,9 +50,9 @@ export async function previewPlanConfigImpactInTx(tx: Tx, input: Readonly<{
             .filter(key => !isDeepStrictEqual(currentPlan.limits[key as keyof typeof currentPlan.limits],
                 proposedPlan.limits[key as keyof typeof proposedPlan.limits]));
         if (changedLimits.length === 0 && !graceChanged) continue;
-        const managedCapacityChanged = graceChanged
-            || currentPlan.limits.includedManagedServers !== proposedPlan.limits.includedManagedServers;
-        const monitorCapacityChanged = graceChanged
+        // The review presents both enrollment counts whenever Always-On capacity is affected.
+        const alwaysOnCapacityChanged = graceChanged
+            || currentPlan.limits.includedManagedServers !== proposedPlan.limits.includedManagedServers
             || currentPlan.limits.includedServerMonitors !== proposedPlan.limits.includedServerMonitors;
         let affectedTeams = 0;
         if (table.config.teams?.limitsFromPlanId === planId) {
@@ -101,10 +101,10 @@ export async function previewPlanConfigImpactInTx(tx: Tx, input: Readonly<{
             const [rows, proposedRows, addOns, machines, monitors] = await Promise.all([
                 readRows(table),
                 graceChanged ? readRows(candidateTable) : Promise.resolve(null),
-                managedCapacityChanged || monitorCapacityChanged
+                alwaysOnCapacityChanged
                     ? readAccountPlanAddOnsBatchInTx(tx, accountIds, table.config.alwaysOn) : null,
-                managedCapacityChanged ? countAccountsManagedServersInTx(tx, accountIds) : null,
-                monitorCapacityChanged ? countAccountsServerMonitorsInTx(tx, accountIds) : null,
+                alwaysOnCapacityChanged ? countAccountsManagedServersInTx(tx, accountIds) : null,
+                alwaysOnCapacityChanged ? countAccountsServerMonitorsInTx(tx, accountIds) : null,
             ]);
             const proposedById = new Map((proposedRows ?? rows).map(row => [row.accountId, row]));
             for (const row of rows) {
