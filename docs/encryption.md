@@ -4217,8 +4217,12 @@ Rotation in Account Security requires explicit confirmation and asks the user to
 save the candidate backup before submitting the mutation. The ordinary Home Account
 and its current ML-DSA-65 key authorize the exact replacement. If the Account has a
 password, Home verifies the current password through the existing derived-key verifier
-before issuing the challenge for that replacement. Accounts with only a recovery key
-can rotate with that key. The successor signs its own binding. A successful mutation
+before issuing the challenge for that replacement, and records that confirmation on
+the challenge it issues. The commit step owns the rule: it accepts only a challenge
+that carries the confirmation for the Account's current password, and otherwise
+returns `rotation_password_required`. A challenge for the same replacement from the
+public Key Challenge issuer carries no confirmation, so it cannot replace the key of
+a password-backed Account. Accounts with only a recovery key can rotate with that key. The successor signs its own binding. A successful mutation
 keeps the original locator, advances the current signing and content binding, and
 retires earlier sign-ins and Account API tokens, including delegated children. For
 password-backed Accounts, it rewraps the recovery secret and preserves the existing

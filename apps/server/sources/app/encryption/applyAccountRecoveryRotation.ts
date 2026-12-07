@@ -119,11 +119,13 @@ async function applyAccountRecoveryRotationInTx(
     if (facts.expectedPasswordRevision !== password.revision) return { status: 'credential_revision_conflict' };
     const operation = createAccountRecoveryRotationContinuationV1(facts);
     if (request.operation === 'challenge') {
-        // Only this issuer can admit the exact continuation. Commit rechecks its signed password revision.
         if (password.revision !== null && verifiedPasswordDigest !== password.credential.authVerifier.hash.digest) {
             return { status: 'rotation_password_required' };
         }
-        const challenge = await issueKeyChallengeV2({ purpose: 'account', expectedAccountId: accountId, env, writer: tx, continuation: operation });
+        // The public issuer can mint this continuation too; only this one records the confirmation commit requires.
+        const challenge = await issueKeyChallengeV2({ purpose: 'account', expectedAccountId: accountId, env, writer: tx, continuation: operation,
+            ...(password.revision === null ? {} : { verifiedNativeMethodId: 'email_password' as const, verifiedNativePasswordEvidence: {
+                nativeIdentityId: password.nativeIdentityId, credentialRevision: password.revision } }) });
         return challenge ? { status: 'challenge', challenge } : { status: 'challenge_unavailable' };
     }
 
@@ -145,7 +147,12 @@ async function applyAccountRecoveryRotationInTx(
         challengeId, operation, expectedAccountId: accountId, credentialKind: 'account', proofSuite: 'ml-dsa-65', reader: tx,
         locator: decodeBase64(locator, 'base64url'), signature: decodeBase64(signature, 'base64url'), env,
     });
-    if (!proof || !await proof.verify(decodeBase64(mlDsa65Pk, 'base64url'))
+    if (!proof) return { status: 'invalid_proof' };
+    // Commit owns the password rule: only the confirmation recorded on this exact challenge authorizes it.
+    const confirmed = proof.verifiedNativePasswordEvidence;
+    if (password.revision !== null && (!confirmed || confirmed.nativeIdentityId !== password.nativeIdentityId
+        || confirmed.credentialRevision !== password.revision)) return { status: 'rotation_password_required' };
+    if (!await proof.verify(decodeBase64(mlDsa65Pk, 'base64url'))
         || !await verifyAccountRecoveryRotationBindingV1({ binding: facts, possessionSignature }, { homeId, accountId, ed25519Pk: locator })
         || !await proof.consumeInTx(tx)) return { status: 'invalid_proof' };
 

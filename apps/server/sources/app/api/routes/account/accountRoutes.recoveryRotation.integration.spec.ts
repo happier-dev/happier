@@ -284,6 +284,18 @@ describe('Account recovery key rotation', () => {
                 const commit = { operation: 'commit', binding: facts, challengeId: challenge.challengeId, historyCapsule: toWire(history),
                     passwordEnvelope, signature: toWire(await signAccountMlDsa65(signingInput, deriveAccountSigningSeedV2(args.currentSecret), randomBytes)),
                     possessionSignature: toWire(await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(facts), newSeed, randomBytes)) };
+                // A challenge the public issuer minted for the same exact replacement carries no password confirmation.
+                const publicIssue = await app.inject({ method: 'POST', url: '/v1/auth/challenge',
+                    payload: { expectedAccountId: accountId, continuation: operation } });
+                expect(publicIssue.statusCode, publicIssue.body).toBe(200);
+                const unconfirmed = KeyChallengeV2IssueResponseSchema.parse(publicIssue.json());
+                const unconfirmedSignature = await signAccountMlDsa65(createKeyChallengeProofSigningInputV3({ proofSuite: 'ml-dsa-65',
+                    purpose: operation.kind, credentialKind: 'account', locator, continuation: operation.digest,
+                    challenge: { ...unconfirmed, expectedAccountId: accountId } }), deriveAccountSigningSeedV2(args.currentSecret), randomBytes);
+                const skipped = await postRotation(args.token, { ...commit, challengeId: unconfirmed.challengeId,
+                    signature: toWire(unconfirmedSignature) });
+                expect(skipped.statusCode, skipped.body).toBe(403);
+                expect(skipped.json()).toEqual({ error: 'rotation_password_required' });
                 const forged = await postRotation(args.token, { ...commit, possessionSignature: commit.signature });
                 expect(forged.statusCode, forged.body).toBe(403);
                 if (args.beforeCommit) {

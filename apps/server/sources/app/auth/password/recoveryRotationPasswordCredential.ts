@@ -12,6 +12,8 @@ import { verifyPasswordMaterial } from './passwordMaterialVerifier';
 type RotationPasswordCredential = Readonly<{ revision: null } | {
     revision: number;
     credential: E2eeAccountPasswordCredentialV1;
+    /** The email identity lifetime that the Key Challenge password evidence names. */
+    nativeIdentityId: string;
 }>;
 
 async function readRotationPasswordCredential(
@@ -19,12 +21,14 @@ async function readRotationPasswordCredential(
     accountId: string,
 ): Promise<RotationPasswordCredential | null> {
     const row = await reader.accountPasswordCredential.findUnique({
-        where: { accountId }, select: { revision: true, credential: true },
+        where: { accountId }, select: { revision: true, credential: true,
+            account: { select: { AccountIdentity: { where: { provider: 'email' }, select: { id: true } } } } },
     });
     if (!row) return { revision: null };
     const parsed = parseAccountPasswordCredentialV1('e2ee', row.credential);
-    if (!parsed.ok || parsed.mode !== 'e2ee') return null;
-    return { revision: row.revision, credential: parsed.credential };
+    const nativeIdentityId = row.account.AccountIdentity[0]?.id;
+    if (!parsed.ok || parsed.mode !== 'e2ee' || !nativeIdentityId) return null;
+    return { revision: row.revision, credential: parsed.credential, nativeIdentityId };
 }
 
 /** Run the existing password verifier before taking the Account write fence. */

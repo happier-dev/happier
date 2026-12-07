@@ -5,6 +5,7 @@ import { z } from "zod/mini";
 import { canonicalizeKeyChallengeV2AudienceOrigin, createKeyChallengeProofSigningInputV3, type KeyChallengeContinuationV1, type KeyChallengeProofSuite, type KeyChallengeV2IssueResponse } from '@happier-dev/protocol/auth/keyChallenge';
 import { verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { decodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { ACCOUNT_RECOVERY_ROTATION_CONTINUATION_KIND_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { createPasswordCredentialMutationDigestV1, createPasswordMutationChallengeSigningInputV1, createPasswordMutationChallengeSigningInputV3, PasswordMutationChallengeV1Schema, PASSWORD_CREDENTIAL_MUTATION_OPERATION_V1, type PasswordCredentialMutationV1, type PasswordMutationChallengeProofV1, type PasswordMutationChallengeV1 } from '@happier-dev/protocol/auth/passwordMutationChallenge';
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
@@ -88,11 +89,13 @@ export async function issueKeyChallengeV2(params: Readonly<{
         throw new Error("Password mutation challenge Account/purpose mismatch");
     }
     if ((params.verifiedNativeMethodId || params.verifiedNativePasswordEvidence !== undefined)
-        && (params.purpose !== "account" || !params.expectedAccountId || params.passwordMutation || params.continuation)) {
-        // Native evidence only makes sense on an ordinary Account-bound login
-        // challenge. A mutation challenge mints no token, and a challenge with
-        // no expected Account could be redeemed for a different one.
-        throw new Error("Verified native method evidence requires an Account-bound login challenge");
+        && (params.purpose !== "account" || !params.expectedAccountId || params.passwordMutation
+            || (params.continuation && params.continuation.kind !== ACCOUNT_RECOVERY_ROTATION_CONTINUATION_KIND_V1))) {
+        // Native evidence belongs on an ordinary Account-bound login challenge
+        // or on the recovery rotation whose commit requires it. A password
+        // mutation challenge mints no token, and a challenge with no expected
+        // Account could be redeemed for a different one.
+        throw new Error("Verified native method evidence requires an Account-bound login or recovery rotation challenge");
     }
     if (params.verifiedNativeMethodId === "email_password"
         && params.verifiedNativePasswordEvidence === undefined) {
@@ -214,6 +217,8 @@ export async function readAccountContinuationProof(params: Readonly<{
 }>): Promise<Readonly<{
     verify: (pqSigningPublicKey: Uint8Array | null) => Promise<boolean>;
     consumeInTx: (tx: Tx) => Promise<boolean>;
+    /** The password confirmation its issuer recorded on this exact challenge, if any. */
+    verifiedNativePasswordEvidence: VerifiedNativePasswordEvidenceV1 | null;
 }> | null> {
     if (params.locator.length !== tweetnacl.sign.publicKeyLength) return null;
     const challenge = await readCurrentKeyChallengeV2(params.reader ?? db, { ...params, purpose: "account" });
@@ -236,6 +241,7 @@ export async function readAccountContinuationProof(params: Readonly<{
     return {
         verify: pqSigningPublicKey => verifyAccountKeyChallengeProof({ ...params, signingInput, pqSigningPublicKey }),
         consumeInTx: tx => consumeKeyChallengeV2(tx, challenge.id, params.operation),
+        verifiedNativePasswordEvidence: decodeVerifiedNativePasswordEvidenceV1(challenge.verifiedNativeMethodId),
     };
 }
 
