@@ -232,15 +232,30 @@ describe('quotaBrokerAdmission query cost', () => {
         };
         const single = await open(sources[0]!.resourceId);
         const shared = await open(root.id);
-        const admission = await admitTeamCredentialQuotaRead({
-            authenticatedBrokerAccountId: custodian.id, authority: shared.authority, signingSecretKey: homeKey.secretKey,
-            verifyAuthority: authority => verifyProviderBrokerQuotaRouteGrantSignatureV4({
-                authority, nowMs, signingCapability: {
+        const admit = (authority: typeof shared.authority) => admitTeamCredentialQuotaRead({
+            authenticatedBrokerAccountId: custodian.id, authority, signingSecretKey: homeKey.secretKey,
+            verifyAuthority: candidate => verifyProviderBrokerQuotaRouteGrantSignatureV4({
+                authority: candidate, nowMs, signingCapability: {
                     keyId: signingKey.keyId, publicKey: Buffer.from(homeKey.publicKey).toString('base64url'), expiresAt: null,
                 },
             }),
         });
+        // The second call re-checks only the Team quota decision (SEC72): entitlement and the
+        // witnessed revisions. It reads each witnessed resource once and no source currentness.
+        const admissionRequests: Array<{ model?: string; action: string }> = [];
+        const stopAdmissionObserving = observeSqliteRequests({ before(request) {
+            admissionRequests.push({ model: request.model, action: request.action });
+        } });
+        let admission: Awaited<ReturnType<typeof admit>>;
+        try {
+            admission = await admit(shared.authority);
+        } finally {
+            stopAdmissionObserving();
+        }
         if (!admission.ok) throw new Error(admission.reasonCode);
+        expect(admissionRequests.filter(request => request.model === 'TeamCredentialResource'))
+            .toEqual(Array.from({ length: sources.length + 1 }, () => ({ model: 'TeamCredentialResource', action: 'findUnique' })));
+        expect(admissionRequests.filter(request => request.model?.startsWith('ConnectedService'))).toEqual([]);
         const sealed = openBoxBundleWithSecretKey({
             bundle: Buffer.from(admission.sealedSources, 'base64'),
             recipientSecretKey: deriveBoxSecretKeyFromSeed(brokerKey.secretKey.subarray(0, 32)),
@@ -256,5 +271,13 @@ describe('quotaBrokerAdmission query cost', () => {
         expect(shared.poolReads).toEqual(single.poolReads);
         expect(distinct.poolReads).toEqual({ demand: 2, placement: 2 });
         expect(shared.sqlCount).toBeLessThan(distinct.sqlCount);
+
+        // Withdrawal stays per request: a revised share, then a removed Team member, are refused.
+        await db.teamCredentialResource.update({ where: { id: sources[0]!.resourceId }, data: { revision: { increment: 1 } } });
+        await expect(admit(shared.authority)).resolves.toEqual({ ok: false, reasonCode: 'quota_unavailable' });
+        const reopened = await open(root.id);
+        await expect(admit(reopened.authority)).resolves.toMatchObject({ ok: true });
+        await db.teamMembership.delete({ where: { id: membership.id } });
+        await expect(admit(reopened.authority)).resolves.toEqual({ ok: false, reasonCode: 'access_removed' });
     });
 });

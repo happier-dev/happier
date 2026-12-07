@@ -38,7 +38,8 @@ import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 type Failure = Extract<ProviderBrokerQuotaOpenResponseV4, { ok: false }>;
 type Source = Exclude<TeamCredentialSourceBindingV1, { kind: 'provider_connection' }>;
 
-async function readQuotaSourceInTx(tx: Tx, input: Readonly<{ actorAccountId: string; resourceId: string }>) {
+/** The Team quota decision for one share: the actor's entitlement and the share's visible source binding. */
+async function readEntitledQuotaResourceInTx(tx: Tx, input: Readonly<{ actorAccountId: string; resourceId: string }>) {
     const resource = await tx.teamCredentialResource.findUnique({
         where: { id: input.resourceId },
         select: {
@@ -62,11 +63,17 @@ async function readQuotaSourceInTx(tx: Tx, input: Readonly<{ actorAccountId: str
     if (!source.success || source.data.kind === 'provider_connection') {
         return { ok: false, reasonCode: 'quota_unavailable' } as const;
     }
+    return { ok: true, resource, source: source.data } as const;
+}
+
+async function readQuotaSourceInTx(tx: Tx, input: Readonly<{ actorAccountId: string; resourceId: string }>) {
+    const entitled = await readEntitledQuotaResourceInTx(tx, input);
+    if (!entitled.ok) return entitled;
     const currentness = await resolveTeamCredentialResourceSourceInTx(tx, {
-        custodianAccountId: resource.custodianAccountId, source: source.data,
+        custodianAccountId: entitled.resource.custodianAccountId, source: entitled.source,
     });
     if (currentness.status !== 'current') return { ok: false, reasonCode: 'quota_unavailable' } as const;
-    return { ok: true, resource, source: source.data, current: currentness.requestPolicyCurrentness } as const;
+    return { ...entitled, current: currentness.requestPolicyCurrentness } as const;
 }
 
 type AdmittedSource = Extract<Awaited<ReturnType<typeof readQuotaSourceInTx>>, { ok: true }>;
@@ -107,22 +114,17 @@ export async function admitTeamCredentialQuotaRead(input: Readonly<{
     });
     if (!plaintext) return { ok: false, reasonCode: 'invalid_request' };
     const witness = QuotaAdmissionWitnessSchema.parse(JSON.parse(Buffer.from(plaintext).toString('utf8')));
-    const { accountId: actorAccountId, machineId } = grant.initiator;
+    const actorAccountId = grant.initiator.accountId;
+    // The signed grant carries the Home-sealed witness of the shares admitted at open,
+    // so pool layout, source currentness and Session placement are not decided again.
+    // This second call applies only the current Team quota decision (SEC72): the
+    // actor's entitlement and the witnessed revisions of every share.
     const admission = await inReadSnapshot(async tx => {
-        const root = await readQuotaSourceInTx(tx, { actorAccountId, resourceId: grant.resourceId });
+        const root = await readEntitledQuotaResourceInTx(tx, { actorAccountId, resourceId: grant.resourceId });
         if (!root.ok) return root;
-        const { sessionId } = grant.consumer;
-        if (sessionId && !await hasCurrentSessionScopedMachineAccessInTx({ tx, accountId: actorAccountId, machineId, sessionId })) {
-            return { ok: false, reasonCode: 'resource_forbidden' } as const;
-        }
-        const { upstreamIds, rootHasLocalMembers } = readQuotaPoolLayout(root);
-        const permittedIds = new Set(rootHasLocalMembers ? [grant.resourceId, ...upstreamIds] : upstreamIds);
-        if (witness.sources.some(({ resourceId }) => !permittedIds.has(resourceId))) {
-            return { ok: false, reasonCode: 'quota_unavailable' } as const;
-        }
         const extraIds = [...new Set(witness.sources.map(s => s.resourceId).filter(id => id !== grant.resourceId))];
         const extraById = new Map(await Promise.all(extraIds.map(async resourceId =>
-            [resourceId, await readQuotaSourceInTx(tx, { actorAccountId, resourceId })] as const)));
+            [resourceId, await readEntitledQuotaResourceInTx(tx, { actorAccountId, resourceId })] as const)));
         const sources: Source[] = [];
         for (const { resourceId, revision } of witness.sources) {
             const source = resourceId === grant.resourceId ? root : extraById.get(resourceId)!;
