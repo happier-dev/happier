@@ -355,7 +355,7 @@ async function hashFileWithStat(path: string, signal: AbortSignal): Promise<Read
  *   reached from a target: typed refusal.
  */
 export async function deliverSessionTargetLaunch(input: Readonly<{
-    target: Pick<ManagedSessionTarget, 'id' | 'holderPath' | 'home' | 'platform' | 'helperPath' | 'exec' | 'putFile' | 'openChannel' | 'agentEnvironment'> & Partial<Pick<ManagedSessionTarget, 'lifetime' | 'transportKind'>>;
+    target: Pick<ManagedSessionTarget, 'id' | 'holderPath' | 'home' | 'platform' | 'helperPath' | 'exec' | 'putFile' | 'openChannel' | 'agentEnvironment'> & Partial<Pick<ManagedSessionTarget, 'lifetime' | 'transportKind' | 'repositoryCacheRoot'>>;
     sessionKey: string;
     sessionId?: string;
     runnerEnvironment: Readonly<Record<string, string>>;
@@ -372,6 +372,7 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
     /** The admitted Project files choice; absent selection means Copy once. */
     projectFiles?: Readonly<{ selection?: SessionProjectFilesV1; activeServerDir: string;
         resolveScmRegistry?(signal: AbortSignal): Promise<ScmBackendRegistry>;
+        acquireGitHubAppCloneToken?: (selection: NonNullable<Extract<SessionProjectFilesV1, { kind: 'git_clone' }>['gitHubApp']>, signal: AbortSignal) => Promise<string>;
         onProgress?(progress: ActionOperationProgressUpdate): void;
         projectFilesSource?: SessionProjectFilesSourceV1;
         projectFilesSourceWorkspace?: WorkspaceAddressV1;
@@ -543,7 +544,7 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
 }
 
 async function prepareSessionTargetWorkspace(
-    input: Pick<Parameters<typeof deliverSessionTargetLaunch>[0], 'target' | 'workspace' | 'projectFiles'>,
+    input: Pick<Parameters<typeof deliverSessionTargetLaunch>[0], 'target' | 'workspace' | 'projectFiles' | 'sessionKey'>,
     signal: AbortSignal,
 ): Promise<NonNullable<SessionTargetLaunch['workspace']>> {
     signal.throwIfAborted();
@@ -554,20 +555,20 @@ async function prepareSessionTargetWorkspace(
         }
         const targetPathForRoot = (root: string) => posix.join(input.target.home, '.happier', 'workspaces', createHash('sha256').update(root).digest('hex'));
         if (input.projectFiles.selection?.kind === 'git_clone') {
-            const { source, branch } = input.projectFiles.selection;
+            const { source } = input.projectFiles.selection;
             const identity = normalizeScmHostingRepositoryIdentity({ kind: source.provider.kind,
                 deployment: source.provider.baseUrl, repository: source.repository.nameWithOwner });
-            const targetPath = targetPathForRoot(JSON.stringify({ repository: identity, branch }));
-            const { inspectManagedWorkspaceSyncSeedTarget } = await import('@/workspaces/sync/materializeManagedWorkspaceSyncSeed');
-            workspace = { hostRoot: input.workspace.hostRoot, targetRoot: targetPath };
-            if (await inspectManagedWorkspaceSyncSeedTarget({ target: input.target, targetPath, signal }) === 'copy') {
-                const { materializeManagedProjectClone } = await import('@/scm/rpc/repositoryProvisioningDispatch');
-                const materialized = await materializeManagedProjectClone({ target: input.target,
-                    selection: input.projectFiles.selection, destinationParentPath: posix.dirname(targetPath),
-                    destinationDirectoryName: posix.basename(targetPath), registry: await input.projectFiles.resolveScmRegistry?.(signal), signal });
-                workspace = { hostRoot: input.workspace.hostRoot, targetRoot: materialized.targetRoot };
-                if (materialized.baseline) input.projectFiles.onWorkspaceSeed?.(materialized.baseline);
-            }
+            // A target without a requester-owned repository scope gets a fresh Session clone.
+            const targetPath = targetPathForRoot(JSON.stringify({ repository: identity, branch: input.projectFiles.selection.branch,
+                sessionKey: input.sessionKey }));
+            const { materializeManagedProjectClone } = await import('@/scm/rpc/repositoryProvisioningDispatch');
+            const materialized = await materializeManagedProjectClone({ target: input.target,
+                selection: input.projectFiles.selection, destinationParentPath: posix.dirname(targetPath),
+                destinationDirectoryName: posix.basename(targetPath),
+                acquireGitHubAppCloneToken: input.projectFiles.acquireGitHubAppCloneToken,
+                registry: await input.projectFiles.resolveScmRegistry?.(signal), signal });
+            workspace = { hostRoot: input.workspace.hostRoot, targetRoot: materialized.targetRoot };
+            if (materialized.baseline) input.projectFiles.onWorkspaceSeed?.(materialized.baseline);
         } else if (input.projectFiles.projectFilesSourceWorkspace) {
             const sourceWorkspace = input.projectFiles.projectFilesSourceWorkspace;
             const targetRootPath = targetPathForRoot(JSON.stringify([sourceWorkspace.serverId, sourceWorkspace.machineId, sourceWorkspace.rootPath]));

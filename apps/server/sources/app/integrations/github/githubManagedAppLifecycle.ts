@@ -1,6 +1,6 @@
 import { z } from "zod/mini";
 import type { HomeAdministrationEventDetailV1 } from '@happier-dev/protocol/home/governance';
-import type { GitHubChannelRepositoryCredentialRefusalV1, GitHubChannelRepositoryCredentialV1, ManagedGitHubAppTeamConsumerV1 } from '@happier-dev/protocol/identity/githubApps';
+import type { GitHubAppCloneCredentialRefusalV1, GitHubChannelRepositoryCredentialRefusalV1, GitHubChannelRepositoryCredentialV1, ManagedGitHubAppTeamConsumerV1, ManagedGitHubAppCloneSourcesInputV1 } from '@happier-dev/protocol/identity/githubApps';
 import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import { randomUUID } from "node:crypto";
 
@@ -680,41 +680,151 @@ export interface GitHubAppInstallationView {
     lastVerifiedAt: Date | null;
 }
 
-/** Decides Team and installation access at issuance for the proved Channel daemon. */
-export async function issueGitHubChannelRepositoryCredential(params: Readonly<{
-    requesterAccountId: string;
-    machineId: string;
-    installationId: string;
-    repositoryId: bigint | number;
-    signal: AbortSignal;
-}>): Promise<Readonly<{ ok: true; credential: GitHubChannelRepositoryCredentialV1 }>
-    | Readonly<{ ok: false; code: GitHubChannelRepositoryCredentialRefusalV1 }>> {
-    params.signal.throwIfAborted();
-    const admission = await inReadSnapshot(async tx => {
-        const installation = await tx.gitHubAppInstallation.findUnique({
-            where: { id: params.installationId },
-            select: { githubInstallationId: true, state: true, suspendedAt: true, registration: { select: registrationSelect } },
-        });
-        const registration = installation?.registration;
-        const teamId = registration?.ownerTeamId;
-        if (!installation || !registration || !teamId) return { ok: false, code: 'github_installation_unavailable' } as const;
+/** One App installation authorization for credential issuance and requester discovery. */
+async function admitGitHubAppInstallationInTx(tx: Tx, params: Readonly<{
+    requesterAccountId: string; installationId: string; purpose: 'channels' | 'clone';
+}>) {
+    const installation = await tx.gitHubAppInstallation.findUnique({
+        where: { id: params.installationId },
+        select: { githubInstallationId: true, githubOrganizationLogin: true, state: true, suspendedAt: true,
+            registration: { select: registrationSelect } },
+    });
+    const registration = installation?.registration;
+    const teamId = registration?.ownerTeamId;
+    if (!installation || !registration || params.purpose === 'channels' && !teamId) {
+        return { ok: false, code: 'github_installation_unavailable' } as const;
+    }
+    if (teamId) {
         const members = await resolveTeamMembershipContextsInTx(tx, { where: { teamId, accountId: params.requesterAccountId } });
         const member = members.find(candidate => candidate.effective);
         if (!member) return { ok: false, code: 'github_installation_unavailable' } as const;
         if (!isSeatedTeamRole(member.role)) return { ok: false, code: 'team_seat_required' } as const;
-        if (installation.suspendedAt || installation.state === 'suspended') {
-            return { ok: false, code: 'github_installation_suspended' } as const;
+    } else {
+        const requester = await readHomeGovernanceAccountInTx(tx, params.requesterAccountId);
+        if (requester?.status !== 'active') return { ok: false, code: 'github_installation_unavailable' } as const;
+    }
+    if (installation.suspendedAt || installation.state === 'suspended') {
+        return { ok: false, code: 'github_installation_suspended' } as const;
+    }
+    if (installation.state !== 'verified' || registration.state !== 'verified'
+        || registration.githubHost !== 'https://github.com' || !registration.githubAppSlug) {
+        return { ok: false, code: 'github_installation_unavailable' } as const;
+    }
+    const { privateKey } = decryptRegistrationSecrets(registration);
+    if (!privateKey) return { ok: false, code: 'github_installation_unavailable' } as const;
+    const { policy } = await resolveManagedIdentityNetworkPolicyInTx(tx, { env: process.env, timeoutSeconds: 30 });
+    return { ok: true, installation, registration, teamId, privateKey, policy,
+        botLogin: `${registration.githubAppSlug}[bot]` } as const;
+}
+
+/** Requester-visible Code directory; installation authority is the credential owner's admission. */
+export async function listGitHubAppCloneSources(params: Readonly<{
+    requesterAccountId: string; input: ManagedGitHubAppCloneSourcesInputV1; signal: AbortSignal;
+}>) {
+    params.signal.throwIfAborted();
+    if (params.input.kind === 'installations') {
+        return await inReadSnapshot(async tx => {
+            const requester = await readHomeGovernanceAccountInTx(tx, params.requesterAccountId);
+            if (requester?.status !== 'active') return { kind: 'installations' as const, installations: [] };
+            const memberships = await resolveTeamMembershipContextsInTx(tx, {
+                where: { accountId: params.requesterAccountId },
+            });
+            const teamIds = memberships.filter(member => member.effective && isSeatedTeamRole(member.role))
+                .map(member => member.teamId);
+            const select = { id: true, ownerTeamId: true, githubAppSlug: true } as const;
+            const where = { state: 'verified', githubHost: 'https://github.com' } as const;
+            const homeRegistrations = await tx.gitHubAppRegistration.findMany({
+                where: { ...where, ownerTeamId: null }, select,
+            });
+            const teamRegistrations = teamIds.length === 0 ? [] : await tx.gitHubAppRegistration.findMany({
+                where: { ...where, ownerTeamId: { in: teamIds } }, select,
+            });
+            const registrations = [...homeRegistrations, ...teamRegistrations].filter(row => !!row.githubAppSlug);
+            if (registrations.length === 0) return { kind: 'installations' as const, installations: [] };
+            const registrationById = new Map(registrations.map(row => [row.id, row]));
+            const rows = await tx.gitHubAppInstallation.findMany({
+                where: { registrationId: { in: registrations.map(row => row.id) }, state: 'verified', suspendedAt: null },
+                select: { id: true, registrationId: true, githubOrganizationLogin: true },
+                orderBy: { id: 'asc' },
+            });
+            return { kind: 'installations' as const, installations: rows.map(row => {
+                const registration = registrationById.get(row.registrationId)!;
+                return { id: row.id, owner: registration.ownerTeamId
+                    ? { kind: 'team' as const, teamId: registration.ownerTeamId }
+                    : { kind: 'home' as const },
+                    githubOrganizationLogin: row.githubOrganizationLogin,
+                    githubAppSlug: registration.githubAppSlug! };
+            }) };
+        });
+    }
+    const admission = await inReadSnapshot(tx => admitGitHubAppInstallationInTx(tx, {
+        requesterAccountId: params.requesterAccountId, installationId: params.input.installationId, purpose: 'clone',
+    }));
+    if (!admission.ok) return admission;
+    let client;
+    try {
+        client = await createPurposeNarrowedGitHubInstallationOctokit({
+            githubHost: admission.registration.githubHost, githubAppId: admission.registration.githubAppId,
+            githubInstallationId: admission.installation.githubInstallationId, privateKey: admission.privateKey,
+            networkPolicy: admission.policy, permissions: { metadata: 'read' }, signal: params.signal,
+        });
+    } catch (error) {
+        params.signal.throwIfAborted();
+        return { ok: false as const, code: 'github_credential_unavailable' as const };
+    }
+    if (!client) return { ok: false as const, code: 'github_credential_unavailable' as const };
+    try {
+        const pageSize = 100;
+        const requestedPage = params.input.page ?? 1;
+        const search = params.input.search?.toLocaleLowerCase();
+        const repositories: Array<{ id: number; nameWithOwner: string; defaultBranch: string | null; private: boolean }> = [];
+        let githubPage = search ? 1 : requestedPage;
+        for (;;) {
+            params.signal.throwIfAborted();
+            const response = await client.octokit.request('GET /installation/repositories', {
+                per_page: pageSize, page: githubPage, headers: { accept: 'application/vnd.github+json' },
+                request: { signal: params.signal },
+            });
+            const data = response.data;
+            if (!data || !Array.isArray(data.repositories)) return { ok: false as const, code: 'github_credential_unavailable' as const };
+            for (const repository of data.repositories) {
+                if (!Number.isSafeInteger(repository.id) || repository.id <= 0
+                    || typeof repository.full_name !== 'string' || typeof repository.private !== 'boolean') {
+                    return { ok: false as const, code: 'github_credential_unavailable' as const };
+                }
+                if (search && !repository.full_name.toLocaleLowerCase().includes(search)) continue;
+                repositories.push({ id: repository.id, nameWithOwner: repository.full_name,
+                    defaultBranch: typeof repository.default_branch === 'string' ? repository.default_branch : null,
+                    private: repository.private });
+            }
+            if (!search) return { kind: 'repositories' as const, repositories,
+                nextPage: data.repositories.length === pageSize ? requestedPage + 1 : null };
+            if (data.repositories.length < pageSize) break;
+            githubPage += 1;
         }
-        // The scm-github Channels HTTP grant is fixed to github.com.
-        if (installation.state !== 'verified' || registration.state !== 'verified'
-            || registration.githubHost !== 'https://github.com' || !registration.githubAppSlug) {
-            return { ok: false, code: 'github_installation_unavailable' } as const;
-        }
-        const { privateKey } = decryptRegistrationSecrets(registration);
-        if (!privateKey) return { ok: false, code: 'github_installation_unavailable' } as const;
-        const { policy } = await resolveManagedIdentityNetworkPolicyInTx(tx, { env: process.env, timeoutSeconds: 30 });
-        return { ok: true, installation, registration, teamId, privateKey, policy, botLogin: `${registration.githubAppSlug}[bot]` } as const;
-    });
+        const start = (requestedPage - 1) * pageSize;
+        return { kind: 'repositories' as const, repositories: repositories.slice(start, start + pageSize),
+            nextPage: repositories.length > start + pageSize ? requestedPage + 1 : null };
+    } catch (error) {
+        params.signal.throwIfAborted();
+        return { ok: false as const, code: 'github_credential_unavailable' as const };
+    } finally {
+        await client.close().catch(() => undefined);
+    }
+}
+
+/** Decides requester and installation access once at repository-token issuance. */
+async function issueGitHubRepositoryCredential(params: Readonly<{
+    requesterAccountId: string;
+    machineId: string;
+    installationId: string;
+    repositoryId: bigint | number;
+    purpose: 'channels' | 'clone';
+    signal: AbortSignal;
+}>): Promise<Readonly<{ ok: true; credential: GitHubChannelRepositoryCredentialV1 }>
+    | Readonly<{ ok: false; code: GitHubChannelRepositoryCredentialRefusalV1 & GitHubAppCloneCredentialRefusalV1 }>> {
+    params.signal.throwIfAborted();
+    const admission = await inReadSnapshot(tx => admitGitHubAppInstallationInTx(tx, params));
     if (!admission.ok) return admission;
     const { installation, registration, teamId, privateKey, policy, botLogin } = admission;
     params.signal.throwIfAborted();
@@ -724,6 +834,7 @@ export async function issueGitHubChannelRepositoryCredential(params: Readonly<{
         client = await createPurposeNarrowedGitHubInstallationOctokit({
             githubHost: registration.githubHost, githubAppId: registration.githubAppId,
             githubInstallationId: installation.githubInstallationId, repositoryId: params.repositoryId,
+            purpose: params.purpose,
             privateKey, networkPolicy: policy, signal: params.signal,
         });
     } catch (error) {
@@ -737,7 +848,7 @@ export async function issueGitHubChannelRepositoryCredential(params: Readonly<{
             target: { kind: 'github_app', id: registration.id },
             detail: {
                 action: 'github_app.installation.token_issue',
-                summary: { name: gitHubAppAuditName(registration), teamId, installationId: params.installationId,
+                summary: { name: gitHubAppAuditName(registration), ...(teamId ? { teamId } : {}), installationId: params.installationId,
                     repositoryId: String(params.repositoryId), machineId: params.machineId },
             },
         }));
@@ -747,6 +858,22 @@ export async function issueGitHubChannelRepositoryCredential(params: Readonly<{
     } finally {
         await client.close().catch(() => undefined);
     }
+}
+
+/** The Channel broker retains its separate Team-only Issues/Pull requests purpose. */
+export function issueGitHubChannelRepositoryCredential(params: Readonly<{
+    requesterAccountId: string; machineId: string; installationId: string;
+    repositoryId: bigint | number; signal: AbortSignal;
+}>): ReturnType<typeof issueGitHubRepositoryCredential> {
+    return issueGitHubRepositoryCredential({ ...params, purpose: 'channels' });
+}
+
+/** Clone credentials grant only Contents read to one GitHub repository. */
+export function issueGitHubAppCloneCredential(params: Readonly<{
+    requesterAccountId: string; machineId: string; installationId: string;
+    repositoryId: bigint | number; signal: AbortSignal;
+}>): ReturnType<typeof issueGitHubRepositoryCredential> {
+    return issueGitHubRepositoryCredential({ ...params, purpose: 'clone' });
 }
 
 export interface GitHubAppInstallationAdministrationView extends GitHubAppInstallationView {

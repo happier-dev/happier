@@ -194,6 +194,17 @@ describe('enrolled remote Session Project files', () => {
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({ machineId: 'remote', source: { kind: 'repository', selector: { protocol: 'https' } },
       materialization: { kind: 'clone', destinationParentPath: targetWorkspace.rootPath,
-        destinationDirectoryName: 'repository', initialCheckout: { branch: 'feature/project-files' }, authentication: 'connected_account', gitAccount } });
+        destinationDirectoryName: 'repository', initialCheckout: { branch: 'feature/project-files' }, authentication: 'connected_account',
+        managedSessionCheckout: true, gitAccount } });
+  });
+
+  it('carries the exact App installation and repository into the reviewed Project Open child', async () => {
+    const gitHubApp = { installationId: 'installation-1', repositoryId: 42 };
+    const { result, requests } = await run({ kind: 'git_clone', branch: 'main', gitHubApp, source: {
+      provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+      repository: { nameWithOwner: 'owner/project', cloneUrl: 'https://github.com/owner/project.git' }, protocol: 'https',
+    } });
+    expect(result).toMatchObject({ ok: true });
+    expect(requests[0]).toMatchObject({ materialization: { kind: 'clone', gitHubApp } });
   });
 });

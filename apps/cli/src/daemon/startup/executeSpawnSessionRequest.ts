@@ -7,6 +7,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { resolveSpawnTerminalPresentationHost } from '@/daemon/platform/windows/windowsSessionConsoleMode';
 import type { OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { invokeReviewedProjectOpen } from '@/workspaces/activation/invokeReviewedProjectOpen';
 import { createMemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
@@ -1731,6 +1732,17 @@ export async function executeSpawnSessionRequest(
                             targetRoot: effectiveOptionsForSpawn.managedTargetPlacement.workspaceRoot },
                         ...(projectFiles === null ? {} : { projectFiles: { selection: projectFiles,
                             activeServerDir: configuration.activeServerDir,
+                            ...(projectFiles.kind === 'git_clone' && projectFiles.gitHubApp ? {
+                                acquireGitHubAppCloneToken: async (selection, signal) => {
+                                    const { acquireGitHubAppCloneToken } = await import('@/providers/broker/githubAppCloneCredential');
+                                    const operation = effectiveOptionsForSpawn.projectSetupOperation;
+                                    const authorization = operation?.externalActionExecutionAuthorization;
+                                    const original = operation?.setupAutostart?.parent;
+                                    return acquireGitHubAppCloneToken({ selection,
+                                        admittedAction: authorization && original?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+                                            ? { authorization, input: original.input } : undefined, signal });
+                                },
+                            } : {}),
                             ...(effectiveOptionsForSpawn.projectSetupOperation
                                 ? { onProgress: effectiveOptionsForSpawn.projectSetupOperation.operationProgress.update } : {}),
                             ...(managedPlacement.projectFilesSource ? { projectFilesSource: managedPlacement.projectFilesSource } : {}),

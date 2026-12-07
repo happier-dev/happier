@@ -61,6 +61,16 @@ describe('OpenProject V1 wire admission', () => {
       gitAccount: { ...materialization.gitAccount, token: 'private' } }).success).toBe(false);
     expect(WorkspaceActivationRequestV1Schema.safeParse({ ...materialization, authentication: undefined }).success).toBe(false);
   });
+  it('admits an exact GitHub App clone selection without a connected account', () => {
+    const clone = { kind: 'clone', destinationParentPath: '/workspaces', destinationDirectoryName: 'project',
+      authentication: 'connected_account', gitHubApp: { installationId: 'installation', repositoryId: 99 } };
+    expect(WorkspaceActivationRequestV1Schema.parse(clone)).toEqual(clone);
+    expect(WorkspaceActivationRequestV1Schema.safeParse({ ...clone, gitAccount: {
+      service: { pluginId: 'happier.scm.forge.github', localId: 'github-account' }, accountId: 'work' } }).success).toBe(false);
+    expect(WorkspaceActivationRequestV1Schema.safeParse({ ...clone,
+      gitHubApp: { ...clone.gitHubApp, token: 'private' } }).success).toBe(false);
+    expect(WorkspaceActivationRequestV1Schema.safeParse({ ...clone, authentication: undefined }).success).toBe(false);
+  });
   it('carries only the own destination review fact without granting checkout authority', () => {
     const destinationReview = { accountId: 'member', serverId: 'canonical-home', machineId: 'machine',
       destinationParentPath: '/srv/happier/members/own', destinationDirectoryName: 'existing-workspace-id' };

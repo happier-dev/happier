@@ -42,6 +42,7 @@ import {
   projectExternalActionDeploymentMetadataReceiptIdV1, projectExternalActionDeploymentStopReceiptV1,
   projectExternalActionProjectSessionDefaultsAdmissionV1,
   projectExternalActionProjectSourceCheckoutIdV1,
+  projectExternalActionGitHubAppCloneSelectionV1,
   projectExternalActionTerminalSessionEnvelopeIdV1,
   projectExternalActionContributedActionV1,
   type ExternalActionRequestEnvelopeV2, type ExternalActionResponseEnvelopeV2, type ExternalActionTargetV1,
@@ -159,6 +160,7 @@ export function sealExternalActionRequestV2(params: SealOptions & Readonly<{
   const registryAppUpdateAdmission = projectRegistryAppUpdateAdmissionV1(payload.actionId, payload.input);
   const projectSessionDefaultsAdmission = projectExternalActionProjectSessionDefaultsAdmissionV1(payload.actionId, payload.input);
   const projectSourceCheckoutId = projectExternalActionProjectSourceCheckoutIdV1(payload.actionId, payload.input);
+  const gitHubAppCloneSelection = projectExternalActionGitHubAppCloneSelectionV1(payload.actionId, payload.input);
   const teamCredentialResourceId = projectExternalActionTeamQuotaResourceIdV1(payload.actionId, payload.input);
   const discussionOperands = projectExternalActionDiscussionOperandsV1(payload.actionId, payload.input);
   const contributedAction = projectExternalActionContributedActionV1(payload.actionId, payload.input);
@@ -192,6 +194,7 @@ export function sealExternalActionRequestV2(params: SealOptions & Readonly<{
     ...(registryAppUpdateAdmission ? { registryAppUpdateAdmission } : {}),
     ...(projectSessionDefaultsAdmission ? { projectSessionDefaultsAdmission } : {}),
     ...(projectSourceCheckoutId === undefined ? {} : { projectSourceCheckoutId }),
+    ...(gitHubAppCloneSelection === undefined ? {} : { gitHubAppCloneSelection }),
     ...(payload.actionId === 'approval.request.decide'
       ? { approvalDecisionAdmission: projectExternalActionApprovalDecisionAdmissionV1(payload.input) } : {}),
     ...(payload.actionId === 'session.pending.resetStart.set'
@@ -313,6 +316,8 @@ export function openExternalActionRequestV2(params: Readonly<{
     if (!sameStrictJsonValue(sessionDefaults, envelope.projectSessionDefaultsAdmission)) return refused();
     if (projectExternalActionProjectSourceCheckoutIdV1(decoded.data.actionId, decoded.data.input)
       !== envelope.projectSourceCheckoutId) return refused();
+    if (!sameStrictJsonValue(projectExternalActionGitHubAppCloneSelectionV1(decoded.data.actionId, decoded.data.input),
+      envelope.gitHubAppCloneSelection)) return refused();
     phase = 'plaintext_limit';
     const operands = { ...(decoded.data.workflowPreparation ? { workflowPreparation: decoded.data.workflowPreparation } : {}),
       ...(decoded.data.resourceContinuation ? { resourceContinuation: decoded.data.resourceContinuation } : {}),

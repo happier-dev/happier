@@ -1,7 +1,9 @@
 
 /** Action identity leaf: schema modules and the registry share these constants. */
+export const MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1 = 'identity.githubApps.cloneSources.list';
 export const MANAGED_GITHUB_APP_ACTION_IDS_V1 = [
   'identity.githubApps.list',
+  MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1,
   'identity.githubApps.create',
   'identity.githubApps.manifestSetup.start',
   'identity.githubApps.update',

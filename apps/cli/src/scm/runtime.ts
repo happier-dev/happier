@@ -18,6 +18,7 @@ import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 
 import { validatePath } from '@/rpc/handlers/pathSecurity';
+import { authorizeFilesystemPath } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization';
 import {
     OS_USER_FILESYSTEM_ACCESS_POLICY,
     type FilesystemAccessPolicy,
@@ -685,7 +686,10 @@ export function resolveCwd(
     if (!rawCwd) return { ok: true, cwd: normalizedWorkingDirectory };
 
     const normalizedRawCwd = rawCwd.trim().startsWith('~') ? resolveTildePath(rawCwd) : rawCwd;
-    const validation = validatePath(normalizedRawCwd, normalizedWorkingDirectory, undefined, accessPolicy);
+    const validation = currentWorkspaceSource().kind === 'target'
+        ? authorizeFilesystemPath({ targetPath: normalizedRawCwd, defaultDirectory: normalizedWorkingDirectory,
+            accessPolicy, platform: 'linux' })
+        : validatePath(normalizedRawCwd, normalizedWorkingDirectory, undefined, accessPolicy);
     if (!validation.valid || !validation.resolvedPath) {
         return { ok: false, error: validation.error || `Invalid path: ${rawCwd}` };
     }

@@ -1,4 +1,4 @@
-import { resolve } from 'path';
+import { posix, resolve } from 'node:path';
 import { runWithScmCommandOperation } from '../commandOperation';
 
 import { createScmCapabilities } from '@happier-dev/protocol/scm/capabilities';
@@ -21,6 +21,7 @@ import {
     type FilesystemAccessPolicy,
 } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { authorizeFilesystemPath } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization';
+import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 
 type ScmRequestBase = {
     cwd?: string;
@@ -129,6 +130,7 @@ export async function runScmRoute<TRequest extends ScmRequestBase, TResponse ext
                             targetPath,
                             defaultDirectory: cwdResult.cwd,
                             accessPolicy: input.accessPolicy ?? resolveFilesystemAccessPolicy(),
+                            ...(currentWorkspaceSource().kind === 'target' ? { platform: 'linux' as const } : {}),
                         });
                         if (!target.valid) {
                             throw Object.assign(new Error(target.error), { errorCode: SCM_OPERATION_ERROR_CODES.INVALID_PATH });
@@ -150,7 +152,8 @@ export function createNonRepositoryScmSnapshotResponse(input: {
     fetchedAt?: number;
 }) {
     const snapshot = createNonRepositorySnapshot({
-        projectKey: `${resolve(resolveTildePath(input.workingDirectory))}:${input.cwd}`,
+        projectKey: `${currentWorkspaceSource().kind === 'target'
+            ? posix.resolve(input.workingDirectory) : resolve(resolveTildePath(input.workingDirectory))}:${input.cwd}`,
         fetchedAt: input.fetchedAt ?? Date.now(),
     });
 

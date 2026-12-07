@@ -2090,6 +2090,9 @@ export type GeneratedActions = Readonly<{
   }> ;
   readonly identity: Readonly<{
     readonly githubApps: Readonly<{
+      readonly cloneSources: Readonly<{
+        readonly list: (input: PublicActionInputById["identity.githubApps.cloneSources.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"identity.githubApps.cloneSources.list">>;
+      }> ;
       readonly list: (input: PublicActionInputById["identity.githubApps.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"identity.githubApps.list">>;
     }> ;
     readonly providers: Readonly<{
@@ -5324,6 +5327,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
     },
     identity: {
       githubApps: {
+        cloneSources: {
+          list: (input: PublicActionInputById["identity.githubApps.cloneSources.list"], options?: ActionExecutionOptions) => execute("identity.githubApps.cloneSources.list", input, options),
+        },
         list: (input: PublicActionInputById["identity.githubApps.list"], options?: ActionExecutionOptions) => execute("identity.githubApps.list", input, options),
       },
       providers: {

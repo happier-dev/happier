@@ -53,6 +53,8 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
   retainedRequesterCustody?: ReturnType<NonNullable<RequesterAccountActionContext['retainCustody']>>;
   ingress?: RpcHandlerContext;
   request: OpenProjectInputV1;
+  /** Original decrypted Action input, before Project Open normalized its source. */
+  admittedActionInput?: unknown;
   requesterIdentity: HostRequesterExecutionIdentity;
   workspaceRefs: readonly WorkspaceRefV1[];
   existingWorkspaceRefId?: string;
@@ -178,11 +180,17 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
         ...(attach ? { existingRootPath: prepared.rootPath } : source ? { existingRootPath: source.rootPath } : {}), registry: lease.registry });
       assertPluginCurrent = child.assertCurrent;
       const selection = await prepareGitAccountSelection(child.effect);
+      const actionAuthorization = input.ingress?.callerInputAuthorization
+        ?? input.ingress?.localActionContext?.externalActionExecutionAuthorization;
       try {
         return await materializePrivateProjectCheckoutProcess({ prepared, memberRoot, effect: child.effect,
           launch: { agentIsolation, requesterIdentity: selected, signal: input.signal, assertCurrent },
           managedHappierBinaryPath: snapshot.launch!.managedHappierBinaryPath,
-          connectedAccounts: selection?.owner ?? native.connectedAccounts, verifyCurrent, onEffectsIssued: input.onEffectsIssued });
+          connectedAccounts: selection?.owner ?? native.connectedAccounts,
+          ...(input.admittedActionInput && actionAuthorization ? { admittedAction: {
+            authorization: actionAuthorization, input: input.admittedActionInput,
+          } } : {}),
+          verifyCurrent, onEffectsIssued: input.onEffectsIssued });
       } finally { selection?.dispose(); }
     },
     async dispose() { if (!retained) await release(); },

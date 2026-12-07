@@ -61,7 +61,7 @@ import type { AccountApiTokenDeploymentInputV1 } from '@happier-dev/protocol/aut
 import { resolveApiTokenDeploymentGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { projectExternalActionProjectSessionDefaultsAdmissionV1, projectExternalActionProjectSourceCheckoutIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionProjectSessionDefaultsAdmissionV1, projectExternalActionProjectSourceCheckoutIdV1, projectExternalActionGitHubAppCloneSelectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readExternalActionBindingAuthority, verifyExternalActionMachineRequestV1, type HandoffFiniteCarrierClaimV1Schema, type OwnedHandoffFiniteCarrierClaimV1Schema } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS as HANDOFF_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveMachineAdmission } from '@/app/machines/machineAccess';
@@ -987,6 +987,13 @@ class AuthModule {
         if (input.projectSourceCheckoutId !== undefined && projectSourceCheckoutId !== input.projectSourceCheckoutId) {
             throw refuse('project_source_checkout');
         }
+        const gitHubAppCloneSelection = context.input === undefined || strippedCanonicalSpawnInput
+            ? input.gitHubAppCloneSelection
+            : projectExternalActionGitHubAppCloneSelectionV1(input.actionId, context.input);
+        if (input.gitHubAppCloneSelection !== undefined
+            && !sameStrictJsonValue(input.gitHubAppCloneSelection, gitHubAppCloneSelection)) {
+            throw refuse('github_app_clone_selection');
+        }
         if ('contributedActionId' in input && input.contributedActionId !== undefined) {
             throw refuse('contributed_action_id_supplied');
         }
@@ -1018,6 +1025,7 @@ class AuthModule {
             ...(presetPreparationAdmission ? { presetPreparationAdmission } : {}),
             ...(projectSessionDefaultsAdmission ? { projectSessionDefaultsAdmission } : {}),
             ...(projectSourceCheckoutId === undefined ? {} : { projectSourceCheckoutId }),
+            ...(gitHubAppCloneSelection === undefined ? {} : { gitHubAppCloneSelection }),
             ...(deploymentChildRoot ? { deploymentChildRoot: true } : {}),
             ...(deploymentReviewedChildPlan ? { deploymentReviewedChildPlan } : {}),
             ...(managedAdmission ? { managedAdmission } : {}),

@@ -1,4 +1,4 @@
-import { access, mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -36,6 +36,57 @@ afterEach(async () => {
 });
 
 describe('materializeProjectCheckout', () => {
+  it('uses the captured private workspace root for one repository and separate Session worktrees', async () => {
+    const root = await temporaryRoot();
+    const remote = createBareRemoteRepository();
+    temporaryRoots.push(join(remote, '..'));
+    const request = makeRequest(root, remote, 'repository');
+    const registry = cloneRegistry(makeProviderRegistry(makeCloneTargetDescription(remote)));
+    const privateRoot = join(root, 'member-workspaces');
+    await mkdir(privateRoot);
+    const open = (session: string) => runWithRealGitScmRuntime(() => materializeProjectCheckout({
+      selector: { provider: request.provider, repository: request.repository, protocol: request.protocol }, registry,
+      managedRepositoryParentPath: privateRoot,
+      materialization: { kind: 'clone', destinationParentPath: privateRoot, destinationDirectoryName: session,
+        initialCheckout: { branch: 'main' }, managedSessionCheckout: true },
+    }));
+    const first = await open('session-one');
+    const second = await open('session-two');
+    expect(first.rootPath).not.toBe(second.rootPath);
+    expect(runGit(first.rootPath, ['rev-parse', '--git-common-dir']))
+      .toBe(runGit(second.rootPath, ['rev-parse', '--git-common-dir']));
+    expect((await readdir(privateRoot)).filter(name => name.startsWith('repo-'))).toHaveLength(1);
+    await writeFile(join(first.rootPath, 'README.md'), 'first Session work\n');
+    expect(runGit(second.rootPath, ['status', '--porcelain'])).toBe('');
+    expect((await open('session-one')).rootPath).toBe(first.rootPath);
+  });
+  it('refuses a Git backend that ignores managed checkout intent', async () => {
+    const root = await temporaryRoot();
+    const remote = createBareRemoteRepository();
+    temporaryRoots.push(join(remote, '..'));
+    const request = makeRequest(root, remote, 'repository');
+    const registration = createGitScmBackendRuntimeRegistration();
+    const clone = registration.handlers.lifecycle?.clone;
+    if (!registration.runtime || !clone) throw new Error('Git SCM test runtime is unavailable');
+    const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({
+      definition: { id: 'git', kind: 'git' }, qualifiedId: 'happier.scm.git/git',
+      executableDefinition: registration.runtime,
+      registration: { ...registration, handlers: { ...registration.handlers,
+        lifecycle: { ...registration.handlers.lifecycle,
+          clone: input => clone({ ...input, request: { ...input.request, managedCheckout: undefined } }),
+        } } },
+      hostingProviderRuntimeServices: createScmHostingProviderRuntimeServicesForTest(
+        makeProviderRegistry(makeCloneTargetDescription(remote))),
+    })]);
+    const privateRoot = join(root, 'member-workspaces');
+    await mkdir(privateRoot);
+    await expect(runWithRealGitScmRuntime(() => materializeProjectCheckout({
+      selector: { provider: request.provider, repository: request.repository, protocol: request.protocol }, registry,
+      managedRepositoryParentPath: privateRoot,
+      materialization: { kind: 'clone', destinationParentPath: privateRoot, destinationDirectoryName: 'session-one',
+        initialCheckout: { branch: 'main' }, managedSessionCheckout: true },
+    }))).rejects.toMatchObject({ code: 'FEATURE_UNSUPPORTED' });
+  });
   it('refuses a failed-ref clone destination with retained work and recovers at the requested ref in a fresh folder', async () => {
     const parent = await temporaryRoot();
     const remote = createBareRemoteRepository();

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { basename, dirname, join, resolve } from 'node:path';
+import { repositoryBasename as basename, repositoryDirname as dirname,
+    repositoryJoin as join, repositoryResolve as resolve } from '../repositoryPath.js';
 
 import type {
     ScmReviewWorkspaceCurrentness,
@@ -393,6 +394,7 @@ async function addGitWorktree(input: Readonly<{
     baseRef: string | null;
     branchMode: 'new' | 'existing';
     force?: boolean;
+    noCheckout?: boolean;
 }>): Promise<void> {
     await readRepositoryFileSystem().mkdir(dirname(input.targetPath), { recursive: true });
 
@@ -403,6 +405,7 @@ async function addGitWorktree(input: Readonly<{
         branchMode: input.branchMode,
         baseRef: input.baseRef,
         force: input.force,
+        noCheckout: input.noCheckout,
     });
     if (result.success) {
         return;
@@ -437,19 +440,20 @@ async function materializeGitWorktreeIntoExistingDirectory(input: Readonly<{
     assertFilesystemPathAuthorized?: (targetPath: string) => void;
 }>): Promise<string> {
     const files = readRepositoryFileSystem();
-    const temporaryTargetPath = `${input.targetPath}.happier-materialize-tmp`;
-    input.assertFilesystemPathAuthorized?.(temporaryTargetPath);
-    await files.rm(temporaryTargetPath, { recursive: true, force: true });
-
-    await addGitWorktree({
-        repoRoot: input.repoRoot,
-        targetPath: temporaryTargetPath,
-        branchName: input.branchName,
-        baseRef: input.baseRef,
-        branchMode: input.branchMode,
-    });
+    input.assertFilesystemPathAuthorized?.(dirname(input.targetPath));
+    const temporaryTargetPath = await files.mkdtemp(`${input.targetPath}.happier-materialize-`);
+    const temporaryDirectory = await files.lstat(temporaryTargetPath);
 
     try {
+        input.assertFilesystemPathAuthorized?.(temporaryTargetPath);
+        await addGitWorktree({
+            repoRoot: input.repoRoot,
+            targetPath: temporaryTargetPath,
+            branchName: input.branchName,
+            baseRef: input.baseRef,
+            branchMode: input.branchMode,
+            noCheckout: true,
+        });
         const temporaryIdentity = await inspectGitCheckoutIdentity({ cwd: temporaryTargetPath });
         if (!temporaryIdentity) {
             throw new Error('Failed to inspect temporary git worktree identity');
@@ -463,7 +467,22 @@ async function materializeGitWorktreeIntoExistingDirectory(input: Readonly<{
 
         return await resolveGitMaterializedWorktreeTargetPath({ targetPath: input.targetPath });
     } finally {
-        await files.rm(temporaryTargetPath, { recursive: true, force: true });
+        // Git's no-checkout add writes only its .git pointer, which moved above.
+        // A replaced or populated temp belongs to someone else and stays intact.
+        let retainedReason: string | null = null;
+        try {
+            const current = await files.lstat(temporaryTargetPath);
+            if (current.dev !== temporaryDirectory.dev || current.ino !== temporaryDirectory.ino) retainedReason = 'directory identity changed';
+            else if ((await files.readdir(temporaryTargetPath)).length !== 0) retainedReason = 'directory contains files';
+            else await files.rmdir(temporaryTargetPath);
+        } catch (error) {
+            if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'ENOENT') {
+                retainedReason = error instanceof Error ? error.message : 'cleanup failed';
+            }
+        }
+        if (retainedReason) process.emitWarning(`Temporary Git worktree retained at ${temporaryTargetPath}: ${retainedReason}`, {
+            code: 'SCM_TEMPORARY_WORKTREE_RETAINED',
+        });
     }
 }
 
@@ -536,7 +555,7 @@ export async function assertGitWorkspaceCheckoutMutationPathsAuthorized(input: R
         }
     }
     if (!await isDirectoryEmpty(input.targetPath)) {
-        assertAuthorized(`${input.targetPath}.happier-materialize-tmp`);
+        assertAuthorized(dirname(input.targetPath));
     }
 }
 

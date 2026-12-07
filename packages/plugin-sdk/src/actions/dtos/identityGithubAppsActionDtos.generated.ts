@@ -11,6 +11,14 @@ export type IdentityGithubAppsActionInputById = {
         owner: ActionDtoShape_f4eaa4ef29dbd0bc;
         registrationId?: string | undefined;
     };
+    readonly "identity.githubApps.cloneSources.list": {
+        kind: 'installations';
+    } | {
+        kind: 'repositories';
+        installationId: string;
+        page?: number | undefined;
+        search?: string | undefined;
+    };
     readonly "identity.githubApps.create": {
         owner: ActionDtoShape_f4eaa4ef29dbd0bc;
         githubHost: string;
@@ -96,6 +104,24 @@ export type IdentityGithubAppsActionResultById = {
             requirements?: ActionDtoShape_0445f342e04fb502;
             prospectiveRequirements?: ActionDtoShape_0445f342e04fb502;
         }[];
+    };
+    readonly "identity.githubApps.cloneSources.list": {
+        kind: 'installations';
+        installations: {
+            id: string;
+            owner: ActionDtoShape_f4eaa4ef29dbd0bc;
+            githubOrganizationLogin: string;
+            githubAppSlug: string;
+        }[];
+    } | {
+        kind: 'repositories';
+        repositories: {
+            id: number;
+            nameWithOwner: string;
+            defaultBranch: null | string;
+            private: boolean;
+        }[];
+        nextPage: null | number;
     };
     readonly "identity.githubApps.create": ActionDtoShape_8deb271ccf017ac4;
     readonly "identity.githubApps.manifestSetup.start": {

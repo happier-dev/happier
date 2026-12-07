@@ -44,6 +44,39 @@ const binding = {
 const randomBytes = (length: number) => new Uint8Array(length).fill(2);
 
 describe('whole external Action encryption', () => {
+  it('binds the selected GitHub App repository outside the sealed Project Open input', () => {
+    const openBinding = { ...binding, actionId: 'projects.open' };
+    const input = { serverId: 'srv_test', machineId: 'machine-1',
+      source: { kind: 'repository', selector: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+        repository: { nameWithOwner: 'Acme/repository' }, protocol: 'https' } },
+      materialization: { kind: 'clone', destinationParentPath: '/workspaces', destinationDirectoryName: 'repository',
+        authentication: 'connected_account', gitHubApp: { installationId: 'installation', repositoryId: 99 } } };
+    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      binding: openBinding, input, material, randomBytes });
+    expect(envelope.gitHubAppCloneSelection).toEqual({ installationId: 'installation', repositoryId: 99 });
+    const open = (candidate: unknown) => openExternalActionRequestV2({
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope: candidate, binding: openBinding, material });
+    expect(open(envelope)).toEqual({ input });
+    expect(open({ ...envelope, gitHubAppCloneSelection: { installationId: 'installation', repositoryId: 100 } })).toBeNull();
+    expect(open({ ...envelope, gitHubAppCloneSelection: undefined })).toBeNull();
+  });
+  it('binds the selected GitHub App repository outside a sealed Session birth', () => {
+    const spawnBinding = { ...binding, actionId: 'session.spawn_new' };
+    const input = { executionTarget: { serverId: 'srv_test', machineId: 'machine-1' },
+      directory: { kind: 'path', path: '/workspace/project' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      sessionPlacement: { kind: 'machine', target: { serverId: 'srv_test', machineId: 'machine-1' },
+        projectFiles: { kind: 'git_clone', gitHubApp: { installationId: 'installation', repositoryId: 99 } } } };
+    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      binding: spawnBinding, input, material, randomBytes });
+    expect(envelope.gitHubAppCloneSelection).toEqual({ installationId: 'installation', repositoryId: 99 });
+    const open = (candidate: unknown) => openExternalActionRequestV2({
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      envelope: candidate, binding: spawnBinding, material });
+    expect(open(envelope)).toEqual({ input });
+    expect(open({ ...envelope, gitHubAppCloneSelection: { installationId: 'installation', repositoryId: 100 } })).toBeNull();
+    expect(open({ ...envelope, gitHubAppCloneSelection: undefined })).toBeNull();
+  });
   it('authenticates the exact Task operand before opening a Discussion Action', () => {
     const readBinding = { ...binding, actionId: 'discussion.read' };
     const anchorTask = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-a', binding.accountId) };

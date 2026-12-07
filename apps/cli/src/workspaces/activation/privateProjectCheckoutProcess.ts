@@ -8,6 +8,8 @@ import type { StablePluginConnectedAccountsOwner } from '@/plugins/runtime/invoc
 import type { readAgentIsolationMemberWorkspaceRoot } from '@/daemon/agentIsolation/agentIsolationNativeIdentity';
 import { privateProjectCheckoutRefusal, type PrivateProjectCheckout } from './privateProjectCheckout';
 import type { MaterializedProjectCheckout } from './materializeProjectCheckout';
+import { acquireGitHubAppCloneToken } from '@/providers/broker/githubAppCloneCredential';
+import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { WorkspaceCheckoutEffect } from './workspaceEffect';
 import { createWorkspaceEffectConnectedAccounts } from './workspaceEffectServices';
 import type { PrivateProjectNativeSync, PrivateProjectNativeSyncProcessPort, PrivateProjectSyncEffectConfiguration, PrivateProjectSyncNetwork } from './privateProjectSyncEffect';
@@ -22,6 +24,7 @@ export type PrivateProjectNativeProcessInput = Readonly<{
   launch: Omit<Launch, 'launch'>;
   managedHappierBinaryPath: string;
   connectedAccounts?: Pick<StablePluginConnectedAccountsOwner, 'getBinding' | 'listAccounts' | 'materialize'>;
+  admittedAction?: Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; input: unknown }>;
   verifyCurrent(): Promise<void>;
   onEffectsIssued(): void;
 }>;
@@ -53,6 +56,8 @@ export async function materializePrivateProjectCheckoutProcess(input: PrivatePro
     id: input.prepared.workspaceRefId, effect: input.effect,
     beforeSpawn: async () => { await input.verifyCurrent(); input.launch.assertCurrent(); },
     services: {
+      acquireGitHubAppCloneToken: selection => acquireGitHubAppCloneToken({ selection,
+        admittedAction: input.admittedAction, signal: input.launch.signal }),
       ...(input.connectedAccounts ? { connectedAccounts: createWorkspaceEffectConnectedAccounts({
         effect: input.effect, owner: input.connectedAccounts, signal: input.launch.signal, assertCurrent: input.verifyCurrent,
       }) } : {}),

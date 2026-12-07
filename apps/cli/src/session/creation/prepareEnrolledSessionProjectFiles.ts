@@ -96,12 +96,15 @@ export async function prepareEnrolledSessionProjectFiles(input: Readonly<{
   const resolved = await resolveSessionProjectFiles({ ...input, projectFiles });
   if (!resolved.ok) return resolved;
   const choice = resolved.projectFiles;
+  if (choice.kind === 'none') return { ok: true, directory: input.targetDirectory };
   if (choice.kind === 'git_clone') {
     const cloned = await open(OpenProjectInputV1Schema.parse({
       ...input.executionTarget, source: { kind: 'repository', selector: { ...choice.source, protocol: 'https' } },
       materialization: { kind: 'clone', destinationParentPath: input.targetDirectory,
         destinationDirectoryName: 'repository', initialCheckout: { branch: choice.branch }, authentication: 'connected_account',
-        ...(choice.gitAccount ? { gitAccount: choice.gitAccount } : {}) },
+        managedSessionCheckout: true,
+        ...(choice.gitAccount ? { gitAccount: choice.gitAccount } : {}),
+        ...(choice.gitHubApp ? { gitHubApp: choice.gitHubApp } : {}) },
     }), SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.target.role);
     return cloned.ok ? { ok: true, directory: cloned.opened.directory, workspace: cloned.opened.workspace, projectFiles: choice } : cloned;
   }

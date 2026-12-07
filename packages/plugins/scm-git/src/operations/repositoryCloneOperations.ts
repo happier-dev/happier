@@ -37,6 +37,9 @@ import {
 import { readClonedSnapshot } from './repositoryCloneSnapshotReadback.js';
 import { checkoutInitialClone } from './repositoryCloneCheckout.js';
 import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
+import { repositoryDirname as dirname, repositoryIsAbsolute as isAbsolute, repositoryResolve as resolve } from '../repositoryPath.js';
+import { inspectGitCheckoutIdentity } from '../checkoutIdentity.js';
+import { materializeGitWorkspaceCheckoutAtPath } from './materializeGitWorkspaceCheckout.js';
 import { readCurrentBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
 import { GIT_INSTALLABLE_DEP_ID } from '../installables/gitInstallable.js';
 
@@ -387,6 +390,72 @@ export function createGitRepositoryCloneOperation(
 
     return Object.freeze({
         async clone({ context, request, signal }) {
+            if (request.managedCheckout) {
+                const managed = request.managedCheckout;
+                const destination = await preflightDestination(request, { allowExistingDirectory: true });
+                if (!destination.ok) return destination.response;
+                const repositoryRoot = destination.destinationPath;
+                if (!isAbsolute(managed.targetPath) || resolve(managed.targetPath) !== managed.targetPath
+                    || managed.targetPath === repositoryRoot) return errorResponse(
+                    'Managed checkout target is invalid.', SCM_OPERATION_ERROR_CODES.INVALID_PATH);
+                const fs = readRepositoryFileSystem();
+                const exists = await fs.lstat(repositoryRoot).then(() => true, error => {
+                    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return false;
+                    throw error;
+                });
+                let cloned: Extract<ScmRepositoryCloneOutput, { success: true }> | undefined;
+                if (!exists) {
+                    const ordinary = await createGitRepositoryCloneOperation(deps).clone({ context,
+                        request: { ...request, managedCheckout: undefined }, signal });
+                    if (!ordinary.success) return ordinary;
+                    cloned = ordinary;
+                }
+                const selected = await describeCloneTargets({ request, deps });
+                if (!selected.ok) return selected.response;
+                const transport = readCurrentBackendRuntimeServices()?.repositoryTransport;
+                if (selected.authorizationHeader && !transport) return errorResponse(
+                    'Host-authenticated Git transport is unavailable.', SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE);
+                const origin = await runCommand({ bin: 'git', cwd: repositoryRoot, args: ['remote', 'get-url', 'origin'],
+                    timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS, env: buildScmNonInteractiveEnv(), signal });
+                if (!origin.success || origin.stdout.trim() !== selected.target.url) return errorResponse(
+                    'The managed repository path belongs to a different source.', SCM_OPERATION_ERROR_CODES.INVALID_PATH);
+                const branch = managed.branch.replace(/^refs\/heads\//, '');
+                const command = { command: 'git', installableKey: GIT_INSTALLABLE_DEP_ID, cwd: repositoryRoot,
+                    args: ['fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', '--',
+                        selected.target.url, `+refs/heads/${branch}:refs/remotes/origin/${branch}`],
+                    timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS, env: buildScmNonInteractiveEnv(), signal };
+                const fetched = selected.authorizationHeader && transport
+                    ? await transport.run({ repositories: [{ url: selected.target.url, authorizationHeader: selected.authorizationHeader }], command })
+                    : await runCommand({ ...command, bin: 'git' });
+                if (!fetched.success) return mapCloneCommandFailure(fetched, Boolean(selected.authorizationHeader));
+                const revision = await runCommand({ bin: 'git', cwd: repositoryRoot,
+                    args: ['rev-parse', '--verify', '--quiet', '--end-of-options', `refs/remotes/origin/${branch}^{commit}`],
+                    timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS, env: buildScmNonInteractiveEnv(), signal });
+                if (!revision.success) return errorResponse('Selected branch is unavailable.', SCM_OPERATION_ERROR_CODES.NOT_FOUND);
+                const targetExists = await fs.lstat(managed.targetPath).then(() => true, error => {
+                    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return false;
+                    throw error;
+                });
+                if (targetExists) {
+                    const [rootIdentity, targetIdentity] = await Promise.all([
+                        inspectGitCheckoutIdentity({ cwd: repositoryRoot }), inspectGitCheckoutIdentity({ cwd: managed.targetPath }),
+                    ]);
+                    const targetBranch = await runCommand({ bin: 'git', cwd: managed.targetPath,
+                        args: ['symbolic-ref', '--quiet', '--short', 'HEAD'], timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS,
+                        env: buildScmNonInteractiveEnv(), signal });
+                    if (!rootIdentity || !targetIdentity || targetIdentity.commonDirPath !== rootIdentity.commonDirPath
+                        || !targetBranch.success || targetBranch.stdout.trim() !== managed.sessionBranchName) return errorResponse(
+                        'Managed checkout target is already occupied.', SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE);
+                } else await fs.mkdir(dirname(managed.targetPath), { recursive: true });
+                const worktree = await materializeGitWorkspaceCheckoutAtPath({ repoRoot: repositoryRoot,
+                    targetPath: managed.targetPath, displayName: managed.sessionBranchName,
+                    baseRef: revision.stdout.trim(), branchMode: 'new' });
+                const snapshot = await readSnapshot({ context: { ...context, cwd: worktree.targetPath,
+                    detection: { ...context.detection, isRepo: true, rootPath: worktree.targetPath } } });
+                return { success: true, destinationPath: worktree.targetPath, cloneProtocol: selected.target.protocol,
+                    cloneUrl: selected.target.url, repository: selected.repository,
+                    ...(snapshot ? { snapshot } : {}), repositoryReused: !cloned, worktreeReused: worktree.reused };
+            }
             try { readRepositoryFileSystem(); } catch {
                 return errorResponse('SCM workspace filesystem is unavailable.', SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE);
             }

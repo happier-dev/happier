@@ -146,6 +146,12 @@ export const ScmRepositoryCloneInputSchema = lazyZodSchema(() => z.strictObject(
       z.strictObject({ branch: z.literal('main'), revision: ScmRepositoryCloneRevisionSchema }),
       z.strictObject({ branch: ScmBranchSourceRefSchema }),
     ])),
+    /** Host-selected managed repository root and per-Session checkout. Never contains credentials. */
+    managedCheckout: z.optional(z.strictObject({
+      targetPath: z.string().check(z.trim(), z.minLength(1), z.refine(value => !hasUnsafePathInput(value))),
+      sessionBranchName: ScmBranchSourceRefSchema,
+      branch: ScmBranchSourceRefSchema,
+    })),
     confirmed: z.literal(true),
     authorizationToken: ScmRepositoryCloneAuthorizationTokenSchema,
   }));
@@ -177,6 +183,8 @@ export const ScmRepositoryCloneOutputSchema = lazyZodSchema(() => z.union([
       cloneUrl: z.string().check(z.minLength(1)),
       repository: ScmHostingRepositorySummarySchema,
       snapshot: z.optional(ScmWorkingSnapshotSchema),
+      repositoryReused: z.optional(z.boolean()),
+      worktreeReused: z.optional(z.boolean()),
       stdout: z.optional(z.string()),
       stderr: z.optional(z.string()),
     }),

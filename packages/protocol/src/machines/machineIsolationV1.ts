@@ -8,6 +8,7 @@ import { ScmCredentialFreeRepositorySelectorV1Schema } from '../scm/repositoryCl
 import { ScmBranchSourceRefSchema } from '../scm/remoteNormalization.js';
 import { WorkspaceContentPolicyV1Schema, WorkspaceSyncPersistentModeV1Schema } from '../sessions/control/handoff/workspaceSyncSchemas.js';
 import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
+import { GitHubAppCloneSelectionV1Schema } from '../identity/githubApps.js';
 
 const ProjectFilesCopyOnceV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('copy_once'), contentPolicy: z.optional(WorkspaceContentPolicyV1Schema),
@@ -19,6 +20,7 @@ const ProjectFilesSyncV1Schema = lazyZodSchema(() => z.strictObject({
 const ProjectFilesConcreteCloneV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('git_clone'), source: ScmCredentialFreeRepositorySelectorV1Schema,
   branch: ScmBranchSourceRefSchema, gitAccount: z.optional(asProtocolZod(QualifiedConnectedAccountRefSchema)),
+  gitHubApp: z.optional(GitHubAppCloneSelectionV1Schema),
 }));
 
 const ProjectFilesNoneV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('none') }));
@@ -30,13 +32,13 @@ export const SessionProjectFilesV1Schema = lazyZodSchema(() => z.discriminatedUn
   z.strictObject({ ...ProjectFilesConcreteCloneV1Schema.shape,
     source: z.optional(ScmCredentialFreeRepositorySelectorV1Schema), branch: z.optional(ScmBranchSourceRefSchema) }),
   ProjectFilesSyncV1Schema,
-]));
+]).check(z.refine(value => value.kind !== 'git_clone' || value.gitAccount === undefined || value.gitHubApp === undefined)));
 export type SessionProjectFilesV1 = z.infer<typeof SessionProjectFilesV1Schema>;
 
 /** Lowered execution and retained recipes contain concrete clone inputs only. */
 export const ResolvedSessionProjectFilesV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   ProjectFilesNoneV1Schema, ProjectFilesCopyOnceV1Schema, ProjectFilesConcreteCloneV1Schema, ProjectFilesSyncV1Schema,
-]));
+]).check(z.refine(value => value.kind !== 'git_clone' || value.gitAccount === undefined || value.gitHubApp === undefined)));
 export type ResolvedSessionProjectFilesV1 = z.infer<typeof ResolvedSessionProjectFilesV1Schema>;
 
 /** Fresh authoring may defer clone operands; execution and retained recipes cannot. */

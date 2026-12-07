@@ -13,7 +13,7 @@ import { createScmHostingProviderRuntimeServicesForTest } from '../../../../../p
 import { createBareRemoteRepository, createWorkspace, makeCloneTargetDescription,
     makeProviderRegistry, makeRequest, runGit } from '../../../../../packages/plugins/scm-git/src/operations/repositoryCloneOperations.test-support';
 
-import { runScmRepositoryCloneRoute, runScmRepositoryInitRoute } from './repositoryProvisioningDispatch';
+import { managedRepositoryDirectoryName, managedRepositoryDirectoryNameForIdentity, runScmRepositoryCloneRoute, runScmRepositoryInitRoute } from './repositoryProvisioningDispatch';
 
 describe('clone initial-checkout callback boundary', () => {
     for (const callback of ['built-in', 'ignores-pin', 'attaches-detached-pin', 'omits-head-fact'] as const) {
@@ -74,6 +74,24 @@ describe('clone initial-checkout callback boundary', () => {
 });
 
 describe('repository provisioning plugin identity', () => {
+    it('uses the same cache directory for a selected repository and its canonical presence identity', () => {
+        const source = { provider: { id: 'happier.scm.github/github', kind: 'github' as const,
+            baseUrl: 'https://github.com', displayName: 'GitHub' }, repository: { nameWithOwner: 'Acme/Repo' } };
+        expect(managedRepositoryDirectoryName(source)).toBe(managedRepositoryDirectoryNameForIdentity({
+            kind: 'github', deployment: 'https://github.com', repository: 'acme/repo',
+        }));
+    });
+    it('refuses managed checkout placement without a captured authorized root', async () => {
+        const parent = createWorkspace();
+        const remote = createBareRemoteRepository();
+        const request = makeRequest(parent, remote);
+        const result = await runScmRepositoryCloneRoute({
+            request: { ...request, managedCheckout: { targetPath: join(parent, 'session'),
+                sessionBranchName: 'session-one', branch: 'main' } },
+            workingDirectory: parent, registry: createScmBackendRegistry([]),
+        });
+        expect(result).toMatchObject({ success: false, errorCode: 'INVALID_PATH' });
+    });
     it('routes repository initialization through a qualified Git-kind plugin backend', async () => {
         const workingDirectory = await mkdtemp(join(tmpdir(), 'happier-scm-plugin-init-'));
         const repositoryInit = vi.fn(async () => ({

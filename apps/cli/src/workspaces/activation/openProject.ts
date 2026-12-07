@@ -414,6 +414,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
               ? { ...input, subdir, source: { kind: 'folder' as const, path: selectedFolder } } : input;
         privateCheckout = await preparePrivateProjectOpenCheckout({ runtime: runtime.privateCheckout!,
           ingress: context,
+          admittedActionInput: input,
           requesterAccount, ...(retainedRequesterCustody ? { retainedRequesterCustody } : {}),
           request: privateRequest, requesterIdentity: executionIdentity, workspaceRefs: snapshot.workspaceRefs,
           existingWorkspaceRefId: input.materialization.kind === 'sync'
@@ -665,6 +666,14 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         sourceDirectory: input.materialization.kind === 'sync' ? sync?.request.sourceRootPath : sourceDirectory,
         sourceRootPath,
         selector, ref, subdir, registry: runtime.registry, signal: context.signal, sync,
+        ...(input.materialization.kind === 'clone' && input.materialization.gitHubApp ? {
+          acquireGitHubAppCloneToken: async (selection, signal) => {
+            const { acquireGitHubAppCloneToken } = await import('@/providers/broker/githubAppCloneCredential');
+            const authorization = context.callerInputAuthorization ?? context.localActionContext?.externalActionExecutionAuthorization;
+            return acquireGitHubAppCloneToken({ selection,
+              admittedAction: authorization ? { authorization, input } : undefined, signal });
+          },
+        } : {}),
         ...(ownerCloneAccount ? { cloneAccountSelection: { account: ownerCloneAccount,
           operationId: acceptance?.operationId ?? context.localActionContext?.actionRequestId
             ?? context.transportRequestId ?? context.callerInputAuthorization?.binding.requestId } } : {}),

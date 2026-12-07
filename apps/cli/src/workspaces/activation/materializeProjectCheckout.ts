@@ -39,6 +39,9 @@ export type MaterializeProjectCheckoutInput = Readonly<{
   subdir?: string;
   registry?: ScmBackendRegistry;
   cloneAccountSelection?: ScmRepositoryCloneAccountSelection;
+  acquireGitHubAppCloneToken?: (selection: NonNullable<Extract<WorkspaceActivationRequestV1, { kind: 'clone' }>['gitHubApp']>, signal: AbortSignal) => Promise<string>;
+  /** Captured private member workspace root; never inferred from a destination path. */
+  managedRepositoryParentPath?: string;
   signal?: AbortSignal;
   /** Called at the owning materializer's effect boundary, never at draft admission. */
   onEffectsIssued?: () => void;
@@ -103,20 +106,37 @@ export async function materializeProjectCheckout(input: MaterializeProjectChecko
     const commit = ScmCommitOidSchema.safeParse(input.ref);
     const initialCheckout = choice.initialCheckout ?? (commit.success ? { branch: null, commit: commit.data } : undefined);
     if (!input.selector) return refused('source_unavailable');
-    const { runScmRepositoryCloneRoute } = await import('@/scm/rpc/repositoryProvisioningDispatch');
+    const { runScmRepositoryCloneRoute, managedRepositoryDirectoryName, managedSessionBranchName } = await import('@/scm/rpc/repositoryProvisioningDispatch');
     const parent = await cloneParentDirectory(choice.destinationParentPath);
     input.signal?.throwIfAborted();
     // A folder already at the destination is never taken over, not even a checkout of this same repository: another
     // Open, lane or person may own it (COR4B 11-15: a new deploy adopted another lane's checkout and fetched in it).
     // The person picks another folder name, or opens that folder as it is (a folder Open with attach).
     const destination = join(parent, choice.destinationDirectoryName);
-    if (await stat(destination).then(() => true, () => false)) return refused('destination_exists', `${destination} already exists`);
+    const managedCheckout = choice.managedSessionCheckout && input.managedRepositoryParentPath
+      ? { targetPath: destination, sessionBranchName: managedSessionBranchName(destination),
+          branch: choice.initialCheckout && 'branch' in choice.initialCheckout && choice.initialCheckout.branch
+            ? choice.initialCheckout.branch : input.ref }
+      : undefined;
+    if (managedCheckout && !managedCheckout.branch)
+      return refused('invalid_materialization');
+    if (!managedCheckout && await stat(destination).then(() => true, () => false)) return refused('destination_exists', `${destination} already exists`);
+    const cloneParent = managedCheckout ? await cloneParentDirectory(input.managedRepositoryParentPath!) : parent;
+    const cloneDirectoryName = managedCheckout
+      ? managedRepositoryDirectoryName(input.selector) : choice.destinationDirectoryName;
+    const appToken = choice.gitHubApp
+      ? await input.acquireGitHubAppCloneToken?.(choice.gitHubApp, input.signal ?? new AbortController().signal)
+      : undefined;
+    if (choice.gitHubApp && !appToken) return refused('requester_unavailable');
     const clone = await runScmRepositoryCloneRoute({
-      request: ScmRepositoryCloneInputSchema.parse({ ...input.selector, destinationParentPath: parent, destinationDirectoryName: choice.destinationDirectoryName,
+      request: ScmRepositoryCloneInputSchema.parse({ ...input.selector, destinationParentPath: cloneParent, destinationDirectoryName: cloneDirectoryName,
         ...(initialCheckout ? { initialCheckout } : {}),
+        ...(managedCheckout ? { managedCheckout } : {}),
         ...(choice.authentication ? { authentication: choice.authentication } : {}),
         confirmed: true, authorizationToken: 'clone-repository' }),
-      workingDirectory: parent, registry: input.registry, signal: input.signal, accountSelection: input.cloneAccountSelection,
+      workingDirectory: cloneParent, registry: input.registry, signal: input.signal, accountSelection: input.cloneAccountSelection,
+      ...(appToken ? { gitHubAppCloneToken: appToken } : {}),
+      ...(managedCheckout ? { managedCheckoutAuthorizedRoot: input.managedRepositoryParentPath } : {}),
     }).catch(error => { input.onEffectsIssued?.(); throw error; });
     if (!clone.success) {
       if (clone.destinationPath || !clone.outcome || clone.outcome.kind === 'outcome_unknown' || clone.outcome.kind === 'effect_applied_with_warning') input.onEffectsIssued?.();
@@ -130,6 +150,10 @@ export async function materializeProjectCheckout(input: MaterializeProjectChecko
           ...(clone.errorCode === 'REMOTE_RATE_LIMITED' ? { retryNotBeforeMs: clone.retryNotBeforeMs } : {}) });
     }
     input.onEffectsIssued?.();
+    if (managedCheckout && (clone.destinationPath !== destination
+      || clone.repositoryReused === undefined || clone.worktreeReused === undefined)) {
+      return refused('FEATURE_UNSUPPORTED', 'The selected Git backend cannot create managed Session checkouts.');
+    }
     const rootPath = await existingDirectory(clone.destinationPath);
     if (input.ref && !initialCheckout) {
       input.onEffectsIssued?.();

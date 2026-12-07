@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { normalizeScmHostingRepositoryIdentity, type ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
-import { isAbsolute, resolve } from 'node:path';
+import { readScmHostingRepositoryIdentity, normalizeScmHostingRepositoryIdentity, type ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { isAbsolute, posix, resolve } from 'node:path';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { ScmRepositoryCloneInputSchema, type ScmRepositoryCloneInput, type ScmRepositoryCloneOutput } from '@happier-dev/protocol/scm/repositoryClone';
@@ -17,6 +17,8 @@ import { resolveTildePath } from '@/scm/runtime';
 import type { ScmBackend, ScmBackendContext } from '@/scm/types';
 import type { FilesystemAccessPolicy } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { validatePath } from '@/rpc/handlers/pathSecurity';
+import { authorizeFilesystemPath } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization';
+import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { normalizeScmOperationOutcome } from '@happier-dev/protocol/scm/operationOutcome';
 import { observeCloneInitialCheckout } from './repositoryCloneInitialCheckout';
 import type { ManagedSessionTarget } from '@/machines/managed/acquire';
@@ -25,25 +27,31 @@ import { resolveWorkspaceReplicationSourceInputsWithScmWorkspace } from '@/scm/w
 import { buildWorkspaceExportArtifactsWithSourcePathBlobProviderFromTransferEntries } from '@/scm/workspace/workspaceExportPackaging/artifacts/fromTransferEntries';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
-import { resolveProviderPurposeAuthorization } from '@/scm/hostingProviders/runtimeServices';
+import { resolveProviderPurposeAuthorization, runWithGitHubAppCloneToken } from '@/scm/hostingProviders/runtimeServices';
 import { readScmRequesterCredentials, runWithAdmittedScmRequesterCredentials } from '@/scm/accountScope';
 
 /** Finite pre-Session clone through the existing SCM owner on the admitted target. */
 export async function materializeManagedProjectClone(input: Readonly<{
-    target: Pick<ManagedSessionTarget, 'id' | 'holderPath' | 'helperPath' | 'openChannel' | 'exec'>;
+    target: Pick<ManagedSessionTarget, 'id' | 'holderPath' | 'helperPath' | 'openChannel' | 'exec' | 'repositoryCacheRoot'>;
     selection: Extract<SessionProjectFilesV1, { kind: 'git_clone' }>;
     destinationParentPath: string;
     destinationDirectoryName: string;
     registry?: ScmBackendRegistry;
+    acquireGitHubAppCloneToken?: (selection: NonNullable<Extract<SessionProjectFilesV1, { kind: 'git_clone' }>['gitHubApp']>, signal: AbortSignal) => Promise<string>;
     signal: AbortSignal;
 }>): Promise<Readonly<{ targetRoot: string; baseline?: WorkspaceManifest }>> {
+    const repositoryCacheRoot = input.target.repositoryCacheRoot;
+    const sessionTargetPath = posix.resolve(input.destinationParentPath, input.destinationDirectoryName);
     const request = ScmRepositoryCloneInputSchema.parse({
         ...input.selection.source,
         protocol: 'https',
         initialCheckout: { branch: input.selection.branch },
         authentication: 'connected_account',
-        destinationParentPath: input.destinationParentPath,
-        destinationDirectoryName: input.destinationDirectoryName,
+        destinationParentPath: repositoryCacheRoot ?? input.destinationParentPath,
+        destinationDirectoryName: repositoryCacheRoot ? managedRepositoryDirectoryName(input.selection.source)
+            : input.destinationDirectoryName,
+        ...(repositoryCacheRoot ? { managedCheckout: { targetPath: sessionTargetPath,
+            sessionBranchName: managedSessionBranchName(sessionTargetPath), branch: input.selection.branch } } : {}),
         confirmed: true,
         authorizationToken: 'clone-repository',
     });
@@ -51,11 +59,23 @@ export async function materializeManagedProjectClone(input: Readonly<{
     const prepared = await input.target.exec(`umask 077; mkdir -p ${safeBashSingleQuote(request.destinationParentPath)}`, input.signal);
     if (prepared.status !== 0) throw new PluginError({ code: 'workspace_source_operation_unavailable',
         message: 'The target clone parent could not be prepared', retryable: false });
-    return await runWithHolderWorkspaceSource({ target: input.target, rootPath: request.destinationParentPath, signal: input.signal }, async () => {
+    const authorizedRoot = repositoryCacheRoot ? posix.dirname(repositoryCacheRoot) : request.destinationParentPath;
+    const appToken = input.selection.gitHubApp
+        ? await input.acquireGitHubAppCloneToken?.(input.selection.gitHubApp, input.signal) : undefined;
+    if (input.selection.gitHubApp && !appToken) throw new PluginError({ code: SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED,
+        message: 'GitHub App clone requires admitted requester proof', retryable: false });
+    return await runWithHolderWorkspaceSource({ target: input.target, rootPath: authorizedRoot, signal: input.signal }, async () => {
         const result = await runScmRepositoryCloneRoute({ request,
-            workingDirectory: request.destinationParentPath, registry: input.registry, signal: input.signal });
+            workingDirectory: request.destinationParentPath, registry: input.registry, signal: input.signal,
+            ...(appToken ? { gitHubAppCloneToken: appToken } : {}),
+            ...(repositoryCacheRoot ? { managedCheckoutAuthorizedRoot: authorizedRoot } : {}) });
         if (!result.success) throw new PluginError({ code: result.errorCode ?? SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
             message: result.error ?? 'The target repository could not be cloned', retryable: false });
+        if (repositoryCacheRoot && (result.destinationPath !== sessionTargetPath
+            || result.repositoryReused === undefined || result.worktreeReused === undefined)) {
+            throw new PluginError({ code: SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED,
+                message: 'The selected Git backend cannot create managed Session checkouts', retryable: false });
+        }
         const transfer = await resolveWorkspaceReplicationSourceInputsWithScmWorkspace({ sourcePath: result.destinationPath,
             workspaceTransfer: { includeIgnoredMode: 'exclude', ignoredIncludeGlobs: [] }, registry: input.registry });
         const built = await buildWorkspaceExportArtifactsWithSourcePathBlobProviderFromTransferEntries({ entries: transfer.entries });
@@ -178,7 +198,8 @@ function createNonRepositoryGitContext(input: {
 }): ScmBackendContext {
     return {
         cwd: input.cwd,
-        projectKey: `${resolve(resolveTildePath(input.workingDirectory))}:${input.cwd}`,
+        projectKey: `${currentWorkspaceSource().kind === 'target'
+            ? posix.resolve(input.workingDirectory) : resolve(resolveTildePath(input.workingDirectory))}:${input.cwd}`,
         detection: {
             isRepo: false,
             rootPath: null,
@@ -246,12 +267,24 @@ export async function runScmRepositoryInitRoute(input: {
 /** Exact Account selected for this checkout's existing operation lifetime. */
 export type ScmRepositoryCloneAccountSelection = Readonly<{ account: QualifiedConnectedAccountRef; operationId?: string }>;
 
-/** Stable cache key inside a root already proven to belong to the requester. */
+/** One cache directory per hosted repository inside an already requester-owned root. */
+export function managedRepositoryDirectoryName(source: Pick<ScmRepositoryCloneInput, 'provider' | 'repository'>): string {
+    const identity = readScmHostingRepositoryIdentity({ ...source.provider,
+        nameWithOwner: source.repository.nameWithOwner });
+    if (!identity) throw new PluginError({ code: SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED,
+        message: 'The selected repository has no canonical identity', retryable: false });
+    return managedRepositoryDirectoryNameForIdentity(identity);
+}
+
 export function managedRepositoryDirectoryNameForIdentity(identity: ScmHostingRepositoryIdentityV1): string {
     const canonical = normalizeScmHostingRepositoryIdentity(identity);
     if (!canonical) throw new PluginError({ code: SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED,
         message: 'The selected repository has no canonical identity', retryable: false });
     return `repo-${createHash('sha256').update(JSON.stringify(canonical)).digest('hex')}`;
+}
+
+export function managedSessionBranchName(targetPath: string): string {
+    return `session-${createHash('sha256').update(targetPath).digest('hex')}`;
 }
 
 export async function runScmRepositoryCloneRoute(input: {
@@ -261,13 +294,23 @@ export async function runScmRepositoryCloneRoute(input: {
     registry?: ScmBackendRegistry;
     signal?: AbortSignal;
     accountSelection?: ScmRepositoryCloneAccountSelection;
+    managedCheckoutAuthorizedRoot?: string;
+    /** Controller-opened App token for this one GitHub clone; never serialized to the target. */
+    gitHubAppCloneToken?: string;
 }): Promise<ScmRepositoryCloneOutput> {
     if (input.signal?.aborted) throw new Error('SCM operation was aborted');
     const cloneWithRegistry = async (registry: ScmBackendRegistry): Promise<ScmRepositoryCloneOutput> => {
         if (input.signal?.aborted) throw new Error('SCM operation was aborted');
         const normalizedWorkingDirectory = resolveTildePath(input.workingDirectory);
+        const targetPaths = currentWorkspaceSource().kind === 'target';
+        const absolute = targetPaths ? posix.isAbsolute : isAbsolute;
+        const validateClonePath = (targetPath: string, defaultDirectory: string,
+            policy: FilesystemAccessPolicy | undefined) => targetPaths
+            ? authorizeFilesystemPath({ targetPath, defaultDirectory,
+                accessPolicy: policy ?? { kind: 'restrictedRoots', roots: [defaultDirectory] }, platform: 'linux' })
+            : validatePath(targetPath, defaultDirectory, [], policy);
         if (
-            !isAbsolute(input.request.destinationParentPath)
+            !absolute(input.request.destinationParentPath)
             || hasUnsafeCloneParentPath(input.request.destinationParentPath)
         ) {
             return {
@@ -277,12 +320,8 @@ export async function runScmRepositoryCloneRoute(input: {
                 outcome: normalizeScmOperationOutcome({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_PATH }),
             };
         }
-        const destinationParent = validatePath(
-            input.request.destinationParentPath,
-            normalizedWorkingDirectory,
-            [],
-            input.accessPolicy,
-        );
+        const destinationParent = validateClonePath(input.request.destinationParentPath,
+            normalizedWorkingDirectory, input.accessPolicy);
         if (!destinationParent.valid || !destinationParent.resolvedPath) {
             return {
                 success: false,
@@ -291,13 +330,29 @@ export async function runScmRepositoryCloneRoute(input: {
                 outcome: normalizeScmOperationOutcome({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_PATH }),
             };
         }
+        if (input.request.managedCheckout) {
+            const targetPath = input.request.managedCheckout.targetPath;
+            const authorizedRoot = input.managedCheckoutAuthorizedRoot;
+            const target = authorizedRoot ? validateClonePath(targetPath, authorizedRoot, input.accessPolicy
+                ?? { kind: 'restrictedRoots', roots: [authorizedRoot] }) : null;
+            if (!authorizedRoot || !absolute(authorizedRoot) || hasUnsafeCloneParentPath(authorizedRoot)
+                || !absolute(targetPath) || hasUnsafeCloneParentPath(targetPath)
+                || !target?.valid || target.resolvedPath !== targetPath) {
+                return {
+                    success: false,
+                    errorCode: SCM_OPERATION_ERROR_CODES.INVALID_PATH,
+                    error: 'Managed checkout target is not an allowed absolute path.',
+                    outcome: normalizeScmOperationOutcome({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_PATH }),
+                };
+            }
+        }
 
         const gitBackend = findGitRepositoryProvisioningBackend(registry, 'clone');
         if (!gitBackend?.repositoryClone) {
             return repositoryCloneUnsupportedResponse('Git repository clone is unavailable.');
         }
 
-        const clone = await gitBackend.repositoryClone({
+        const performClone = () => gitBackend.repositoryClone({
             context: createNonRepositoryGitContext({
                 workingDirectory: normalizedWorkingDirectory,
                 cwd: destinationParent.resolvedPath,
@@ -308,11 +363,19 @@ export async function runScmRepositoryCloneRoute(input: {
                 destinationParentPath: destinationParent.resolvedPath,
             },
         });
-        return clone.success && input.request.initialCheckout
+        const clone = await performClone();
+        return clone.success && input.request.initialCheckout && !input.request.managedCheckout
             ? observeCloneInitialCheckout(input.request.initialCheckout, clone) : clone;
     };
     const accountSelection = input.accountSelection;
-    if (!accountSelection) return runWithScmBackendRegistryLease(input.registry, cloneWithRegistry);
+    if (!accountSelection) {
+        const run = () => runWithScmBackendRegistryLease(input.registry, cloneWithRegistry);
+        const token = input.gitHubAppCloneToken;
+        if (!token) return run();
+        const provider = input.request.provider;
+        if (provider.kind !== 'github') return repositoryCloneUnsupportedResponse('GitHub App clone requires GitHub.');
+        return runWithGitHubAppCloneToken({ providerId: provider.id, host: new URL(provider.baseUrl).host, token }, run);
+    }
 
     const unavailable = (): ScmRepositoryCloneOutput => ({
         success: false,

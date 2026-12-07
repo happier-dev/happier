@@ -1440,7 +1440,7 @@ type ManagedGitHubAppActionSpecDefinition = {
     (typeof MANAGED_GITHUB_APP_ACTION_INPUT_SCHEMAS_V1)[TActionId],
     (typeof MANAGED_GITHUB_APP_ACTION_OUTPUT_SCHEMAS_V1)[TActionId],
     never,
-    TActionId extends 'identity.githubApps.list' ? 'account_automation' : 'present_user'
+    TActionId extends 'identity.githubApps.list' | 'identity.githubApps.cloneSources.list' ? 'account_automation' : 'present_user'
   >;
 }[ManagedGitHubAppActionIdV1];
 

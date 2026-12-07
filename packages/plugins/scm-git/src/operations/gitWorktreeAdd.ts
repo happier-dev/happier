@@ -39,12 +39,13 @@ export function buildGitWorktreeAddArgs(params: Readonly<{
     branchMode: GitWorktreeBranchModeV1;
     baseRef?: string | null;
     force?: boolean;
+    noCheckout?: boolean;
 }>): string[] {
     if (params.branchMode === 'existing') {
-        return ['worktree', 'add', ...(params.force ? ['--force'] : []), '--', params.worktreePath, params.branchName];
+        return ['worktree', 'add', ...(params.force ? ['--force'] : []), ...(params.noCheckout ? ['--no-checkout'] : []), '--', params.worktreePath, params.branchName];
     }
 
-    const args = ['worktree', 'add', ...(params.force ? ['--force'] : []), '-b', params.branchName, '--', params.worktreePath];
+    const args = ['worktree', 'add', ...(params.force ? ['--force'] : []), ...(params.noCheckout ? ['--no-checkout'] : []), '-b', params.branchName, '--', params.worktreePath];
     if (params.baseRef) args.push(params.baseRef);
     return args;
 }
@@ -60,6 +61,7 @@ export async function runGitWorktreeAdd(input: Readonly<{
     branchMode: GitWorktreeBranchModeV1;
     baseRef?: string | null;
     force?: boolean;
+    noCheckout?: boolean;
 }>): Promise<ScmExecResult> {
     const paths = readRepositoryFileSystem().commandPaths;
     const worktreePath = paths && isAbsolute(input.worktreePath)
@@ -74,6 +76,7 @@ export async function runGitWorktreeAdd(input: Readonly<{
             branchMode: input.branchMode,
             baseRef: input.baseRef ?? null,
             force: input.force,
+            noCheckout: input.noCheckout,
         }),
         timeoutMs: GIT_WORKTREE_ADD_TIMEOUT_MS,
         env: buildScmNonInteractiveEnv(),

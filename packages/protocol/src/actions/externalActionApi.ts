@@ -46,6 +46,10 @@ import { DatabaseAccessSummaryV1Schema } from '../databases/databaseAccessSummar
 import { DeploymentTargetMachinesV1Schema } from '../deployments/deploymentEnvironmentCreateV1.js';
 import { ProjectSourceOwnerV1Schema, ProjectSourcesCreateActionInputV1Schema } from '../projects/sources/projectSourceV1.js';
 import { ProjectAccountWorkspaceRefKeyV1Schema } from '../projects/workspaceRefKeyV1.js';
+import { OpenProjectInputV1Schema } from '../projects/openProjectV1.js';
+import { SessionSpawnNewInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
+import { readSessionPlacementProjectFilesV1 } from '../sessions/creation/sessionPlacementSelectionV1.js';
+import { GitHubAppCloneSelectionV1Schema, type GitHubAppCloneSelectionV1 } from '../identity/githubApps.js';
 import { PROJECT_SOURCE_CREATE_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
 import { isMachineTerminalSessionReadActionIdV1 } from './specs/machineTerminalActionIdsV1.js';
 import { TerminalStreamReadRequestSchema } from '../terminal/stream.js';
@@ -1089,6 +1093,7 @@ export const ExternalActionRequestEnvelopeV2Schema = lazyZodSchema(() => z.stric
   registryAppUpdateAdmission: z.optional(RegistryAppUpdateAdmissionV1Schema),
   projectSessionDefaultsAdmission: z.optional(ProjectSessionDefaultsAdmissionV1Schema),
   projectSourceCheckoutId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),
+  gitHubAppCloneSelection: z.optional(GitHubAppCloneSelectionV1Schema),
 }));
 export type ExternalActionRequestEnvelopeV2 = z.infer<typeof ExternalActionRequestEnvelopeV2Schema>;
 export const ExternalActionRequestEnvelopeSchema: z.ZodMiniUnion<readonly [typeof ExternalActionRequestEnvelopeV1Schema, typeof ExternalActionRequestEnvelopeV2Schema]> = lazyZodSchema(() => z.union([
@@ -1330,6 +1335,32 @@ export function projectExternalActionProjectSourceCheckoutEnvelopeIdV1(input: Re
     throw new TypeError('Unexpected Project Source checkout admission');
   }
   return input.envelope.projectSourceCheckoutId;
+}
+
+/** Only the exact App repository chosen in a Project Open or Session birth leaves sealed input. */
+export function projectExternalActionGitHubAppCloneSelectionV1(actionId: string, input: unknown): GitHubAppCloneSelectionV1 | undefined {
+  if (isProjectWorkspaceSyncOpenActionV1(actionId)) {
+    const parsed = OpenProjectInputV1Schema.safeParse(input);
+    return parsed.success && parsed.data.materialization.kind === 'clone'
+      ? parsed.data.materialization.gitHubApp : undefined;
+  }
+  if (actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
+    const parsed = SessionSpawnNewInputV2Schema.safeParse(input);
+    if (!parsed.success) return undefined;
+    const placement = parsed.data.managedTargetPlacement;
+    const files = readSessionPlacementProjectFilesV1(parsed.data.sessionPlacement, placement?.projectFiles).projectFiles;
+    return files?.kind === 'git_clone' ? files.gitHubApp : undefined;
+  }
+  return undefined;
+}
+
+export function projectExternalActionGitHubAppCloneEnvelopeSelectionV1(input: Readonly<{
+  actionId: string; envelope: ExternalActionRequestEnvelope;
+}>): GitHubAppCloneSelectionV1 | undefined {
+  if (input.envelope.v === 1) return projectExternalActionGitHubAppCloneSelectionV1(input.actionId, input.envelope.input);
+  if (!isProjectWorkspaceSyncOpenActionV1(input.actionId) && input.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1
+    && input.envelope.gitHubAppCloneSelection !== undefined) throw new TypeError('Unexpected GitHub App clone selection');
+  return input.envelope.gitHubAppCloneSelection;
 }
 
 export function projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1(input: Readonly<{
@@ -1719,6 +1750,7 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     registryAppUpdateAdmission: z.optional(RegistryAppUpdateAdmissionV1Schema),
     projectSessionDefaultsAdmission: z.optional(ProjectSessionDefaultsAdmissionV1Schema),
     projectSourceCheckoutId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),
+    gitHubAppCloneSelection: z.optional(GitHubAppCloneSelectionV1Schema),
     /** Home admitted this foreign terminal session once; later pages re-present this root. */
     terminalSession: z.optional(z.strictObject({ terminalId: TerminalStreamReadRequestSchema.shape.terminalId })),
   });
@@ -1762,6 +1794,10 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   }
   if (value.projectSourceCheckoutId !== undefined && value.actionId !== PROJECT_SOURCE_CREATE_ACTION_ID_V1) {
     context.addIssue({ code: 'custom', path: ['projectSourceCheckoutId'], message: 'Only Source creation can bind a checkout.' });
+  }
+  if (value.gitHubAppCloneSelection !== undefined && !isProjectWorkspaceSyncOpenActionV1(value.actionId)
+    && value.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) {
+    context.addIssue({ code: 'custom', path: ['gitHubAppCloneSelection'], message: 'Only Project Open and Session birth can bind an App clone.' });
   }
   if (value.workspaceSyncAdmission && (!isProjectWorkspaceSyncOpenActionV1(value.actionId) && !isProjectWorkspaceSyncPreparationActionV1(value.actionId)
     || value.workspaceSyncAdmission.source.actorAccountId !== value.accountId)) {

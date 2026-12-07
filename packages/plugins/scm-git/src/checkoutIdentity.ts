@@ -1,6 +1,7 @@
 import { readCurrentBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
 import { readRepositoryFileSystem } from './repositoryFileSystem.js';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { repositoryDirname as dirname, repositoryIsAbsolute as isAbsolute,
+    repositoryJoin as join, repositoryResolve as resolve } from './repositoryPath.js';
 
 import { getScmCommandIndeterminateErrorCode, runScmCommand } from './runtime.js';
 import { buildScmNonInteractiveEnv } from './providers/shared/nonInteractiveEnv.js';

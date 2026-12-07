@@ -1,4 +1,4 @@
-import { dirname, join, resolve } from 'node:path';
+import { repositoryDirname as dirname, repositoryJoin as join, repositoryResolve as resolve } from '../repositoryPath.js';
 import { resolveGitAdminPath } from '../checkoutIdentity.js';
 import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 
@@ -22,7 +22,7 @@ async function repositoryKey(cwd: string): Promise<string> {
                 }
             } catch { /* A main checkout has a directory at .git. */ }
             const physical = await files.realpath(common);
-            return process.platform === 'win32' ? physical.toLowerCase() : physical;
+            return process.platform === 'win32' && !files.commandPaths ? physical.toLowerCase() : physical;
         } catch {
             const parent = dirname(current);
             if (parent === current) return resolve(cwd);

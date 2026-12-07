@@ -29,7 +29,7 @@ import { PLUGIN_MANIFEST as AZURE_PLUGIN_MANIFEST, azureDevopsOperationsAdapter 
 import type { StablePluginConnectedAccountsOwner } from '@/plugins/runtime/invocation/services/connectedAccounts';
 
 import { runWithHostingProviderExecutionAuthority } from './executionAuthority';
-import { createHostScmHostingProviderRuntimeServices } from './runtimeServices';
+import { createHostScmHostingProviderRuntimeServices, runWithGitHubAppCloneToken } from './runtimeServices';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { readCurrentHostingProviderRuntimeServices, runWithHostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting/runtime';
 
@@ -315,6 +315,20 @@ function createAuthenticationBindingOwner(
 }
 
 describe('createHostScmHostingProviderRuntimeServices', () => {
+  it('uses the controller App token only for the selected GitHub clone host and operation scope', async () => {
+    const services = createHostScmHostingProviderRuntimeServices(createRuntimeInput());
+    const provider = { id: GITHUB_SCM_HOSTING_PROVIDER_ID, kind: 'github' as const,
+      displayName: 'GitHub', baseUrl: 'https://github.com' };
+    const request = { kind: 'scm_hosting_token' as const, providerId: provider.id, host: 'github.com',
+      provider, boundAccountOnly: true as const };
+    const read = (value: typeof request) => runAsHostingProvider(GITHUB_PLUGIN_MANIFEST.id, 'github', () =>
+      services.resolveScmHostingTokenMaterialization!(value));
+    await runWithGitHubAppCloneToken({ providerId: provider.id, host: 'github.com', token: 'app-clone-secret' }, async () => {
+      await expect(read(request)).resolves.toEqual({ kind: 'available', token: 'app-clone-secret' });
+      await expect(read({ ...request, host: 'other.example' })).resolves.not.toMatchObject({ token: 'app-clone-secret' });
+    });
+    await expect(read(request)).resolves.not.toMatchObject({ token: 'app-clone-secret' });
+  });
   it('keeps the finite clone Account ahead of the hosted Session selection for a later SCM push', async () => {
     const service = { pluginId: GITHUB_PLUGIN_MANIFEST.id, localId: 'github-account' };
     const purpose = {

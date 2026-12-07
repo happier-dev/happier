@@ -20,11 +20,27 @@ const request = {
     networkPolicy: { ...vendorIdentityEndpointNetworkPolicy(false), timeoutMs: 30_000 },
     signal: new AbortController().signal,
     repositoryId: 456n,
+    purpose: "channels" as const,
 };
 
 afterEach(() => vi.clearAllMocks());
 
 describe("repository GitHub App installation credentials", () => {
+    it("mints a clone token for only the selected repository with contents read", async () => {
+        transport.fetch.mockResolvedValueOnce(Response.json({
+            token: "test-clone-token", expires_at: new Date(Date.now() + 3_590_000).toISOString(),
+        }, { status: 201 }));
+        const lease = await createPurposeNarrowedGitHubInstallationOctokit({ ...request, purpose: "clone" });
+        try {
+            const [, init] = transport.fetch.mock.calls[0]!;
+            expect(JSON.parse(String(init?.body))).toEqual({
+                repository_ids: [456], permissions: { contents: "read" },
+            });
+            expect(lease).toMatchObject({ token: "test-clone-token" });
+        } finally {
+            await lease?.close();
+        }
+    });
     it("asks GitHub to authorize one immutable repository with the Channels permissions", async () => {
         const expiresAt = new Date(Date.now() + 3_590_000).toISOString();
         transport.fetch.mockResolvedValueOnce(Response.json({

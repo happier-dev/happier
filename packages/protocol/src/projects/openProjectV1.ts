@@ -7,6 +7,7 @@ import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '../acti
 import type { ActionExecuteFailure } from '../actions/executor/types.js';
 import { ScmRepositoryCloneSourceV1Schema, ScmRepositoryCloneInputSchema, ScmRepositoryContainedSubdirV1Schema } from '../scm/repositoryClone.js';
 import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
+import { GitHubAppCloneSelectionV1Schema } from '../identity/githubApps.js';
 import { SessionAuthoringCheckoutCreationDraftV1Schema } from '../sessions/authoring/creationFieldsV1.js';
 import { HandoffWorkspaceActionV1Schema } from '../sessions/control/handoff/workspaceSyncSchemas.js';
 import { WorkspaceAddressV2Schema, ManagedWorkspaceRefV2WriteSchema, WorkspaceRefV1WriteSchema, WorkspaceProjectFactsV1Schema } from '../workspaces/workspaceRefV1.js';
@@ -31,8 +32,11 @@ export const WorkspaceActivationRequestV1Schema = lazyZodSchema(() => z.discrimi
   }),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.pick(ScmRepositoryCloneInputSchema, { destinationParentPath: true, destinationDirectoryName: true, initialCheckout: true, authentication: true }), {
     kind: z.literal('clone'),
+    /** Session creation only; the destination Machine supplies its requester-owned repository scope. */
+    managedSessionCheckout: z.optional(z.literal(true)),
     /** An account reference only; host-side selection materializes credentials. */
     gitAccount: z.optional(asProtocolZod(QualifiedConnectedAccountRefSchema)),
+    gitHubApp: z.optional(GitHubAppCloneSelectionV1Schema),
   })),
   z.strictObject({
     kind: z.literal('sync'),
@@ -41,8 +45,9 @@ export const WorkspaceActivationRequestV1Schema = lazyZodSchema(() => z.discrimi
     workspaceAction: HandoffWorkspaceActionV1Schema.check(z.refine(action => action.kind !== 'none')),
   }),
 ]).check(z.refine(value => value.kind !== 'clone'
-  || value.gitAccount === undefined
-  || value.authentication === 'connected_account')));
+  || value.gitAccount === undefined && value.gitHubApp === undefined
+  || value.authentication === 'connected_account'))
+  .check(z.refine(value => value.kind !== 'clone' || value.gitAccount === undefined || value.gitHubApp === undefined)));
 export type WorkspaceActivationRequestV1 = z.infer<typeof WorkspaceActivationRequestV1Schema>;
 
 export const OpenProjectInputV1Schema = lazyZodSchema(() => z.strictObject({

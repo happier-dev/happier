@@ -27,6 +27,11 @@ export type ScmRepositoryActionInputById = {
         authorizationToken: 'clone-repository';
         authentication?: 'connected_account' | undefined;
         initialCheckout?: ActionDtoShape_008b040f4e5802ff;
+        managedCheckout?: undefined | {
+            targetPath: string;
+            sessionBranchName: string;
+            branch: string;
+        };
     };
     readonly "scm.repository.init": {
         [x: string]: unknown;
@@ -110,6 +115,8 @@ export type ScmRepositoryActionResultById = {
         cloneUrl: string;
         repository: ActionDtoShape_bc75c39fd44a5501;
         snapshot?: ActionDtoShape_51b79c3766d89183;
+        repositoryReused?: boolean | undefined;
+        worktreeReused?: boolean | undefined;
         stdout?: string | undefined;
         stderr?: string | undefined;
     } | ActionDtoShape_cc15fc287481a101;

@@ -124,7 +124,10 @@ type InstallationClientInput = Readonly<{
     networkPolicy: OutboundIdentityNetworkPolicy;
     signal: AbortSignal;
 }>;
-type RepositoryInstallationClientInput = InstallationClientInput & Readonly<{ repositoryId: bigint | number }>;
+type RepositoryInstallationClientInput = InstallationClientInput & Readonly<{
+    repositoryId: bigint | number;
+    purpose: 'channels' | 'clone';
+}>;
 type PermissionsInstallationClientInput = InstallationClientInput & Readonly<{
     permissions: Readonly<Record<string, "read" | "write">>;
 }>;
@@ -134,6 +137,7 @@ type RepositoryInstallationClient = PurposeNarrowedGitHubInstallationClient & Re
 }>;
 
 const CHANNELS_REPOSITORY_PERMISSIONS = { issues: "write", pull_requests: "write", metadata: "read" } as const;
+const CLONE_REPOSITORY_PERMISSIONS = { contents: "read" } as const;
 const GITHUB_INSTALLATION_TOKEN_LIFETIME_MS = 60 * 60 * 1_000;
 
 export function createPurposeNarrowedGitHubInstallationOctokit(
@@ -167,7 +171,9 @@ export async function createPurposeNarrowedGitHubInstallationOctokit(
             {
                 installation_id: installationId,
                 ...(repositoryId === null ? {} : { repository_ids: [repositoryId] }),
-                permissions: repositoryMode ? CHANNELS_REPOSITORY_PERMISSIONS : params.permissions,
+                permissions: repositoryMode
+                    ? params.purpose === 'clone' ? CLONE_REPOSITORY_PERMISSIONS : CHANNELS_REPOSITORY_PERMISSIONS
+                    : params.permissions,
                 headers: GITHUB_REQUEST_HEADERS,
                 request: { signal: params.signal },
             },

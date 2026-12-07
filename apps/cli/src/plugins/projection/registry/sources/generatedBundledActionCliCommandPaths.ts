@@ -764,6 +764,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"identity.providers.remove.preview","path":["identity","providers","remove","preview"],"visibility":"canonical","pattern":["identity","providers","remove","preview"]},
   {"actionId":"identity.providers.remove","path":["identity","providers","remove"],"visibility":"canonical","pattern":["identity","providers","remove"]},
   {"actionId":"identity.githubApps.list","path":["identity","github-apps","list"],"visibility":"canonical","pattern":["identity","github-apps","list"]},
+  {"actionId":"identity.githubApps.cloneSources.list","path":["identity","github-apps","clone-sources","list"],"visibility":"canonical","pattern":["identity","github-apps","clone-sources","list"]},
   {"actionId":"identity.githubApps.create","path":["identity","github-apps","create"],"visibility":"canonical","pattern":["identity","github-apps","create"]},
   {"actionId":"identity.githubApps.manifestSetup.start","path":["identity","github-apps","manifest-setup","start"],"visibility":"canonical","pattern":["identity","github-apps","manifest-setup","start"]},
   {"actionId":"identity.githubApps.update","path":["identity","github-apps","update"],"visibility":"canonical","pattern":["identity","github-apps","update"]},

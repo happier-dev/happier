@@ -34,6 +34,7 @@ import { projectExternalActionPendingResetStartEnvelopeAdmissionV1, projectExter
     projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1,
     projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1,
     projectExternalActionProjectSourceCheckoutEnvelopeIdV1,
+    projectExternalActionGitHubAppCloneEnvelopeSelectionV1,
     projectExternalActionDiscussionEnvelopeOperandsV1, isExternalActionWorkflowActionIdV1,
     projectExternalActionContributedActionEnvelopeV1, projectExternalActionTeamQuotaEnvelopeResourceIdV1,
     projectExternalActionTerminalSessionBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -867,6 +868,7 @@ export function registerExternalActionRoutes(
             let registryAppUpdateAdmission: ExternalActionExecutionAuthorizationBindingV1['registryAppUpdateAdmission'];
             let projectSessionDefaultsAdmission: ExternalActionExecutionAuthorizationBindingV1['projectSessionDefaultsAdmission'];
             let projectSourceCheckoutId: ExternalActionExecutionAuthorizationBindingV1['projectSourceCheckoutId'];
+            let gitHubAppCloneSelection: ExternalActionExecutionAuthorizationBindingV1['gitHubAppCloneSelection'];
             let discussionOperands: ReturnType<typeof projectExternalActionDiscussionEnvelopeOperandsV1>;
             let teamCredentialResourceId: string | undefined;
             let contributedAction: ReturnType<typeof projectExternalActionContributedActionEnvelopeV1>;
@@ -896,6 +898,8 @@ export function registerExternalActionRoutes(
                 projectSessionDefaultsAdmission = projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1({
                     actionId: actionId.data, envelope: body.data.envelope });
                 projectSourceCheckoutId = projectExternalActionProjectSourceCheckoutEnvelopeIdV1({
+                    actionId: actionId.data, envelope: body.data.envelope });
+                gitHubAppCloneSelection = projectExternalActionGitHubAppCloneEnvelopeSelectionV1({
                     actionId: actionId.data, envelope: body.data.envelope });
                 discussionOperands = projectExternalActionDiscussionEnvelopeOperandsV1({
                     actionId: actionId.data, envelope: body.data.envelope });
@@ -1034,6 +1038,7 @@ export function registerExternalActionRoutes(
                     ...(registryAppUpdateAdmission ? { registryAppUpdateAdmission } : {}),
                     ...(projectSessionDefaultsAdmission ? { projectSessionDefaultsAdmission } : {}),
                     ...(projectSourceCheckoutId === undefined ? {} : { projectSourceCheckoutId }),
+                    ...(gitHubAppCloneSelection === undefined ? {} : { gitHubAppCloneSelection }),
                     ...(terminalSession ? { terminalSession } : {}),
                     ...(managedAdmission ? { managedAdmission } : {}),
                     ...(nativeCredentialSpawnChild ? { nativeCredentialSpawnChild } : {}),

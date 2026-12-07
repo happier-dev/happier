@@ -1,6 +1,6 @@
 import { constants } from 'node:fs';
 import { access, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, rename, rm, rmdir, stat, unlink, utimes, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { repositoryResolve as resolve } from './repositoryPath.js';
 import { readCurrentBackendRuntimeServices, type BackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
 
 type RepositoryFileSystem = NonNullable<BackendRuntimeServices['repositoryFileSystem']>;

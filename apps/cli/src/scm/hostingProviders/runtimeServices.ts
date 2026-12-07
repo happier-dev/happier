@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { readScmHostingBearerToken, readScmHostingBasicCredentials } from '@happier-dev/plugin-sdk/scm/hosting';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -38,6 +39,13 @@ import { clonePluginPlainData } from '@/plugins/runtime/plainData';
 import { readHostingProviderExecutionAuthority, readScmHostingActionExecutor } from './executionAuthority';
 import { normalizeConnectedAccountConfiguredBase } from '@/plugins/runtime/connectedAccounts/configuredOrigins';
 import { readScmRequesterCredentials } from '../accountScope';
+
+const githubAppCloneToken = new AsyncLocalStorage<Readonly<{ providerId: string; host: string; token: string }>>();
+
+/** One controller-side clone only; the existing Git transport still owns target execution. */
+export function runWithGitHubAppCloneToken<T>(input: Readonly<{ providerId: string; host: string; token: string }>, run: () => T): T {
+    return githubAppCloneToken.run(input, run);
+}
 
 type ScmHostingProviderRuntimeRegistryInput = Readonly<{
     contributes: Readonly<{
@@ -411,6 +419,12 @@ export function createHostScmHostingProviderRuntimeServices(
             if (!origin) return { kind: 'missing', reason: 'unsupported_host' };
             if (requestSnapshot.profileId?.trim()) {
                 return { kind: 'missing', reason: 'credential_unavailable' };
+            }
+            const appClone = githubAppCloneToken.getStore();
+            if (appClone && requestSnapshot.provider.kind === 'github'
+                && requestSnapshot.providerId === appClone.providerId && requestSnapshot.host === appClone.host
+                && requestSnapshot.boundAccountOnly === true) {
+                return { kind: 'available', token: appClone.token };
             }
             const owner = resolveHostingConnectedAccountsOwner(input);
             if (!owner) return { kind: 'missing', reason: 'credential_unavailable' };

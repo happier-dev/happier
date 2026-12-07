@@ -94,7 +94,8 @@ import { registerTeamGroupRoutes } from "@/app/teams/groups/registerTeamGroupRou
 import { registerTeamMemberRoutes } from "@/app/teams/memberships/registerTeamMemberRoutes";
 import { registerTeamDirectoryRoutes } from "@/app/teams/directory/registerTeamDirectoryRoutes";
 import { registerTeamRoutes } from "@/app/teams/registerTeamRoutes";
-import { registerManagedGitHubAppRoutes } from "@/app/integrations/github/githubManagedAppRoutes";
+import { registerGitHubAppCloneSourcesRoute, registerManagedGitHubAppRoutes } from "@/app/integrations/github/githubManagedAppRoutes";
+import { registerGitHubAppCloneCredentialRoute } from "@/app/integrations/github/githubAppCloneCredentialRoute";
 import { resolveJoinScreenHomeIdentity } from "@/app/teams/invitations/joinScreenHome";
 import { registerAuthEmailApplicationLinkTarget, resolveAuthEmailReadiness } from "@/app/auth/email/resolveAuthEmailDelivery";
 import { createHomeAuthEmailDelivery, createHomeMailLinkTargetResolver } from "@/app/auth/email/homeAuthEmailDelivery";
@@ -333,6 +334,8 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
         resolveMemberSignInLinkTarget: async () => await resolveAuthEmailApplicationLinkTarget(),
     });
     registerManagedGitHubAppRoutes(typed);
+    registerGitHubAppCloneSourcesRoute(typed);
+    registerGitHubAppCloneCredentialRoute(typed);
     // Team membership and flat Groups. Like Team lifecycle they compose nothing
     // external: the membership owner holds the capability, owner-invariant, and
     // history decisions, and the Group owner holds the contribution union.

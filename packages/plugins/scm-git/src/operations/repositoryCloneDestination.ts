@@ -1,4 +1,5 @@
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { repositoryBasename as basename, repositoryDirname as dirname, repositoryIsAbsolute as isAbsolute,
+    repositoryJoin as join, repositoryResolve as resolve } from '../repositoryPath.js';
 import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 
 import {
@@ -88,7 +89,10 @@ function hasUnsafePathInput(value: string): boolean {
     return value.includes('\0') || value.startsWith('~') || pathContainsTraversal(value);
 }
 
-export async function preflightDestination(request: ScmRepositoryCloneInput): Promise<DestinationPreflightResult> {
+export async function preflightDestination(
+    request: ScmRepositoryCloneInput,
+    options?: Readonly<{ allowExistingDirectory?: boolean }>,
+): Promise<DestinationPreflightResult> {
     if (!request.confirmed || request.authorizationToken !== 'clone-repository') {
         return {
             ok: false,
@@ -171,6 +175,9 @@ export async function preflightDestination(request: ScmRepositoryCloneInput): Pr
                     SCM_OPERATION_ERROR_CODES.INVALID_PATH,
                 ),
             };
+        }
+        if (options?.allowExistingDirectory && destinationStats.isDirectory()) {
+            return { ok: true, parentPath, parentIdentity: fileIdentity(parentStats), destinationPath };
         }
         return {
             ok: false,

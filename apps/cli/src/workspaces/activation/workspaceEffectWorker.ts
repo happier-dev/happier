@@ -22,6 +22,7 @@ async function checkoutRefusal() {
 
 export type WorkspaceEffectServices = Partial<MemberScmComparisonServices> & Readonly<{
   connectedAccounts?: WorkspaceCheckoutEffectContext['connectedAccounts'];
+  acquireGitHubAppCloneToken?: (selection: Parameters<NonNullable<WorkspaceCheckoutEffectContext['acquireGitHubAppCloneToken']>>[0]) => Promise<string>;
   onEffectsIssued(): Promise<void>;
   complete(result: MaterializedProjectCheckout): Promise<void>;
   fail(error: Error, effectsIssued: boolean): Promise<void>;
@@ -162,6 +163,8 @@ export async function runWorkspaceEffectWorker(args: readonly string[], io: Read
             const { executeWorkspaceCheckoutEffect } = await import('./workspaceEffect');
             const result = await executeWorkspaceCheckoutEffect(effect as WorkspaceCheckoutEffect, { signal,
               connectedAccounts: services.connectedAccounts,
+              acquireGitHubAppCloneToken: services.acquireGitHubAppCloneToken
+                ? (selection) => services.acquireGitHubAppCloneToken!(selection) : undefined,
               onEffectsIssued: () => { effectsIssued = true; void services.onEffectsIssued().catch(() => {}); },
             });
             await services.complete(result);

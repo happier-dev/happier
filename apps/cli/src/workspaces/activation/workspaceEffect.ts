@@ -34,6 +34,7 @@ export type WorkspaceCheckoutEffectContext = Readonly<{
   /** Existing duplex process-service client. The host retains the exact
    * requester owner and currentness; no Account credential crosses here. */
   connectedAccounts?: Pick<StablePluginConnectedAccountsOwner, 'getBinding' | 'listAccounts' | 'materialize'>;
+  acquireGitHubAppCloneToken?: NonNullable<Parameters<typeof materializeProjectCheckout>[0]['acquireGitHubAppCloneToken']>;
   onEffectsIssued(): void;
 }>;
 
@@ -191,10 +192,13 @@ export async function executeWorkspaceCheckoutEffect(input: WorkspaceCheckoutEff
     }
     context.signal.throwIfAborted();
     return await verified(await materializeProjectCheckout({ materialization: request.materialization,
+      ...(clone && request.materialization.kind === 'clone' && request.materialization.managedSessionCheckout
+        ? { managedRepositoryParentPath: input.workspaceRoot } : {}),
       ...(request.source.kind === 'repository' ? { selector: request.source.selector }
         : { sourceDirectory: input.existingRootPath, sourceRootPath: input.existingRootPath }),
       ref: request.ref, subdir: request.subdir,
       registry: (await registry()).registry, signal: context.signal,
+      ...(context.acquireGitHubAppCloneToken ? { acquireGitHubAppCloneToken: context.acquireGitHubAppCloneToken } : {}),
       onEffectsIssued: context.onEffectsIssued,
     }));
   } finally { await scm?.dispose(); }
