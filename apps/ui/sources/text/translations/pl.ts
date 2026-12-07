@@ -18571,6 +18571,7 @@ settingsSession: {
       openConnectedServices: "Połączone usługi",
       cellUnknown: "nie zgłoszono",
       cellNoAllowance: "nie zgłoszono limitu",
+      capacityNextAccount: ({ name }: { name: string }) => `Następne: ${name}`,
       cellUsedUp: "wykorzystano",
       cellLeft: ({ percent }: { percent: string | number }) => `pozostało ${percent}`,
       cellStale: ({ time }: { time: string | number }) => `ostatni odczyt ${time}`,

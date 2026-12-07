@@ -17890,6 +17890,7 @@ settingsSession: {
             openConnectedServices: "已连接的服务",
             cellUnknown: "未报告",
             cellNoAllowance: "未报告额度",
+            capacityNextAccount: ({ name }: { name: string }) => `下一个：${name}`,
             cellUsedUp: "已用完",
             cellLeft: ({ percent }: { percent: string | number }) => `剩余 ${percent}`,
             cellStale: ({ time }: { time: string | number }) => `上次读取 ${time}`,

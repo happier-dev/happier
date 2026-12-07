@@ -18529,6 +18529,7 @@ settingsSession: {
             openConnectedServices: "接続済みサービス",
             cellUnknown: "未報告",
             cellNoAllowance: "上限の報告なし",
+            capacityNextAccount: ({ name }: { name: string }) => `次: ${name}`,
             cellUsedUp: "使い切り",
             cellLeft: ({ percent }: { percent: string | number }) => `残り ${percent}`,
             cellStale: ({ time }: { time: string | number }) => `最終読み込み ${time}`,

@@ -132,7 +132,8 @@ function capacityTone(window: UsagePlanWindow | null, quotaBlocked: boolean): Me
 function reportedNoAllowance(cell: Cell): boolean {
   const current = cell.account.read?.current;
   return ((cell.window ?? cell.account.headline)?.remainingFraction ?? null) === null
-    && cell.excluded === null && !cell.account.stale
+    // An old reading of "nothing" is still nothing to meter: how old it is belongs to the read-state line (reload 308).
+    && cell.excluded === null
     && !cell.account.windows.some((entry) => formatConnectedServiceQuotaAllowance(entry.reportedAmount) != null)
     && current != null && wasConnectedServiceQuotaObserved(current);
 }
@@ -319,9 +320,10 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
     && (solo.headline?.remainingFraction ?? 0) > 0 ? solo : null);
   const nextLine = (account: UsagePlanAccount) => {
     const fraction = account.headline?.remainingFraction;
-    return [`${t('common.next')} ${nameOf(account).title}`, fraction == null
-      ? t('usage.board.plans.cellUnknown')
-      : t('usage.board.plans.cellLeft', { percent: formatPlanPercent(fraction) })].join(' · ');
+    // "Next: Studio" reads as a sentence; what the accounts line already says for every account is not said again.
+    return [t('usage.board.plans.capacityNextAccount', { name: nameOf(account).title }), fraction != null
+      ? t('usage.board.plans.cellLeft', { percent: formatPlanPercent(fraction) })
+      : everyUnreported ? null : t('usage.board.plans.cellUnknown')].filter(Boolean).join(' · ');
   };
   const retryLine = (retry: NonNullable<ReturnType<typeof readPoolRouting>['firstBack']>) =>
     [t('usage.board.plans.capacityNextKnownRetry', { account: nameOf(retry.account).title }),
@@ -589,16 +591,16 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
         </View>
       ) : reading ? (
         <CapacityHeroReading count={pendingAccounts} testID={`${props.testID}.reading`} />
-      ) : nextUnreported && next !== null ? (
-        <View style={styles.hero} testID={`${props.testID}.nextUnreported`}>
-          <Text style={[styles.heroUnit, text.title]} numberOfLines={2}>
-            {`${nameOf(next).title} · ${t('usage.board.plans.cellUnknown')}`}
-          </Text>
-        </View>
       ) : everyUnreported ? (
         <View style={styles.hero}>
           <Text style={[styles.heroUnit, text.title]} testID={`${props.testID}.accountsLine`}>
             {accountsLine(runs.reduce((count, run) => count + run.cells.length, 0))}
+          </Text>
+        </View>
+      ) : nextUnreported && next !== null ? (
+        <View style={styles.hero} testID={`${props.testID}.nextUnreported`}>
+          <Text style={[styles.heroUnit, text.title]} numberOfLines={2}>
+            {`${nameOf(next).title} · ${t('usage.board.plans.cellUnknown')}`}
           </Text>
         </View>
       ) : null}
@@ -789,7 +791,10 @@ function CapacityPooledBar(props: Readonly<{
         <View key={runKey(run)}
           testID={run.pool && isFramedRun(run, props.runs) ? `${props.testID}.pool.${run.pool.groupId}` : undefined}
           style={[styles.pooledRun, { flexGrow: run.cells.length, minWidth: props.unlabelled ? 0 : run.cells.length * POOLED_SEGMENT_MIN_WIDTH_PX }]}>
-          {!metered ? null : <View style={[styles.pooledTrack, isFramedRun(run, props.runs) ? styles.pooledTrackPool : null]}
+          {/* A pool's outline joins its members' meters; around a member with none it drew an empty outlined track
+              again (D308-4), so a pool with an unreported member keeps each meter on its own, as Plans does. */}
+          {!metered ? null : <View style={[styles.pooledTrack, isFramedRun(run, props.runs)
+            && run.cells.every((cell) => (cell.window ?? cell.account.headline)?.remainingFraction != null) ? styles.pooledTrackPool : null]}
             testID={`${props.testID}.pooled.track`}
             {...(props.unlabelled ? {} : { accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' as const })}>
             {run.cells.map((cell) => {

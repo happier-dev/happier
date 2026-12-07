@@ -18403,6 +18403,7 @@ settingsSession: {
             openConnectedServices: "Verbundene Dienste",
             cellUnknown: "nicht gemeldet",
             cellNoAllowance: "keine Kontingentangabe",
+            capacityNextAccount: ({ name }: { name: string }) => `Als Nächstes: ${name}`,
             cellUsedUp: "aufgebraucht",
             cellLeft: ({ percent }: { percent: string | number }) => `${percent} übrig`,
             cellStale: ({ time }: { time: string | number }) => `zuletzt gelesen ${time}`,

@@ -1190,7 +1190,7 @@ it.each([1440, 390])('keeps one Next line through an admitted selector change at
   const screen = await renderScreen(view('max', 26));
   const nextLine = () => String(screen.findHostByTestId('capacity.nextAccount')?.props.children);
   const nextLabel = t('common.next');
-  expect(nextLine()).toMatch(new RegExp(`^${nextLabel} .*74%`));
+  expect(nextLine()).toMatch(new RegExp(`^${nextLabel}: .*74%`));
 
   // On a fresh mount after the flip, quota can publish before the daemon's new selection.
   await screen.update(view(null, 85));
@@ -1200,9 +1200,9 @@ it.each([1440, 390])('keeps one Next line through an admitted selector change at
   expect(screen.getTextContent().split(loading)).toHaveLength(2);
 
   await screen.update(view('pro', 85));
-  expect(nextLine()).toMatch(new RegExp(`^${nextLabel} .*25%`));
+  expect(nextLine()).toMatch(new RegExp(`^${nextLabel}: .*25%`));
   expect(screen.getTextContent()).not.toContain(loading);
-  expect(screen.getTextContent().split(`${nextLabel} `)).toHaveLength(2);
+  expect(screen.getTextContent().split(`${nextLabel}: `)).toHaveLength(2);
 });
 
 it('leads Limits with the pool\'s remaining over its summed caps, across its counted members, one segment each (owner 12-05, lab d2top-A)', async () => {
@@ -1336,4 +1336,33 @@ it.each([['large', 1180], ['medium', 480]] as const)('says "no allowance reporte
   expect(screen.findHostByTestId('capacity.cell.studio.meterRoom')).toBeNull();
   // A screen reader on one cell still hears its state.
   expect(screen.findHostByTestId('capacity.cell.studio')?.props.accessibilityLabel).toContain(t('usage.board.plans.cellNoAllowance'));
+});
+
+it('still says "no allowance reported" once when those readings are old (reload 308: cut to "no allowance report…" per cell at 390)', async () => {
+  const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+  const query = normalizeUsageQuery({});
+  const old = Date.now() - 3_600_000;
+  const quota = ['studio', 'research'].map((accountId) => {
+    const recordKey = { providerId: 'anthropic', accountSubjectId: accountId, subjectKind: 'account', quotaScope: 'account' } as const;
+    return ConnectedServiceQuotaGetResultV1Schema.parse({
+      source: { ref: { service, accountId }, bindingKind: 'account' },
+      current: { v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+        providerId: 'anthropic', accountSubject: { kind: 'providerSubject', id: accountId },
+        observedAtMs: old, fetchedAtMs: old, staleAfterMs: 60_000,
+        source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', meters: [], planLabel: null, accountLabel: accountId },
+      pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
+    });
+  });
+  const slice = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: quota } }, bundledUsageModelPriceCatalog).results[0]!;
+  const model = { requestedQuery: null, shownQuery: null, slice, pending: false, error: null,
+    freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} } satisfies UsageWidgetBodyModel;
+  const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+    <WidgetPresentationProvider value={{ size: 'large', footprint: { columns: 2, columnSpan: 2, rowSpan: 2, width: 'full', height: 'regular' },
+      geometry: { width: 326, height: 640 } }}>
+      <UsageCapacityWidget id="usage_capacity" model={model} slice={slice} query={query} serverId="home" testID="capacity" />
+    </WidgetPresentationProvider>
+  </InjectedAuthProvider>);
+  expect(screen.getTextContent().split(t('usage.board.plans.cellNoAllowance'))).toHaveLength(2);
+  expect(screen.findHostByTestId('capacity.accountsLine')).not.toBeNull();
 });

@@ -21142,6 +21142,7 @@ const enUsage = {
       openConnectedServices: "Connected services",
       cellUnknown: "not reported",
       cellNoAllowance: "no allowance reported",
+      capacityNextAccount: ({ name }: { name: string }) => `Next: ${name}`,
       cellUsedUp: "used up",
       cellLeft: ({ percent }: { percent: string | number }) => `${percent} left`,
       cellStale: ({ time }: { time: string | number }) => `last read ${time}`,
