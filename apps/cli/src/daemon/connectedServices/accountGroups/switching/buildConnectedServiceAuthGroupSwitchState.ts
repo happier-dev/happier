@@ -90,6 +90,8 @@ export function mergePersistedMemberRuntimeState(
     providerResetsAtMs,
     lastFailureKind: persistedLastFailureKind,
     lastObservedAtMs: readNonNegativeNumber(record.lastObservedAtMs),
+    ...(parsed.success && parsed.data.lastObservedPlanType !== undefined
+      ? { lastObservedPlanType: parsed.data.lastObservedPlanType } : {}),
   };
 }
 

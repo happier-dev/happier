@@ -152,6 +152,46 @@ describe('composed connected-service pool recovery (synthetic boundaries)', () =
     await vi.waitFor(() => expectContinued(fixture), { timeout: 5_000, interval: 20 });
     await expectSettledAfterProviderOutput(fixture);
   });
+  it('resumes on the failed account when it reopens days before the other members', async () => {
+    const fixture = await setup({ allExhausted: true, failedResetsFirst: true });
+    await fixture.fail();
+    const waiting = fixture.scheduler().hydratePassive()[0];
+    expect(waiting?.status).toBe('waiting');
+    expect(waiting?.nextRetryAtMs).toBe(fixture.resetAt);
+    expect(fixture.prompts).toEqual([]);
+    await advanceClock(185_000, () => fixture.prompts.length === fixture.sessions.length);
+    await vi.waitFor(() => expect(fixture.prompts, JSON.stringify({ results: fixture.results.slice(-2),
+      intents: fixture.scheduler().hydratePassive().slice(0, 1) })).toHaveLength(fixture.sessions.length),
+    { timeout: 5_000, interval: 20 });
+    expect(fixture.group().activeProfileId).toBe(fixture.failedProfile);
+    for (const session of fixture.sessions) {
+      expect(fixture.applied.get(session.happySessionId!)).toBe(fixture.failedProfile);
+    }
+    await expectSettledAfterProviderOutput(fixture);
+  });
+
+  it('records a missing usage limiter on Check limit now without extending the original wait', async () => {
+    const fixture = await setup({ allExhausted: true, failedResetsFirst: true });
+    await fixture.fail();
+    const [waiting] = fixture.scheduler().hydratePassive();
+    expect(waiting?.nextRetryAtMs).toBe(fixture.resetAt);
+
+    // Model a missed failure write followed by a persisted independent failure.
+    await vi.advanceTimersByTimeAsync(10_000);
+    const observedAtMs = Date.now();
+    const rateLimitedUntilMs = observedAtMs + 5_000;
+    await fixture.replaceFailedMemberState({
+      v: 1, lastFailureKind: 'rate_limit', lastObservedAtMs: observedAtMs, rateLimitedUntilMs,
+    });
+    await fixture.scheduler().wake({ sessionId: waiting!.sessionId, reason: 'manual' });
+
+    expect(fixture.group().members.find(member => member.profileId === fixture.failedProfile)?.state)
+      .toMatchObject({ lastFailureKind: 'rate_limit', lastObservedAtMs: observedAtMs,
+        rateLimitedUntilMs, quotaExhaustedUntilMs: fixture.resetAt });
+    expect(fixture.scheduler().hydratePassive()[0]?.nextRetryAtMs).toBe(fixture.resetAt);
+    expect(fixture.prompts).toEqual([]);
+  });
+
   it('rejects a distinct newer failed turn before continuation admission', async () => {
     const fixture = await setup({ newerTurnBeforeAdmission: true });
     await fixture.fail();

@@ -54,6 +54,8 @@ export type ConnectedServiceRuntimeFailureClassification = Readonly<{
   providerAccountUsageRecordId?: ProviderAccountUsageRecordId | null;
   resetsAtMs: number | null;
   retryAfterMs?: number | null;
+  /** Set only when the durable scheduler replays an accepted failure: when it was first observed. */
+  replayedFailureObservedAtMs?: number;
   quotaScope?: ConnectedServiceRuntimeQuotaScope;
   providerLimitId?: string | null;
   sourceProviderAccountId?: string | null;
