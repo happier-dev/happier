@@ -152,7 +152,7 @@ export function resolveSessionViewExternalControlFooter(input: Input): SessionVi
         takeoverPreflightInFlight: input.externalSessionTakeover.takeoverPreflightInFlight,
         takeoverInFlight: input.externalSessionTakeover.takeoverInFlight,
         onRequestTakeoverPreflight:
-            input.externalSessionTakeover.writerSafety === 'native_prevention'
+            (status?.canTakeOverPersist === true || input.externalSessionTakeover.writerSafety === 'native_prevention')
             && input.externalSessionOperationBlocksNewOperation !== true
                 ? createTakeoverPreflightCallback(input)
                 : undefined,

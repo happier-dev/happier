@@ -59,6 +59,62 @@ describe('resolveSessionViewExternalControlFooter', () => {
         expect(footer).toBeNull();
     });
 
+    it('offers Claude persisted takeover from the owner status with linked takeover unsupported', async () => {
+        const requestTakeoverPreflight = vi.fn(async () => false);
+        const footer = resolveFooter({
+            externalSessionLink: { machineId: 'claude-machine' },
+            externalSessionIdentity: { agentLabel: 'Claude', machineLabel: null },
+            externalSessionRuntime: {
+                status: {
+                    machineOnline: true,
+                    runnerActive: false,
+                    activity: 'idle',
+                    canTakeOverDirect: false,
+                    canTakeOverPersist: true,
+                },
+            },
+            externalSessionTakeover: {
+                writerSafety: 'unsupported',
+                takeoverInFlight: null,
+                takeoverPreflightInFlight: false,
+                requestTakeoverPreflight,
+            },
+            isHiddenSystemSessionSession: false,
+        });
+
+        expect(footer).toEqual(expect.objectContaining({
+            canTakeOverDirect: false,
+            canTakeOverPersist: true,
+            onRequestTakeoverPreflight: expect.any(Function),
+        }));
+        await footer?.onRequestTakeoverPreflight?.();
+        expect(requestTakeoverPreflight).toHaveBeenCalledOnce();
+    });
+
+    it('withholds linked takeover when writer safety is unsupported and persisted takeover is unavailable', () => {
+        const footer = resolveFooter({
+            externalSessionLink: { machineId: 'claude-machine' },
+            externalSessionRuntime: {
+                status: {
+                    machineOnline: true,
+                    runnerActive: false,
+                    activity: 'idle',
+                    canTakeOverDirect: true,
+                    canTakeOverPersist: false,
+                },
+            },
+            externalSessionTakeover: {
+                writerSafety: 'unsupported',
+                takeoverInFlight: null,
+                takeoverPreflightInFlight: false,
+                requestTakeoverPreflight: vi.fn(),
+            },
+            isHiddenSystemSessionSession: false,
+        });
+
+        expect(footer).toBeNull();
+    });
+
     it.each([
         ['working', 'status.workingExternally', false],
         ['waiting', 'status.needsInputExternally', true],
