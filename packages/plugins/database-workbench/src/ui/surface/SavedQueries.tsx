@@ -32,7 +32,6 @@ import {
   SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1,
 } from '../../actionIdsSavedQueries.js';
 import {
-  useDatabaseConsoleParameters,
   useDatabaseSavedQuery,
   useDatabaseSavedQueryRecord,
   useWorkbenchInstance,
@@ -129,11 +128,8 @@ export function SaveQueryFlow(
   const instance = useWorkbenchInstance();
   const descriptor = instance.target(props.targetKey);
   const { saved, adoptSaved } = useDatabaseSavedQuery(props.targetKey);
-  const sql = instance.console(props.targetKey).text.get().sql;
-  const { parameterSlots, parameterInputs } = useDatabaseConsoleParameters(
-    props.targetKey,
-    'read',
-  );
+  const console = instance.console(props.targetKey);
+  const sql = console.text.get().sql;
   const own = saved ? isOwnSavedQuery(saved) : false;
   const [label, setLabel] = React.useState(saved?.label ?? '');
   const [audience, setAudience] = React.useState(ONLY_YOU);
@@ -148,13 +144,17 @@ export function SaveQueryFlow(
     connectionId: descriptor.target.connectionId,
   };
   const statement = normalizeSavedQuerySql(sql);
-  const single =
-    readConsoleStatementLayout(sql, descriptor.engine).length === 1;
-  const slots = parameterSlots[0] ?? [];
-  const parameters = slots.map((slot, index) => {
-    const input = parameterInputs[0]?.[index];
+  const layout = readConsoleStatementLayout(sql, descriptor.engine);
+  const single = layout.length === 1;
+  const selection = console.selection.get('selection');
+  // Console inputs follow the execution selection. Only a whole-statement selection can supply defaults here.
+  const selectsStatement = selection.start === selection.end
+    || normalizeSavedQuerySql(sql.slice(selection.start, selection.end)) === statement;
+  const defaults = selectsStatement ? console.parameterInputs.get('parameters')[0] : undefined;
+  const parameters = (single ? layout[0]!.parameterSlots : []).map(slot => {
+    const input = defaults?.[slot.index - 1];
     const value =
-      input && input.text !== '' ? readConsoleParameter(input) : undefined;
+      input && (input.type === 'null' || input.text !== '') ? readConsoleParameter(input) : undefined;
     return {
       name: slot.placeholder,
       ...(value ? { defaultValue: value } : {}),

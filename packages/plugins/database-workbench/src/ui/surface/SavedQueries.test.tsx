@@ -336,6 +336,22 @@ function typeInto(label: string, value: string) {
 }
 
 describe('saved queries in the Console', () => {
+  it('saves the full statement and its parameter definitions with a fragment selected', async () => {
+    const sql = 'SELECT ?1 AS bound, 42 AS selected';
+    const { page, control, remote, instance, targetKey } = await mountConsole({ sql });
+    const offset = sql.indexOf('42');
+    await act(async () => instance.console(targetKey).setSelection({ start: offset, end: offset + 2 }));
+
+    await page.press(await page.getByRole('button', { name: 'Save query' }));
+    await settle();
+    await act(async () => typeInto('Name', 'Parameterized answer'));
+    await act(async () => control.press('Save query'));
+    await settle();
+
+    const saved = remote.invoked.find(call => call.action === 'queries/save');
+    expect(saved?.input).toMatchObject({ sql, parameters: [{ name: '?1' }] });
+  });
+
   it('saves the Console statement as a draft, runs it as itself, verifies it, and drops trust on an edit', async () => {
     const { page, control, remote, instance, targetKey } = await mountConsole({
       sql: 'SELECT 42 AS value;',
