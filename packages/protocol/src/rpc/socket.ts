@@ -49,6 +49,7 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { type ActionRequiredAuthority } from '../actions/metadata.js';
 import { type CallerInputConstraintsV1 } from '../auth/callerInputConstraintsV1.js';
 import { RPC_METHODS, SESSION_RPC_METHODS } from './methods.js';
+import { MANAGED_REPOSITORY_PRESENCE_RPC_METHOD_V1 } from '../machines/managed/repositoryPresenceV1.js';
 import { SessionIdSchema } from '../sessions/idsV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { AgentStartSessionCallerV1Schema } from '../account/settings/admitAgentStartV1.js';
@@ -585,6 +586,7 @@ export type SocketRpcMachineReadServerOriginAuthorizationContextV1 = z.infer<typ
 
 /** Exact reads whose safe projections the Home consumes; mutations never belong here. */
 export const SOCKET_RPC_SERVER_ORIGIN_MACHINE_READ_METHODS: readonly string[] = Object.freeze([
+  MANAGED_REPOSITORY_PRESENCE_RPC_METHOD_V1,
   RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE,
   RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION,
   RPC_METHODS.DAEMON_PROVIDERS_TEAM_CREDENTIAL_REQUEST_POLICY_SUPPORT,

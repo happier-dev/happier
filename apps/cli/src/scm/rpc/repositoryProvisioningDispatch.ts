@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { normalizeScmHostingRepositoryIdentity, type ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { isAbsolute, resolve } from 'node:path';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -243,6 +245,14 @@ export async function runScmRepositoryInitRoute(input: {
 
 /** Exact Account selected for this checkout's existing operation lifetime. */
 export type ScmRepositoryCloneAccountSelection = Readonly<{ account: QualifiedConnectedAccountRef; operationId?: string }>;
+
+/** Stable cache key inside a root already proven to belong to the requester. */
+export function managedRepositoryDirectoryNameForIdentity(identity: ScmHostingRepositoryIdentityV1): string {
+    const canonical = normalizeScmHostingRepositoryIdentity(identity);
+    if (!canonical) throw new PluginError({ code: SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED,
+        message: 'The selected repository has no canonical identity', retryable: false });
+    return `repo-${createHash('sha256').update(JSON.stringify(canonical)).digest('hex')}`;
+}
 
 export async function runScmRepositoryCloneRoute(input: {
     request: ScmRepositoryCloneInput;

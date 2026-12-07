@@ -5049,6 +5049,10 @@ export async function startDaemon(
               executePolicy: managedMachinePolicyAdapter.executePolicy,
               observePolicy: managedMachinePolicyAdapter.observePolicy,
             });
+            attemptedApiMachineForSessions.registerManagedRepositoryPresence({
+              machineId,
+              openTarget: managedMachinePolicyAdapter.openRepositoryPresenceTarget,
+            });
             attemptedManagedMachinePolicyRuntime = createDaemonManagedMachinePolicyRuntime({
               apiMachine: attemptedApiMachineForSessions,
               executorMachineId: machineId,

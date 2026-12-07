@@ -234,6 +234,7 @@ import {
 import { registerDaemonComputerHandler } from '@/rpc/handlers/daemonComputer';
 import { registerMachineLiveStreamSourceAdmissionHandler } from '@/daemon/peer/mediation/stream/sourceAdmission';
 import { registerManagedFiniteWake } from '@/rpc/handlers/managedFiniteWake';
+import { registerManagedRepositoryPresence } from '@/rpc/handlers/managedRepositoryPresence';
 import {
     registerDaemonBrowserContextHandler,
 } from '@/rpc/handlers/daemonBrowserContext';
@@ -4111,6 +4112,10 @@ export class ApiMachineClient {
 
     registerManagedFiniteWake(input: Parameters<typeof registerManagedFiniteWake>[1]): void {
         registerManagedFiniteWake(this.rpcHandlerManager, input);
+    }
+
+    registerManagedRepositoryPresence(input: Parameters<typeof registerManagedRepositoryPresence>[1]): void {
+        registerManagedRepositoryPresence(this.rpcHandlerManager, input);
     }
 
     registerLiveStreamRelayRoutes(relay: DaemonLiveStreamRelayRoutes): void {
