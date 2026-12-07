@@ -3563,13 +3563,49 @@ describe('Database workbench surfaces', () => {
         errorCode: 'database_file_unavailable', details: expect.objectContaining({ cause: { source: 'engine', code: 'SQLITE_CANTOPEN',
           message: 'SQLite could not open the database file.' } }),
       }) }));
+      expect(openSurface).not.toHaveBeenCalled();
+      dispatch.mockClear();
       denied = false;
       await act(async () => control.press('Open SQLite file'));
-      expect(dispatch).toHaveBeenCalledTimes(2);
+      expect(dispatch).toHaveBeenCalledTimes(1);
       expect(openSurface).toHaveBeenCalledWith(expect.objectContaining({
         view: expect.objectContaining({ localId: WORKBENCH_PAGE_VIEW_ID }),
         subPath: expect.stringContaining(encodeWorkbenchRootSubPath(target, { engine: 'sqlite', label: path, origin: path })),
       }));
+      const request = openSurface.mock.calls[0]![0];
+      const subPath = request.subPath?.split('/').slice(4).join('/');
+      for (const [visit, launchInput] of [['connected', request.input], ['cold', undefined]] as const) {
+        const resource = connectionResourceHandlers(selected);
+        let releaseRead!: () => void;
+        const reading = new Promise<void>(resolve => { releaseRead = resolve; });
+        const readResource = vi.fn(async () => {
+          await reading;
+          return resource.readResource();
+        });
+        const executeAction = vi.fn(daemonAnswers([selected]));
+        const page = await createPluginUiTestkit({
+          identity: { instanceId: `${container}-${visit}`, mountNonce: 'sqlite-workbench-page' },
+          authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage, subPath, launchInput,
+          surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+            pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID,
+          }, container: 'appPage' }, target: { kind: 'app' } }),
+          adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+          handlers: { ...resource, readResource, executeAction },
+        });
+        try {
+          await settle();
+          // A connected page can show its database before the tables' live Resource answers. A cold link needs that
+          // Resource to describe the database for the first time, before the same rail can render.
+          expect(Boolean(await page.queryByRole('button', { name: 'Console' })), visit).toBe(visit === 'connected');
+          releaseRead();
+          await page.findByRole('button', { name: 'invoices' });
+          expect(readResource).toHaveBeenCalledTimes(1);
+          expect(executeAction.mock.calls.filter(([call]) => call.action === describe)).toHaveLength(0);
+        } finally {
+          releaseRead();
+          await page.dispose();
+        }
+      }
     } finally { await fixture.dispose(); }
   });
 

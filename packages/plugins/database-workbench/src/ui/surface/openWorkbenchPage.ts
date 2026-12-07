@@ -1,5 +1,7 @@
 import type { DatabaseDescriptorV1, DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import type { WorkbenchLaunchInput } from './launch.js';
 import { decodeWorkbenchSubPath, encodeWorkbenchPageSubPath, type WorkbenchPlace } from './subPath.js';
 import { ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID, WORKBENCH_PAGE_VIEW_ID } from './views.js';
 
@@ -26,12 +28,13 @@ export async function openEnvironmentWorkbenchPage(
 /** Send a location intent through the same surface navigation port on the panel and the Action. */
 export async function openWorkbenchPage(
     ui: Pick<PluginUiHostApi, 'openSurface'>,
-    target: DatabaseDescriptorV1 | DatabaseWorktreeTargetV1,
+    target: DatabaseDescriptorV1 | DatabaseWorktreeTargetV1 | { described: WorkbenchLaunchInput & { descriptor: DatabaseDescriptorV1 } },
     place?: WorkbenchPlace,
     signal?: AbortSignal,
 ): Promise<{ status: 'opened'; subPath: string } | { status: 'unavailable' }> {
     if (signal?.aborted) return { status: 'unavailable' };
-    const subPath = encodeWorkbenchPageSubPath(target, place);
-    await ui.openSurface(WORKBENCH_PAGE_VIEW_ID, undefined, { subPath, ...(signal ? { signal } : {}) });
+    const subPath = encodeWorkbenchPageSubPath('described' in target ? target.described.descriptor : target, place);
+    const input = 'described' in target ? projectNativeJsonValueForTransport(target.described) : undefined;
+    await ui.openSurface(WORKBENCH_PAGE_VIEW_ID, input, { subPath, ...(signal ? { signal } : {}) });
     return { status: 'opened', subPath };
 }
