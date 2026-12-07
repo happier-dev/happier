@@ -13,6 +13,7 @@ import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAcco
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { readSessionManagerFinishedReceiverInTx } from '@/app/session/follow/sessionManagerService';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 export type SessionPersonalEventRecipientsInput = Readonly<{
     sessionId: string;
@@ -110,12 +111,20 @@ export async function listSessionPersonalEventRecipientsInTx(tx: Tx, params: Ses
         accountIds: accounts.map((row) => row.id),
     });
     const manager = params.settledFinished ? await readSessionManagerFinishedReceiverInTx(tx, params.sessionId) : undefined;
-    const recipients = await Promise.all(accounts.map(async account => {
+    type PreliminaryRecipient = Readonly<{
+        accountId: string;
+        reason: SessionPersonalEventEligibilityReasonV1;
+        follow?: ResolveFollowDeliveryV1Params;
+        needsOnceWitness: boolean;
+    }>;
+    const preliminaryRecipients: PreliminaryRecipient[] = [];
+    const onceCandidateAccountIds: string[] = [];
+    for (const account of accounts) {
         // Receiver/source mute suppresses personal routing, without changing
         // the Follow relation or the underlying source's Work visibility.
-        if (mutedByAccountId.get(account.id) !== false) return null;
+        if (mutedByAccountId.get(account.id) !== false) continue;
         const access = accesses.get(account.id);
-        if (!access) return null;
+        if (!access) continue;
         const followFacts = followFactsByAccountId.get(account.id)!;
         const rulePolicies = assignmentServerId && targets.has(account.id) && session.responsibleAccountId === account.id
             ? normalizeSessionFollowDefaultRulesV1({
@@ -139,27 +148,56 @@ export async function listSessionPersonalEventRecipientsInTx(tx: Tx, params: Ses
             followEvent: params.followEvent,
             capabilities: { canSubmitAgentInput: access.capabilities.submitAgentInput, canApprovePermissions: access.capabilities.approveRuntimePermissions },
         });
-        if (!eligibility.eligible || !eligibility.reason) return null;
+        if (!eligibility.eligible || !eligibility.reason) continue;
         const event = params.followEvent ?? resolveSessionPersonalFollowEventV1(params.event);
         const persistent = resolveEffectiveAccountFollowPolicyV1({ facts: followFacts, isSessionOwner: session.accountId === account.id });
         const policies: FollowPolicyV1[] = [...(persistent ? [persistent] : []), ...rulePolicies];
-        let once: Readonly<{ expectedOnce: string; occurrence: PersonalFollowOnceOccurrenceV1 }> | undefined;
-        if (params.onceOccurrence && followFacts.once && followFacts.onceAfterAgentStateVersion !== undefined
-            && matchesPersonalFollowOnceOccurrenceV1({ once: followFacts.once,
-                baseline: { agentStateVersion: followFacts.onceAfterAgentStateVersion }, occurrence: params.onceOccurrence })) {
-            const row = await tx.accountSessionFollow.findUnique({ where: { accountId_sessionId: { accountId: account.id, sessionId: params.sessionId } }, select: { notifyOnce: true } });
-            if (row?.notifyOnce) {
-                once = { expectedOnce: row.notifyOnce, occurrence: params.onceOccurrence };
-            }
-        }
+        const needsOnceWitness = Boolean(
+            params.onceOccurrence
+            && followFacts.once
+            && followFacts.onceAfterAgentStateVersion !== undefined
+            && matchesPersonalFollowOnceOccurrenceV1({
+                once: followFacts.once,
+                baseline: { agentStateVersion: followFacts.onceAfterAgentStateVersion },
+                occurrence: params.onceOccurrence,
+            }),
+        );
+        if (needsOnceWitness) onceCandidateAccountIds.push(account.id);
         const settledSessionPerson = params.settledFinished ? projectSessionFinishedPersonFollowV1({
             originKind: session.originKind, isSessionOwner: session.accountId === account.id, manager,
         }) : undefined;
-        return { accountId: account.id, reason: eligibility.reason,
+        preliminaryRecipients.push({
+            accountId: account.id,
+            reason: eligibility.reason,
             ...(event && policies.length ? { follow: { event, policies, settledSessionPerson } } : {}),
-            ...(once ? { once } : {}) };
-    }));
-    return recipients.filter((row): row is NonNullable<typeof row> => row !== null);
+            needsOnceWitness,
+        });
+    }
+    const notifyOnceByAccountId = new Map<string, string>();
+    if (onceCandidateAccountIds.length > 0) {
+        for (const chunk of portableQueryChunks({ values: onceCandidateAccountIds, bindingsPerValue: 1 })) {
+            const rows = await tx.accountSessionFollow.findMany({
+                where: {
+                    sessionId: params.sessionId,
+                    accountId: { in: [...chunk] },
+                    notifyOnce: { not: null },
+                },
+                select: { accountId: true, notifyOnce: true },
+            });
+            for (const row of rows) {
+                if (row.notifyOnce) notifyOnceByAccountId.set(row.accountId, row.notifyOnce);
+            }
+        }
+    }
+    return preliminaryRecipients.map((recipient) => {
+        const expectedOnce = recipient.needsOnceWitness ? notifyOnceByAccountId.get(recipient.accountId) : undefined;
+        return {
+            accountId: recipient.accountId,
+            reason: recipient.reason,
+            ...(recipient.follow ? { follow: recipient.follow } : {}),
+            ...(expectedOnce && params.onceOccurrence ? { once: { expectedOnce, occurrence: params.onceOccurrence } } : {}),
+        };
+    });
 }
 
 /**

@@ -248,7 +248,9 @@ export async function computeAccountActivityBadgeCountsInTx(
             capability: "readTranscript",
             mode: "effective_access_v1",
             authentication,
-            ...(collectiveAccessSnapshot ? { collectiveAccessSnapshot } : {}),
+            collectiveAccessSnapshot: collectiveAccessSnapshot
+                ? { ...collectiveAccessSnapshot, accountActive: true }
+                : { accountId, accountActive: true, memberships: [], qualifiedTeamIds: new Set() },
         });
         admissions.push({
             accountId,

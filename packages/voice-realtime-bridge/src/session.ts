@@ -10,10 +10,13 @@ export type Providers = { stt: Stt; llm: Llm; tts: TtsSession | null };
 type Output = { id: string; message: { role: 'assistant'; content: string; tool_calls?: ToolCall[] }; segments: { endMs: number; text: string }[] };
 type Send = (type: string, fields?: object) => void;
 
-// Size the serialized prompt consistently when swapping between compatible providers.
-const estimateTokens = (entries: readonly (Message | Tool)[]) =>
-  entries.length === 0 ? 0 : Math.ceil(Buffer.byteLength(JSON.stringify(entries)) / 4);
+const CANONICAL_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$/;
+// {"messages":,"tools":} is 22 ASCII bytes; used for exact byte-length context budgeting.
+const CONTEXT_ENVELOPE_OVERHEAD_BYTES = 22;
+
 const hasContext = (item: Message) => item.role === 'tool' || Boolean(item.content || ('tool_calls' in item && item.tool_calls));
+const toBufferView = (bytes: Uint8Array): Buffer =>
+  Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
 export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: HostedVoicePurpose, providers: Providers, limits: VoiceBridgeLimits, send: Send,
   stop: (code: HostedVoiceConversationStopCause) => void,
@@ -21,7 +24,26 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   const dictation = purpose === 'dictation';
   const history: Message[] = [];
   const outputs = new Map<string, Output>();
+  const messageBytesCache = new WeakMap<Message, number>();
   const session = { id: sessionId, type: 'realtime', instructions: '', tools: [] as Tool[] };
+  let serializedToolsBytes = 2; // "[]"
+  let serializedSystemMessageBytes = 0;
+  let cachedInstructions = '';
+  const messageJsonBytes = (item: Message): number => {
+    const cached = messageBytesCache.get(item);
+    if (cached !== undefined) return cached;
+    const size = Buffer.byteLength(JSON.stringify(item));
+    messageBytesCache.set(item, size);
+    return size;
+  };
+  const systemMessageJsonBytes = (): number => {
+    if (!session.instructions) return 0;
+    if (cachedInstructions !== session.instructions) {
+      cachedInstructions = session.instructions;
+      serializedSystemMessageBytes = Buffer.byteLength(JSON.stringify({ role: 'system', content: session.instructions }));
+    }
+    return serializedSystemMessageBytes;
+  };
   let autoResponse = true;
   let detectTurns = !dictation;
   let interruptResponse = true;
@@ -41,7 +63,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   const admitAudio = createIngressBudget(limits.maxAudioBytesPerSecond);
 
   function admitContextMessage(message: Message): boolean {
-    pendingContextBytes += Buffer.byteLength(JSON.stringify(message)) + 1;
+    pendingContextBytes += messageJsonBytes(message) + 1;
     if (pendingContextBytes <= limits.maxContextBytes) return true;
     stop('voice_context_limit');
     return false;
@@ -79,25 +101,58 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     responseRequested = true;
     if (active) return;
 
-    const requestMessages = () => {
-      const messages = history.filter(hasContext);
-      if (session.instructions) messages.unshift({ role: 'system', content: session.instructions });
-      return messages;
-    };
     const remainingTokens = budget.maxTokens === undefined ? Infinity : budget.maxTokens - usedProviderTokens(usage);
-    const toolTokens = estimateTokens(session.tools);
-    let messages: Message[];
-    let inputTokens: number;
-    for (;;) {
-      messages = requestMessages();
-      inputTokens = estimateTokens(messages) + toolTokens;
-      const fitsContext = Buffer.byteLength(JSON.stringify({ messages, tools: session.tools })) <= limits.maxContextBytes;
-      if (fitsContext && inputTokens < remainingTokens) break;
-      const nextTurn = history.findIndex((item, index) => index > 0 && item.role === 'user');
-      if (nextTurn < 0) return stop(fitsContext ? 'voice_provider_token_limit' : 'voice_context_limit');
-      history.splice(0, nextTurn);
-      for (const [itemId, output] of outputs) if (!history.includes(output.message)) outputs.delete(itemId);
+    const toolTokens = session.tools.length === 0 ? 0 : Math.ceil(serializedToolsBytes / 4);
+    const systemBytes = systemMessageJsonBytes();
+    const hasSystem = session.instructions.length > 0;
+    const itemHasContext: boolean[] = new Array(history.length);
+    const itemBytes: number[] = new Array(history.length);
+    let contextCount = 0;
+    let contextBytesSum = 0;
+    for (let i = 0; i < history.length; i++) {
+      const item = history[i]!;
+      const included = hasContext(item);
+      itemHasContext[i] = included;
+      if (included) {
+        const size = messageJsonBytes(item);
+        itemBytes[i] = size;
+        contextCount += 1;
+        contextBytesSum += size;
+      } else {
+        itemBytes[i] = 0;
+      }
     }
+    let startIndex = 0;
+    let inputTokens = 0;
+    for (;;) {
+      const totalCount = contextCount + (hasSystem ? 1 : 0);
+      const totalSum = contextBytesSum + systemBytes;
+      const messagesBytes = totalCount === 0 ? 2 : 2 + totalSum + (totalCount - 1);
+      inputTokens = (totalCount === 0 ? 0 : Math.ceil(messagesBytes / 4)) + toolTokens;
+      const fitsContext = CONTEXT_ENVELOPE_OVERHEAD_BYTES + messagesBytes + serializedToolsBytes <= limits.maxContextBytes;
+      if (fitsContext && inputTokens < remainingTokens) break;
+      let nextTurn = -1;
+      for (let i = startIndex + 1; i < history.length; i++) {
+        if (history[i]!.role === 'user') {
+          nextTurn = i;
+          break;
+        }
+      }
+      if (nextTurn < 0) return stop(fitsContext ? 'voice_provider_token_limit' : 'voice_context_limit');
+      for (let i = startIndex; i < nextTurn; i++) {
+        if (itemHasContext[i]) {
+          contextCount -= 1;
+          contextBytesSum -= itemBytes[i]!;
+        }
+      }
+      startIndex = nextTurn;
+    }
+    if (startIndex > 0) {
+      const dropped = new Set(history.splice(0, startIndex));
+      for (const [itemId, output] of outputs) if (dropped.has(output.message)) outputs.delete(itemId);
+    }
+    const messages: Message[] = history.filter(hasContext);
+    if (hasSystem) messages.unshift({ role: 'system', content: session.instructions });
     responseReady = false;
     responseRequested = false;
     pendingContextBytes = 0;
@@ -147,7 +202,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           if (signal.aborted) break;
           bytes += pcm.byteLength;
           playingResponseId = id;
-          send('response.output_audio.delta', { ...fields, delta: Buffer.from(pcm).toString('base64') });
+          send('response.output_audio.delta', { ...fields, delta: toBufferView(pcm).toString('base64') });
         }
         if (!signal.aborted) segments.push({ endMs: bytes / 48, text });
       }).catch(error => {
@@ -199,12 +254,14 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       if (audioFailure) throw audioFailure;
       if (signal.aborted || active?.id !== id) return;
       message.content = segments.map(segment => segment.text).join(' ');
+      messageBytesCache.delete(message);
       if (calls.length) {
         const allowed = new Set(session.tools.map(tool => tool.function.name));
         if (calls.some(call => !allowed.has(call.function.name)) || new Set(calls.map(call => call.id)).size !== calls.length) {
           throw new Error('voice_upstream_invalid_tool_call');
         }
         message.tool_calls = calls;
+        messageBytesCache.delete(message);
         pendingTools = { calls, results: new Map(), requested: false, historyIndex: toolResultsIndex };
       }
       const toolItems = calls.map(call => ({
@@ -316,13 +373,16 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
             break;
           }
           if (typeof update.instructions === 'string') session.instructions = update.instructions;
-          if (Array.isArray(update.tools)) session.tools = update.tools.flatMap((raw: unknown) => {
-            const tool = record(raw);
-            const name = string(tool.name);
-            if (tool.type !== 'function' || !name) return [];
-            const description = string(tool.description);
-            return [{ type: 'function' as const, function: { name, ...(description ? { description } : {}), parameters: record(tool.parameters) } }];
-          });
+          if (Array.isArray(update.tools)) {
+            session.tools = update.tools.flatMap((raw: unknown) => {
+              const tool = record(raw);
+              const name = string(tool.name);
+              if (tool.type !== 'function' || !name) return [];
+              const description = string(tool.description);
+              return [{ type: 'function' as const, function: { name, ...(description ? { description } : {}), parameters: record(tool.parameters) } }];
+            });
+            serializedToolsBytes = Buffer.byteLength(JSON.stringify(session.tools));
+          }
           const audioInput = record(record(update.audio).input);
           const detection = 'turn_detection' in audioInput ? audioInput.turn_detection : update.turn_detection;
           if (detection !== undefined) {
@@ -340,8 +400,9 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         case 'input_audio_buffer.append': {
           if (dictation && input?.committed) throw new Error();
           const audio = string(event.audio);
+          if (audio.length === 0 || audio.length % 4 !== 0 || !CANONICAL_BASE64_RE.test(audio)) throw new Error();
           const pcm = Buffer.from(audio, 'base64');
-          if (pcm.length === 0 || pcm.length % 2 !== 0 || pcm.toString('base64') !== audio) throw new Error();
+          if (pcm.length === 0 || pcm.length % 2 !== 0) throw new Error();
           if (!admitAudio(pcm.length)) return stop('voice_audio_rate_limit');
           if (inputAudioBytes + pcm.length > limits.maxBufferedAudioBytes) return stop('voice_audio_buffer_limit');
           inputAudioBytes += pcm.length;
@@ -408,6 +469,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           if (active?.id === output.id) cancel(output.id);
           output.segments = output.segments.filter(segment => segment.endMs <= endMs);
           output.message.content = output.segments.map(segment => segment.text).join(' ');
+          messageBytesCache.delete(output.message);
           send('conversation.item.truncated', { item_id: event.item_id, content_index: 0, audio_end_ms: endMs });
           break;
         }

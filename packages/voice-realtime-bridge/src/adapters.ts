@@ -145,9 +145,13 @@ function readCartesiaTtsRejection(event: Record<string, unknown>) {
 function pcmSpeech(options: HttpOptions & { model: string; voice: string }): Tts {
   return async function* (input, signal) {
     const body = await post(options, { model: options.model, voice: options.voice, input, response_format: 'pcm' }, signal, readHttpTtsRejection);
-    let tail = Buffer.alloc(0);
+    let tail: Uint8Array = Buffer.alloc(0);
     for await (const bytes of body) {
-      const pcm = tail.length ? Buffer.concat([tail, bytes]) : Buffer.from(bytes);
+      const pcm = tail.length
+        ? Buffer.concat([tail, bytes])
+        : Buffer.isBuffer(bytes)
+          ? bytes
+          : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       const end = pcm.length - pcm.length % 2;
       if (end) yield pcm.subarray(0, end);
       tail = pcm.subarray(end);

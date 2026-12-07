@@ -599,10 +599,17 @@ function prepareAutomationRunAdmission(params: Readonly<{
     };
 }
 
+type AutomationRunBatchAdmissionCache = {
+    accountFence?: Awaited<ReturnType<typeof acquireAccountEncryptionTransitionFenceInTx>>;
+    homeEffectiveEnv?: NodeJS.ProcessEnv;
+    concurrentRunUnlimited?: boolean;
+};
+
 async function insertPreparedAutomationRunTx(params: Readonly<{
     tx: Tx;
     accountId: string;
     admission: PreparedAutomationRunAdmission;
+    batchCache?: AutomationRunBatchAdmissionCache;
 }>): Promise<AutomationRunAdmissionResult> {
     const { request, cause, workflowDefinitionEnvelope, automation, missedReason, presetTarget, botPaused } = params.admission;
     const executionInputEnvelope = botPaused ? null : params.admission.executionInputEnvelope;
@@ -632,7 +639,9 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
         ? (terminal ? "settled" : "pending")
         : null;
     if (workflowCustodyState !== null && workflowDefinitionEnvelope !== null) {
-        const fence = await acquireAccountEncryptionTransitionFenceInTx(params.tx, params.accountId, "content");
+        const fence = params.batchCache?.accountFence
+            ?? await acquireAccountEncryptionTransitionFenceInTx(params.tx, params.accountId, "content");
+        if (params.batchCache) params.batchCache.accountFence = fence;
         if (fence.status !== "ready") {
             throw new WorkflowRunServiceError("content_unavailable");
         }
@@ -644,11 +653,14 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             throw new WorkflowRunServiceError(definitionOuter.kind === "modeMismatch" ? "content_unavailable" : "invalid_input");
         }
     }
-    if (!terminal) {
+    if (!terminal && !params.batchCache?.concurrentRunUnlimited) {
+        const homeEffectiveEnv = params.batchCache?.homeEffectiveEnv
+            ?? await readHomeEffectiveEnv({ tx: params.tx });
+        if (params.batchCache) params.batchCache.homeEffectiveEnv = homeEffectiveEnv;
         const concurrentAdmission = await admitAutomationConcurrentRunInTx(
             params.tx,
             params.accountId,
-            await readHomeEffectiveEnv({ tx: params.tx }),
+            homeEffectiveEnv,
             request.now,
         );
         if (!concurrentAdmission.ok) {
@@ -658,6 +670,9 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
                     ? "planConfigUnavailable"
                     : "concurrentRunLimitReached",
             };
+        }
+        if (params.batchCache && concurrentAdmission.allowance.kind === "unlimited") {
+            params.batchCache.concurrentRunUnlimited = true;
         }
     }
     const sourceArtifactId = workflowDefinitionEnvelope !== null && workflowSource?.kind === "artifact"
@@ -752,7 +767,19 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
     } });
     if (!terminal && automation.cloudSiteId === null) {
         if (presetTarget) await publishManagedPresetAcquisitionWakeInTx(params.tx, presetTarget);
-        else await publishManagedRunWakeInTx(params.tx, { accountId: params.accountId, runId: run.id, cursor });
+        else if (automation.assignments.some((assignment) => (
+            !("managedResource" in assignment.machine) || assignment.machine.managedResource !== null
+        ))) {
+            await publishManagedRunWakeInTx(params.tx, {
+                accountId: params.accountId,
+                runId: run.id,
+                cursor,
+                prefetchedRun: {
+                    ...run,
+                    assignments: automation.assignments,
+                },
+            });
+        }
     }
     if (!terminal && workflowDefinitionEnvelope !== null) await publishWorkflowRunMachineWakeInTx(params.tx,
         { accountId: params.accountId, run, cursor, admittedTargets: automation.assignments.map(assignment => ({
@@ -1173,6 +1200,7 @@ export async function admitAutomationRunsTx(params: Readonly<{
         });
     });
 
+    const batchCache: AutomationRunBatchAdmissionCache = {};
     for (const [index, result] of prepared.entries()) {
         if (params.shouldStop?.()) break;
         const { position } = placedAdmissions[index]!;
@@ -1199,6 +1227,7 @@ export async function admitAutomationRunsTx(params: Readonly<{
             tx: params.tx,
             accountId: params.accountId,
             admission: result.admission,
+            batchCache,
         });
     }
     return results;

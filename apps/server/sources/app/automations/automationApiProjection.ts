@@ -1,6 +1,5 @@
 import { AutomationDefinitionDetailSchema, AutomationDefinitionListItemSchema, AutomationV3RunDetailSchema, AutomationV3RunListItemSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { parseAutomationRunResultStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationReplyHandoffStoredContent';
-import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { parseAutomationStoredDefinitionExecutionRecipeV1, validateAutomationStoredDefinitionExecutionRecipeOuterV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { parseAutomationObservationOnlyDefinitionV1, parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { parseAutomationRunFailureDetailStoredEnvelopeV1, validateAutomationRunFailureDetailStoredEnvelopeOuterForModeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
@@ -159,11 +158,65 @@ export function toAutomationTriggerSummaryProjection(
     return triggerProjection(trigger, statuses, lifecycleStatuses, false);
 }
 
-function readExistingSessionId(item: AutomationListItem): string | null {
+type ParsedAutomationProjectionTemplate =
+    | Readonly<{
+        kind: "observationOnly";
+        definition: NonNullable<ReturnType<typeof parseAutomationObservationOnlyDefinitionV1>>;
+    }>
+    | Readonly<{
+        kind: "execution";
+        recipe: Extract<ReturnType<typeof parseAutomationStoredDefinitionExecutionRecipeV1>, { kind: "available" }>["recipe"];
+    }>
+    | Readonly<{
+        kind: "workflow";
+        recipe: Extract<ReturnType<typeof parseAutomationStoredWorkflowDefinitionRecipeV2>, { kind: "available" }>["recipe"];
+    }>
+    | Readonly<{ kind: "other" }>;
+
+/**
+ * Discriminates and parses `templateCiphertext` once per Automation row so list
+ * and detail projections do not re-run JSON.parse + 3 Zod schemas 5-6x per row.
+ */
+function parseAutomationProjectionTemplateOnce(templateCiphertext: string): ParsedAutomationProjectionTemplate {
+    let raw: unknown;
+    try {
+        raw = JSON.parse(templateCiphertext);
+    } catch {
+        return { kind: "other" };
+    }
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { kind: "other" };
+    const record = raw as Record<string, unknown>;
+    if (record.kind === "observationOnly") {
+        const observationOnly = parseAutomationObservationOnlyDefinitionV1(templateCiphertext);
+        return observationOnly ? { kind: "observationOnly", definition: observationOnly } : { kind: "other" };
+    }
+    if ("workflow" in record) {
+        const workflow = parseAutomationStoredWorkflowDefinitionRecipeV2(templateCiphertext);
+        return workflow.kind === "available" ? { kind: "workflow", recipe: workflow.recipe } : { kind: "other" };
+    }
+    if ("target" in record) {
+        const execution = parseAutomationStoredDefinitionExecutionRecipeV1(templateCiphertext);
+        return execution.kind === "available" ? { kind: "execution", recipe: execution.recipe } : { kind: "other" };
+    }
+    return { kind: "other" };
+}
+
+function assertWorkflowEnvelopeOuterMode(
+    envelope: Readonly<{ t: "plain" | "encrypted" }>,
+    mode: AutomationAccountCurrentnessWitnessV1["mode"],
+): void {
+    if (
+        (mode === "plain" && envelope.t !== "plain")
+        || (mode === "e2ee" && envelope.t !== "encrypted")
+    ) {
+        throw new AutomationStoredContentReadError("modeMismatch");
+    }
+}
+
+function readExistingSessionId(item: AutomationListItem, parsedTemplate: ParsedAutomationProjectionTemplate): string | null {
     if (item.targetType !== "existing_session") return null;
-    const parsed = parseAutomationStoredDefinitionExecutionRecipeV1(item.templateCiphertext);
-    if (parsed.kind !== "available" || parsed.recipe.templateVersion !== item.templateVersion) return null;
-    return parsed.recipe.target.kind === "existingSession" ? parsed.recipe.target.sessionId : null;
+    if (parsedTemplate.kind !== "execution" || parsedTemplate.recipe.templateVersion !== item.templateVersion) return null;
+    return parsedTemplate.recipe.target.kind === "existingSession" ? parsedTemplate.recipe.target.sessionId : null;
 }
 
 function definitionCommon(
@@ -172,12 +225,12 @@ function definitionCommon(
     statuses: ReadonlyMap<string, AutomationEventStatusProjection>,
     lifecycleStatuses: ReadonlyMap<string, AutomationSessionLifecycleTriggerStatus>,
     includeDefinitions: boolean,
+    parsedTemplate: ParsedAutomationProjectionTemplate,
     includeObservationDisplayCarrier = false,
 ) {
-    const observationOnly = parseAutomationObservationOnlyDefinitionV1(item.templateCiphertext);
-    const workflow = parseAutomationStoredWorkflowDefinitionRecipeV2(item.templateCiphertext);
+    const observationOnly = parsedTemplate.kind === "observationOnly" ? parsedTemplate.definition : null;
     const deploymentEnvironment = observationOnly?.deploymentEnvironment
-        ?? (workflow.kind === 'available' ? workflow.recipe.deploymentEnvironment : undefined);
+        ?? (parsedTemplate.kind === "workflow" ? parsedTemplate.recipe.deploymentEnvironment : undefined);
     if (item.deploymentEnvironmentId && (deploymentEnvironment?.environmentId !== item.deploymentEnvironmentId
         || (deploymentEnvironment?.previewRole ?? null) !== (item.deploymentPreviewRole ?? null))
         || item.deploymentPreviewRole != null && !item.deploymentEnvironmentId) {
@@ -190,7 +243,7 @@ function definitionCommon(
         id: item.id, name: item.name, description: item.description, enabled: item.enabled,
         ...(item.priority != null ? { priority: 'high' } : {}),
         ...(item.maxConcurrentRuns != null ? { maxConcurrentRuns: item.maxConcurrentRuns } : {}),
-        targetType: targetTypeV3(item.targetType), existingSessionId: readExistingSessionId(item),
+        targetType: targetTypeV3(item.targetType), existingSessionId: readExistingSessionId(item, parsedTemplate),
         workflowDefinitionId: item.workflowDefinitionId, scopeSessionId: item.scopeSessionId,
         ...(deploymentEnvironment ? { deploymentEnvironment } : {}),
         ...(item.managedTargetIndexed === true ? {
@@ -254,33 +307,29 @@ function assertPrivateTriggerDefinitionEnvelopes(
 function listPrivateDisplayCarrier(
     item: AutomationListItem,
     accountCurrentness: AutomationAccountCurrentnessWitnessV1,
+    parsedTemplate: ParsedAutomationProjectionTemplate,
 ): Readonly<{ includeObservationDisplayCarrier: boolean; executionRecipe?: unknown }> {
-    if (parseAutomationObservationOnlyDefinitionV1(item.templateCiphertext)) {
+    if (parsedTemplate.kind === "observationOnly") {
         assertPrivateTriggerDefinitionEnvelopes(item, accountCurrentness);
         return { includeObservationDisplayCarrier: true };
     }
-    const action = parseAutomationStoredDefinitionExecutionRecipeV1(item.templateCiphertext);
-    if (action.kind === "available" && action.recipe.target.kind === 'contributedAction') {
-        if (item.targetType !== null || action.recipe.templateVersion !== item.templateVersion) {
+    if (parsedTemplate.kind === "execution" && parsedTemplate.recipe.target.kind === 'contributedAction') {
+        if (item.targetType !== null || parsedTemplate.recipe.templateVersion !== item.templateVersion) {
             throw new AutomationStoredContentReadError("contentInvalid");
         }
         const outer = validateAutomationStoredDefinitionExecutionRecipeOuterV1({
-            recipe: action.recipe,
+            recipe: parsedTemplate.recipe,
             accountCurrentness,
         });
         if (outer.kind !== 'available') throw new AutomationStoredContentReadError("modeMismatch");
         return { includeObservationDisplayCarrier: false, executionRecipe: outer.recipe };
     }
-    const workflow = parseAutomationStoredWorkflowDefinitionRecipeV2(item.templateCiphertext);
-    if (workflow.kind !== "available") return { includeObservationDisplayCarrier: false };
-    if (item.targetType !== null || workflow.recipe.templateVersion !== item.templateVersion) {
+    if (parsedTemplate.kind !== "workflow") return { includeObservationDisplayCarrier: false };
+    if (item.targetType !== null || parsedTemplate.recipe.templateVersion !== item.templateVersion) {
         throw new AutomationStoredContentReadError("contentInvalid");
     }
-    assertAutomationStoredContentEnvelopeOuterForMode({
-        raw: createCanonicalJsonSigningInput(workflow.recipe.workflow),
-        mode: accountCurrentness.mode,
-    });
-    return { includeObservationDisplayCarrier: false, executionRecipe: workflow.recipe };
+    assertWorkflowEnvelopeOuterMode(parsedTemplate.recipe.workflow, accountCurrentness.mode);
+    return { includeObservationDisplayCarrier: false, executionRecipe: parsedTemplate.recipe };
 }
 
 export function toAutomationDefinitionListItemApiDto(
@@ -290,17 +339,19 @@ export function toAutomationDefinitionListItemApiDto(
     lifecycleStatuses: ReadonlyMap<string, AutomationSessionLifecycleTriggerStatus> = new Map(),
     accountCurrentness?: AutomationAccountCurrentnessWitnessV1,
 ) {
+    const parsedTemplate = parseAutomationProjectionTemplateOnce(item.templateCiphertext);
     const carrier = accountCurrentness === undefined
         ? { includeObservationDisplayCarrier: false }
-        : listPrivateDisplayCarrier(item, accountCurrentness);
+        : listPrivateDisplayCarrier(item, accountCurrentness, parsedTemplate);
     return AutomationDefinitionListItemSchema.parse({
         ...definitionCommon(
-        item,
-        lastRunAt,
-        statuses,
-        lifecycleStatuses,
-        false,
-        carrier.includeObservationDisplayCarrier,
+            item,
+            lastRunAt,
+            statuses,
+            lifecycleStatuses,
+            false,
+            parsedTemplate,
+            carrier.includeObservationDisplayCarrier,
         ),
         ...(carrier.executionRecipe === undefined ? {} : { executionRecipe: carrier.executionRecipe }),
     });
@@ -314,34 +365,30 @@ export function toAutomationDefinitionDetailApiDto(
     lifecycleStatuses: ReadonlyMap<string, AutomationSessionLifecycleTriggerStatus> = new Map(),
 ) {
     assertPrivateTriggerDefinitionEnvelopes(item, accountCurrentness);
-    const observationOnly = parseAutomationObservationOnlyDefinitionV1(item.templateCiphertext);
-    if (observationOnly) {
-        return AutomationDefinitionDetailSchema.parse(definitionCommon(item, lastRunAt, statuses, lifecycleStatuses, true));
+    const parsedTemplate = parseAutomationProjectionTemplateOnce(item.templateCiphertext);
+    if (parsedTemplate.kind === "observationOnly") {
+        return AutomationDefinitionDetailSchema.parse(
+            definitionCommon(item, lastRunAt, statuses, lifecycleStatuses, true, parsedTemplate),
+        );
     }
-    const parsed = parseAutomationStoredDefinitionExecutionRecipeV1(item.templateCiphertext);
     let content: Readonly<{ executionRecipe: unknown }> | Readonly<{ templateCiphertext: string }>;
-    if (parsed.kind === "available") {
+    if (parsedTemplate.kind === "execution") {
         const outer = validateAutomationStoredDefinitionExecutionRecipeOuterV1({
-            recipe: parsed.recipe, accountCurrentness,
+            recipe: parsedTemplate.recipe, accountCurrentness,
         });
         if (outer.kind !== "available") throw new AutomationStoredContentReadError("modeMismatch");
         content = { executionRecipe: outer.recipe };
-    } else {
-        const workflow = parseAutomationStoredWorkflowDefinitionRecipeV2(item.templateCiphertext);
-        if (workflow.kind === "available") {
-            if (item.targetType !== null || workflow.recipe.templateVersion !== item.templateVersion) {
-                throw new AutomationStoredContentReadError("contentInvalid");
-            }
-            assertAutomationStoredContentEnvelopeOuterForMode({
-                raw: createCanonicalJsonSigningInput(workflow.recipe.workflow),
-                mode: accountCurrentness.mode,
-            });
-            content = { executionRecipe: workflow.recipe };
-            return AutomationDefinitionDetailSchema.parse({
-                ...definitionCommon(item, lastRunAt, statuses, lifecycleStatuses, true),
-                ...content,
-            });
+    } else if (parsedTemplate.kind === "workflow") {
+        if (item.targetType !== null || parsedTemplate.recipe.templateVersion !== item.templateVersion) {
+            throw new AutomationStoredContentReadError("contentInvalid");
         }
+        assertWorkflowEnvelopeOuterMode(parsedTemplate.recipe.workflow, accountCurrentness.mode);
+        content = { executionRecipe: parsedTemplate.recipe };
+        return AutomationDefinitionDetailSchema.parse({
+            ...definitionCommon(item, lastRunAt, statuses, lifecycleStatuses, true, parsedTemplate),
+            ...content,
+        });
+    } else {
         if (item.targetType === null || item.targetType === "execution_run") {
             throw new AutomationStoredContentReadError("contentInvalid");
         }
@@ -357,7 +404,7 @@ export function toAutomationDefinitionDetailApiDto(
         content = { templateCiphertext: item.templateCiphertext };
     }
     return AutomationDefinitionDetailSchema.parse({
-        ...definitionCommon(item, lastRunAt, statuses, lifecycleStatuses, true),
+        ...definitionCommon(item, lastRunAt, statuses, lifecycleStatuses, true, parsedTemplate),
         ...content,
     });
 }

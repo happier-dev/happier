@@ -80,15 +80,21 @@ export function createHomeSearchIndexer(params: Readonly<{
             return;
         }
         if (mutation.kind === 'remove-messages') {
-            for (const messageId of mutation.messageIds) params.db.remove(messageId);
+            if (params.db.removeMany) params.db.removeMany(mutation.messageIds);
+            else for (const messageId of mutation.messageIds) params.db.remove(messageId);
             return;
         }
         if (mutation.kind === 'upsert-many') {
             const indexedMessages: HomeSearchMessage[] = [];
+            const removedIds: string[] = [];
             for (const message of mutation.messages) {
                 const indexed = toIndexedMessage(message);
                 if (indexed.text.trim()) indexedMessages.push(indexed);
-                else params.db.remove(indexed.id);
+                else removedIds.push(indexed.id);
+            }
+            if (removedIds.length > 0) {
+                if (params.db.removeMany) params.db.removeMany(removedIds);
+                else for (const messageId of removedIds) params.db.remove(messageId);
             }
             if (indexedMessages.length > 0) params.db.upsertMany(indexedMessages);
             return;
@@ -115,7 +121,10 @@ export function createHomeSearchIndexer(params: Readonly<{
     const runReconcile = async (sessionIds: readonly string[]): Promise<{ indexed: number; removed: number }> => {
         isReady = false;
         const previousCount = params.db.count();
-        for (const sessionId of sessionIds) params.db.removeSession(sessionId);
+        if (previousCount > 0 && sessionIds.length > 0) {
+            if (params.db.removeSessions) params.db.removeSessions(sessionIds);
+            else for (const sessionId of sessionIds) params.db.removeSession(sessionId);
+        }
         let indexed = 0;
         // The derived projection is rebuildable, so a stopping Home finishes only the page
         // already in flight and abandons the remaining canonical pages. Shutdown therefore

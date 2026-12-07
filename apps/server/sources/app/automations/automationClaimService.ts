@@ -492,6 +492,8 @@ const automationClaimCandidateSelect = {
 type ClaimCandidateRow = Prisma.AutomationRunGetPayload<{
     select: typeof automationClaimCandidateSelect;
 }>;
+const CLAIM_CANDIDATE_PAGE_SIZE = 8;
+
 type ClaimCandidateDiscoveryRow = Readonly<{ id: string }>;
 type FindClaimCandidatesParams = Readonly<{
     tx: Tx;
@@ -499,6 +501,8 @@ type FindClaimCandidatesParams = Readonly<{
     machineId: string;
     now: Date;
     runIds?: readonly string[];
+    skip?: number;
+    take?: number;
     expectedTriggerKind?: AutomationTriggerKind;
     recipeFeaturePolicy: AutomationRecipeFeaturePolicy;
     scope?: "session_scoped" | "workflow" | "execution";
@@ -524,16 +528,22 @@ async function findClaimCandidates(params: FindClaimCandidatesParams & Readonly<
         { automation: { priority: { sort: "desc", nulls: "last" } } },
         { dueAt: "asc" }, { createdAt: "asc" }, { id: "asc" },
     ];
+    const pagination = {
+        ...(params.skip !== undefined ? { skip: params.skip } : {}),
+        ...(params.take !== undefined ? { take: params.take } : {}),
+    };
     if (params.idsOnly) {
         return await params.tx.automationRun.findMany({
             where,
             orderBy,
+            ...pagination,
             select: { id: true },
         });
     }
     return await params.tx.automationRun.findMany({
         where,
         orderBy,
+        ...pagination,
         select: automationClaimCandidateSelect,
     });
 }
@@ -945,18 +955,34 @@ export async function claimAutomationRun(params: {
         };
         // SQLite serializes writers at BEGIN IMMEDIATE and acquireWorkflowPublicationLocksInTx
         // is a no-op, so one full candidate read suffices without a second post-lock pass.
+        // Page in bounded chunks so draining a large queued backlog stays O(N) instead of O(N^2),
+        // while continuing to subsequent pages if every candidate in a page is skipped/invalid.
         const singlePassDiscovery = getDbProviderFromEnv(process.env, "postgres") === "sqlite";
         let preloadedCandidates: ClaimCandidateRow[] | undefined;
         let candidateRunIds: string[];
+        let discoveredCount = 0;
         if (singlePassDiscovery) {
-            preloadedCandidates = await findClaimCandidates({ ...candidateSearch, now: initialClaimTime });
+            preloadedCandidates = await findClaimCandidates({
+                ...candidateSearch,
+                now: initialClaimTime,
+                skip: 0,
+                take: CLAIM_CANDIDATE_PAGE_SIZE,
+            });
             candidateRunIds = preloadedCandidates.map(candidate => candidate.id);
+            discoveredCount = preloadedCandidates.length;
         } else {
-            // Discover the finite eligible cohort before locking its complete
-            // publication audience. Invalid candidates cannot impose a semantic
-            // page ceiling on this request's one Run/receipt outcome.
-            const discovered = await findClaimCandidates({ ...candidateSearch, now: new Date(), idsOnly: true });
+            // Discover the first bounded cohort before locking its publication audience.
+            // If every candidate in the first page is skipped/invalid, subsequent pages
+            // continue below so invalid candidates never impose a semantic ceiling.
+            const discovered = await findClaimCandidates({
+                ...candidateSearch,
+                now: new Date(),
+                idsOnly: true,
+                skip: 0,
+                take: CLAIM_CANDIDATE_PAGE_SIZE,
+            });
             candidateRunIds = discovered.map(candidate => candidate.id);
+            discoveredCount = discovered.length;
         }
         const claimRequestNonceDigest = params.claimRequest
             ? deriveClaimRequestNonceDigest({
@@ -1023,24 +1049,47 @@ export async function claimAutomationRun(params: {
 
         // Discovery preceded the publication and Account-mode fences on row-locking
         // providers. Re-read eligibility under those locks, using only the captured IDs.
-        const candidates = preloadedCandidates ?? await findClaimCandidates({
+        let candidates = preloadedCandidates ?? await findClaimCandidates({
             ...candidateSearch,
             admittedMachineInstallationId: machineInstallationId,
             now,
             runIds: candidateRunIds,
         });
+        const seenCandidateIds = new Set<string>(candidateRunIds);
+        let discoverySkip = discoveredCount;
+        let mayHaveMoreCandidates = discoveredCount === CLAIM_CANDIDATE_PAGE_SIZE;
 
         const cappedRulesAtCapacity = new Map<string, boolean>();
+        const scopedTriggerState = new Map<string, "unscoped" | "scoped_unchecked" | "scoped_busy" | "scoped_free">();
+        const invalidateCandidateOccupancyCaches = (candidate: ClaimCandidateRow) => {
+            if (candidate.triggerId && scopedTriggerState.get(candidate.triggerId) === "scoped_busy") {
+                scopedTriggerState.set(candidate.triggerId, "scoped_unchecked");
+            }
+            if (candidate.automationId) {
+                cappedRulesAtCapacity.delete(candidate.automationId);
+            }
+        };
+
+        while (candidates.length > 0) {
         for (let candidate of candidates) {
             const candidateState = candidate.state;
             if (candidate.triggerId) {
-                const scoped = await lockScopedAutomationTriggerInTx(tx, params.accountId, candidate.triggerId);
-                if (scoped && candidateState === "queued") {
-                    const active = await tx.automationRun.findFirst({ where: {
-                        accountId: params.accountId, triggerId: candidate.triggerId,
-                        state: { notIn: ["queued", ...AUTOMATION_RUN_TERMINAL_STATES] },
-                    }, select: { id: true } });
-                    if (active) continue;
+                let triggerState = scopedTriggerState.get(candidate.triggerId);
+                if (triggerState === undefined) {
+                    const scoped = await lockScopedAutomationTriggerInTx(tx, params.accountId, candidate.triggerId);
+                    triggerState = scoped ? "scoped_unchecked" : "unscoped";
+                    scopedTriggerState.set(candidate.triggerId, triggerState);
+                }
+                if (candidateState === "queued") {
+                    if (triggerState === "scoped_unchecked") {
+                        const active = await tx.automationRun.findFirst({ where: {
+                            accountId: params.accountId, triggerId: candidate.triggerId,
+                            state: { notIn: ["queued", ...AUTOMATION_RUN_TERMINAL_STATES] },
+                        }, select: { id: true } });
+                        triggerState = active ? "scoped_busy" : "scoped_free";
+                        scopedTriggerState.set(candidate.triggerId, triggerState);
+                    }
+                    if (triggerState === "scoped_busy") continue;
                 }
             }
             if (
@@ -1155,6 +1204,7 @@ export async function claimAutomationRun(params: {
                     accountFence,
                     now,
                 });
+                invalidateCandidateOccupancyCaches(candidate);
                 continue;
             }
             if (
@@ -1172,17 +1222,20 @@ export async function claimAutomationRun(params: {
                     parsedRecipe: parsedCandidateRecipe,
                 })
             ) {
-                if (candidate.automationId !== null && candidateState !== "pause_requested") await failInvalidAutomationRunBeforeClaimTx({
-                    tx,
-                    accountId: params.accountId,
-                    automationId: candidate.automationId,
-                    runId: candidate.id,
-                    state: candidateState,
-                    runRevision: candidate.revision,
-                    executionInputEnvelope: candidate.executionInputEnvelope,
-                    accountCurrentness: preclaimCurrentness,
-                    now,
-                });
+                if (candidate.automationId !== null && candidateState !== "pause_requested") {
+                    await failInvalidAutomationRunBeforeClaimTx({
+                        tx,
+                        accountId: params.accountId,
+                        automationId: candidate.automationId,
+                        runId: candidate.id,
+                        state: candidateState,
+                        runRevision: candidate.revision,
+                        executionInputEnvelope: candidate.executionInputEnvelope,
+                        accountCurrentness: preclaimCurrentness,
+                        now,
+                    });
+                    if (candidateState !== "queued") invalidateCandidateOccupancyCaches(candidate);
+                }
                 continue;
             }
 
@@ -1338,6 +1391,47 @@ export async function claimAutomationRun(params: {
                 ...(workflowSnapshot ? { workflowSnapshot } : {}),
             });
             return settled;
+        }
+            if (!mayHaveMoreCandidates) break;
+            if (singlePassDiscovery) {
+                const nextPage = await findClaimCandidates({
+                    ...candidateSearch,
+                    admittedMachineInstallationId: machineInstallationId,
+                    now,
+                    skip: discoverySkip,
+                    take: CLAIM_CANDIDATE_PAGE_SIZE,
+                });
+                discoverySkip += nextPage.length;
+                mayHaveMoreCandidates = nextPage.length === CLAIM_CANDIDATE_PAGE_SIZE;
+                candidates = nextPage.filter((candidate) => !seenCandidateIds.has(candidate.id));
+                for (const candidate of candidates) seenCandidateIds.add(candidate.id);
+            } else {
+                const nextDiscovered = await findClaimCandidates({
+                    ...candidateSearch,
+                    admittedMachineInstallationId: machineInstallationId,
+                    now,
+                    idsOnly: true,
+                    skip: discoverySkip,
+                    take: CLAIM_CANDIDATE_PAGE_SIZE,
+                });
+                discoverySkip += nextDiscovered.length;
+                mayHaveMoreCandidates = nextDiscovered.length === CLAIM_CANDIDATE_PAGE_SIZE;
+                const nextIds = nextDiscovered
+                    .map((candidate) => candidate.id)
+                    .filter((id) => !seenCandidateIds.has(id));
+                for (const id of nextIds) seenCandidateIds.add(id);
+                if (nextIds.length === 0) {
+                    candidates = [];
+                    continue;
+                }
+                await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, runIds: nextIds });
+                candidates = await findClaimCandidates({
+                    ...candidateSearch,
+                    admittedMachineInstallationId: machineInstallationId,
+                    now,
+                    runIds: nextIds,
+                });
+            }
         }
 
         return await settleClaimRequest({ run: null, accountCurrentness: null });

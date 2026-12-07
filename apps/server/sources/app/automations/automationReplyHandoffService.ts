@@ -12,7 +12,8 @@ import { afterTx, inTx, type Tx } from "@/storage/inTx";
 import { db } from "@/storage/db";
 
 import { resolveClaimLeaseExpiresAt } from "./automationClaimService";
-import { emitAutomationRunUpdated, markAutomationRunSummaryChangedTx } from "./automationChangePublisher";
+import { emitAutomationRunUpdated, markAutomationRunSummariesChangedTx, markAutomationRunSummaryChangedTx } from "./automationChangePublisher";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { emitAutomationReplyHandoffWake } from "./automationScheduleWake";
 import { publishManagedReplyHandoffWakeInTx } from "@/app/machines/managed/managedWake";
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
@@ -363,10 +364,10 @@ export async function settleAutomationReplyHandoffsForRevokedMachineTx(params: R
         ))
         .map((candidate) => candidate.id);
 
-    if (suppressIds.length > 0) {
+    for (const idsChunk of portableQueryChunks({ values: suppressIds, bindingsPerValue: 1 })) {
         await params.tx.automationRun.updateMany({
             where: {
-                id: { in: suppressIds },
+                id: { in: [...idsChunk] },
                 accountId: params.accountId,
                 state: "succeeded",
                 causeKind: "conversation",
@@ -382,10 +383,10 @@ export async function settleAutomationReplyHandoffsForRevokedMachineTx(params: R
             },
         });
     }
-    if (blockIds.length > 0) {
+    for (const idsChunk of portableQueryChunks({ values: blockIds, bindingsPerValue: 1 })) {
         await params.tx.automationRun.updateMany({
             where: {
-                id: { in: blockIds },
+                id: { in: [...idsChunk] },
                 accountId: params.accountId,
                 state: "succeeded",
                 causeKind: "conversation",
@@ -404,18 +405,55 @@ export async function settleAutomationReplyHandoffsForRevokedMachineTx(params: R
         });
     }
 
-    for (const candidate of candidates) {
-        const run = await fetchAutomationRunItemTx(params.tx, candidate.id);
-        if (
-            run
-            && (run.replyHandoffState === "suppressed" || run.replyHandoffState === "blocked")
-        ) {
-            if (run.replyHandoffState === "blocked") {
-                await recordBlockedHandoffTx(params.tx, run.id, now, "targetUnavailable");
-            }
-            await publishAutomationRunMutationTx(params.tx, run);
+    const settledRuns: AutomationRunItem[] = [];
+    for (const idsChunk of portableQueryChunks({ values: candidates.map((candidate) => candidate.id), bindingsPerValue: 1 })) {
+        const rows = await params.tx.automationRun.findMany({
+            where: {
+                id: { in: [...idsChunk] },
+                replyHandoffState: { in: ["suppressed", "blocked"] },
+            },
+            select: automationRunItemSelect,
+        });
+        for (const row of rows) {
+            const { resultEnvelopeBytes, ...value } = row;
+            settledRuns.push({
+                ...value,
+                resultEnvelope: decodeStoredText(row.resultEnvelope, resultEnvelopeBytes),
+            } as AutomationRunItem);
         }
     }
+    if (settledRuns.length === 0) return;
+
+    const blockedEventData = settledRuns
+        .filter((run) => run.replyHandoffState === "blocked")
+        .map((run) => ({
+            runId: run.id,
+            ts: now,
+            type: AUTOMATION_REPLY_HANDOFF_BLOCKED_EVENT_TYPE,
+            payload: { errorCode: "targetUnavailable" satisfies AutomationReplyHandoffBlockedCodeV1 },
+        }));
+    if (blockedEventData.length > 0) {
+        await params.tx.automationRunEvent.createMany({ data: blockedEventData });
+    }
+
+    const publications = await markAutomationRunSummariesChangedTx(params.tx, {
+        accountId: params.accountId,
+        runs: settledRuns.map((run) => ({
+            automationId: run.automationId,
+            runId: run.id,
+        })),
+    });
+    afterTx(params.tx, () => {
+        for (const run of settledRuns) {
+            const publication = publications.get(run.id);
+            if (!publication) continue;
+            emitAutomationRunUpdated({
+                accountId: run.accountId,
+                run,
+                cursor: publication.resolveCursor(),
+            });
+        }
+    });
 }
 
 async function recordBlockedHandoffTx(

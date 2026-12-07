@@ -49,6 +49,7 @@ export type BuildDirectApnsLiveActivityHttp2RequestParams = Readonly<{
         teamId: string | null;
         keyId: string | null;
         privateKeyPem: string | null;
+        privateKeySha256?: string | null;
     }>;
     now: Date;
     deviceToken: string;
@@ -154,15 +155,19 @@ function buildApnsPayload(
     return { aps };
 }
 
-function apnsProviderJwtCacheKey(params: Omit<CreateApnsLiveActivityJwtParams, "issuedAtEpochSeconds">): string {
+function apnsProviderJwtCacheKey(
+    params: Omit<CreateApnsLiveActivityJwtParams, "issuedAtEpochSeconds"> & Readonly<{ privateKeySha256?: string | null }>,
+): string {
     return [
         params.teamId,
         params.keyId,
-        createHash("sha256").update(params.privateKeyPem).digest("hex"),
+        params.privateKeySha256 ?? createHash("sha256").update(params.privateKeyPem).digest("hex"),
     ].join("\0");
 }
 
-function resolveCachedApnsLiveActivityJwt(params: CreateApnsLiveActivityJwtParams): string {
+function resolveCachedApnsLiveActivityJwt(
+    params: CreateApnsLiveActivityJwtParams & Readonly<{ privateKeySha256?: string | null }>,
+): string {
     const cacheKey = apnsProviderJwtCacheKey(params);
     const cached = apnsProviderJwtCache.get(cacheKey);
     if (
@@ -246,6 +251,7 @@ export function buildDirectApnsLiveActivityHttp2Request(
         teamId: params.config.teamId ?? "",
         keyId: params.config.keyId ?? "",
         privateKeyPem: params.config.privateKeyPem ?? "",
+        privateKeySha256: params.config.privateKeySha256,
         issuedAtEpochSeconds: nowEpochSeconds,
     });
     const payload = buildApnsPayload(params.request, {
