@@ -211,7 +211,7 @@ import { createTargetVoiceSpeechRegistry } from './lifecycle/contributions/targe
 import { createTargetComposerAttachmentRegistry } from './lifecycle/contributions/targetComposerAttachments';
 import { createTargetComposerReferenceRegistry } from './lifecycle/contributions/targetComposerReferences';
 import { createTargetSecretSources } from './lifecycle/contributions/targetSecretSources';
-import { revalidateVoiceSpeechHttpEndpoint } from './lifecycle/contributions/voiceSpeechHttpPolicy';
+import { assertVoiceSpeechHttpRecipient } from './lifecycle/contributions/voiceSpeechHttpPolicy';
 import { projectTargetProviderRuntimes } from './lifecycle/contributions/targetProviders';
 import { buildTargetActionInvocationRegistry } from './invocation/buildTargetActionRegistry';
 import { createDeploymentTargetRoleAdmissionHost } from '@/deployments/targets/createDeploymentTargetRoleAdmissionHost';
@@ -5309,18 +5309,18 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 `${seed.contribution.qualifiedId}:${seed.correlationId}:binding`,
             );
             const transport = createGlobalFetchRuntime();
-            const validateRecipient = async (requestUrl: string) => {
-                if (input.endpointPolicy) await revalidateVoiceSpeechHttpEndpoint({ policy: input.endpointPolicy, requestUrl });
+            const validateRecipient = (requestUrl: string) => {
+                if (input.endpointPolicy) assertVoiceSpeechHttpRecipient({ policy: input.endpointPolicy, requestUrl });
             };
             // This compares the actual recipient with the selected credential scope;
             // it does not re-admit the Action or plugin generation.
             return stableHttpHost.prepareAdapterBinding!(seed, binding)({ ...transport,
                 async request(request, options) {
-                    await validateRecipient(request.url);
+                    validateRecipient(request.url);
                     return await transport.request(request, options);
                 },
                 async requestStream(request, options) {
-                    await validateRecipient(request.url);
+                    validateRecipient(request.url);
                     return await transport.requestStream!(request, options);
                 },
             });
