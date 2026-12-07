@@ -12296,7 +12296,8 @@ class Sync {
             return;
         }
 
-        if (this.hasUserOlderLoadInFlight(sessionId)) {
+        if (this.hasUserOlderLoadInFlight(sessionId)
+            && !this.externalSessionTailStateBySessionId.get(sessionId)?.recoveryRequired) {
             // Defer-not-drop (plan D4): background catch-up must not apply messages while a
             // user-triggered older-page load is in flight for this session (it would prepend
             // uncoordinated content under the transcript viewport). Returning is a safe success
@@ -15946,7 +15947,7 @@ class Sync {
             return;
         }
         if (this.externalSessionTailStateBySessionId.get(binding.sessionId)?.recoveryRequired) {
-            await this.fetchExternalSessionMessages(binding.sessionId, externalSessionLink, { mode: 'replace' });
+            await this.getOrCreateMessagesSync(binding.sessionId).invalidateAndAwait({ coalesce: true });
             return;
         }
         const resolvedServerId =
@@ -16009,9 +16010,14 @@ class Sync {
             return;
         }
         if (decision.reason === 'resync_required') {
-            await this.fetchExternalSessionMessages(binding.sessionId, currentLink, {
-                mode: this.externalSessionTailStateBySessionId.get(binding.sessionId)?.recoveryRequired ? 'replace' : 'merge_latest',
-            });
+            // Admit the gap through the same queue as mounted viewport, focus and resume
+            // catch-up. A running pre-gap read needs a fresh cycle; later consumers
+            // join this recovery instead of issuing a competing latest-page request.
+            if (this.externalSessionTailStateBySessionId.get(binding.sessionId)?.recoveryRequired) {
+                await this.getOrCreateMessagesSync(binding.sessionId).invalidateAndAwait();
+            } else {
+                await this.fetchExternalSessionMessages(binding.sessionId, currentLink, { mode: 'merge_latest' });
+            }
             return;
         }
         if (decision.reason === 'source_replaced') {

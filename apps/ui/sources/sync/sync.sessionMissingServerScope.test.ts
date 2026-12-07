@@ -2594,7 +2594,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         }
     });
 
-    it.each(['replacement', 'tail advance'] as const)('keeps accepted external progress when a held replacement is overtaken by %s', async (overtakingRead) => {
+    it.each(['replacement', 'tail advance'] as const)('keeps accepted external progress when a held latest page overlaps %s', async (overtakingRead) => {
         const sessionId = `external_replacement_overtaken_${overtakingRead}`;
         storage.getState().applyMachines([createMachine('machine-1')], false);
         storage.getState().applySessions([{ ...createExternalSession(sessionId), serverId: getActiveServerSnapshot().serverId }]);
@@ -2628,9 +2628,22 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         });
         const pending = internals.handleExternalSessionTranscriptEphemeralUpdate(invalidation);
         await vi.waitFor(() => expect(machineExternalSessionTranscriptPageMock).toHaveBeenCalledTimes(2));
-        await internals.handleExternalSessionTranscriptEphemeralUpdate(invalidation);
+        const successor = internals.handleExternalSessionTranscriptEphemeralUpdate(invalidation);
+        if (overtakingRead === 'replacement') {
+            // UISYS-GAP-RECOVERY-DUP-1206: a wake during recovery joins its admitted
+            // page; it must not start another empty-cursor replacement.
+            held.resolve(page('shared replacement', 'happier_external_cursor_v1:YzI'));
+            await Promise.all([pending, successor]);
+            expect(machineExternalSessionTranscriptPageMock).toHaveBeenCalledTimes(2);
+            expect(Object.values(storage.getState().sessionMessages[sessionId]?.messagesById ?? {})
+                .filter((message) => message.kind === 'user-text').map((message) => message.text))
+                .toEqual(['shared replacement']);
+            expect(sync.getAcceptedExternalSessionTailCursor(sessionId)).toBe('happier_external_cursor_v1:YzI');
+            return;
+        }
+        await successor;
         const accepted = storage.getState().sessionMessages[sessionId];
-        const expectedTexts = overtakingRead === 'replacement' ? ['newer replacement'] : ['initial', 'newer tail'];
+        const expectedTexts = ['initial', 'newer tail'];
         expect(Object.values(accepted?.messagesById ?? {}).filter((message) => message.kind === 'user-text').map((message) => message.text))
             .toEqual(expectedTexts);
         held.resolve(page('stale replacement', 'happier_external_cursor_v1:YzI'));
@@ -7653,7 +7666,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect(notifyActivityReadyMock).not.toHaveBeenCalled();
     });
 
-    it('preserves accepted items while a gap result performs one bounded authoritative refetch', async () => {
+    it('shares mounted gap recovery with the deferred viewport drain', async () => {
         const sessionId = 'direct_session_truncated_delta';
         storage.getState().applySessions([createExternalSession(sessionId)]);
         let resolveRefetchPage!: (value: {
@@ -7684,7 +7697,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
                 tailCursor: 'happier_external_cursor_v1:Y3Vyc29yLTE',
                 hasMore: false,
             })
-            .mockImplementationOnce(async () => await refetchPage);
+            .mockImplementation(async () => await refetchPage);
         const gapInvalidation = createTranscriptInvalidation(
             sessionId,
             'happier_external_cursor_v1:Y3Vyc29yLTE',
@@ -7702,6 +7715,12 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
         await (sync as any).fetchMessages(sessionId);
         const refresh = (sync as any).handleExternalSessionTranscriptEphemeralUpdate(gapInvalidation);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        // The mounted transcript observes the deferred gap while its push recovery is pending.
+        sync.maybeDrainDeferredNewerMessages(sessionId, { isPinned: true, distanceFromBottomPx: 0 });
+        const drain = (sync as unknown as { getOrCreateMessagesSync(id: string): { awaitQueue(): Promise<unknown> } })
+            .getOrCreateMessagesSync(sessionId).awaitQueue();
         await new Promise((resolve) => setTimeout(resolve, 0));
 
         const textsWhileRefetching = Object.values(
@@ -7730,7 +7749,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             tailCursor: 'happier_external_cursor_v1:Y3Vyc29yLTI',
             hasMore: false,
         });
-        await refresh;
+        await Promise.all([refresh, drain]);
 
         expect(machineExternalSessionTranscriptRefreshReadAfterMock).toHaveBeenCalledTimes(1);
         expect(machineExternalSessionTranscriptPageMock).toHaveBeenCalledTimes(2);
@@ -7747,6 +7766,33 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             .filter((message) => message.kind === 'user-text')
             .map((message) => message.text);
         expect(orderedTexts).toEqual(['hello direct', 'reloaded direct']);
+
+        // A later genuine gap is fresh work; a different Session has its own queue.
+        const engine = sync as unknown as {
+            activeServerSessionIds: Set<string>;
+            fetchMessages(id: string): Promise<void>;
+            handleExternalSessionTranscriptEphemeralUpdate(update: ReturnType<typeof createTranscriptInvalidation>): Promise<void>;
+            getAcceptedExternalSessionTailCursor(id: string): string | null;
+            getOrCreateMessagesSync(id: string): { awaitQueue(): Promise<unknown> };
+        };
+        for (const id of [sessionId, 'independent_gap_session']) {
+            if (id !== sessionId) {
+                storage.getState().applySessions([createExternalSession(id)]);
+                engine.activeServerSessionIds.add(id);
+                await engine.fetchMessages(id);
+            }
+            const gap = createTranscriptInvalidation(id, engine.getAcceptedExternalSessionTailCursor(id)!);
+            machineExternalSessionTranscriptRefreshReadAfterMock.mockResolvedValueOnce({
+                v: 1, binding: gap.binding, result: { outcome: 'gap_or_cursor_expired' },
+            });
+            const pagesBeforeGap = machineExternalSessionTranscriptPageMock.mock.calls.length;
+            await engine.handleExternalSessionTranscriptEphemeralUpdate(gap);
+            sync.maybeDrainDeferredNewerMessages(id, { isPinned: true, distanceFromBottomPx: 0 });
+            await engine.getOrCreateMessagesSync(id).awaitQueue();
+            expect(machineExternalSessionTranscriptPageMock.mock.calls.length - pagesBeforeGap).toBe(1);
+            expect(storage.getState().getSessionTranscriptLoadIssue(id)).toBeNull();
+            expect(engine.getAcceptedExternalSessionTailCursor(id)).toBe('happier_external_cursor_v1:Y3Vyc29yLTI');
+        }
     });
 
     it('keeps socket ephemerals on the applied available Home until the staged switch applies', async () => {
