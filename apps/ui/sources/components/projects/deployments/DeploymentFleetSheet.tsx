@@ -104,7 +104,7 @@ export function DeploymentFleetSheet(props: DeploymentFleetSheetInput & CustomMo
                     title={t('projects.deployments.machine')} awayMachinesChoosable
                     onSelectMachine={machine => setDestinationId(machine.id)} /> : null}
                 {change.kind === 'add' ? <DeploymentFleetIngress detail={detail} editing={null} machineName={name}
-                    draft={{ serverId: lifetime.scope.serverId, value: ingress, onChange: setIngress }} /> : null}
+                    draft={{ serverId: lifetime.scope.serverId, accountId: lifetime.scope.accountId, value: ingress, onChange: setIngress }} /> : null}
                 {runtimeLink.members.map(member => <Item key={member.machineId}
                     testID={`project-deployments.fleet.remove.${member.machineId}`} title={name(member.machineId)}
                     subtitle={t(runtimeLink.members.length < 2 ? 'projects.deployments.settingsSections.fleet.lastServer'

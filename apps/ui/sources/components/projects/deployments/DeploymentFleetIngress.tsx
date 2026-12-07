@@ -6,18 +6,21 @@ import { Item } from '@/components/ui/lists/Item';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { DEFAULT_CLOUDFLARE_TUNNEL_CONNECTORS_PER_MACHINE } from '@happier-dev/protocol/deployments/cloudflareTunnelConnectorsV1';
 import { useMachineListForServer } from '@/sync/store/hooks';
+import { useStorage } from '@/sync/domains/state/storageStore';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useOfflineMachineDaemonStateDemand } from '@/hooks/machine/useOfflineMachineDaemonStateDemand';
 import { t } from '@/text';
 import type { DeploymentEnvironmentEditing } from './DeploymentEnvironmentSettingsPanel';
 import { useDeploymentChangePress } from './deploymentActionOutcome';
 import { DeployOutcomeBanner } from './DeploymentEnvironmentDetail';
-import { suggestFleetEdgeMachineId } from './fleetIngressSuggestion';
+import { hasUsableCloudflareZoneForAccount, suggestFleetEdgeMachineId } from './fleetIngressSuggestion';
 
 const id = 'project-deployments.environment.settings.servers-build.ingress';
 const noop = () => {};
+const CLOUDFLARE_PROFILE_KEYS = { profile: ['id', 'connectedAccountsV4'], profileScope: true } as const;
 /** A short count: one is the default, a few more keep the address up through a stopped connector. */
 const CONNECTOR_CHOICES = [1, 2, 3, 4] as const;
-type FleetIngressDraft = Readonly<{ serverId: string; value: DeploymentIngressV1 | undefined;
+type FleetIngressDraft = Readonly<{ serverId: string; accountId?: string; value: DeploymentIngressV1 | undefined;
   onChange: (value: DeploymentIngressV1) => void }>;
 
 
@@ -53,8 +56,15 @@ function FleetIngressChoice(props: Readonly<{
   machineName: (machineId: string) => string;
 }>) {
   const serverId = props.draft?.serverId ?? props.editing!.serverId;
+  const accountId = props.draft?.accountId ?? null;
   useOfflineMachineDaemonStateDemand(serverId);
   const machines = useMachineListForServer(serverId);
+  const hasUsableCloudflareZone = useStorage((state) => {
+    if (state.profileScope && state.profileScope.serverId !== serverId) return false;
+    const expectedAccountId = accountId ?? state.profileScope?.accountId ?? null;
+    if (expectedAccountId === null || state.profile.id !== expectedAccountId) return false;
+    return hasUsableCloudflareZoneForAccount(state.profile.connectedAccountsV4 ?? []);
+  }, CLOUDFLARE_PROFILE_KEYS);
   const change = useDeploymentChangePress(props.editing?.review ?? null, props.editing?.onChanged ?? noop);
   const ingress = props.draft ? props.draft.value : props.detail.content?.ingress;
   // An edge runs on a Machine with an installation; the tunnel needs none, so it leads the Machine picker.
@@ -63,9 +73,19 @@ function FleetIngressChoice(props: Readonly<{
     props.detail.runtimeTargetLink?.members?.filter(member => member.state === 'active').map(member => member.machineId) ?? []),
     [machines, props.detail.runtimeTargetLink]);
   const suggested = suggestedMachineId && edgeMachines.some(machine => machine.id === suggestedMachineId) ? suggestedMachineId : null;
+  const suggestedIngress: DeploymentIngressV1 | null = React.useMemo(
+    () => (hasUsableCloudflareZone ? { kind: 'cloudflareTunnel' }
+      : suggested ? { kind: 'edgeCaddy', edgeMachineId: suggested } : null),
+    [hasUsableCloudflareZone, suggested],
+  );
+  const onDraftChange = useEventCallback((value: DeploymentIngressV1) => {
+    props.draft?.onChange(value);
+  });
+  const hasDraft = Boolean(props.draft);
+  const draftValue = props.draft?.value;
   React.useEffect(() => {
-    if (props.draft && !props.draft.value && suggested) props.draft.onChange({ kind: 'edgeCaddy', edgeMachineId: suggested });
-  }, [props.draft, suggested]);
+    if (hasDraft && !draftValue && suggestedIngress) onDraftChange(suggestedIngress);
+  }, [hasDraft, draftValue, suggestedIngress, onDraftChange]);
   const choose = (value: DeploymentIngressV1) => {
     if (change.running) return;
     if (props.draft) { props.draft.onChange(value); return; }
@@ -80,10 +100,12 @@ function FleetIngressChoice(props: Readonly<{
       title={t('projects.deployments.settingsSections.fleetIngressTitle')}
       subtitle={ingress?.kind === 'cloudflareTunnel' ? t('projects.deployments.settingsSections.fleetIngressTunnelBody')
         : ingress?.kind === 'edgeCaddy' ? t('projects.deployments.settingsSections.fleetIngressEdgeBody')
-          : t(suggested ? 'projects.deployments.settingsSections.fleetIngressSuggestedBody'
+          : t(suggestedIngress ? 'projects.deployments.settingsSections.fleetIngressSuggestedBody'
             : 'projects.deployments.settingsSections.fleetIngressUnobserved')}
-      placeholder={!ingress && suggested
-        ? `${t('projects.deployments.settingsSections.fleetIngressEdge')} · ${props.machineName(suggested)}`
+      placeholder={!ingress && suggestedIngress
+        ? suggestedIngress.kind === 'cloudflareTunnel'
+          ? t('projects.deployments.settingsSections.fleetIngressTunnel')
+          : `${t('projects.deployments.settingsSections.fleetIngressEdge')} · ${props.machineName(suggestedIngress.edgeMachineId)}`
         : t('projects.deployments.settingsSections.fleetIngressChoose')}
       defaultChoice={{
         title: t('projects.deployments.settingsSections.fleetIngressTunnel'),

@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import {
   MachineReachabilityObservationV1Schema,
   type MachineReachabilityObservationV1,
 } from '@happier-dev/protocol/machines/reachability/machineReachabilityPostureV1';
 import { MachinePrivateNetworkObservationV1Schema } from '@happier-dev/protocol/plugins/contributions/accessProviders';
-import { suggestFleetEdgeMachineId } from './fleetIngressSuggestion';
+import { hasUsableCloudflareZoneForAccount, suggestFleetEdgeMachineId } from './fleetIngressSuggestion';
 
 const network = MachinePrivateNetworkObservationV1Schema.parse({
   provider: { kind: 'builtin', id: 'tailscale' }, networkIdentity: 'team-network', displayName: null,
@@ -92,5 +93,37 @@ describe('fleet ingress suggestion from published Machine observations', () => {
       machine('edge', { ingress: [caddy] }),
     ], runtimes)).toBeNull();
     expect(suggestFleetEdgeMachineId([createMachineFixture({ id: 'edge' })], [])).toBeNull();
+  });
+});
+
+describe('exact-Account Cloudflare zone availability', () => {
+  const now = 1_700_000_000_000;
+  const account = (overrides: Record<string, unknown> = {}) => QualifiedConnectedAccountProfileV4Schema.parse({
+    ref: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'cf-work' },
+    status: 'connected',
+    authenticationModeId: 'token',
+    revisionSemantics: 'revisioned',
+    credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
+    configurationReady: true,
+    configurationRevision: null,
+    scopes: ['Tunnel', 'DNS'],
+    ...overrides,
+  });
+
+  it('returns true for an active, configured Cloudflare account with Tunnel and DNS zone scopes', () => {
+    expect(hasUsableCloudflareZoneForAccount([account()], now)).toBe(true);
+    expect(hasUsableCloudflareZoneForAccount([account({ expiresAt: now + 60_000 })], now)).toBe(true);
+  });
+
+  it.each([
+    ['different service', { ref: { service: { pluginId: 'happier.deploy.vercel', localId: 'vercel' }, accountId: 'v' } }],
+    ['needs reauth', { status: 'needs_reauth' }],
+    ['expired credential', { expiresAt: now - 1 }],
+    ['legacy unfenced revision', { revisionSemantics: 'legacy_unfenced', credentialRevision: null }],
+    ['configuration incomplete', { configurationReady: false }],
+    ['missing DNS scope', { scopes: ['Tunnel'] }],
+    ['missing Tunnel scope', { scopes: ['DNS'] }],
+  ] as const)('returns false for %s', (_reason, overrides) => {
+    expect(hasUsableCloudflareZoneForAccount([account(overrides)], now)).toBe(false);
   });
 });
