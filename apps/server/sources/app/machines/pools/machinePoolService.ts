@@ -688,7 +688,8 @@ export async function resolveMachinePool(params: Readonly<{
         availableMachineIds: stored.availableMachineIds,
         requestKey: params.input.requestKey,
     });
-    if (selected) return { ok: true, value: { kind: "resolved", poolId: stored.poolId, ...selected } };
+    if (selected) return { ok: true, value: { kind: "resolved", poolId: stored.poolId, ...selected,
+        ...(params.input.repository ? { repositoryLocality: 'unavailable' as const } : {}) } };
     return {
         ok: true,
         value: {

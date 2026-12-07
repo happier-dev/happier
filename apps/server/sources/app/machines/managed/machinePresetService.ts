@@ -1374,7 +1374,8 @@ export async function resolveMachinePresetForAcquireInTx(tx: Tx, params: PresetC
     /** Machine-policy admission may select the installed custodian's Account-owned preset. */
     accountOwned?: true;
     boundController?: ManagedControllerV1;
-    poolSelection?: Readonly<{ requestKey: string; presence: MachineDaemonPresenceInventory }>;
+    poolSelection?: Readonly<{ requestKey: string; presence: MachineDaemonPresenceInventory;
+        repositoryPresentMachineIds?: ReadonlySet<string> }>;
 }>): Promise<Readonly<{ kind: "ready"; preset: ManagedMachinePresetV1; custodianAccountId: string; delegated: boolean;
     presetContent: Pick<ManagedMachinePresetV1, 'content' | 'recipients'>;
     controllerAccess?: ManagedControllerAccessV1; poolPriorityTier?: number }> | PresetRefusal | Extract<PresetMutationResultV1, { kind: "conflict" }>> {
@@ -1400,7 +1401,8 @@ export async function resolveMachinePresetForAcquireInTx(tx: Tx, params: PresetC
         await requirePresetDelegationInTx(tx, row, pool.custodianAccountId, delegated);
         const selection = params.poolSelection ? selectMachinePoolCandidate({ members: pool.snapshot.members,
             availableMachineIds: new Set(pool.candidates.filter(candidate => pool.snapshot.availableMachineIds.has(candidate.controller.machineId))
-                .map(candidate => candidate.controller.machineId)), requestKey: params.poolSelection.requestKey, purpose: 'session' }) : null;
+                .map(candidate => candidate.controller.machineId)), requestKey: params.poolSelection.requestKey,
+            repositoryPresentMachineIds: params.poolSelection.repositoryPresentMachineIds, purpose: 'session' }) : null;
         const controller = selection ? pool.candidates.find(candidate => candidate.controller.machineId === selection.machineId)?.controller : params.boundController;
         const selected = controller && pool.candidates.find(candidate => sameManagedInput(candidate.controller, controller));
         if (!selected) throw new ManagedMachineError('controller_unavailable');

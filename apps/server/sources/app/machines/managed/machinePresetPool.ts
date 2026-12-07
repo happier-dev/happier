@@ -1,6 +1,8 @@
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { ManagedControllerV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { MachinePoolResolveInputV1, MachinePoolResolveResultV1 } from '@happier-dev/protocol/machines/pools/v1';
+import { MANAGED_REPOSITORY_PRESENCE_RPC_METHOD_V1, ManagedRepositoryPresenceResponseV1Schema } from '@happier-dev/protocol/machines/managed/repositoryPresenceV1';
+import type { ForwardRpcForUser } from '@/app/api/socket/serverRpcForwarder';
 import { resolveMachinePoolForManagedPresetInTx } from '@/app/machines/pools/machinePoolService';
 import { getMachineDaemonPresenceInventory, type MachineDaemonPresenceInventory, type MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
@@ -9,6 +11,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { ManagedMachineError, projectManagedControllerAccess, requireManagedControllerFromFacts, requireManagedHomeInTx,
     type ManagedProjectionController } from './managedRows';
 import { getMachinePresetInTx, resolveMachinePresetForAcquireInTx } from './machinePresetService';
+import { findReusableManagedRequesterTargetInTx } from './managedAcquire';
 
 type Context = Readonly<{ accountId: string; authentication?: Partial<TeamOperationAuthenticationContext> }>;
 type Creation = Pick<ManagedMachinePresetV1, 'homeId'>
@@ -61,6 +64,7 @@ export async function readManagedPresetPoolCandidatesInTx(tx: Tx, context: Conte
 export async function resolveManagedPresetPool(params: Context & Readonly<{
     input: Extract<MachinePoolResolveInputV1, { purpose: 'managed-preset' }>;
     io: MachineDaemonPresenceSocketServer;
+    forwardRpcForUser: ForwardRpcForUser;
 }>): Promise<Readonly<{ ok: true; value: MachinePoolResolveResultV1 }>> {
     const unavailable = (code: ConstructorParameters<typeof ManagedMachineError>[0],
         reason: Extract<MachinePoolResolveResultV1, { kind: 'unavailable' }>['reason'] = 'managed_preset_unavailable') =>
@@ -76,7 +80,7 @@ export async function resolveManagedPresetPool(params: Context & Readonly<{
                 authentication: params.authentication, poolId: params.input.poolId,
                 ...(preset.owner.kind === 'team' ? { teamId: preset.owner.teamId } : {}), presence: { state: 'unavailable' } });
             if (!pool.ok) throw new ManagedMachineError('controller_unavailable');
-            return pool.value;
+            return { ...pool.value, preset };
         });
         if (!initial.snapshot.members.some(member => member.enabled)) return unavailable('pool_no_available_machine', 'empty');
         const presence = await getMachineDaemonPresenceInventory({ accountId: initial.custodianAccountId, io: params.io,
@@ -84,17 +88,65 @@ export async function resolveManagedPresetPool(params: Context & Readonly<{
         if (presence.state === 'unavailable') return unavailable('controller_unavailable', 'presence_unavailable');
         if (presence.machineIds.size === 0) return unavailable('controller_unavailable',
             presence.state === 'known' ? 'no_available_machine' : 'presence_unavailable');
+        const repositoryPresentMachineIds = new Set<string>();
+        let repositoryLocality: 'matched' | 'not_found' | 'unavailable' | undefined;
+        if (params.input.repository) {
+            const targets = await inReadSnapshot(async tx => {
+                const pool = await readManagedPresetPoolCandidatesInTx(tx, params, initial.preset, presence);
+                const eligible = pool.snapshot.members.filter(member => member.enabled
+                    && pool.snapshot.availableMachineIds.has(member.machineId)
+                    && pool.candidates.some(candidate => candidate.controller.machineId === member.machineId));
+                const tier = eligible.reduce((lowest, member) => Math.min(lowest, member.priorityTier), Number.POSITIVE_INFINITY);
+                const current: Array<{ machineId: string; managedId: string }> = [];
+                for (const member of eligible.filter(candidate => candidate.priorityTier === tier)) {
+                    const controller = pool.candidates.find(candidate => candidate.controller.machineId === member.machineId)!.controller;
+                    const managed = await findReusableManagedRequesterTargetInTx(tx, {
+                        homeId: params.input.preset.homeId, custodianAccountId: pool.custodianAccountId, controller,
+                        presetId: initial.preset.id, presetConfigurationRevision: initial.preset.configurationRevision ?? 0,
+                        requesterAccountId: params.accountId,
+                    });
+                    if (managed) current.push({ machineId: member.machineId, managedId: managed.id });
+                }
+                return { custodianAccountId: pool.custodianAccountId, current };
+            });
+            const observations = await Promise.all(targets.current.map(async target => {
+                try {
+                    const forwarded = await params.forwardRpcForUser({
+                        userId: targets.custodianAccountId,
+                        method: `${target.machineId}:${MANAGED_REPOSITORY_PRESENCE_RPC_METHOD_V1}`,
+                        params: { machineId: target.machineId, managedId: target.managedId,
+                            requesterAccountId: params.accountId, repository: params.input.repository },
+                    });
+                    if (!forwarded.ok) return { machineId: target.machineId, status: 'unavailable' as const };
+                    const parsed = ManagedRepositoryPresenceResponseV1Schema.safeParse(forwarded.result);
+                    return { machineId: target.machineId,
+                        status: parsed.success ? parsed.data.status : 'unavailable' as const };
+                } catch {
+                    return { machineId: target.machineId, status: 'unavailable' as const };
+                }
+            }));
+            for (const observation of observations) {
+                if (observation.status === 'present') repositoryPresentMachineIds.add(observation.machineId);
+            }
+            repositoryLocality = repositoryPresentMachineIds.size > 0 ? 'matched'
+                : observations.some(observation => observation.status === 'unavailable') ? 'unavailable' : 'not_found';
+        }
         const selected = await inReadSnapshot(tx => resolveMachinePresetForAcquireInTx(tx, { ...params,
-            ...params.input.preset, checkCapacity: false, poolSelection: { requestKey: params.input.requestKey, presence } }));
+            ...params.input.preset, checkCapacity: false, poolSelection: { requestKey: params.input.requestKey, presence,
+                repositoryPresentMachineIds } }));
         if (selected.kind === 'conflict') return unavailable('request_conflict');
         if (selected.kind === 'refused') return unavailable(selected.code);
         const controller = selected.preset.controller;
         if (!controller || !selected.controllerAccess || selected.poolPriorityTier === undefined) throw new ManagedMachineError('controller_unavailable');
+        if (repositoryLocality === 'matched' && !repositoryPresentMachineIds.has(controller.machineId)) {
+            repositoryLocality = 'unavailable';
+        }
         // The resolved Pool result carries only structural routing. Opaque
         // Preset content, configuration facts, and provisioner choices stay
         // in the admission/context carrier and never cross this projection.
         return { ok: true, value: { kind: 'resolved', poolId: params.input.poolId, machineId: controller.machineId,
             priorityTier: selected.poolPriorityTier,
+            ...(repositoryLocality === undefined ? {} : { repositoryLocality }),
             managedPreset: {
                 preset: { id: selected.preset.id, revision: selected.preset.revision,
                     contentEncryptionMode: selected.preset.contentEncryptionMode },

@@ -7,6 +7,7 @@ import { ProjectMemoryDemandV1Schema } from '../../workspaces/projectSetup/proje
 import { ManagedControllerV1Schema, ManagedControllerAccessV1Schema, ReusableRetentionV1Schema } from '../managed/managedMachineV1.js';
 import { ManagedRefusalCodeV1Schema } from '../managed/providerFactsV1.js';
 import { AccountEncryptionModeSchema } from '../../features/payload/capabilities/encryptionCapabilities.js';
+import { ScmHostingRepositoryIdentityV1Schema } from '../../scm/hostingRepositoryIdentity.js';
 import {
   PrivateLabelReadV1Schema,
   PrivateLabelStoredV1Schema,
@@ -229,6 +230,7 @@ export const MachinePoolResolveResultV1Schema = lazyZodSchema(() => z.discrimina
     machineId: z.string().check(z.minLength(1)),
     priorityTier: MachinePoolPriorityTierV1Schema,
     managedPreset: z.optional(MachinePoolManagedPresetProjectionV1Schema),
+    repositoryLocality: z.optional(z.enum(['matched', 'not_found', 'unavailable'])),
   }),
   z.strictObject({
     kind: z.literal('unavailable'),
@@ -389,11 +391,13 @@ export const MachinePoolResolveInputV1Schema = lazyZodSchema(() => z.union([
     purpose: z.literal('managed-preset'),
     preset: z.strictObject({ homeId: z.string().check(z.minLength(1)), id: z.string().check(z.minLength(1)),
       revision: z.number().check(z.int(), z.nonnegative()) }),
+    repository: z.optional(ScmHostingRepositoryIdentityV1Schema),
   }),
   z.strictObject({
     poolId: MachinePoolIdV1Schema,
     requestKey: z.string().check(z.minLength(1)),
     purpose: z.optional(z.literal('session')),
+    repository: z.optional(ScmHostingRepositoryIdentityV1Schema),
   }),
   z.strictObject({
     poolId: MachinePoolIdV1Schema,

@@ -14,6 +14,7 @@ import { createManagedMachinePresetAcquireOverrideV1, createManagedMachinePreset
     openManagedMachinePresetRecipientProjectionV1, rewrapManagedMachinePresetRecipientsV1,
     replaceManagedMachinePresetLaunchNameV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 
+import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { db } from "@/storage/db";
 import { AccountStatus } from '@/storage/enums.generated';
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -1932,13 +1933,19 @@ describe("Machine preset relational owner", () => {
             { teamId: team.id, accountId: member, role: 'member' },
         ] });
         const controller = { machineId: 'preset-team-pool-controller', installationId: 'preset-team-pool-installation' };
+        const lowerTierController = { machineId: 'preset-team-pool-lower', installationId: 'preset-team-pool-lower-installation' };
         await db.machine.create({ data: {
             id: controller.machineId, accountId: owner, metadata: '{}', installationId: controller.installationId,
             installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), pluginMaterializationRevision: BigInt(1),
         } });
+        await db.machine.create({ data: {
+            id: lowerTierController.machineId, accountId: owner, metadata: '{}', installationId: lowerTierController.installationId,
+            installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), pluginMaterializationRevision: BigInt(1),
+        } });
         const poolId = 'bcace3b7-3a1b-4f20-9e4c-5bd9a9a4d31a';
-        await db.machinePool.create({ data: { id: poolId, accountId: owner, teamId: team.id, name: 'Opaque Team pool',
-            members: { create: { machineId: controller.machineId, priorityTier: 0 } } } });
+        await db.machinePool.create({ data: { id: poolId, accountId: owner, teamId: team.id, name: storedPlainPrivateLabel('Opaque Team pool'),
+            members: { create: [{ machineId: controller.machineId, priorityTier: 0 },
+                { machineId: lowerTierController.machineId, priorityTier: 1 }] } } });
         const opaqueLaunch = {
             provider: { pluginId: 'missing.private.provider', localId: 'opaque' },
             schemaVersion: 44, name: 'Never server-reviewed',
@@ -1953,9 +1960,11 @@ describe("Machine preset relational owner", () => {
         expect((await requestPreset(owner, 'create', definition)).statusCode).toBe(200);
 
         const app = createAuthenticatedTestApp();
-        registerMachinePoolRoutes(app, { io: { in: () => ({ fetchSockets: async () => [{
-            data: { clientType: 'machine-scoped', userId: owner, machineId: controller.machineId },
-        }] }) } });
+        const repositoryPresence = vi.fn(async () => ({ ok: true as const, result: { status: 'present' } }));
+        app.decorate('forwardRpcForUser', repositoryPresence);
+        registerMachinePoolRoutes(app, { io: { in: () => ({ fetchSockets: async () => [controller, lowerTierController].map(candidate => ({
+            data: { clientType: 'machine-scoped', userId: owner, machineId: candidate.machineId },
+        })) }) } });
         await app.ready();
         const payload = { poolId, requestKey: 'team-pool-opaque', purpose: 'managed-preset' as const,
             preset: { homeId, id: definition.id, revision: 0 } };
@@ -1975,6 +1984,50 @@ describe("Machine preset relational owner", () => {
             }
             expect(resolved.body).not.toContain('missing.private.provider');
             expect(resolved.body).not.toContain('Never server-reviewed');
+
+            const withoutRequesterCache = await app.inject({ method: 'POST', url: '/v1/machines/pools/resolve',
+                headers: { 'x-test-user-id': member }, payload: { ...payload,
+                    repository: { kind: 'github', deployment: 'https://github.com', repository: 'happier/example' } } });
+            expect(withoutRequesterCache.statusCode, withoutRequesterCache.body).toBe(200);
+            expect(withoutRequesterCache.json()).toMatchObject({ kind: 'resolved', machineId: controller.machineId,
+                repositoryLocality: 'not_found' });
+            expect(repositoryPresence).not.toHaveBeenCalled();
+
+            const managedId = 'team-pool-requester-cache';
+            await db.managedMachine.create({ data: { id: managedId, homeId, custodianAccountId: owner,
+                controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId,
+                presetId: definition.id, presetRevision: 0, presetConfigurationRevision: 0,
+                admittedActionRequestId: 'team-pool-requester-cache',
+                admittedInput: { acquisitionMode: 'resource-bound', reuseIdle: true,
+                    enrollmentAccountId: member, resourceBoundSessionEnded: true },
+                launch: { contentEncryptionMode: 'plain', content: definition.content, recipients: [] },
+                allocation: 'bound', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
+            await db.managedMachine.create({ data: { id: 'team-pool-lower-requester-cache', homeId, custodianAccountId: owner,
+                controllerMachineId: lowerTierController.machineId, controllerInstallationId: lowerTierController.installationId,
+                presetId: definition.id, presetRevision: 0, presetConfigurationRevision: 0,
+                admittedActionRequestId: 'team-pool-lower-requester-cache',
+                admittedInput: { acquisitionMode: 'resource-bound', reuseIdle: true,
+                    enrollmentAccountId: member, resourceBoundSessionEnded: true },
+                launch: { contentEncryptionMode: 'plain', content: definition.content, recipients: [] },
+                allocation: 'bound', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
+            const withRequesterCache = await app.inject({ method: 'POST', url: '/v1/machines/pools/resolve',
+                headers: { 'x-test-user-id': member }, payload: { ...payload,
+                    repository: { kind: 'github', deployment: 'https://github.com', repository: 'happier/example' } } });
+            expect(withRequesterCache.statusCode, withRequesterCache.body).toBe(200);
+            expect(withRequesterCache.json()).toMatchObject({ kind: 'resolved', machineId: controller.machineId,
+                repositoryLocality: 'matched' });
+            expect(repositoryPresence).toHaveBeenCalledOnce();
+            expect(repositoryPresence).toHaveBeenCalledWith({ userId: owner,
+                method: `${controller.machineId}:managed.repositoryPresence.read.v1`,
+                params: { machineId: controller.machineId, managedId, requesterAccountId: member,
+                    repository: { kind: 'github', deployment: 'https://github.com', repository: 'happier/example' } } });
+            repositoryPresence.mockResolvedValue({ ok: true, result: { status: 'unavailable' } });
+            const unknownPresence = await app.inject({ method: 'POST', url: '/v1/machines/pools/resolve',
+                headers: { 'x-test-user-id': member }, payload: { ...payload,
+                    repository: { kind: 'github', deployment: 'https://github.com', repository: 'happier/example' } } });
+            expect(unknownPresence.statusCode, unknownPresence.body).toBe(200);
+            expect(unknownPresence.json()).toMatchObject({ kind: 'resolved', machineId: controller.machineId,
+                repositoryLocality: 'unavailable' });
 
             const denied = await app.inject({ method: 'POST', url: '/v1/machines/pools/resolve',
                 headers: { 'x-test-user-id': stranger }, payload });

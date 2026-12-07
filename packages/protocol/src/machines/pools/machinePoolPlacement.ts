@@ -64,6 +64,7 @@ export function selectMachinePoolCandidate(input: Readonly<{
     requestKey: string;
     purpose: MachinePoolPlacementPurposeV1;
     observations?: ReadonlyMap<string, MachinePoolWorkerObservationV1>;
+    repositoryPresentMachineIds?: ReadonlySet<string>;
 }>): MachinePoolSelectionV1 | null {
     const eligible = input.members.filter((member) => member.enabled
         && input.availableMachineIds.has(member.machineId)
@@ -72,7 +73,10 @@ export function selectMachinePoolCandidate(input: Readonly<{
 
     const priorityTier = eligible.reduce((lowest, member) => Math.min(lowest, member.priorityTier), eligible[0]!.priorityTier);
     let candidates = eligible.filter((member) => member.priorityTier === priorityTier);
-    if (input.purpose !== 'session') {
+    if (input.purpose === 'session') {
+        const present = candidates.filter((member) => input.repositoryPresentMachineIds?.has(member.machineId));
+        if (present.length > 0) candidates = present;
+    } else {
         const known = candidates.flatMap((member) => {
             const observation = input.observations?.get(member.machineId);
             const load = observation?.load;

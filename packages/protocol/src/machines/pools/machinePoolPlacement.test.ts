@@ -10,6 +10,18 @@ const members = [
 const availableMachineIds = new Set(members.map((member) => member.machineId));
 
 describe('purpose-qualified Machine Pool placement', () => {
+    it('prefers a confirmed repository checkout only within the first eligible Session tier', () => {
+        const equalTierMembers = members.slice(1);
+        const input = { members: equalTierMembers, availableMachineIds, requestKey: 'one', purpose: 'session' as const };
+        expect(selectMachinePoolCandidate(input)).toEqual({ machineId: 'fallback-b', priorityTier: 3 });
+        expect(selectMachinePoolCandidate({ ...input, repositoryPresentMachineIds: new Set(['fallback-a']) }))
+            .toEqual({ machineId: 'fallback-a', priorityTier: 3 });
+        expect(selectMachinePoolCandidate({ ...input, repositoryPresentMachineIds: new Set(['primary', 'fallback-a']) }))
+            .toEqual({ machineId: 'fallback-a', priorityTier: 3 });
+        expect(selectMachinePoolCandidate({ ...input, repositoryPresentMachineIds: new Set<string>() }))
+            .toEqual(selectMachinePoolCandidate(input));
+    });
+
     it('keeps priority ahead of running load, including full queue-eligible workers', () => {
         const observations = new Map<string, MachinePoolWorkerObservationV1>([
             ['primary', { eligible: true, load: { state: 'known', running: 8 } }],

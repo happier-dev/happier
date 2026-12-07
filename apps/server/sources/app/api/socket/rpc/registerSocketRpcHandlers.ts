@@ -38,6 +38,7 @@ import { isUiBrowserAutomationDispatchMethod } from '@happier-dev/protocol/brows
 import { isCurrentUiContextClientRpcMethod, isSessionUiActionClientRpcMethod, isVoiceRunActionClientRpcMethod } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { type MachineAccessRefusalCode, type MachineAvailabilityDiagnosticV1, type SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MANAGED_FINITE_WAKE_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { MANAGED_REPOSITORY_PRESENCE_RPC_METHOD_V1 } from '@happier-dev/protocol/machines/managed/repositoryPresenceV1';
 import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD,
     ManagedActivityReadRequestV1Schema, ManagedAdmissionDrainConfirmRequestV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { resolveManagedGuestActivityAdmissionInTx, publishManagedGuestActivityAvailable } from '@/app/machines/managed/managedGuestActivity';
@@ -433,6 +434,7 @@ function readSessionFollowSourceKeyPreparationMachineId(method: string): string 
 }
 
 const RESERVED_SERVER_ORIGIN_DAEMON_RPC_METHODS = new Set<string>([
+    MANAGED_REPOSITORY_PRESENCE_RPC_METHOD_V1,
     SESSION_RPC_METHODS.EXECUTION_RUN_FOLLOW_FRONTIER,
     RPC_METHODS.DAEMON_MACHINE_ACCESS_LOSS,
     RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_ADMISSION,

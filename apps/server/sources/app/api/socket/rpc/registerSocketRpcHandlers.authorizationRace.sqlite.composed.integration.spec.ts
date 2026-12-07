@@ -7,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import type { Socket } from "socket.io";
 
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from "@happier-dev/protocol/rpc";
+import { MANAGED_REPOSITORY_PRESENCE_RPC_METHOD_V1 } from '@happier-dev/protocol/machines/managed/repositoryPresenceV1';
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, MACHINE_PLAIN_DATA_KEY_MARKER,
     buildAccountStoredContentCompatibilitySocketAuthV1, decodeBase64, encodePlainMachineStoredContent } from "@happier-dev/protocol";
 import tweetnacl from 'tweetnacl';
@@ -414,6 +415,7 @@ describe("Session RPC final access admission on SQLite", () => {
                 happyCliVersion: 'test', homeDir: '/worker', happyHomeDir: '/worker/.happier' }) : '{}',
             ...(encryptionMode === 'plain' ? { dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } : {}) } });
         const method = `${machine.id}:${SESSION_RPC_METHODS.EXECUTION_RUN_FOLLOW_FRONTIER}`;
+        const repositoryMethod = `${machine.id}:${MANAGED_REPOSITORY_PRESENCE_RPC_METHOD_V1}`;
         const request = { machineId: machine.id, runId: randomUUID() };
         const frontier = { machineId: machine.id, sessionId: null, runId: request.runId, status: 'running', terminalEventId: null };
         // Only the Socket.IO peer is substituted. Home routing, credential
@@ -423,7 +425,7 @@ describe("Session RPC final access admission on SQLite", () => {
             machineId: machine.id, verifiedMachineInstallationId: machine.installationId, accountStoredContentCompatibility },
             timeout: () => ({ emitWithAck: effect }) };
         const io = createSocketRoomDiscoveryHarness(async room =>
-            room === target.id || room === `rpc:${owner.id}:${method}` ? [target] : []);
+            room === target.id || room === `rpc:${owner.id}:${method}` || room === `rpc:${owner.id}:${repositoryMethod}` ? [target] : []);
         const join = vi.fn(async () => undefined);
         const daemon = Object.assign(createAuthenticatedFakeSocket({ id: target.id, data: target.data }), {
             join, leave: vi.fn(async () => undefined),
@@ -435,13 +437,22 @@ describe("Session RPC final access admission on SQLite", () => {
         expect(await forward({ userId: owner.id, method, params: request })).toEqual({ ok: true, result: frontier });
         expect(effect).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REQUEST, expect.objectContaining({ method, params: request,
             authorization: { kind: 'machine.read.serverOrigin', accountId: owner.id, machineId: machine.id } }));
+        const repositoryRequest = { machineId: machine.id, managedId: 'requester-resource', requesterAccountId: owner.id,
+            repository: { kind: 'github', deployment: 'https://github.com', repository: 'happier/example' } };
+        expect(await forward({ userId: owner.id, method: repositoryMethod, params: repositoryRequest }))
+            .toEqual({ ok: true, result: frontier });
+        expect(effect).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REQUEST, expect.objectContaining({
+            method: repositoryMethod, params: repositoryRequest,
+            authorization: { kind: 'machine.read.serverOrigin', accountId: owner.id, machineId: machine.id },
+        }));
         effect.mockClear();
         const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
         const caller = Object.assign(createAuthenticatedFakeSocket({ id: 'custodian-client', data: {
             clientType: 'user-scoped', accountStoredContentCompatibility,
         } }), { handshake: { auth: { token } } });
         registerSocketRpcHandlers({ userId: owner.id, socket: caller as unknown as Socket, io });
-        for (const directMethod of [method, SESSION_RPC_METHODS.EXECUTION_RUN_FOLLOW_FRONTIER]) {
+        for (const directMethod of [method, SESSION_RPC_METHODS.EXECUTION_RUN_FOLLOW_FRONTIER,
+            `${machine.id}:${MANAGED_REPOSITORY_PRESENCE_RPC_METHOD_V1}`, MANAGED_REPOSITORY_PRESENCE_RPC_METHOD_V1]) {
             const callback = vi.fn();
             await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, { method: directMethod, params: request }, callback);
             expect(callback).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
