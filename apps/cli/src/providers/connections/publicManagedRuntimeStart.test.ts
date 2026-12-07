@@ -361,7 +361,12 @@ it('records only closed broker and Provider reasons when source custody acquisit
   });
 });
 
-it.each([['selection', 1], ['admission', 2]] as const)('preserves a transient Home failure during explicit Start %s and recovers the same connection', async (_phase, failedRead) => {
+it.each([
+  ['selection', 1, 'home_unavailable'],
+  ['admission', 2, 'home_unavailable'],
+  ['selection', 1, 'target_unavailable'],
+  ['admission', 2, 'target_unavailable'],
+] as const)('preserves an explicit Start %s refusal on read %i (%s) and recovers the same connection', async (_phase, failedRead, failure) => {
   await withManagedProviderTestHome({ prefix: 'gateway-start-home-outage-' }, async ({ homeDir }) => {
     let reads = 0;
     const resolvedAccounts: string[] = [];
@@ -371,9 +376,12 @@ it.each([['selection', 1], ['admission', 2]] as const)('preserves a transient Ho
       controller: createPluginReloadController(), physicalGateway: true,
       resolveAccountTarget: async target => {
         reads += 1;
-        if (unavailable && reads === failedRead) throw new PluginError({
-          code: 'project_requester_home_unavailable', retryable: true, message: 'Requester Home unavailable',
-        });
+        if (unavailable && reads === failedRead) {
+          if (failure === 'target_unavailable') return null;
+          throw new PluginError({
+            code: 'project_requester_home_unavailable', retryable: true, message: 'Requester Home unavailable',
+          });
+        }
         changePurpose();
         if (target.kind === 'account') resolvedAccounts.push(target.account.accountId);
         return target.kind === 'account' ? { account: target.account, displayName: 'Upstream' } : null;
@@ -395,9 +403,10 @@ it.each([['selection', 1], ['admission', 2]] as const)('preserves a transient Ho
     const start = () => service.startLocal({ action: 'startLocal', machineId: fixture.machineId,
       contributionKey: `${gateway.identity.pluginId}/${gateway.identity.localId}`, connectionId: fixture.record.connectionId });
     try {
-      expect(await start()).toMatchObject({ status: 'error', error: {
-        code: 'provider_catalog_unavailable', retryable: true, action: 'retry',
-      } });
+      expect(await start()).toMatchObject({ status: 'error', error: failure === 'home_unavailable'
+        ? { code: 'provider_catalog_unavailable', retryable: true, action: 'retry' }
+        : { code: 'provider_connection_invalid', retryable: false, action: 'review_connection' },
+      });
       expect(reads).toBe(failedRead);
       await expect(readFile(join(gateway.directory, 'gateway-started'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
       unavailable = false;

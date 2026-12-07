@@ -353,9 +353,7 @@ export function createProviderLocalOperations(context: ProviderConnectionService
             })]),
           };
         } catch (error) {
-          const failure = providerManagedPurposeBindingError(error, { connectionId: record.connectionId, machineId: input.machineId });
-          if (failure.retryable) throw failure;
-          return { status: 'invalid' as const };
+          throw providerManagedPurposeBindingError(error, { connectionId: record.connectionId, machineId: input.machineId });
         }
       };
 

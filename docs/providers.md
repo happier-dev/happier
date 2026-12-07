@@ -2142,6 +2142,11 @@ Happier distinguishes:
 
 Installed-but-stopped detection and managed start are separate capabilities. Provider managed start is authorized by the Provider feature and connection policy; it does not depend on the Local Services UI gate or daemon inventory snapshot. Discovery alone never grants process ownership.
 
+Explicit Start preserves the managed purpose-binding refusal. A saved target
+that is no longer available reports `provider_connection_invalid` and offers
+connection review. A failed Home read reports `provider_catalog_unavailable`
+and offers retry.
+
 In 0.3 development, a daemon-owned Provider process with no working directory
 uses the daemon's native launch context, including on Separate-users Machines.
 An explicit working directory must pass workspace admission when isolation is
