@@ -50,5 +50,6 @@ export type SessionPlacementSelectionV1 = z.infer<typeof SessionPlacementSelecti
 /** An in-place Session has no transfer, including one inherited from birth defaults. */
 export function readSessionPlacementProjectFilesV1(placement?: SessionPlacementSelectionV1, inherited?: SessionProjectFilesV1) {
   if (placement?.kind === 'in_place') return {};
-  return { projectFiles: placement?.projectFiles ?? inherited, projectFilesSource: placement?.projectFilesSource };
+  const projectFiles = placement?.projectFiles ?? inherited;
+  return { projectFiles, projectFilesSource: projectFiles?.kind === 'none' ? undefined : placement?.projectFilesSource };
 }

@@ -1751,8 +1751,9 @@ export async function executeSpawnSessionRequest(
                             onWorkspaceSeed: (baseline, targetWorkspace, preparedContentPolicyDigest) => {
                                 sessionTargetBaseline = baseline;
                                 if (!sessionTargetOrigin && managedPlacement.projectFilesSourceWorkspace && targetWorkspace) {
-                                    const contentPolicyDigest = preparedContentPolicyDigest ?? (managedPlacement.projectFiles?.kind === 'git_clone'
-                                        ? undefined : managedPlacement.projectFiles?.contentPolicy?.policyDigest);
+                                    const contentPolicyDigest = preparedContentPolicyDigest ?? (managedPlacement.projectFiles
+                                        && 'contentPolicy' in managedPlacement.projectFiles
+                                        ? managedPlacement.projectFiles.contentPolicy?.policyDigest : undefined);
                                     sessionTargetOrigin = { sourceWorkspace: managedPlacement.projectFilesSourceWorkspace, targetWorkspace,
                                         ...(contentPolicyDigest ? { contentPolicyDigest } : {}) };
                                 }

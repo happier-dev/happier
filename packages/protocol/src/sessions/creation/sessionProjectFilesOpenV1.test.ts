@@ -13,6 +13,21 @@ const input = SessionSpawnNewInputV2Schema.parse({
 });
 
 describe('Session Project files source admission', () => {
+  it('keeps No folder independent of a stale local source for Sessions and saved Workflows', () => {
+    const placement = { kind: 'preset' as const, homeId: 'home', presetId: 'cloud',
+      projectFiles: { kind: 'none' as const }, projectFilesSource: source };
+    const project = { machineId: 'offline-laptop', directory: source.directory, sessionPlacement: placement };
+    expect(captureManagedWorkflowProjectFilesSourceV1(project).sessionPlacement).toEqual({
+      kind: 'preset', homeId: 'home', presetId: 'cloud', projectFiles: { kind: 'none' },
+    });
+    const spawn = { executionTarget: input.executionTarget, sessionPlacement: placement };
+    expect(needsEnrolledSessionProjectFilesOpenV1(spawn)).toBe(false);
+    expect(sessionProjectFilesOpenChildrenV1(spawn)).toEqual([]);
+    expect(doesExternalActionConsumeRequesterAccountContentV1({ actionId: 'session.spawn_new', input: {
+      ...input, sessionPlacement: { kind: 'machine', target: input.executionTarget,
+        projectFiles: { kind: 'none' }, projectFilesSource: source },
+    } })).toBe(false);
+  });
   it('carries an explicit repository checkout to a managed Workflow without a source Machine folder', () => {
     const projectFiles: SessionProjectFilesV1 = { kind: 'git_clone', branch: 'feature/cloud', source: {
       provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },

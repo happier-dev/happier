@@ -8,6 +8,7 @@ import {
     selectWorkflowProjectMachine,
     setWorkflowProjectDirectory,
     setWorkflowProjectFiles,
+    setWorkflowProjectFilesSource,
     setWorkflowProjectSessionPlacement,
 } from './workflowProjectTarget';
 
@@ -146,6 +147,43 @@ describe('a workflow placed on a cloud preset (J6)', () => {
                 target: { serverId: 'source-home', machineId: current.machineId }, directory: current.directory,
             } },
         });
+    });
+
+    it('saves an explicit repository and branch without a source Machine folder', () => {
+        const source = {
+            provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+            repository: { nameWithOwner: 'owner/project', cloneUrl: 'https://github.com/owner/project.git' },
+            protocol: 'https',
+        } as const;
+        const selected = setWorkflowProjectSessionPlacement(current, preset, 'source-home');
+        const withRepository = WorkflowProjectTargetV1Schema.parse(setWorkflowProjectFiles(selected,
+            { kind: 'git_clone', source, branch: 'feature/cloud' }));
+        expect(withRepository.sessionPlacement).toEqual({ ...preset,
+            projectFiles: { kind: 'git_clone', source, branch: 'feature/cloud' } });
+        const withCopy = WorkflowProjectTargetV1Schema.parse(setWorkflowProjectFiles(withRepository,
+            { kind: 'copy_once' }, 'source-home'));
+        expect(withCopy.sessionPlacement).toMatchObject({ ...preset, projectFiles: { kind: 'copy_once' },
+            projectFilesSource: { target: { serverId: 'source-home', machineId: current.machineId }, directory: current.directory } });
+    });
+
+    it('saves No folder without the laptop source and restores it when Copy once is chosen', () => {
+        const selected = setWorkflowProjectSessionPlacement(current, preset, 'source-home');
+        const empty = WorkflowProjectTargetV1Schema.parse(setWorkflowProjectFiles(selected, { kind: 'none' }));
+        expect(empty.sessionPlacement).toEqual({ ...preset, projectFiles: { kind: 'none' } });
+        const copy = WorkflowProjectTargetV1Schema.parse(setWorkflowProjectFiles(empty,
+            { kind: 'copy_once' }, 'source-home'));
+        expect(copy.sessionPlacement).toMatchObject({ ...preset, projectFiles: { kind: 'copy_once' },
+            projectFilesSource: { target: { serverId: 'source-home', machineId: current.machineId }, directory: current.directory } });
+    });
+
+    it('saves a selected Project folder as the exact Copy once source', () => {
+        const selected = setWorkflowProjectSessionPlacement(current, preset, 'source-home');
+        const selectedRef = ref({ id: 'selected-project', serverId: 'home-1', machineId: 'project-machine', rootPath: '/projects/selected' });
+        const withSource = WorkflowProjectTargetV1Schema.parse(setWorkflowProjectFilesSource(selected, selectedRef));
+        expect(withSource).toEqual({ machineId: selectedRef.machineId, directory: selectedRef.rootPath,
+            workspaceRefId: selectedRef.id, sessionPlacement: { ...preset, projectFiles: { kind: 'copy_once' },
+                projectFilesSource: { target: { serverId: selectedRef.serverId, machineId: selectedRef.machineId },
+                    directory: selectedRef.rootPath } } });
     });
 
     it.each([

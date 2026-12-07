@@ -73,6 +73,16 @@ function sessionEnd() {
 }
 
 describe('Session placement on a managed target at spawn', () => {
+    it('keeps No folder at the allocated guest directory without reading the controller folder', async () => {
+        const target = await fakeCustody().open({} as ManagedSessionTargetRequest);
+        const launch = await deliverSessionTargetLaunch({ target, sessionKey: 'empty', runnerEnvironment: {},
+            materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null, agent: null,
+            workspace: { hostRoot: '/offline-laptop/project', targetRoot: '/g/empty-session' }, onSessionEnd() {},
+            projectFiles: { selection: { kind: 'none' }, activeServerDir: '/unused',
+                projectFilesSource: { target: { serverId: 'home', machineId: 'offline-laptop' }, directory: '/offline-laptop/project' } },
+        });
+        expect(launch.workspace).toEqual({ hostRoot: '/offline-laptop/project', targetRoot: '/g/empty-session' });
+    });
     it.each([false, true])('retains normalized, redacted acquisition refusal evidence before a runner exists (typed %s)', async typed => {
         const credential = 'native-acquisition-token_123+/=';
         const message = 'The compute provider is temporarily unavailable: Bearer [REDACTED]; retry later';

@@ -548,7 +548,7 @@ async function prepareSessionTargetWorkspace(
 ): Promise<NonNullable<SessionTargetLaunch['workspace']>> {
     signal.throwIfAborted();
     let workspace = input.workspace;
-    if (input.projectFiles) {
+    if (input.projectFiles && input.projectFiles.selection?.kind !== 'none') {
         if (input.projectFiles.selection?.kind === 'sync' && !input.projectFiles.prepareSync) {
             throw refusal('project_files_mode_unavailable', 'This Project files mode is unavailable for the target');
         }
@@ -579,7 +579,8 @@ async function prepareSessionTargetWorkspace(
             if (input.projectFiles.selection?.kind !== 'sync') {
                 if (!input.projectFiles.prepareSource) throw refusal('workspace_source_operation_unavailable', 'The selected Project files source transport is unavailable');
                 const materialized = await input.projectFiles.prepareSource({ sourceWorkspace, targetRootPath, signal,
-                    ...(input.projectFiles.selection?.contentPolicy ? { contentPolicy: input.projectFiles.selection.contentPolicy } : {}) });
+                    ...(input.projectFiles.selection && 'contentPolicy' in input.projectFiles.selection
+                        && input.projectFiles.selection.contentPolicy ? { contentPolicy: input.projectFiles.selection.contentPolicy } : {}) });
                 workspace = { hostRoot: sourceWorkspace.rootPath, targetRoot: materialized.targetRootPath };
                 input.projectFiles.onWorkspaceSeed?.(materialized.baseline, materialized.targetWorkspace, materialized.contentPolicyDigest);
             }
@@ -590,7 +591,8 @@ async function prepareSessionTargetWorkspace(
             const materialized = await materializeManagedWorkspaceSyncSeed({ target: input.target,
                 sourcePath, targetPath: targetPathForRoot, activeServerDir: input.projectFiles.activeServerDir,
                 registry: await input.projectFiles.resolveScmRegistry?.(signal), signal, onProgress: input.projectFiles.onProgress,
-                ...(input.projectFiles.selection?.contentPolicy ? { contentPolicy: input.projectFiles.selection.contentPolicy } : {}) });
+                ...(input.projectFiles.selection && 'contentPolicy' in input.projectFiles.selection
+                    && input.projectFiles.selection.contentPolicy ? { contentPolicy: input.projectFiles.selection.contentPolicy } : {}) });
             workspace = materialized.workspace;
             if (materialized.outcome === 'copied') input.projectFiles.onWorkspaceSeed?.(materialized.baseline ?? null);
         }

@@ -21,8 +21,11 @@ const ProjectFilesConcreteCloneV1Schema = lazyZodSchema(() => z.strictObject({
   branch: ScmBranchSourceRefSchema, gitAccount: z.optional(asProtocolZod(QualifiedConnectedAccountRefSchema)),
 }));
 
+const ProjectFilesNoneV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('none') }));
+
 /** Omitted clone repository/branch mean the selected source folder's current facts. */
 export const SessionProjectFilesV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  ProjectFilesNoneV1Schema,
   ProjectFilesCopyOnceV1Schema,
   z.strictObject({ ...ProjectFilesConcreteCloneV1Schema.shape,
     source: z.optional(ScmCredentialFreeRepositorySelectorV1Schema), branch: z.optional(ScmBranchSourceRefSchema) }),
@@ -32,7 +35,7 @@ export type SessionProjectFilesV1 = z.infer<typeof SessionProjectFilesV1Schema>;
 
 /** Lowered execution and retained recipes contain concrete clone inputs only. */
 export const ResolvedSessionProjectFilesV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  ProjectFilesCopyOnceV1Schema, ProjectFilesConcreteCloneV1Schema, ProjectFilesSyncV1Schema,
+  ProjectFilesNoneV1Schema, ProjectFilesCopyOnceV1Schema, ProjectFilesConcreteCloneV1Schema, ProjectFilesSyncV1Schema,
 ]));
 export type ResolvedSessionProjectFilesV1 = z.infer<typeof ResolvedSessionProjectFilesV1Schema>;
 

@@ -69,6 +69,13 @@ async function run(choice?: SessionProjectFilesV1, sourceRefusal?: string, facts
 }
 
 describe('enrolled remote Session Project files', () => {
+  it('starts No folder in the allocated directory without requesting Project Open', async () => {
+    const prepared = await prepareEnrolledSessionProjectFiles({
+      placement: { kind: 'machine', target, projectFiles: { kind: 'none' }, projectFilesSource: source },
+      executionTarget: target, targetDirectory: targetWorkspace.rootPath,
+    });
+    expect(prepared).toEqual({ ok: true, directory: targetWorkspace.rootPath });
+  });
   it.each(['copy_once', 'sync'] as const)('uses the selected Included policy through reviewed %s materialization', async kind => {
     const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: ['private/**'], extraIncludePatterns: ['build/result.txt'] };
     const contentPolicy = { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) };

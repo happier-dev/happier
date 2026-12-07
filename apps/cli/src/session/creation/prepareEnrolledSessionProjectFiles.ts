@@ -61,7 +61,7 @@ export async function prepareSessionProjectFilesTarget(input: Readonly<{
   sourceWorkspace: WorkspaceAddressV2;
   executionTarget: SessionExecutionTargetV1;
   targetDirectory: string;
-  projectFiles?: Exclude<SessionProjectFilesV1, { kind: 'git_clone' }>;
+  projectFiles?: Extract<SessionProjectFilesV1, { kind: 'copy_once' | 'sync' }>;
   targetManaged?: Pick<ManagedWorkspaceRefV2, 'managedId' | 'controller'>;
   invokeReviewedChild?: HostReviewedChildPortV1['invoke'];
   signal?: AbortSignal;

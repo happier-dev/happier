@@ -17,6 +17,10 @@ type ProjectFilesRoot = ExternalActionExecutionAuthorizationV1['binding'];
 export function captureManagedWorkflowProjectFilesSourceV1(project: WorkflowProjectTargetV1): WorkflowProjectTargetV1 {
   const placement = project.sessionPlacement;
   if (placement?.kind !== 'preset') return project;
+  if (placement.projectFiles?.kind === 'none') {
+    const { projectFilesSource: _unused, ...withoutSource } = placement;
+    return { ...project, sessionPlacement: withoutSource };
+  }
   if (placement.projectFiles?.kind === 'git_clone' && isResolvedSessionProjectFilesV1(placement.projectFiles)) {
     const { projectFilesSource: _unused, ...repositoryPlacement } = placement;
     return { ...project, sessionPlacement: repositoryPlacement };
@@ -42,6 +46,7 @@ export function readManagedWorkflowProjectFilesPlacementV1(binding: ProjectFiles
   return project?.machineId === binding.machineId && project.directory === '~'
     && project.sessionPlacement?.kind === 'preset'
     && (project.sessionPlacement.projectFilesSource
+      || project.sessionPlacement.projectFiles?.kind === 'none'
       || project.sessionPlacement.projectFiles?.kind === 'git_clone'
         && isResolvedSessionProjectFilesV1(project.sessionPlacement.projectFiles))
     ? project.sessionPlacement : undefined;
@@ -92,6 +97,7 @@ export function buildSessionProjectFilesSourceOpenInputV1(placement: SessionPlac
 export function sessionProjectFilesOpenChildrenV1(input: Pick<SessionSpawnNewInputV2,
   'sessionPlacement' | 'executionTarget'> & Readonly<{ projectFiles?: SessionProjectFilesV1 }>): HostReviewedChildrenPlanV1['children'] {
   const { projectFiles: choice } = readSessionPlacementProjectFilesV1(input.sessionPlacement, input.projectFiles);
+  if (choice?.kind === 'none') return [];
   const source = (choice?.kind !== 'git_clone' || !choice.source || !choice.branch) && input.sessionPlacement
     ? buildSessionProjectFilesSourceOpenInputV1(input.sessionPlacement) : null;
   return [
