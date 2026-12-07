@@ -13,6 +13,24 @@ export const CAPABILITIES_REQUEST_NEW_SESSION: CapabilitiesDetectRequest = {
 
 export const CAPABILITIES_REQUEST_MACHINE_DETAILS = buildMachineDetailsCapabilitiesDetectRequest();
 
+const CAPABILITIES_REQUEST_MACHINE_TERMINAL_POSIX: CapabilitiesDetectRequest = {
+    requests: [{ id: 'tool.tmux' }],
+};
+
+const CAPABILITIES_REQUEST_MACHINE_TERMINAL_WINDOWS: CapabilitiesDetectRequest = {
+    requests: [{ id: 'tool.tmux' }, { id: 'tool.windowsTerminal' }],
+};
+
+/**
+ * The terminal host tools the Machine Terminal sub-page reads: tmux everywhere, and Windows Terminal
+ * on Windows. Scoped to those tools so opening Terminal never probes agent CLIs or login status.
+ */
+export function buildMachineTerminalCapabilitiesRequest(platform?: string | null): CapabilitiesDetectRequest {
+    return platform === 'win32'
+        ? CAPABILITIES_REQUEST_MACHINE_TERMINAL_WINDOWS
+        : CAPABILITIES_REQUEST_MACHINE_TERMINAL_POSIX;
+}
+
 /**
  * What the Updates surface asks each online machine while it is open: every agent CLI with its
  * latest version (K6) and every helper installable that has its own latest-version check.

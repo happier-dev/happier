@@ -792,6 +792,47 @@ describe('Vitals widget (lab rw V, VS)', () => {
     expect(screen.findByTestId('vitals.notReported')).toBeTruthy();
     expect(screen.findByTestId('vitals.strip')).toBeNull();
   });
+
+  it.each(['full', 'tall', 'large'] as const)(
+    'demands overview detail initially for %s size so machines.vitals.get is called once without summary->overview reconfigure',
+    async (size) => {
+      const sampledAt = Date.now();
+      seed(
+        createMachineFixture({
+          id: 'm1',
+          active: true,
+          activeAt: sampledAt,
+          daemonStateVersion: 1,
+          daemonState: { resources },
+        }),
+      );
+      boundary.rpc.mockImplementation(async ({ method }) => {
+        if (method === 'daemon.machines.liveStream.source.admit') {
+          return { protocolVersion: 1, result: { ok: false, reasonCode: 'stream_unsupported' } };
+        }
+        if (method.includes('watch')) return new Promise(() => {});
+        if (method.includes('history')) {
+          return { range: '1h', bucketMs: 60_000, points: [], today: { rxBytes: 0, txBytes: 0 } };
+        }
+        return {
+          state: 'reporting',
+          sample: sample(sampledAt),
+          series5m: { cpu: [{ t: sampledAt, y: 12 }], memory: [{ t: sampledAt, y: 45 }], networkRx: [], networkTx: [] },
+          attention: { level: 'calm', reasons: [] },
+        };
+      });
+      const screen = await renderVitals(size);
+      try {
+        await vi.waitFor(() => expect(screen.findByTestId('vitals.phrase')).toBeTruthy());
+        await flushHookEffects();
+        const vitalsGets = boundary.rpc.mock.calls.filter(([call]) => call.method === 'machines.vitals.get');
+        expect(vitalsGets).toHaveLength(1);
+        expect(vitalsGets[0]![0].payload).toMatchObject({ view: 'overview' });
+      } finally {
+        await screen.unmount();
+      }
+    },
+  );
 });
 
 describe('Machine widget names', () => {

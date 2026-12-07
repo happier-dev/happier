@@ -9,6 +9,7 @@ import { MachineRunsSection } from '@/components/machines/runs/MachineRunsSectio
 import { MachineSharedWorkflowRunsSection } from '@/components/machines/runs/MachineSharedWorkflowRunsSection';
 import { MachineRecentSessionsSection } from '@/components/machines/sessions/MachineRecentSessionsSection';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { MachineAgentsSection } from '@/components/machines/agents/MachineAgentsSection';
 import { MachineDetailsSection } from '@/components/machines/details/MachineDetailsSection';
 import { MachineDoctorPageBody } from '@/components/machines/doctorSnapshot/MachineDoctorPageBody';
@@ -163,15 +164,22 @@ function MachineSubPageBody(props: Readonly<{
     }
 }
 
-/** Runs and workflows: this machine's runs, then the workflows other people run on it. */
+/** Runs and workflows: this machine's runs, then the workflows other people run on it (owner/manager only). */
 function MachineWorkRunsBody(props: Readonly<{ machine: Machine; serverId: string; online: boolean | null; isServerSwitching: boolean; refreshKey: number }>) {
-    const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
+    const canManage = canManageMachine(props.machine);
     return (
         <>
             <MachineRunsSection machine={props.machine} serverId={props.serverId} online={props.online}
                 isServerSwitching={props.isServerSwitching} refreshKey={props.refreshKey} />
-            <MachineSharedWorkflowRunsSection machineId={props.machine.id} lifetime={binding ?? null} refreshKey={props.refreshKey} />
+            {canManage ? (
+                <MachineOwnedSharedWorkflowRunsSection machineId={props.machine.id} serverId={props.serverId} refreshKey={props.refreshKey} />
+            ) : null}
         </>
     );
+}
+
+function MachineOwnedSharedWorkflowRunsSection(props: Readonly<{ machineId: string; serverId: string; refreshKey: number }>) {
+    const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
+    return <MachineSharedWorkflowRunsSection machineId={props.machineId} lifetime={binding ?? null} refreshKey={props.refreshKey} />;
 }
 

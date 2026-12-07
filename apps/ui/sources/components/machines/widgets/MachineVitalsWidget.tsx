@@ -106,9 +106,10 @@ function VitalsBody(
     () => [{ ...props.target, daemonStateVersion: facts.daemonStateVersion }],
     [facts.daemonStateVersion, props.target],
   );
-  // A mounted widget is demand on the summary transport; offscreen or unmounted, it releases it.
+  // A mounted widget is demand on the vitals transport; sizes that mount VitalsDetail demand overview
+  // up front so the store never issues summary -> overview back-to-back on open.
   useMachineResourceLiveDemand(demand, {
-    detail: 'summary',
+    detail: size === 'full' || size === 'tall' || size === 'large' ? 'overview' : 'summary',
     enabled: facts.online === true,
   });
   const availability = useMachineResourceSummary(props.target);
