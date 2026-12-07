@@ -207,7 +207,7 @@ export async function executeCurrentUiContextContributedAction(
             return executeCapturedScopeContributedAction(request, hostAction, accountLifetime);
         }
         if (request.clientId === undefined
-            && request.context.actionCaller?.kind !== 'plugin' && !request.context.resourceActionInvocation) {
+            && request.context.actionCaller?.kind !== 'plugin' && !hostAction.context?.resourceActionInvocation) {
             return executeCapturedScopeContributedAction(request, hostAction, accountLifetime, invokeMounted);
         }
     }
