@@ -1,4 +1,4 @@
-import type { ProviderConnectionsCatalogSnapshotV1, ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, type ProviderConnectionsCatalogSnapshotV1, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import type { DaemonProviderModelProjectionResponseV1, DaemonProviderModelsResponseV1, DaemonProviderConnectionsDescribeResponseV1 } from '@happier-dev/protocol/rpc/providers';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -306,7 +306,7 @@ export function applyAcknowledgedProviderCatalog(scope: ServerAccountScope, data
     current: boolean, cryptoAdmission: ProviderCatalogCryptoAdmission | null): void {
     const previous = getProviderCatalogSnapshot(scope);
     if (!canPublishCatalogReceipt({ current, revision, retainedRevision: previous?.revision })) return;
-    data = reconcileProviderCatalog(previous?.data, data)!;
+    data = reconcileProviderCatalog(previous?.data ?? DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, data);
     const next: ProviderCatalogSnapshot = { scope, status: 'ready', catalog: { status: 'ready', revision, catalog: data },
         data, revision, acknowledgedRevision: revision, stale: false, cryptoAdmission };
     if (previous && sameStrictJsonValue(previous, next)) return;
@@ -332,7 +332,7 @@ export function applyProviderCatalogSnapshot(scope: ServerAccountScope, catalog:
         syncCredentialSubscription();
     }
     const candidate = catalog.status === 'ready' || catalog.status === 'partial' ? catalog.catalog : withdraw ? null : old?.data ?? null;
-    const data = reconcileProviderCatalog(old?.data, candidate);
+    const data = reconcileProviderCatalog(old?.data ?? DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, candidate);
     const admitted = catalog.status === 'ready' || catalog.status === 'partial' ? { ...catalog, catalog: data! } : catalog;
     const next: ProviderCatalogSnapshot = { scope: old?.scope ?? scope, catalog: admitted, status: catalog.status, data,
         revision: retainCatalogRevision(catalog, old?.revision),

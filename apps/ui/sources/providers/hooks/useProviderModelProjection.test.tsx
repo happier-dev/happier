@@ -2,6 +2,8 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1,
+    PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoverInputV1Schema,
     TeamCredentialResourceDiscoveryPageV1Schema, type TeamCredentialResourceDiscoveryPageV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -22,6 +24,10 @@ import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { buildCustomProviderTemplate, createCustomProviderDraft } from '@/providers/authoring/state';
+import { observeProviderCatalog } from '@/sync/engine/settings/providerCatalogEngine';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { getProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 
 // Settle both simple confirmations and carried Action reviews at the native modal boundary.
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -73,6 +79,61 @@ beforeEach(async () => {
 });
 
 describe('useProviderModelProjection', () => {
+    it('withdraws a manual-only model after the bound Home publishes the catalog removal', async () => {
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const connectionId = ProviderConnectionIdSchema.parse('pc_a');
+        const model = { id: 'manual-only', name: 'Manual only', addedAt: 1 };
+        const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'), name: 'Acme',
+            baseUrl: 'https://models.example/v1', requiresApiKey: false });
+        const connections = [{ v: 1 as const, id: connectionId, source: { kind: 'custom' as const, template },
+            role: 'named' as const, displayName: 'Acme', displayNameMode: 'custom' as const, revision: 1, createdAt: 1, updatedAt: 1 }];
+        const catalog = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections, manualModelsByConnectionId: { [connectionId]: [model] } };
+        const updatedCatalog = { ...catalog, manualModelsByConnectionId: {} };
+        let revision = 1;
+        const scope = await account.restore({ catalog, waivedActions: ['providers.models.refresh'], httpAnswers: {
+            [PROVIDER_CONNECTIONS_ROWS_ROUTE_V1]: { select: () => ({ body: { status: 'present', revision,
+                content: { t: 'plain', v: revision === 1 ? catalog : updatedCatalog },
+            } }) },
+        } });
+        describeProviderModels.mockImplementation(async () => createProviderModelProjectionFixture({ agentTargetKey, groups: [
+            createProviderModelProjectionGroupFixture({ connectionId, rows: revision === 1 ? [{
+                ref: { agentTargetKey, providerConnectionId: connectionId, modelId: model.id },
+                descriptor: { id: model.id, name: model.name },
+                sources: { manual: true, static: false, probe: false },
+                confidence: 'manual',
+                compatibility: {
+                    result: { status: 'experimental', reasons: ['compatibility_evidence_missing'], selectedProtocol: 'openai-responses',
+                        confirmationScope: { kind: 'model', modelId: model.id } },
+                    compatibilityFingerprint: 'compatibility:v1:worker',
+                    confirmed: true,
+                },
+                endpointHealth: 'available', catalog: { stale: false }, loadState: 'loaded', visibility: 'visible',
+            }] : [] }),
+        ] }));
+        const stopCatalogObserver = observeProviderCatalog(scope);
+        const hook = await renderHook(() => useProviderModelProjection({ enabled: true, machineId: 'machine-a',
+            serverId: scope.serverId, agentTargetKey }));
+        try {
+            await vi.waitFor(() => {
+                expect(getProviderCatalogSnapshot(scope)?.revision).toBe(1);
+                expect(hook.getCurrent().data?.groups[0]?.rows.map(row => row.ref.modelId)).toEqual([model.id]);
+            });
+            const readsBeforeRemoval = projectionRequests.length;
+            revision = 2;
+            const rowId = PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1;
+            await act(async () => publishHomeAccountChange(scope.serverId, [rowId], { entityRevisions: { [rowId]: revision } }));
+            await vi.waitFor(() => expect(getProviderCatalogSnapshot(scope)?.revision).toBe(2));
+            await vi.waitFor(() => expect(hook.getCurrent().data?.groups[0]?.rows).toEqual([]));
+            await act(async () => publishHomeAccountChange(scope.serverId, [rowId], { entityRevisions: { [rowId]: revision } }));
+            await flushHookEffects();
+            expect(projectionRequests).toHaveLength(readsBeforeRemoval + 1);
+            expect(projectionRequests.at(-1)?.payload).not.toHaveProperty('forceRefresh');
+        } finally {
+            await hook.unmount();
+            stopCatalogObserver();
+        }
+    });
+
     it('keeps an authored brokered Team model and Start eligibility across machine and one-off targets', async () => {
         await account.reset();
         serverId = (await account.restore({ features: createRootLayoutFeaturesResponse({ features: {

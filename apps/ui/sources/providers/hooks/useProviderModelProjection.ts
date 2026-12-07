@@ -3,6 +3,7 @@ import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/c
 import * as React from 'react';
 import { useProviderReadOnOpen } from './useProviderReadOnOpen';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/selection/v1';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import type { DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 
@@ -14,7 +15,8 @@ import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountS
 import { sessionModelSelectionKey, type SessionModelPickerOptionValue } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { modelProjectionScopeKey } from './modelProjectionScopeKey';
 import { useProviderModelQueryRetention } from './useProviderModelQueryRetention';
-import { beginProviderModelProjectionRead, getProviderModelProjectionSnapshot, subscribeProviderModelProjectionSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
+import { beginProviderModelProjectionRead, getProviderModelProjectionSnapshot, subscribeProviderModelProjectionSnapshot, type ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
+import { useProviderCatalogSelection } from '@/sync/store/useProviderCatalog';
 import {
     captureActiveServerAccountScopeLifetime,
     type ActiveServerAccountScopeLifetime,
@@ -24,6 +26,7 @@ type ProjectionError = Extract<DaemonProviderModelProjectionResponseV1, { status
 type ProjectionSuccess = Extract<DaemonProviderModelProjectionResponseV1, { status: 'success' }>;
 
 const EMPTY_REFRESH_FAILURES: NonNullable<ProjectionSuccess['refreshFailures']> = Object.freeze([]);
+const selectCatalogContent = (snapshot: ProviderCatalogSnapshot | null) => snapshot?.data ?? DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1;
 
 function projectionCarriesSelectionRecovery(data: ProjectionSuccess): boolean {
     if (data.currentSelectionRecovery !== null) return true;
@@ -89,6 +92,10 @@ export function useProviderModelProjection(input: Readonly<{
     const generation = React.useRef(0);
     const pendingRead = React.useRef<AbortController | null>(null);
     const active = input.active !== false && input.open !== false;
+    const catalogContent = useProviderCatalogSelection(selectCatalogContent, binding?.scope ?? null, {
+        enabled: scopeEnabled && active && ready,
+    });
+    const readKey = React.useMemo(() => ({ catalogContent, upstream: input.readOnOpenKey }), [catalogContent, input.readOnOpenKey]);
     const activeRef = React.useRef(active);
     activeRef.current = active;
     const selectionKey = providerSelection ? sessionModelSelectionKey(providerSelection) : '';
@@ -255,7 +262,7 @@ export function useProviderModelProjection(input: Readonly<{
         pendingRead.current = null;
         return interrupted;
     }, []);
-    useProviderReadOnOpen(scopeEnabled && input.open !== false, active, readOnOpen, cancelRead, input.readOnOpenKey);
+    useProviderReadOnOpen(scopeEnabled && input.open !== false, active, readOnOpen, cancelRead, readKey);
 
     // Cold reads can reach a Home before its Machine transport reconnects.
     // Retry the same scoped read when that transport reports recovery.
