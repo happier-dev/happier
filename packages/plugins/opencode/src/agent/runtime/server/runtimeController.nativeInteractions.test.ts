@@ -8,6 +8,7 @@ import type { OpenCodeRuntimeContext } from './runtimeContext.js';
 import { createOpenCodeServerRuntime } from './runtime.js';
 import { normalizeOpenCodeV2Event } from './openCodeV2EventAdapter.js';
 import { normalizeOpenCodeV2Messages } from './openCodeV2Wire.js';
+import type { OpenCodeRuntimeEvent } from './runtimeEvents.js';
 import { createOpenCodeSessionRuntime } from './sessionRuntime.js';
 import { AGENT_DEFINITION } from '../../definition.js';
 import { createRuntimeTranscriptProjector } from '../../../../../../../apps/cli/src/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
@@ -172,6 +173,56 @@ describe('OpenCode native interactions', () => {
       }]);
       expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'router-turn' }));
     } finally { watcher.dispose(); await native.dispose(); }
+  });
+
+  it.each(['recovered', 'unrecovered'] as const)('settles V2 history after a %s provider stream interruption', async (outcome) => {
+    const client = createClient();
+    const sessionId = 'provider-session-1';
+    const userId = 'retry-user';
+    vi.mocked(client.sessionPromptAsync).mockResolvedValue({ id: userId });
+    const runtime = await createRuntime({ client, dialect: 'v2', askQuestions: vi.fn() });
+    const events: OpenCodeRuntimeEvent[] = [];
+    const unsubscribe = runtime.subscribeRuntimeEvents(event => events.push(event));
+    try {
+      runtime.beginTurnLifecycle('retry-turn');
+      await runtime.sendTurnPrompt('hello');
+      const earlyTime = { created: 1_100, completed: 1_200 };
+      const lateTime = { created: 1_300, completed: 1_400 };
+      const failed = {
+        id: 'retry-failed', type: 'assistant', finish: 'error',
+        error: { type: 'provider.transport', message: 'Provider stream disconnected' },
+        content: [{ type: 'text', text: 'Partial response' }],
+      };
+      const completed = {
+        id: 'retry-completed', type: 'assistant', finish: 'stop',
+        content: [{ type: 'text', text: 'Final response' }],
+      };
+      const attempts = outcome === 'recovered'
+        ? [{ ...failed, time: earlyTime }, { ...completed, time: lateTime }]
+        : [{ ...completed, time: earlyTime }, { ...failed, time: lateTime }];
+      vi.mocked(client.sessionMessages).mockResolvedValue(normalizeOpenCodeV2Messages([
+        { id: userId, type: 'user', text: 'hello', time: { created: 1_000 } },
+        ...attempts,
+        { id: 'retry-idle', type: 'idle', outcome: outcome === 'recovered' ? 'succeeded' : 'failed' },
+      ], sessionId));
+      if (outcome === 'recovered') {
+        await runtime.handleProviderEvent(normalizeOpenCodeV2Event('session.execution.succeeded', { sessionID: sessionId }));
+      } else {
+        await runtime.waitForTurnCompletion();
+      }
+      expect(events.filter(event => event.kind === 'turn-complete' || event.kind === 'turn-failed')).toEqual([
+        expect.objectContaining({ kind: outcome === 'recovered' ? 'turn-complete' : 'turn-failed', turnId: 'retry-turn' }),
+      ]);
+      if (outcome === 'recovered') {
+        expect(events.filter(event => event.kind === 'transcript-agent-message-committed'
+          && event.localId === `opencode:${sessionId}:retry-completed`)).toEqual([
+          expect.objectContaining({ body: { type: 'message', message: 'Final response' } }),
+        ]);
+      }
+    } finally {
+      unsubscribe();
+      await runtime.resetOrDisposeRuntime();
+    }
   });
 
   it('ignores settled accounting events from unrelated sessions on the same V2 server', async () => {

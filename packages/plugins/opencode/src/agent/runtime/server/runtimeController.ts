@@ -730,6 +730,65 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     await adoptCurrentProviderUserMessageFromAuthoritativeInventory(messages, hostTurnId);
   };
 
+  type TerminalAssistantCandidate = Readonly<{
+    message: unknown;
+    messageId: string;
+    createdAtMs: number;
+    finish: string | null;
+    providerError: unknown | null;
+    providerErrorFingerprint: string | null;
+    providerId: string | null;
+    text: string;
+  }>;
+
+  const selectTerminalAssistantFromHistory = (
+    messages: readonly unknown[],
+    source: 'inventory' | 'prompt-response',
+  ): TerminalAssistantCandidate | null => {
+    const candidatesById = new Map<string, TerminalAssistantCandidate>();
+    for (const message of messages) {
+      const projection = classifyOpenCodeMessageForProjection(message);
+      if (projection.kind !== 'assistant_transcript' || !projection.messageId) continue;
+      const completion = classifyOpenCodeAssistantCompletion(message);
+      const providerError = projection.info?.error ?? null;
+      // A synchronous V1 prompt response can carry a final error without a completion timestamp.
+      if (completion.kind !== 'terminal_success' && completion.kind !== 'terminal_failure'
+        && !(source === 'prompt-response' && providerError !== null)) continue;
+
+      const text = readProjectedTranscriptText(message);
+      let providerErrorFingerprint: string | null = null;
+      if (providerError !== null) {
+        try {
+          providerErrorFingerprint = JSON.stringify(providerError) ?? 'unserializable-provider-error';
+        } catch {
+          providerErrorFingerprint = 'unserializable-provider-error';
+        }
+      }
+      const existing = candidatesById.get(projection.messageId);
+      if (existing && (existing.text !== text || existing.providerErrorFingerprint !== providerErrorFingerprint)) {
+        return null;
+      }
+      candidatesById.set(projection.messageId, {
+        message,
+        messageId: projection.messageId,
+        createdAtMs: projection.createdAtMs,
+        finish: completion.finish,
+        providerError,
+        providerErrorFingerprint,
+        providerId: readNonBlankOpaqueIdentifier(projection.info?.providerID),
+        text,
+      });
+    }
+
+    const candidates = [...candidatesById.values()];
+    if (candidates.length <= 1) return candidates[0] ?? null;
+    if (candidates.filter(candidate => candidate.providerError === null).length !== 1) return null;
+    // OpenCode can persist a failed attempt before retrying. Creation time decides which
+    // attempt settled the turn, with chronological inventory order breaking timestamp ties.
+    candidates.sort((left, right) => left.createdAtMs - right.createdAtMs);
+    return candidates.at(-1) ?? null;
+  };
+
   type AssistantHistoryProjectionResult = Readonly<{
     emptyTerminalAssistantMessageCount: number;
     currentTurnAssistantWithPartsCount: number;
@@ -751,6 +810,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   const publishObservedAssistantMessagesFromHistory = async (
     messages: readonly unknown[],
     hostTurnId: string,
+    terminalAssistant: TerminalAssistantCandidate | null,
   ): Promise<AssistantHistoryProjectionResult> => {
     if (!ownsActiveHostTurn(hostTurnId) || !state.providerSessionId) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
     observeNativeModelFromHistory(messages);
@@ -762,8 +822,6 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     let currentTurnAssistantWithPartsCount = 0;
     let terminalAssistantMessageCount = 0;
     let publishedAssistantMessageCount = 0;
-    let providerSessionError: unknown | null = null;
-    let providerSessionErrorProviderId: string | null = null;
     for (let index = 0; index < messages.length; index += 1) {
       if (!ownsActiveHostTurn(hostTurnId)) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
       const message = messages[index];
@@ -805,19 +863,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         });
       }
       if (!ownsActiveHostTurn(hostTurnId)) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
-      const completion = classifyOpenCodeAssistantCompletion(message);
-      if (providerSessionError === null) {
-        const info = asRecord(record?.info);
-        const error = info?.error;
-        if (error !== undefined && error !== null) {
-          providerSessionError = error;
-          providerSessionErrorProviderId = readNonBlankOpaqueIdentifier(info?.providerID);
-        } else if (params.finiteExecutionRun && completion.kind === 'terminal_success' && completion.finish === 'length') {
-          providerSessionError = new Error('OpenCode stopped at its output limit before the finite helper completed.');
-        }
-      }
       if (parts.length > 0) currentTurnAssistantWithPartsCount += 1;
-      if (completion.kind === 'terminal_success') {
+      if (terminalAssistant && terminalAssistant.message === message && terminalAssistant.providerError === null) {
         if (text) {
           terminalAssistantMessageCount += 1;
           state.currentTurnTerminalAssistantMessageIds.add(messageId);
@@ -854,8 +901,12 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       currentTurnAssistantWithPartsCount,
       terminalAssistantMessageCount,
       publishedAssistantMessageCount,
-      providerSessionError,
-      providerSessionErrorProviderId,
+      providerSessionError: terminalAssistant?.providerError ?? (
+        params.finiteExecutionRun && terminalAssistant?.finish === 'length'
+          ? new Error('OpenCode stopped at its output limit before the finite helper completed.')
+          : null
+      ),
+      providerSessionErrorProviderId: terminalAssistant?.providerError != null ? terminalAssistant.providerId : null,
     };
   };
 
@@ -897,55 +948,21 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       providerUserMessageId = providerUserMessageResolution.providerUserMessageId;
     }
 
-    const currentTurnAssistantMessages: unknown[] = [];
-    const candidatesByMessageId = new Map<string, Readonly<{
-      providerErrorFingerprint: string | null;
-      text: string;
-    }>>();
-    for (const message of messages) {
+    const currentTurnAssistantMessages = messages.filter(message => {
       const projection = classifyOpenCodeMessageForProjection(message);
-      const messageId = readNonBlankOpaqueIdentifier(projection.info?.id);
-      if (projection.kind !== 'assistant_transcript' || !messageId) continue;
-      if (readNonBlankOpaqueIdentifier(projection.info?.sessionID) !== providerSessionId) continue;
-      if (readNonBlankOpaqueIdentifier(projection.info?.parentID) !== providerUserMessageId) continue;
-      currentTurnAssistantMessages.push(message);
-      const completion = classifyOpenCodeAssistantCompletion(message);
-      if (completion.kind !== 'terminal_success' && completion.kind !== 'terminal_failure') continue;
-
-      const text = readProjectedTranscriptText(message);
-      const providerError = projection.info?.error;
-      let providerErrorFingerprint: string | null = null;
-      if (providerError !== undefined && providerError !== null) {
-        try {
-          providerErrorFingerprint = JSON.stringify(providerError) ?? 'unserializable-provider-error';
-        } catch {
-          providerErrorFingerprint = 'unserializable-provider-error';
-        }
-      }
-      const existing = candidatesByMessageId.get(messageId);
-      if (
-        existing
-        && (
-          existing.text !== text
-          || existing.providerErrorFingerprint !== providerErrorFingerprint
-        )
-      ) {
-        return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
-      }
-      candidatesByMessageId.set(messageId, { providerErrorFingerprint, text });
-    }
-    if (candidatesByMessageId.size !== 1) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
-
-    const [messageId, candidate] = candidatesByMessageId.entries().next().value ?? [];
-    if (!messageId || !candidate) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
-    const providerMessageKey = buildOpenCodeProviderSessionMessageKey(providerSessionId, messageId);
-    if (candidate.providerErrorFingerprint === null && state.emittedAssistantMessageIds.has(providerMessageKey)) {
+      return projection.kind === 'assistant_transcript'
+        && readNonBlankOpaqueIdentifier(projection.info?.sessionID) === providerSessionId
+        && readNonBlankOpaqueIdentifier(projection.info?.parentID) === providerUserMessageId;
+    });
+    const terminalAssistant = selectTerminalAssistantFromHistory(currentTurnAssistantMessages, 'inventory');
+    if (!terminalAssistant) return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
+    const providerMessageKey = buildOpenCodeProviderSessionMessageKey(providerSessionId, terminalAssistant.messageId);
+    if (terminalAssistant.providerError === null && state.emittedAssistantMessageIds.has(providerMessageKey)) {
       return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
     }
-    observeCurrentTurnMessageId(messageId);
-    // Terminal evidence settles the turn, but earlier assistant rows own its tools.
-    // The shared projector preserves inventory order and dedupes live observations.
-    return await publishObservedAssistantMessagesFromHistory(currentTurnAssistantMessages, hostTurnId);
+    observeCurrentTurnMessageId(terminalAssistant.messageId);
+    // Earlier assistant rows still own their tools and transcript even when a later attempt settles the turn.
+    return await publishObservedAssistantMessagesFromHistory(currentTurnAssistantMessages, hostTurnId, terminalAssistant);
   };
 
   const markPromptResponseMessagesAsCurrentTurnEvidence = (
@@ -1192,12 +1209,13 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       providerUserMessageId,
     );
     if (currentTurnMessages.length === 0) return;
-    const historyProjection = await publishObservedAssistantMessagesFromHistory(currentTurnMessages, hostTurnId).catch((error: unknown) => {
+    const terminalAssistant = selectTerminalAssistantFromHistory(currentTurnMessages, 'prompt-response');
+    const historyProjection = await publishObservedAssistantMessagesFromHistory(currentTurnMessages, hostTurnId, terminalAssistant).catch((error: unknown) => {
       params.ctx.logger.debug('[OpenCodeServer] prompt response assistant transcript projection failed', { error });
       return EMPTY_ASSISTANT_HISTORY_PROJECTION_RESULT;
     });
     if (!ownsActiveHostTurn(hostTurnId)) return;
-    if (await failCurrentTurnForPromptResponseError(historyProjection)) return;
+    if (await failCurrentTurnForProjectedAssistantError(historyProjection)) return;
     if (!ownsActiveHostTurn(hostTurnId)) return;
     await completeTurnIfReady({}, historyProjection);
   };
@@ -1380,7 +1398,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     return true;
   };
 
-  const failCurrentTurnForPromptResponseError = async (
+  const failCurrentTurnForProjectedAssistantError = async (
     historyProjection: AssistantHistoryProjectionResult,
   ): Promise<boolean> => {
     if (historyProjection.providerSessionError === null) return false;
@@ -2278,7 +2296,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       forceHistoryRefresh,
     );
     if (!ownsActiveHostTurn(hostTurnId)) return;
-    if (await failCurrentTurnForPromptResponseError(historyProjection)) return;
+    if (await failCurrentTurnForProjectedAssistantError(historyProjection)) return;
     if (!ownsActiveHostTurn(hostTurnId)) return;
     await completeTurnIfReady({ type: 'idle' }, historyProjection);
   };
@@ -2754,7 +2772,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       }
       const historyProjection = await reconcileExactCurrentTurnTerminalAssistantFromAuthoritativeInventoryBestEffort();
       if (!ownsActiveHostTurn(hostTurnId)) return;
-      if (await failCurrentTurnForPromptResponseError(historyProjection)) return;
+      if (await failCurrentTurnForProjectedAssistantError(historyProjection)) return;
       if (!ownsActiveHostTurn(hostTurnId)) return;
       await completeTurnIfReady(status, historyProjection);
     },
