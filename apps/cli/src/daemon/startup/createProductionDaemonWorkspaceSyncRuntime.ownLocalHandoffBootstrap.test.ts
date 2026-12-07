@@ -734,6 +734,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
     const registry = createWorkspaceSyncExecutionRegistry();
 
     let boundContext: RpcHandlerContext | undefined;
+    const measuredSeedBytes: number[] = [];
     const rpcCalls: Array<{ credentials: unknown; machineId: string; method: string; request: unknown }> = [];
     const signedSeedCalls: unknown[] = [];
     const openedCarriers: unknown[] = [];
@@ -743,6 +744,10 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
       targetMachineId: 'target-guest-1',
       credentials: requesterCredentials,
       getTargetPhaseContext: () => boundContext,
+      onPreparedSizeBytes: sizeBytes => {
+        measuredSeedBytes.push(sizeBytes);
+        throw new Error('progress observer disconnected');
+      },
     }, {
       openMachineCarrierTunnel: (async (req: unknown) => {
         openedCarriers.push(req);
@@ -805,6 +810,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
               sourceWorkspaceRefId: 'ws-src',
               contentPolicy: policy,
             });
+            expect(measuredSeedBytes).toEqual([16]);
             const payload = await seed.openPayload({ transferId: req.bootstrapOperationId });
             expect(new URL(payload.endpointCandidates[0]!.url).origin).toBe('http://127.0.0.1:44123');
             await payload.dispose();

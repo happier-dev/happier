@@ -394,11 +394,13 @@ describe.skipIf(process.platform === 'win32')('managed target workspace seed', (
     const progress: ActionOperationProgressUpdate[] = [];
     const target = { ...f.target, openChannel: (...args: Parameters<typeof f.target.openChannel>) => {
       expect(progress.at(-1)?.phase).toBe('project_files_copy');
+      expect(progress.at(-1)?.label).toMatch(/Copying project files · [\d,]+ bytes/);
       return f.target.openChannel(...args);
     } };
     const result = await materializeManagedWorkspaceSyncSeed({ ...f, sourcePath: f.source, activeServerDir: f.root,
       target, onProgress: event => { progress.push(event); }, registry: createScmBackendRegistry([]) });
-    expect(progress.map(event => event.phase)).toEqual(['project_files_copy']);
+    const measuredBytes = result.baseline?.entries.reduce((sum, entry) => sum + (entry.kind === 'file' ? entry.sizeBytes : 0), 0);
+    expect(progress.at(-1)?.label).toBe(`Copying project files · ${measuredBytes?.toLocaleString('en-US')} bytes`);
     expect(result).toMatchObject({ targetRoot: f.targetPath, outcome: 'copied' });
     expect(result.baseline).toMatchObject({ entries: expect.arrayContaining([
       expect.objectContaining({ relativePath: 'nested/uncommitted.bin', kind: 'file', sizeBytes: 3 }),

@@ -363,6 +363,8 @@ describe('same-Machine managed Session project files through reviewed session.sp
     const before = f.countProjectCensusReads();
     let preChildCensusReads: number | undefined;
     const child = f.openThroughProjectOpen(ctx);
+    let childSettled = false;
+    const copyLabels: string[] = [];
 
     const seeded = await runWithServerHttpBaseUrl(f.serverUrl, () => f.runtime.prepareManagedProjectFilesSeed({
       sourceRootPath: f.sourceRootPath,
@@ -371,13 +373,20 @@ describe('same-Machine managed Session project files through reviewed session.sp
       requesterAccountId: 'owner',
       credentials: f.credentials,
       contentPolicy,
-      actionContext: { actionRequestId: requestId },
+      actionContext: { actionRequestId: requestId, operationProgress: { update: progress => {
+        if (progress.phase === 'project_files_copy' && progress.label) {
+          expect(childSettled).toBe(false);
+          copyLabels.push(progress.label);
+          if (contentOnly) throw new Error('progress observer disconnected');
+        }
+      } } },
       openProject: request => {
         preChildCensusReads = f.countProjectCensusReads() - before;
-        return child(request);
+        return child(request).finally(() => { childSettled = true; });
       },
     }));
 
+    expect(copyLabels).toContainEqual(expect.stringMatching(/^Copying project files · [\d,]+ bytes$/));
     expect(preChildCensusReads).toBe(1);
     expect(f.remoteSourceCalls).not.toHaveBeenCalled();
     expect(f.seedExportCalls).not.toHaveBeenCalled();
@@ -446,6 +455,23 @@ describe('same-Machine managed Session project files through reviewed session.sp
       selection: { kinds: ['workspace-ref', 'relationship-graph'] },
     }));
     expect(after.relationships).toContainEqual(expect.objectContaining({ relationshipId: synced.relationshipId, mode: 'keep_both_in_sync', enabled: true }));
+  });
+
+  it('does not publish another requester’s Copy once progress', async () => {
+    const f = await setupManagedSessionFixture('srv_pf10_copy_progress_scope');
+    const progress: string[] = [];
+    await expect(runWithServerHttpBaseUrl(f.serverUrl, () => f.runtime.prepareManagedProjectFilesSeed({
+      sourceRootPath: f.sourceRootPath,
+      targetRootPath: f.targetRootPath,
+      targetManaged: { managedId: 'sandbox', controller: { machineId: 'host', installationId: 'installation' } },
+      requesterAccountId: 'another-person',
+      credentials: f.credentials,
+      actionContext: { actionRequestId: 'foreign-copy', operationProgress: { update: event => {
+        if (event.label) progress.push(event.label);
+      } } },
+      openProject: f.openThroughProjectOpen(f.buildSessionSpawnContext('foreign-copy')),
+    }))).rejects.toMatchObject({ code: 'project_requester_authority_unavailable' });
+    expect(progress).toEqual([]);
   });
 
   it('fails closed to callWorkspaceProjectSource when sessionProjectOpenRows is absent (unverified context)', async () => {

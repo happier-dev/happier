@@ -48,9 +48,11 @@ type WorkspaceSyncSeedEnvelopeV1 = Readonly<{
 }>;
 
 /** Emitted at the actual seed effect; the containing Action owns its terminal outcome. */
-export const WORKSPACE_SYNC_SEED_COPY_PROGRESS = Object.freeze({
-  phase: 'project_files_copy', label: 'Copying project files',
-} satisfies ActionOperationProgressUpdate);
+export function workspaceSyncSeedCopyProgress(sizeBytes?: number): ActionOperationProgressUpdate {
+  return { phase: 'project_files_copy',
+    label: sizeBytes === undefined ? 'Copying project files'
+      : `Copying project files · ${sizeBytes.toLocaleString('en-US')} bytes` };
+}
 
 export { decodeWorkspaceSyncSeedBaseline, encodeWorkspaceSyncSeedBaseline } from './workspaceSyncSeedBaseline';
 

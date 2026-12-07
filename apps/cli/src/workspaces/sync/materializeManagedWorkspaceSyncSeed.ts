@@ -30,7 +30,7 @@ import {
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { materializeWorkspaceExportArtifactsWithScmWorkspace } from '@/scm/workspace/workspaceExportMaterialization';
-import { resolveWorkspaceSyncSeedTransfer, WORKSPACE_SYNC_SEED_COPY_PROGRESS } from './workspaceSyncSeedTransfer';
+import { resolveWorkspaceSyncSeedTransfer, workspaceSyncSeedCopyProgress } from './workspaceSyncSeedTransfer';
 
 export type ManagedWorkspaceSyncSeedTarget = Pick<ManagedSessionTarget, 'exec' | 'openChannel'>
   & Partial<Pick<ManagedSessionTarget, 'transportKind'>>;
@@ -251,7 +251,11 @@ export async function materializeManagedWorkspaceSyncSeed(input: Readonly<{
       // never grants replacement of its contents, including its Git directory.
       const state = await inspectManagedWorkspaceSyncSeedTarget({ target: input.target, targetPath, signal: input.signal });
       if (state === 'reused') return { targetRoot, workspace, outcome: 'reused' as const };
-      input.onProgress?.(WORKSPACE_SYNC_SEED_COPY_PROGRESS);
+      const publishProgress = (sizeBytes?: number) => {
+        try { input.onProgress?.(workspaceSyncSeedCopyProgress(sizeBytes)); }
+        catch { logger.warn('[managed] Project files progress publication failed'); }
+      };
+      publishProgress();
 
       const workspaceTransfer = input.contentPolicy
         ? resolveWorkspaceSyncSeedTransfer(input.contentPolicy)
@@ -263,6 +267,7 @@ export async function materializeManagedWorkspaceSyncSeed(input: Readonly<{
         registry,
       });
       const manifest = built.workspaceExportArtifacts.manifest;
+      publishProgress(manifest.entries.reduce((bytes, entry) => bytes + (entry.kind === 'file' ? entry.sizeBytes : 0), 0));
       // Fail closed on non-Linux: direct content-only host streaming relies on
       // Linux fd-pinned O_NOFOLLOW traversal (`withPinnedDirectory`) + POSIX
       // `nlink === 1` hardlink rejection. Follow-up: port descriptor-relative

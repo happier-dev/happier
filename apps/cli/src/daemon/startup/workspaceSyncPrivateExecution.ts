@@ -34,6 +34,7 @@ export function createPrivateWorkspaceSyncSourceSeedPreparation(request: Readonl
   targetMachineId: string;
   credentials: PrepareWorkspaceSyncPrivateExecutionInput['credentials'];
   getTargetPhaseContext(): RpcHandlerContext | undefined;
+  onPreparedSizeBytes?(sizeBytes: number): void;
 }>, dependencies: Pick<PrivateExecutionDependencies, 'openMachineCarrierTunnel' | 'callWorkspaceSeedExport' | 'callMachineRpc'>): PrivateProjectSyncNetwork['prepareSourceSeed'] {
   const prepare: PrivateProjectSyncNetwork['prepareSourceSeed'] = async seed => {
     const openCarrier = dependencies.openMachineCarrierTunnel;
@@ -81,6 +82,8 @@ export function createPrivateWorkspaceSyncSourceSeedPreparation(request: Readonl
         expectedTransferId: seed.operationId,
         createInvalidError: () => unavailable(),
       });
+      try { request.onPreparedSizeBytes?.(parsed.sizeBytes); }
+      catch { logger.warnLocalFile('[Workspace Sync] Failed to publish source seed progress'); }
       return {
         transferId: parsed.transferId, sizeBytes: parsed.sizeBytes, manifestHash: parsed.manifestHash,
         openPayload: payload => openDirectTransferPayloadEndpoint({

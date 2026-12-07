@@ -2,7 +2,7 @@ import { ActionFailureCauseV1Schema, isActionOutcomeUnknownErrorCodeV1, projectA
 import { readWorkspaceSyncRuntimeErrorCode } from '@/workspaces/sync/workspaceSyncSidecarLifecycle';
 import { startSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
-import { assertWorkspaceSyncSeedExportSucceeded, prepareSignedWorkspaceSyncSeed, type CallWorkspaceSyncSeedExport } from '@/workspaces/sync/workspaceSyncSeedTransfer';
+import { assertWorkspaceSyncSeedExportSucceeded, prepareSignedWorkspaceSyncSeed, workspaceSyncSeedCopyProgress, type CallWorkspaceSyncSeedExport } from '@/workspaces/sync/workspaceSyncSeedTransfer';
 import { computeWorkspaceSyncPolicyDigest, createDefaultWorkspaceContentPolicyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
@@ -1176,6 +1176,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     releaseCustody?: PrepareManagedProjectFilesSyncInput['releaseCustody'];
     sourceExecutionIdentity?: PrepareManagedProjectFilesSyncInput['sourceExecutionIdentity'];
     assertTransferCurrent?(): Promise<void>;
+    onCopyOnceSizeMeasured?(sizeBytes: number): void;
     phase?: 'open' | 'relationship';
     action?: PrepareWorkspaceSyncHandoffInput['action'];
   }>) => {
@@ -1189,6 +1190,10 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     let retired = false;
     let custodyReleased = false;
     let closing: Promise<void> | undefined;
+    const reportCopyOnceSize = (sizeBytes: number) => {
+      try { request.onCopyOnceSizeMeasured?.(sizeBytes); }
+      catch { logger.warnLocalFile('[Workspace Sync] Failed to publish managed Project copy progress'); }
+    };
     const close = () => closing ??= (async () => {
       if (!native) lifetime.abort();
       try {
@@ -1289,6 +1294,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
                   resolveTransferPayloadSizeBytes(exported.payloadSource),
                   resolveTransferPayloadManifestHash(exported.payloadSource),
                 ]);
+                reportCopyOnceSize(sizeBytes);
                 return {
                   transferId: seed.operationId,
                   sizeBytes,
@@ -1326,7 +1332,8 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
               : input.createRequesterMachineCarrierTunnel?.({ credentials: request.credentials, accountId: request.custody.accountId });
             if (!input.requestDirectTransferPayloadFile) throw compositionError('target_bootstrap_offline', 'Managed source transfer is unavailable');
             const prepared = await createPrivateWorkspaceSyncSourceSeedPreparation({ targetMachineId: request.target.controller.machineId,
-              credentials: request.credentials, getTargetPhaseContext: () => targetPhaseContext }, {
+              credentials: request.credentials, getTargetPhaseContext: () => targetPhaseContext,
+              onPreparedSizeBytes: reportCopyOnceSize }, {
               callMachineRpc: factories.callMachineRpc,
               ...(openCarrier ? { openMachineCarrierTunnel: openCarrier } : {}),
               ...(input.callWorkspaceSeedExport ? { callWorkspaceSeedExport: input.callWorkspaceSeedExport } : {}),
@@ -3947,8 +3954,13 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         if (!isManagedWorkspaceRefV2(target)) {
           return await endpoints.withdrawTarget(compositionError('workspace_ref_not_ready', 'The admitted managed target is unavailable'));
         }
+        const progress = request.actionContext?.actionRequestId === operationId
+          ? request.actionContext.operationProgress : undefined;
         try {
           retainManagedExecution({ operationId, source, target, snapshot, credentials, custody, phase: 'open', action,
+            ...(progress
+              ? { onCopyOnceSizeMeasured: (sizeBytes: number) => progress.update(workspaceSyncSeedCopyProgress(sizeBytes)) }
+              : {}),
             ...(request.sourceExecutionIdentity && resolveWorkspaceSyncExecutionMachineIdV1(source) === input.localMachineId
               ? { sourceExecutionIdentity: request.sourceExecutionIdentity } : {}),
             ...(request.releaseCustody ? { releaseCustody: request.releaseCustody } : {}) });
