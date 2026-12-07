@@ -1010,8 +1010,8 @@ function resolveSpawnDiscoveryRequest(input: Record<string, unknown>): SpawnDisc
   const targetSelection = resolveSpawnTargetSelection(input);
   if (!targetSelection.ok) return { ok: false };
 
-  const path = normalizeId(input.path);
-  const directory = normalizeId(input.directory);
+  const path = readOpaqueIdentifier(input.path);
+  const directory = readOpaqueIdentifier(input.directory);
   if (path && directory && path !== directory) return { ok: false };
 
   return {

@@ -13,7 +13,7 @@ describe('materializeNewSessionCheckout', () => {
         createWorktreeForMachinePathSpy.mockReset();
     });
 
-    it('preserves the selected subdirectory relative to the source worktree root when creating a sibling worktree', async () => {
+    it.each(['packages/app', 'packages/app\\local '])('preserves %s relative to the source when creating a sibling worktree', async (relativePath) => {
         createWorktreeForMachinePathSpy.mockResolvedValueOnce({
             success: true,
             worktreePath: '/repo/.dev/worktree/feature/auth',
@@ -25,7 +25,7 @@ describe('materializeNewSessionCheckout', () => {
         const { materializeNewSessionCheckout } = await import('./materializeNewSessionCheckout');
         const result = await materializeNewSessionCheckout({
             machineId: 'machine-1',
-            selectedPath: '/repo-linked/packages/app',
+            selectedPath: `/repo-linked/${relativePath}`,
             checkoutCreationDraft: {
                 kind: 'git_worktree',
                 displayName: 'feature/auth',
@@ -36,7 +36,7 @@ describe('materializeNewSessionCheckout', () => {
         expect(result).toEqual({
             success: true,
             path: '/repo/.dev/worktree/feature/auth',
-            sessionPath: '/repo/.dev/worktree/feature/auth/packages/app',
+            sessionPath: `/repo/.dev/worktree/feature/auth/${relativePath}`,
             repositoryRootPath: '/repo',
         });
     });

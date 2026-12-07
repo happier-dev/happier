@@ -12,7 +12,7 @@ export async function cmdMcpServersDetect(
   opts: Readonly<{ json: boolean }>,
 ): Promise<void> {
   const providers = readRepeatedFlagValues(argv, '--provider');
-  const directory = readFlagValue(argv, '--dir');
+  const directory = readFlagValue(argv, '--dir', { preserveWhitespace: true });
   const detected = await deps.detectProviderMcpServers({
     directory: directory ?? null,
     providers,

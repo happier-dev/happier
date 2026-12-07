@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import { expandHomeDirPath, resolveHomeDirFromEnvironment } from '@happier-dev/cli-common/providers';
 import type { DaemonMcpServersDetectWarningV1, DetectedMcpServerV1 } from '@happier-dev/protocol';
@@ -99,13 +99,13 @@ export async function detectOpenCodeMcpServers(params: Readonly<{
   const env = params.env ?? process.env;
   const xdg = resolveXdgConfigHome(env);
 
-  const candidates: Array<Readonly<{ kind: 'user' | 'project'; path: string }>> = [
+  const candidates: DetectedMcpServerV1['source'][] = [
     { kind: 'user', path: join(xdg, 'opencode', 'opencode.json') },
   ];
 
-  if (typeof params.directory === 'string' && params.directory.trim().length > 0) {
-    const root = params.directory.trim();
-    candidates.push({ kind: 'project', path: join(root, '.opencode', 'opencode.json') });
+  if (typeof params.directory === 'string' && params.directory.trim()) {
+    const workspaceRoot = resolve(params.directory);
+    candidates.push({ kind: 'project', path: join(workspaceRoot, '.opencode', 'opencode.json'), workspaceRoot });
   }
 
   const servers: DetectedMcpServerV1[] = [];
@@ -128,7 +128,7 @@ export async function detectOpenCodeMcpServers(params: Readonly<{
       const detected = normalizeDetectedServer({
         name,
         config,
-        source: { kind: candidate.kind, path: candidate.path },
+        source: candidate,
       });
       if (!detected) continue;
       servers.push(detected);

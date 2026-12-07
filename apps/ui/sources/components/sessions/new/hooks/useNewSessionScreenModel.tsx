@@ -76,6 +76,7 @@ import {
 import { useNewSessionServerTargetState } from '@/components/sessions/new/hooks/serverTarget/useNewSessionServerTargetState';
 import { useNewSessionActiveServerSource } from '@/components/sessions/new/hooks/serverTarget/useNewSessionActiveServerSource';
 import { useNewSessionBackendTargetState } from '@/components/sessions/new/hooks/screenModel/useNewSessionBackendTargetState';
+import { readNonBlankPath } from '@/utils/path/pathUtils';
 import { useNewSessionMachinePathState } from '@/components/sessions/new/hooks/screenModel/useNewSessionMachinePathState';
 import { AGENTS_UI_BEHAVIOR } from '@/agents/registry/registryUiBehavior';
 import { useNewSessionPreflightModelsState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPreflightModelsState';
@@ -581,16 +582,9 @@ export function useNewSessionScreenModel(params?: Readonly<{ draftId?: string; o
     }, [machineIdParam, tempSessionData?.machineId]);
 
     const effectivePathParam = React.useMemo(() => {
-        const normalizedDirectoryParam = normalizeOptionalParam(directoryParam);
-        const directory = typeof normalizedDirectoryParam === 'string' ? normalizedDirectoryParam.trim() : '';
-        if (directory) return directory;
-
-        const normalizedPathParam = normalizeOptionalParam(pathParam);
-        const raw = typeof normalizedPathParam === 'string' ? normalizedPathParam.trim() : '';
-        if (raw) return raw;
-        const temp = typeof hydratedTempAuthoringDraft?.directory === 'string' ? hydratedTempAuthoringDraft.directory.trim() : '';
-        if (temp) return temp;
-        return null;
+        return readNonBlankPath(normalizeOptionalParam(directoryParam))
+            ?? readNonBlankPath(normalizeOptionalParam(pathParam))
+            ?? readNonBlankPath(hydratedTempAuthoringDraft?.directory);
     }, [directoryParam, hydratedTempAuthoringDraft?.directory, pathParam]);
 
     const effectiveWorktreeRouteMode = React.useMemo(() => {

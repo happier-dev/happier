@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act, ReactTestRenderer } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DetectedMcpServerV1 } from '@happier-dev/protocol';
 import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 import {
     installMcpServersCommonModuleMocks,
@@ -116,5 +117,51 @@ describe('MCP directory browse tabs', () => {
       title: 'settings.mcpServersPreviewDirectoryTitle',
     });
     expect(onChangeDirectory).toHaveBeenCalledWith('/repo/from-browser');
+  });
+
+  it('distinguishes same-name detected servers by the scope the user can import', async () => {
+    const userServer: DetectedMcpServerV1 = {
+      provider: 'claude',
+      name: 'project-tools',
+      transport: 'stdio',
+      stdio: { command: 'tool', args: ['--serve'] },
+      envKeys: [],
+      enabled: null,
+      source: { kind: 'user', path: '/home/alice/.claude.json' },
+    };
+    const projectServer: DetectedMcpServerV1 = {
+      ...userServer,
+      source: { kind: 'project', path: userServer.source.path, workspaceRoot: '/work/repo ' },
+    };
+    const onImport = vi.fn();
+    const { McpDetectedServersTab } = await import('./McpDetectedServersTab');
+    const screen = await renderScreen(<McpDetectedServersTab
+      machines={[]}
+      machineItems={[]}
+      selectedMachineId="machine-1"
+      onSelectMachine={() => {}}
+      machineMenuOpen={false}
+      onMachineMenuOpenChange={() => {}}
+      directory="/work/repo "
+      onChangeDirectory={() => {}}
+      loading={false}
+      detected={[userServer, projectServer]}
+      warnings={[]}
+      onRefresh={() => {}}
+      onImport={onImport}
+    />);
+
+    const userRow = screen.findByTestId('mcp.detected.card.0');
+    const projectRow = screen.findByTestId('mcp.detected.card.1');
+    expect(userRow?.props.subtitle.props).toMatchObject({
+      primary: 'settings.mcpServersScopeProviderUser · /home/alice/.claude.json',
+      secondary: 'tool --serve',
+    });
+    expect(projectRow?.props.subtitle.props).toMatchObject({
+      primary: 'settings.mcpServersScopeProviderProject · /work/repo ',
+      secondary: 'tool --serve',
+    });
+    await pressTestInstanceAsync(projectRow!);
+    expect(onImport).toHaveBeenCalledWith(projectServer);
   });
 });

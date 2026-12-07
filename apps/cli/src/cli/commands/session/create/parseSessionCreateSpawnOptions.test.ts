@@ -3,6 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { parseSessionCreateSpawnOptions } from './parseSessionCreateSpawnOptions';
 
 describe('parseSessionCreateSpawnOptions', () => {
+  it('passes the native path argument through with its exact spelling', () => {
+    expect(parseSessionCreateSpawnOptions(['--path', '/work/project ', '--title', '  Title  ']).actionInput)
+      .toMatchObject({ path: '/work/project ', title: 'Title' });
+  });
   it.each(['{"servers":[]}', '[]', 'null', 'false'])('rejects unsupported MCP selection %s', (raw) => {
     expect(() => parseSessionCreateSpawnOptions(['--mcp-selection-json', raw]))
       .toThrow('Invalid --mcp-selection-json');

@@ -3,12 +3,12 @@ import { describe, expect, it } from 'vitest';
 import { resolveCodexRequestedDirectory } from './resolveCodexRequestedDirectory';
 
 describe('resolveCodexRequestedDirectory', () => {
-  it('prefers the explicit directory when provided', () => {
+  it('prefers the exact explicit directory when provided', () => {
     expect(resolveCodexRequestedDirectory({
-      directory: '  /tmp/explicit  ',
+      directory: '/tmp/explicit ',
       env: { HAPPIER_STACK_INVOKED_CWD: '/tmp/invoked' },
       cwd: '/tmp/stack-workspace',
-    })).toBe('/tmp/explicit');
+    })).toBe('/tmp/explicit ');
   });
 
   it('uses HAPPIER_STACK_INVOKED_CWD when directory is omitted', () => {

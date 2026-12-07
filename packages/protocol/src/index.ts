@@ -6,6 +6,7 @@ export {
   type SessionRepositoryV1,
 } from './sessionMetadata/sessionRepositoryV1.js';
 export { lazySchema } from './lazySchema.js';
+export { normalizeLiteralFileSystemPath } from './normalizeLiteralFileSystemPath.js';
 export {
   SessionPermissionResponseSchema,
   SessionPermissionResponseToOccurrenceV1Schema,
@@ -1364,6 +1365,7 @@ export {
   type McpValueRefV1,
 } from './mcpServers/settingsV1.js';
 
+export { resolveApplicableServerBindingV1 } from './mcpServers/resolveServerBindingV1.js';
 export {
   resolveEffectiveServersV1,
   type ResolveEffectiveServersV1Result,
@@ -1422,6 +1424,8 @@ export {
   DaemonMcpServersTestRequestSchema,
   DaemonMcpServersTestResponseSchema,
   DetectedMcpServerV1Schema,
+  resolveDetectedMcpServerEnabledInDirectoryV1,
+  resolveLegacyDetectedMcpWorkspaceRootV1,
   type DaemonMcpServersDetectRequest,
   type DaemonMcpServersDetectResponse,
   type DaemonMcpServersDetectWarningV1,

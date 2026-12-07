@@ -77,6 +77,33 @@ describe('resolveEffectiveServersV1', () => {
     expect(resolved.serversByName.alpha.bindingId).toBe('ws2');
   });
 
+  it.each([
+    { workspaceRoot: '/', directory: '/repo', matches: true },
+    { workspaceRoot: 'C:\\', directory: 'C:/repo\\child', matches: true },
+    { workspaceRoot: '\\\\host\\share\\repo', directory: '//host/share/repo\\child', matches: true },
+    {
+      workspaceRoot: 'C:/workspaceAlias',
+      directory: 'C:/repo/child',
+      matches: true,
+      normalizePath: (path: string) => path.replace('C:/workspaceAlias', 'C:/repo').replace(/\//g, '\\'),
+    },
+    { workspaceRoot: 'C:\\repo', directory: 'C:/repo-sibling\\child', matches: false },
+    { workspaceRoot: '/work/repo ', directory: '/work/repo/child', matches: false },
+    { workspaceRoot: '/work/repo\\', directory: '/work/repo/child', matches: false },
+    { workspaceRoot: '/work/repo\\', directory: '/work/repo\\/child', matches: true },
+    { workspaceRoot: '/\\repo', directory: '/\\repo/child', matches: true },
+  ])('matches $directory against workspace root $workspaceRoot ($matches)', ({ workspaceRoot, directory, matches, normalizePath }) => {
+    const settings = McpServersSettingsV1Schema.parse({
+      v: 1,
+      strictMode: false,
+      servers: [{ id: 's1', name: 'alpha', transport: 'stdio', stdio: { command: 'node', args: [] }, env: {}, createdAt: 0, updatedAt: 0 }],
+      bindings: [{ id: 'ws', serverId: 's1', enabled: true, target: { t: 'workspace', machineId: 'm1', workspaceRoot }, createdAt: 0, updatedAt: 0 }],
+    });
+
+    const resolved = resolveEffectiveServersV1(settings, { machineId: 'm1', directory, normalizePath });
+    expect(resolved.serversByName.alpha.bindingId).toBe(matches ? 'ws' : null);
+  });
+
   it('allows workspace deny bindings to override allMachines allow bindings', () => {
     const settings = McpServersSettingsV1Schema.parse({
       v: 1,

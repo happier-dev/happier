@@ -605,7 +605,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     const mcp = await executor.execute('sessions.spawn.mcp_servers.preview' as any, {
       agentId: 'claude',
       machineId: 'machine-1',
-      path: '/repo',
+      path: '/repo ',
       mcpSelection: {
         v: 1,
         managedServersEnabled: true,
@@ -631,7 +631,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(deps.sessionsSpawnMcpServersPreview).toHaveBeenCalledWith({
       agentId: 'claude',
       machineId: 'machine-1',
-      path: '/repo',
+      path: '/repo ',
       mcpSelection: {
         v: 1,
         managedServersEnabled: true,
@@ -667,7 +667,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
       optionsSourceId: 'sessions.spawn.mcp_servers.preview',
       agentId: 'claude',
       machineId: 'machine-1',
-      path: '/repo',
+      directory: '/repo ',
     });
 
     expect(deps.sessionsSpawnProfilesList).toHaveBeenCalledWith({
@@ -683,7 +683,7 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(deps.sessionsSpawnMcpServersPreview).toHaveBeenCalledWith({
       agentId: 'claude',
       machineId: 'machine-1',
-      path: '/repo',
+      directory: '/repo ',
     });
   });
 
