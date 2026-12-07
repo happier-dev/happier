@@ -1,4 +1,5 @@
 import { createConversationOutwardDeliverySupervisorRuntime } from './outwardDeliverySupervisorRuntime.js';
+import type { PluginMachineExecutionRoutingV1 } from '@happier-dev/plugin-sdk/actions';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
@@ -335,7 +336,10 @@ type DiscoveredBindingStateRow = Readonly<{
   connectionId: string;
 }>;
 
-async function readCurrentBindings(context: BackgroundServiceContext): Promise<Readonly<{
+async function readCurrentBindings(
+  context: BackgroundServiceContext,
+  readCycleRouting?: () => Promise<PluginMachineExecutionRoutingV1 | null>,
+): Promise<Readonly<{
   bindingIds: readonly string[];
   discoveredRows: ReadonlyMap<string, DiscoveredBindingStateRow>;
 }>> {
@@ -371,6 +375,9 @@ async function readCurrentBindings(context: BackgroundServiceContext): Promise<R
   // Each effect reads current placement at its own authority boundary.
   const placedConnections = new Map<string, NonNullable<ReturnType<typeof asChannelStateRow>>>();
   const candidates = [...connectionIds];
+  const cycleRouting = candidates.length > 0 && readCycleRouting !== undefined
+    ? await readCycleRouting()
+    : undefined;
   for (let start = 0; start < candidates.length && !context.signal.aborted; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
     const page = await collection.query({
       index: CHANNEL_STATE_INDEX_ID.byKind,
@@ -384,7 +391,7 @@ async function readCurrentBindings(context: BackgroundServiceContext): Promise<R
       if (row === undefined) continue;
       const connection = readConversationConnectionUpdateRow({ row, connectionId: row.rowId });
       if (connection.lifecycle.enabled && connection.lifecycle.deletionState === 'none'
-        && await hasCurrentConversationExecutionPlacement(context, connection.transportOrigin)) {
+        && await hasCurrentConversationExecutionPlacement(context, connection.transportOrigin, cycleRouting)) {
         placedConnections.set(row.rowId, row);
       }
     }
@@ -466,11 +473,22 @@ export async function runConversationOutwardDeliveryCycle(
   };
   const stateCollection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
   const deliveriesCollection = requireChannelsAccountStorage(context).collection(CHANNEL_DELIVERIES_COLLECTION);
+  // Lazily resolve this daemon invocation's own execution routing once for the
+  // duration of this cycle; never retained across wakes.
+  let cycleRoutingPromise: Promise<PluginMachineExecutionRoutingV1 | null> | undefined;
+  const readCycleRouting = (): Promise<PluginMachineExecutionRoutingV1 | null> => {
+    if (cycleRoutingPromise === undefined) {
+      cycleRoutingPromise = Promise.resolve(
+        context.services.actions?.getCurrentExecutionRouting?.({ signal: context.signal }) ?? null,
+      ).then((routing) => routing ?? null);
+    }
+    return cycleRoutingPromise;
+  };
   if (input.runDeleteFinalization !== false) {
     try {
       // Delete custody is settled before generic redrive so a retained ready row
       // cannot race into a provider effect after connection authority is gone.
-      if (await finalizeConversationConnectionDeletesForInvocation(context, input.observePendingIngress)) {
+      if (await finalizeConversationConnectionDeletesForInvocation(context, input.observePendingIngress, readCycleRouting)) {
         hasPendingDeletes = true;
         noteDeadline(now());
       }
@@ -492,10 +510,49 @@ export async function runConversationOutwardDeliveryCycle(
     signal: context.signal,
   });
 
+  const prefetchedRetainedConnections = new Map<string, NonNullable<ReturnType<typeof asChannelStateRow>> | null>();
+  const batchPrefetchConnections = async (connectionIds: ReadonlySet<string>): Promise<Map<string, NonNullable<ReturnType<typeof asChannelStateRow>> | null>> => {
+    const result = new Map<string, NonNullable<ReturnType<typeof asChannelStateRow>> | null>();
+    const ids = [...connectionIds];
+    if (ids.length === 0) return result;
+    if (ids.length === 1) {
+      const onlyId = ids[0]!;
+      const row = asChannelStateRow(await stateCollection.get(onlyId, { signal: context.signal })) ?? null;
+      result.set(onlyId, row);
+      return result;
+    }
+    for (let start = 0; start < ids.length && !context.signal.aborted; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
+      const chunk = ids.slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1);
+      const page = await stateCollection.query({
+        index: CHANNEL_STATE_INDEX_ID.byKind,
+        prefixes: chunk.map(connectionId => [CHANNEL_STATE_RECORD_KIND.connection, connectionId]),
+        order: 'asc',
+        limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+      }, { signal: context.signal });
+      for (const stored of page.rows) {
+        const row = asChannelStateRow(stored);
+        if (row !== undefined) result.set(row.rowId, row);
+      }
+      for (const id of chunk) {
+        if (!result.has(id)) result.set(id, null);
+      }
+    }
+    return result;
+  };
+
   const redriveRetainedDelivery = async (
     record: ConversationOutwardDeliveryRecord,
   ): Promise<void> => {
-    if (!await isConversationConnectionPlacedForInvocation(context, record.obligation.connectionId)) return;
+    const prefetched = prefetchedRetainedConnections.has(record.obligation.connectionId)
+      ? prefetchedRetainedConnections.get(record.obligation.connectionId)
+      : undefined;
+    if (prefetched === null) return;
+    if (!await isConversationConnectionPlacedForInvocation(
+      context,
+      record.obligation.connectionId,
+      prefetched,
+      await readCycleRouting(),
+    )) return;
     if (hasPendingConversationThreadBinding(record.custody)) {
       if (!await finishStartedConversationBinding({ record, store: deliveryStore, context })) {
         noteDeadline(now() + RECONCILIATION_INTERVAL_MS);
@@ -598,8 +655,10 @@ export async function runConversationOutwardDeliveryCycle(
         if (scanned.nextRetryAt !== undefined || scanned.nextCursor !== undefined) {
           hasPendingRetainedDeliveries = true;
         }
+        const retainedConnectionIds = new Set<string>();
         for (const record of scanned.records) {
           if (context.signal.aborted) return cycleResult();
+          retainedConnectionIds.add(record.obligation.connectionId);
           if (record.obligation.source.kind === 'permissionWait') {
             // A permission-wait can be redriven only after the generic Permission
             // owner confirms its exact source tuple on this wake.
@@ -620,6 +679,10 @@ export async function runConversationOutwardDeliveryCycle(
             retainedDeliveriesByBindingId.set(bindingId, records);
           }
         }
+        if (retainedConnectionIds.size >= 2) {
+          const fetched = await batchPrefetchConnections(retainedConnectionIds);
+          for (const [id, row] of fetched) prefetchedRetainedConnections.set(id, row);
+        }
       }
     } catch (error) {
       // Storage/action availability is re-evaluated next wake from durable rows.
@@ -635,7 +698,7 @@ export async function runConversationOutwardDeliveryCycle(
     if (input.bindingIds !== undefined) {
       bindingIds = input.bindingIds;
     } else {
-      const discovered = await readCurrentBindings(context);
+      const discovered = await readCurrentBindings(context, readCycleRouting);
       bindingIds = discovered.bindingIds;
       discoveredRows = discovered.discoveredRows;
     }
@@ -678,10 +741,11 @@ export async function runConversationOutwardDeliveryCycle(
       }
       return;
     }
-    if (!await isConversationConnectionPlacedForInvocation(
+    if (discovered === undefined && !await isConversationConnectionPlacedForInvocation(
       context,
       source.source.connectionId,
       source.connectionRow as never,
+      await readCycleRouting(),
     )) return;
     if (source.bindingRow !== undefined) {
       admittedBindings.set(bindingId, {
@@ -786,7 +850,12 @@ export async function runConversationOutwardDeliveryCycle(
       // Snapshot admission already proved a complete exact-source read. Attempted
       // or ambiguous effects retain their ordinary custody truth.
       if (!isUnattemptedPermissionWait(record)
-        || !await isConversationConnectionPlacedForInvocation(context, record.obligation.connectionId)) continue;
+        || !await isConversationConnectionPlacedForInvocation(
+          context,
+          record.obligation.connectionId,
+          prefetchedRetainedConnections.get(record.obligation.connectionId) ?? undefined,
+          await readCycleRouting(),
+        )) continue;
       try {
         const result = await redriveConversationOutwardDelivery({
           store: deliveryStore,
@@ -829,7 +898,7 @@ export async function runConversationOutwardDeliveryCycle(
       const bindingRow = admitted?.bindingRow ?? asChannelStateRow(await stateCollection.get(bindingId, { signal: context.signal }));
       const connectionId = admitted?.connectionId ?? (bindingRow === undefined ? undefined : bindingConnectionIdFromRow(bindingRow.value, bindingId));
       if (bindingRow === undefined || connectionId === undefined
-        || (admitted === undefined && !await isConversationConnectionPlacedForInvocation(context, connectionId))) return;
+        || (admitted === undefined && !await isConversationConnectionPlacedForInvocation(context, connectionId, undefined, await readCycleRouting()))) return;
       const batchConnectionsById = new Map<string, Readonly<{
         placed: boolean;
         row: Awaited<ReturnType<typeof stateCollection.get>>;
@@ -845,7 +914,7 @@ export async function runConversationOutwardDeliveryCycle(
         if (batchConnection === undefined) {
           const freshConnectionRow = await stateCollection.get(projection.binding.connectionId, { signal: context.signal });
           const placed = freshConnectionRow !== null
-            && await isConversationConnectionPlacedForInvocation(context, projection.binding.connectionId, freshConnectionRow);
+            && await isConversationConnectionPlacedForInvocation(context, projection.binding.connectionId, freshConnectionRow, await readCycleRouting());
           batchConnection = { placed, row: freshConnectionRow };
           batchConnectionsById.set(projection.binding.connectionId, batchConnection);
         }
@@ -1041,6 +1110,9 @@ export async function runConversationOutwardDeliveryCycle(
       }
       if (scanned.records.length > 0) {
         const retirementRecords: ConversationOutwardDeliveryRecord[] = [];
+        const uniqueConnectionIds = new Set(scanned.records.map(record => record.obligation.connectionId));
+        const prefetchedConnections = await batchPrefetchConnections(uniqueConnectionIds);
+        const cycleRouting = await readCycleRouting();
         const connectionPlacement = new Map<string, boolean>();
         for (const record of scanned.records) {
           // The scanner has already proved terminal eligibility and the
@@ -1049,8 +1121,8 @@ export async function runConversationOutwardDeliveryCycle(
           const connectionId = record.obligation.connectionId;
           let placed = connectionPlacement.get(connectionId);
           if (placed === undefined) {
-            const connection = await stateCollection.get(connectionId, { signal: context.signal });
-            placed = connection === null || await isConversationConnectionPlacedForInvocation(context, connectionId, connection);
+            const connection = prefetchedConnections.get(connectionId) ?? null;
+            placed = connection === null || await isConversationConnectionPlacedForInvocation(context, connectionId, connection, cycleRouting);
             connectionPlacement.set(connectionId, placed);
           }
           if (placed) retirementRecords.push(record);

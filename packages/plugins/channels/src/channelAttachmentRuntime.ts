@@ -97,15 +97,35 @@ async function fetchChannelFiles(values: readonly ChannelFileValueV1[], connecti
 /** Sharing lasts only for this consuming operation, never across queued/replayed inputs. */
 function operationFiles(values: readonly ChannelFileValueV1[], context: PluginInvocationContext) {
   const key = (value: ChannelFileValueV1) => JSON.stringify([value.connectionId, value.connectionAuthorityEpoch, value.messageId]);
+  const grouped = new Map<string, ChannelFileValueV1[]>();
+  for (const value of values) {
+    const identity = key(value);
+    const bucket = grouped.get(identity);
+    if (bucket === undefined) grouped.set(identity, [value]);
+    else bucket.push(value);
+  }
   const pending = new Map<string, ReturnType<typeof fetchChannelFiles>>();
   return async (value: ChannelFileValueV1, connection: Awaited<ReturnType<typeof readAttachmentConnection>>) => {
     const identity = key(value);
     let fetched = pending.get(identity);
     if (!fetched) {
-      fetched = fetchChannelFiles(values.filter(file => key(file) === identity), connection, context);
+      fetched = fetchChannelFiles(grouped.get(identity) ?? [value], connection, context);
       pending.set(identity, fetched);
     }
     return (await fetched).get(value.descriptor.attachmentId)!;
+  };
+}
+
+function operationConnections(context: PluginInvocationContext) {
+  const pending = new Map<string, ReturnType<typeof readAttachmentConnection>>();
+  return (value: ChannelFileValueV1) => {
+    const key = `${value.connectionId}\0${value.connectionAuthorityEpoch}`;
+    let read = pending.get(key);
+    if (read === undefined) {
+      read = readAttachmentConnection(value, context);
+      pending.set(key, read);
+    }
+    return read;
   };
 }
 
@@ -115,10 +135,11 @@ export async function readChannelFileInputs(
 ): Promise<readonly Readonly<{ key: string; descriptor: ChannelFileValueV1['descriptor']; bytes: Uint8Array }>[]> {
   const values = attachments.map(attachment => ChannelFileValueV1Schema.parse(attachment.value.value));
   const fetch = operationFiles(values, context);
+  const readConnection = operationConnections(context);
   const files = [];
   for (const [index, value] of values.entries()) {
     context.signal.throwIfAborted();
-    const connection = await readAttachmentConnection(value, context);
+    const connection = await readConnection(value);
     files.push({ key: attachments[index]!.value.key, descriptor: value.descriptor, bytes: await fetch(value, connection) });
   }
   return files;
@@ -133,17 +154,18 @@ export async function prepareChannelFileSessionInput(input: Readonly<{
   const sections = [input.text];
   const values = input.attachments.map(attachment => ChannelFileValueV1Schema.parse(attachment.value.value))
     .filter(value => attachmentMime(value.descriptor.mediaType).startsWith('text/') || attachmentMime(value.descriptor.mediaType) === 'application/pdf');
+  if (values.length === 0) return { text: input.text };
   const fetch = operationFiles(values, context);
+  const readConnection = operationConnections(context);
   const session = await context.services.sessions.get(input.sessionId, { signal: context.signal });
   const summary = await session?.summary({ signal: context.signal });
   for (const value of values) {
     context.signal.throwIfAborted();
     const mime = attachmentMime(value.descriptor.mediaType);
     if (!mime.startsWith('text/') && mime !== 'application/pdf') continue;
-    const connection = await readAttachmentConnection(value, context);
+    const connection = await readConnection(value);
     if (summary?.machineId === connection.transportOrigin.machineId) continue;
     const text = await inlineText(await fetch(value, connection), value.descriptor.mediaType);
-    await readAttachmentConnection(value, context);
     context.signal.throwIfAborted();
     if (text !== undefined) sections.push(attachmentContext(value, { text }));
   }
@@ -158,22 +180,34 @@ async function resolveChannelFiles(
     code: 'channels_attachment_session_required', message: 'Attachment dispatch requires its host-stamped Session',
   });
   const results: ComposerAttachmentResolveResultV1['attachments'][number][] = [];
-  const fetch = operationFiles(request.attachments.map(attachment => ChannelFileValueV1Schema.parse(attachment.value)), context);
-  for (const attachment of request.attachments) {
+  const parsedValues = request.attachments.map(attachment => ChannelFileValueV1Schema.parse(attachment.value));
+  const fetch = operationFiles(parsedValues, context);
+  const readConnection = operationConnections(context);
+  let sessionPromise: Promise<Readonly<{ session: SessionHandle; summary: Awaited<ReturnType<SessionHandle['summary']>> }>> | undefined;
+  const readSessionOnce = () => {
+    if (sessionPromise === undefined) {
+      sessionPromise = (async () => {
+        const session = await context.services.sessions.get(request.sessionId, { signal: context.signal });
+        if (!session) throw new PluginError({ code: 'channels_attachment_session_unavailable', message: 'The Session is unavailable', retryable: true });
+        const summary = await session.summary({ signal: context.signal });
+        return { session, summary };
+      })();
+    }
+    return sessionPromise;
+  };
+  for (let index = 0; index < request.attachments.length; index += 1) {
+    const attachment = request.attachments[index]!;
+    const value = parsedValues[index]!;
     try {
       context.signal.throwIfAborted();
-      const value = ChannelFileValueV1Schema.parse(attachment.value);
-      const connection = await readAttachmentConnection(value, context);
-      const session = await context.services.sessions.get(request.sessionId, { signal: context.signal });
-      if (!session) throw new PluginError({ code: 'channels_attachment_session_unavailable', message: 'The Session is unavailable', retryable: true });
-      const summary = await session.summary({ signal: context.signal });
+      const connection = await readConnection(value);
+      const { session, summary } = await readSessionOnce();
       const sameMachine = summary.machineId === connection.transportOrigin.machineId;
       let file: Awaited<ReturnType<SessionHandle['materializeAttachment']>> | undefined;
       let text: string | undefined;
       if (sameMachine) {
         const bytes = await fetch(value, connection);
         text = await inlineText(bytes, value.descriptor.mediaType);
-        await readAttachmentConnection(value, context);
         context.signal.throwIfAborted();
         const directory = createSecureTempDirectorySync({ prefix: 'channel-attachments' });
         try {

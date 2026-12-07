@@ -1,4 +1,5 @@
 import { isPluginError, PluginError, readPluginErrorRequestIdV1, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
 import { SessionIdSchema } from '@happier-dev/plugin-sdk/sessions';
 import type { PluginAccountStorageConsumerContext } from '@happier-dev/plugin-sdk/storage';
 import { formatConversationPullRequestUrlV1, SessionPullRequestBindingInputV1Schema, type SessionPullRequestBindingInputV1,
@@ -69,14 +70,39 @@ export async function selectSessionPullRequestRelations(
   };
   const links: Array<Extract<SessionPullRequestBindingResultV1, { kind: 'relations' }>['links'][number]> = [];
   // The exact membership selector shares Collection paging across the admitted set.
-  for (const { row, binding } of await readSessionPullRequestBindingRows({ collection, ...selection, signal: context.signal })) {
+  const bindingRows = await readSessionPullRequestBindingRows({ collection, ...selection, signal: context.signal });
+  const uniqueConnectionIds = new Set<string>();
+  for (const { binding } of bindingRows) uniqueConnectionIds.add(binding.connectionId);
+  const connectionRowsById = new Map<string, StateRow>();
+  if (uniqueConnectionIds.size === 1) {
+    const [onlyConnectionId] = uniqueConnectionIds;
+    if (onlyConnectionId !== undefined) {
+      const witness = await collection.get(onlyConnectionId, { signal: context.signal });
+      if (witness !== null) connectionRowsById.set(onlyConnectionId, witness as StateRow);
+    }
+  } else if (uniqueConnectionIds.size >= 2) {
+    const candidates = [...uniqueConnectionIds];
+    for (let start = 0; start < candidates.length && !context.signal.aborted; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
+      const chunk = candidates.slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1);
+      const page = await collection.query({
+        index: CHANNEL_STATE_INDEX_ID.byKind,
+        prefixes: chunk.map((id) => [CHANNEL_STATE_RECORD_KIND.connection, id]),
+        order: 'asc',
+        limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+      }, { signal: context.signal });
+      for (const witness of page.rows) {
+        connectionRowsById.set(witness.rowId, witness as StateRow);
+      }
+    }
+  }
+  for (const { row, binding } of bindingRows) {
     connectionIds.add(binding.connectionId);
     const sessionId = binding.target.kind === 'session' ? binding.target.sessionId : binding.target.kind === 'automation' ? binding.target.scopedTrigger?.sessionId : undefined;
     const pullRequest = binding.target.kind === 'session' ? binding.target.pullRequestLink : binding.target.kind === 'automation' ? binding.target.scopedTrigger?.pullRequest : undefined;
     let matching = connections.get(binding.connectionId);
     if (matching === undefined) {
       try {
-        const witness = await collection.get(binding.connectionId, { signal: context.signal });
+        const witness = connectionRowsById.get(binding.connectionId) ?? null;
         if (witness === null) throw pluginError('channels_pr_link_connection_missing', 'A retained PR link has no verifiable connection.', true);
         matching = matches(witness);
       } catch (error) {

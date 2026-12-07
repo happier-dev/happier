@@ -10,7 +10,12 @@ import { EmailTransportsContributionProtocolV1 as protocol, EmailTransportConnec
 import { EMAIL_CHANNEL_PLUGIN_ID } from '../../constants.js';
 import { assertEmailCoreCaller } from '../../transportInvocation.js';
 import { createImapSmtpTransport } from './client.js';
-import { IMAP_SMTP_CONNECTED_ACCOUNT_ID, IMAP_SMTP_CREDENTIAL_PURPOSE, IMAP_SMTP_ENVIRONMENT_KEY } from './connectedAccount.js';
+import {
+  IMAP_SMTP_CONNECTED_ACCOUNT_ID,
+  IMAP_SMTP_CREDENTIAL_PURPOSE,
+  IMAP_SMTP_ENVIRONMENT_KEY,
+  invalidateCachedMicrosoftAppOnlyToken,
+} from './connectedAccount.js';
 import { EmailCredentialError } from './credentials.js';
 
 export { IMAP_SMTP_CONNECTED_ACCOUNT_ID, IMAP_SMTP_CREDENTIAL_PURPOSE, IMAP_SMTP_ENVIRONMENT_KEY,
@@ -41,7 +46,11 @@ async function selectedTransport(input: EmailTransportConnectionInputV1, context
     const encoded = materialized.kind === 'environment' ? materialized.env[IMAP_SMTP_ENVIRONMENT_KEY] : undefined;
     if (!encoded) return { kind: 'notReady', reason: 'credentialInvalid' } as const;
     const value: unknown = JSON.parse(encoded);
-    return { transport: createImapSmtpTransport(accountReader.parse(value), undefined, context.services.logger) };
+    const parsedAccount = accountReader.parse(value);
+    return {
+      transport: createImapSmtpTransport(parsedAccount, undefined, context.services.logger),
+      accessToken: 'accessToken' in parsedAccount.auth ? parsedAccount.auth.accessToken : undefined,
+    };
   } catch (error) {
     return classifyConversationProviderMaterializationFailureV1(error, context.signal);
   }
@@ -56,6 +65,9 @@ async function invoke(input: EmailTransportConnectionInputV1, context: PluginInv
     rethrowConversationProviderLifecycleFailureV1(error, context.signal);
     const credentialInvalid = error && typeof error === 'object' && (
       ('authenticationFailed' in error && error.authenticationFailed === true) || ('code' in error && error.code === 'EAUTH'));
+    if (credentialInvalid && selected.accessToken !== undefined) {
+      invalidateCachedMicrosoftAppOnlyToken(selected.accessToken);
+    }
     return { kind: 'notReady', reason: error instanceof EmailCredentialError ? error.reason : credentialInvalid ? 'credentialInvalid' : 'network' } satisfies ConversationProviderFailureV1;
   }
 }

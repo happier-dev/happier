@@ -3,7 +3,11 @@ import {
   type PluginInvocationCaller,
   type PluginInvocationContext,
 } from '@happier-dev/plugin-sdk';
-import { arePluginMachineExecutionRoutingsEqual, getPluginMachineExecutionRouting } from '@happier-dev/plugin-sdk/actions';
+import {
+  arePluginMachineExecutionRoutingsEqual,
+  getPluginMachineExecutionRouting,
+  type PluginMachineExecutionRoutingV1,
+} from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1, type PluginCollectionQuery } from '@happier-dev/plugin-sdk/collections';
 import type {
   ConversationEndpointAudienceV1,
@@ -31,6 +35,7 @@ import { requireChannelsAccountStorage } from './requiredAccountStorage.js';
 import type { ConversationPairingManager } from './pairing.js';
 import { asChannelStateRow, readConversationConnectionUpdateRow, type ChannelStateRow } from './accountLocalBindingPolicy.js';
 import {
+  areConversationConnectionTransportOriginsEqual,
   getSelfStampedPluginCallerExecutionOrigin,
   getConversationConnectionExecutionRouting,
   type ConversationConnectionTransportOriginV1,
@@ -121,9 +126,12 @@ export function hasCurrentConversationTransportCaller(input: Readonly<{
 export async function hasCurrentConversationExecutionPlacement(
   context: Pick<PluginInvocationContext, 'services' | 'signal'>,
   transportOrigin: ConversationConnectionTransportOriginV1,
+  currentRouting?: PluginMachineExecutionRoutingV1 | null,
 ): Promise<boolean> {
   if (context.signal.aborted) return false;
-  const routing = await context.services.actions?.getCurrentExecutionRouting?.({ signal: context.signal });
+  const routing = currentRouting !== undefined
+    ? currentRouting
+    : await context.services.actions?.getCurrentExecutionRouting?.({ signal: context.signal });
   return routing != null && !context.signal.aborted && arePluginMachineExecutionRoutingsEqual(
     routing,
     getConversationConnectionExecutionRouting(transportOrigin, routing.pluginId),
@@ -135,13 +143,14 @@ export async function isConversationConnectionPlacedForInvocation(
   context: Pick<PluginInvocationContext, 'services' | 'signal'>,
   connectionId: string,
   storedConnection?: ChannelStateRow,
+  currentRouting?: PluginMachineExecutionRoutingV1 | null,
 ): Promise<boolean> {
   const stored = storedConnection ?? await requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION)
     .get(connectionId, { signal: context.signal });
   const row = asChannelStateRow(stored);
   if (row === undefined) return false;
   const connection = readConversationConnectionUpdateRow({ row, connectionId });
-  return await hasCurrentConversationExecutionPlacement(context, connection.transportOrigin);
+  return await hasCurrentConversationExecutionPlacement(context, connection.transportOrigin, currentRouting);
 }
 
 /**
@@ -231,24 +240,10 @@ function requiresFullSharedMessageContent(
  * through source setup. Caller placement is the gate; retained old-stop
  * disclosures grant or withhold no current transport authority.
  */
-function projectReconciliationSnapshotForCaller(
+function projectReconciliationSnapshotForVerifiedConnection(
   connection: ConversationReconciliationConnectionStateV1,
-  caller: PluginInvocationCaller | undefined,
-  bindingPolicies: readonly ConversationReconciliationBindingPolicyStateV1[],
-  pairing?: ConversationPairingManager,
-): ConversationProviderConnectionReconciliationSnapshotV1 | undefined {
-  if (
-    !hasCurrentConversationTransportCaller({
-      caller,
-      providerPluginId: connection.providerPluginId,
-      transportOrigin: connection.transportOrigin,
-    })
-  ) return undefined;
-
-  const derivedDemand = pairing?.requiresFullSharedMessageContent(connection.connectionId) === true || requiresFullSharedMessageContent(
-    connection.connectionId,
-    bindingPolicies,
-  );
+  derivedDemand: boolean,
+): ConversationProviderConnectionReconciliationSnapshotV1 {
   if (connection.deletionState === 'none') return {
     v: connection.v,
     connectionId: connection.connectionId,
@@ -273,6 +268,27 @@ function projectReconciliationSnapshotForCaller(
     deletionState: connection.deletionState,
     requiresFullSharedMessageContent: derivedDemand,
   };
+}
+
+function projectReconciliationSnapshotForCaller(
+  connection: ConversationReconciliationConnectionStateV1,
+  caller: PluginInvocationCaller | undefined,
+  bindingPolicies: readonly ConversationReconciliationBindingPolicyStateV1[],
+  pairing?: ConversationPairingManager,
+): ConversationProviderConnectionReconciliationSnapshotV1 | undefined {
+  if (
+    !hasCurrentConversationTransportCaller({
+      caller,
+      providerPluginId: connection.providerPluginId,
+      transportOrigin: connection.transportOrigin,
+    })
+  ) return undefined;
+
+  const derivedDemand = pairing?.requiresFullSharedMessageContent(connection.connectionId) === true || requiresFullSharedMessageContent(
+    connection.connectionId,
+    bindingPolicies,
+  );
+  return projectReconciliationSnapshotForVerifiedConnection(connection, derivedDemand);
 }
 
 function reconciliationSnapshotMap(
@@ -392,15 +408,33 @@ export function listConversationProviderConnectionsForCaller(input: Readonly<{
   bindingPolicies: readonly ConversationReconciliationBindingPolicyStateV1[];
   pairing?: ConversationPairingManager;
 }>): ConversationProviderConnectionsSnapshotV1 {
+  const caller = input.caller;
+  if (caller?.kind !== 'plugin') return reconciliationSnapshotMap([]);
+  const origin = getSelfStampedPluginCallerExecutionOrigin(caller);
+  if (origin === undefined) return reconciliationSnapshotMap([]);
+  const callerRouting = getPluginMachineExecutionRouting(origin);
+
+  const fullSharedContentConnectionIds = new Set<string>();
+  for (const binding of input.bindingPolicies) {
+    if (
+      binding.enabled
+      && binding.endpointAudience === 'shared'
+      && (binding.inputMode === 'addressedMessages' || binding.inputMode === 'allAllowedMessages')
+    ) {
+      fullSharedContentConnectionIds.add(binding.connectionId);
+    }
+  }
+
   const snapshots: ConversationProviderConnectionReconciliationSnapshotV1[] = [];
   for (const connection of input.connections) {
-    const snapshot = projectReconciliationSnapshotForCaller(
-      connection,
-      input.caller,
-      input.bindingPolicies,
-      input.pairing,
-    );
-    if (snapshot !== undefined) snapshots.push(snapshot);
+    if (
+      connection.providerPluginId !== caller.pluginId
+      || connection.providerPluginId !== callerRouting.pluginId
+      || !areConversationConnectionTransportOriginsEqual(callerRouting, connection.transportOrigin)
+    ) continue;
+    const derivedDemand = input.pairing?.requiresFullSharedMessageContent(connection.connectionId) === true
+      || fullSharedContentConnectionIds.has(connection.connectionId);
+    snapshots.push(projectReconciliationSnapshotForVerifiedConnection(connection, derivedDemand));
   }
   return reconciliationSnapshotMap(snapshots);
 }

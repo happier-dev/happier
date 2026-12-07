@@ -1,10 +1,11 @@
+import { createHash } from 'node:crypto';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, type ConnectedAccountAuthenticationContext,
   type ConnectedAccountAuthCompletionResult, type ConnectedAccountHealthResult,
   type ConnectedAccountManualCompletion, type ConnectedAccountReadContext,
   type ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import { normalizeEmailAddress } from '../../email/address.js';
 import { createImapSmtpTransport, type ImapSmtpAccount } from './client.js';
-import { EmailCredentialError, requestMicrosoftAppOnlyToken } from './credentials.js';
+import { EmailCredentialError, requestMicrosoftAppOnlyTokenGrant, type MicrosoftAppOnlyTokenGrant } from './credentials.js';
 import { isResendApiKey, RESEND_API_KEY_ENVIRONMENT_KEY, RESEND_API_KEY_FIELD, RESEND_API_KEY_PATTERN } from '../resend/credentials.js';
 
 export const IMAP_SMTP_CONNECTED_ACCOUNT_ID = 'email-imap-smtp';
@@ -47,13 +48,137 @@ function accountConfiguration(context: AccountContext): Omit<ImapSmtpAccount, 'a
     ...(typeof values.tlsCaPem === 'string' ? { tlsCaPem: values.tlsCaPem } : {}) };
 }
 
-async function authenticate(mode: AuthenticationMode, fields: Readonly<Record<string, string>>, context: AccountContext, signal: AbortSignal): Promise<ImapSmtpAccount> {
+type CachedMicrosoftToken = Readonly<{ accessToken: string; refreshAfterMs: number }>;
+type InFlightMicrosoftToken = {
+  promise: Promise<MicrosoftAppOnlyTokenGrant>;
+  controller: AbortController;
+  waiters: number;
+};
+
+const MAX_CACHED_MICROSOFT_TOKENS = 64;
+const MAX_REFRESH_LEEWAY_MS = 60_000;
+const cachedMicrosoftTokens = new Map<string, CachedMicrosoftToken>();
+const inFlightMicrosoftTokens = new Map<string, InFlightMicrosoftToken>();
+
+function microsoftTokenCacheKey(application: Readonly<{ tenantId: string; clientId: string; clientSecret: string }>): string {
+  return createHash('sha256')
+    .update(`${application.tenantId}\0${application.clientId}\0${application.clientSecret}`)
+    .digest('hex');
+}
+
+function storeCachedMicrosoftToken(key: string, grant: MicrosoftAppOnlyTokenGrant, issuedAtMs: number): void {
+  if (grant.expiresInSeconds === null || grant.expiresInSeconds <= 0) return;
+  const ttlMs = grant.expiresInSeconds * 1000;
+  const leewayMs = Math.min(MAX_REFRESH_LEEWAY_MS, Math.floor(ttlMs / 10));
+  const refreshAfterMs = issuedAtMs + ttlMs - leewayMs;
+  if (refreshAfterMs <= issuedAtMs) return;
+  cachedMicrosoftTokens.delete(key);
+  if (cachedMicrosoftTokens.size >= MAX_CACHED_MICROSOFT_TOKENS) {
+    const oldestKey = cachedMicrosoftTokens.keys().next().value;
+    if (oldestKey !== undefined) cachedMicrosoftTokens.delete(oldestKey);
+  }
+  cachedMicrosoftTokens.set(key, { accessToken: grant.accessToken, refreshAfterMs });
+}
+
+export function invalidateCachedMicrosoftAppOnlyToken(accessToken: string): void {
+  for (const [key, entry] of cachedMicrosoftTokens) {
+    if (entry.accessToken === accessToken) cachedMicrosoftTokens.delete(key);
+  }
+}
+
+function awaitWithSignal<T>(flight: InFlightMicrosoftToken, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(signal.reason ?? new Error('Aborted'));
+  }
+  flight.waiters += 1;
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const detach = () => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+      flight.waiters -= 1;
+      if (flight.waiters <= 0) flight.controller.abort(signal.reason);
+    };
+    const onAbort = () => {
+      detach();
+      reject(signal.reason ?? new Error('Aborted'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    flight.promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        flight.waiters -= 1;
+        resolve(value as unknown as T);
+      },
+      (error) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        flight.waiters -= 1;
+        reject(error);
+      },
+    );
+  });
+}
+
+async function resolveMicrosoftAppOnlyToken(
+  application: Readonly<{ tenantId: string; clientId: string; clientSecret: string }>,
+  http: AccountContext['services']['http'],
+  signal: AbortSignal,
+  bypassCache: boolean,
+): Promise<string> {
+  signal.throwIfAborted();
+  const key = microsoftTokenCacheKey(application);
+  const now = Date.now();
+  if (!bypassCache) {
+    const cached = cachedMicrosoftTokens.get(key);
+    if (cached !== undefined) {
+      if (now < cached.refreshAfterMs) return cached.accessToken;
+      cachedMicrosoftTokens.delete(key);
+    }
+    let flight = inFlightMicrosoftTokens.get(key);
+    if (flight === undefined) {
+      const controller = new AbortController();
+      const startedAt = now;
+      const promise = requestMicrosoftAppOnlyTokenGrant(application, http, controller.signal).then((grant) => {
+        storeCachedMicrosoftToken(key, grant, startedAt);
+        return grant;
+      }).finally(() => {
+        if (inFlightMicrosoftTokens.get(key) === flight) inFlightMicrosoftTokens.delete(key);
+      });
+      flight = { promise, controller, waiters: 0 };
+      inFlightMicrosoftTokens.set(key, flight);
+    }
+    const grant = await awaitWithSignal<MicrosoftAppOnlyTokenGrant>(flight, signal);
+    return grant.accessToken;
+  }
+  cachedMicrosoftTokens.delete(key);
+  const grant = await requestMicrosoftAppOnlyTokenGrant(application, http, signal);
+  storeCachedMicrosoftToken(key, grant, now);
+  return grant.accessToken;
+}
+
+async function authenticate(
+  mode: AuthenticationMode,
+  fields: Readonly<Record<string, string>>,
+  context: AccountContext,
+  signal: AbortSignal,
+  options?: Readonly<{ bypassTokenCache?: boolean }>,
+): Promise<ImapSmtpAccount> {
   const config = accountConfiguration(context);
   if (mode === 'password') {
     if (!fields.password) throw new EmailCredentialError('credentialInvalid');
     return { ...config, auth: { user: config.username, pass: fields.password } };
   }
-  const accessToken = await requestMicrosoftAppOnlyToken({ tenantId: fields.tenantId ?? '', clientId: fields.clientId ?? '', clientSecret: fields.clientSecret ?? '' }, context.services.http, signal);
+  const accessToken = await resolveMicrosoftAppOnlyToken(
+    { tenantId: fields.tenantId ?? '', clientId: fields.clientId ?? '', clientSecret: fields.clientSecret ?? '' },
+    context.services.http,
+    signal,
+    options?.bypassTokenCache === true,
+  );
   return { ...config, auth: { user: config.mailbox, accessToken } };
 }
 
@@ -74,7 +199,7 @@ async function complete(mode: AuthenticationMode, withResend: boolean, input: Co
     if (withResend && !isResendApiKey(resendKey)) {
       return { status: 'rejected', diagnostic: { code: 'email_resend_api_key_invalid', severity: 'error', message: 'Enter a Resend API key.' } };
     }
-    const account = await authenticate(mode, input.fields, context, signal);
+    const account = await authenticate(mode, input.fields, context, signal, { bypassTokenCache: true });
     await createImapSmtpTransport(account).connectionTest(signal);
     signal.throwIfAborted();
     // Only a verified login reaches the host's attempt credential store.
@@ -90,19 +215,24 @@ async function complete(mode: AuthenticationMode, withResend: boolean, input: Co
   }
 }
 
-async function readAccount(context: ConnectedAccountReadContext, signal: AbortSignal): Promise<ImapSmtpAccount> {
+async function readAccount(
+  context: ConnectedAccountReadContext,
+  signal: AbortSignal,
+  options?: Readonly<{ bypassTokenCache?: boolean }>,
+): Promise<ImapSmtpAccount> {
   const mode = await context.credentials.get('authenticationMode', { signal });
   if (mode !== 'password' && mode !== 'microsoft-app-only') throw new EmailCredentialError('credentialInvalid');
   const keys = mode === 'password' ? ['password'] : ['tenantId', 'clientId', 'clientSecret'];
+  const values = await Promise.all(keys.map((key) => context.credentials.get(key, { signal })));
   const fields: Record<string, string> = {};
-  for (const key of keys) fields[key] = await context.credentials.get(key, { signal }) ?? '';
-  return authenticate(mode, fields, context, signal);
+  for (let index = 0; index < keys.length; index += 1) fields[keys[index]!] = values[index] ?? '';
+  return authenticate(mode, fields, context, signal, options);
 }
 
 async function health(context: ConnectedAccountReadContext, options?: Readonly<{ signal?: AbortSignal }>): Promise<ConnectedAccountHealthResult> {
   const signal = options?.signal ?? context.signal;
   try {
-    const account = await readAccount(context, signal);
+    const account = await readAccount(context, signal, { bypassTokenCache: true });
     await createImapSmtpTransport(account).connectionTest(signal);
     return { status: 'connected', displayName: account.mailbox, scopes: [] };
   } catch (error) {

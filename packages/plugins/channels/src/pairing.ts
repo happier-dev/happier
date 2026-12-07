@@ -859,6 +859,15 @@ export function createConversationPairingManager(dependencies: Readonly<{
         })),
       };
     },
+    /** Connection IDs currently referenced by non-expired challenges or proposals. */
+    readActiveConnectionIds(): ReadonlySet<string> {
+      const observedAt = dependencies.now();
+      pruneExpiredAndPublish(observedAt);
+      const ids = new Set<string>();
+      for (const challenge of challengesById.values()) ids.add(challenge.connectionId);
+      for (const proposal of proposals.values()) ids.add(proposal.connectionId);
+      return ids;
+    },
     /** Unfinished shared proof needs message text before any binding exists. */
     requiresFullSharedMessageContent(connectionId: string): boolean {
       if (disposed) return false;

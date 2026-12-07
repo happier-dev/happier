@@ -6,11 +6,25 @@ export class EmailCredentialError extends Error {
   }
 }
 
-export async function requestMicrosoftAppOnlyToken(
+export type MicrosoftAppOnlyTokenGrant = Readonly<{
+  accessToken: string;
+  expiresInSeconds: number | null;
+}>;
+
+function parseExpiresInSeconds(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
+  if (typeof value === 'string' && /^[0-9]+$/.test(value.trim())) {
+    const parsed = Number(value.trim());
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return null;
+}
+
+export async function requestMicrosoftAppOnlyTokenGrant(
   application: Readonly<{ tenantId: string; clientId: string; clientSecret: string }>,
   http: Pick<HttpService, 'request'>,
   signal?: AbortSignal,
-): Promise<string> {
+): Promise<MicrosoftAppOnlyTokenGrant> {
   signal?.throwIfAborted();
   if (!/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(application.tenantId) || !application.clientId || !application.clientSecret) {
     throw new EmailCredentialError('invalidConfiguration');
@@ -27,5 +41,14 @@ export async function requestMicrosoftAppOnlyToken(
   catch { throw new EmailCredentialError('credentialInvalid'); }
   if (!value || typeof value !== 'object' || !('access_token' in value)
     || typeof value.access_token !== 'string' || !value.access_token.trim()) throw new EmailCredentialError('credentialInvalid');
-  return value.access_token;
+  const expiresInSeconds = 'expires_in' in value ? parseExpiresInSeconds(value.expires_in) : null;
+  return { accessToken: value.access_token, expiresInSeconds };
+}
+
+export async function requestMicrosoftAppOnlyToken(
+  application: Readonly<{ tenantId: string; clientId: string; clientSecret: string }>,
+  http: Pick<HttpService, 'request'>,
+  signal?: AbortSignal,
+): Promise<string> {
+  return (await requestMicrosoftAppOnlyTokenGrant(application, http, signal)).accessToken;
 }

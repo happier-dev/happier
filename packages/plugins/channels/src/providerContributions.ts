@@ -45,6 +45,124 @@ function hasCurrentPointProtocol(
     && contribution.protocol.version === point.protocol.version;
 }
 
+function isConversationProvidersPoint(point: Readonly<{
+  targetPluginId?: string;
+  id: string;
+  protocol: Readonly<{ id: string; version: number }>;
+}>): boolean {
+  return point.id === CONVERSATION_PROVIDERS_CONTRIBUTION_POINT_REF_V1.id
+    && point.protocol.id === CONVERSATION_PROVIDERS_CONTRIBUTION_POINT_REF_V1.protocol.id
+    && point.protocol.version === CONVERSATION_PROVIDERS_CONTRIBUTION_POINT_REF_V1.protocol.version;
+}
+
+/**
+ * Holds one live `observeForSelf` subscription for the Channels provider
+ * contribution point across a supervisor generation, caching the current
+ * snapshot until `onInvalidated` fires or a read rejects.
+ */
+export function createObservedProviderContributionsService(
+  targetedContributions: TargetedContributionsService | undefined,
+): Readonly<{
+  targetedContributions: TargetedContributionsService | undefined;
+  dispose(): void;
+}> {
+  if (targetedContributions === undefined) {
+    return { targetedContributions: undefined, dispose() {} };
+  }
+  type ProviderObservation = ReturnType<TargetedContributionsService['observeForSelf']>;
+  let sharedObservation: ProviderObservation | undefined;
+  let cachedSnapshot: Promise<TargetedContributionSnapshot<ChannelsProviderContributionV1>> | undefined;
+  let disposed = false;
+  const listeners = new Set<() => void>();
+
+  const invalidate = () => {
+    cachedSnapshot = undefined;
+    for (const listener of [...listeners]) listener();
+  };
+
+  const ensureObservation = (): ProviderObservation => {
+    if (sharedObservation === undefined) {
+      sharedObservation = targetedContributions.observeForSelf(
+        CONVERSATION_PROVIDERS_CONTRIBUTION_POINT_REF_V1,
+        { onInvalidated: invalidate },
+      );
+    }
+    return sharedObservation;
+  };
+
+  const readSharedSnapshot = (
+    options?: Readonly<{ signal?: AbortSignal }>,
+  ): Promise<TargetedContributionSnapshot<ChannelsProviderContributionV1>> => {
+    const signal = options?.signal;
+    if (signal?.aborted) {
+      return Promise.reject(signal.reason ?? new Error('Aborted'));
+    }
+    if (disposed) {
+      const obs = targetedContributions.observeForSelf(
+        CONVERSATION_PROVIDERS_CONTRIBUTION_POINT_REF_V1,
+        { onInvalidated: () => {} },
+      );
+      return obs.readCurrent(options).finally(() => obs.dispose()) as Promise<TargetedContributionSnapshot<ChannelsProviderContributionV1>>;
+    }
+    const observation = ensureObservation();
+    let pending = cachedSnapshot;
+    if (pending === undefined) {
+      const readPromise = (observation.readCurrent() as Promise<TargetedContributionSnapshot<ChannelsProviderContributionV1>>).catch((error) => {
+        if (cachedSnapshot === readPromise) cachedSnapshot = undefined;
+        throw error;
+      });
+      cachedSnapshot = readPromise;
+      pending = readPromise;
+    }
+    if (signal === undefined) return pending;
+    return new Promise<TargetedContributionSnapshot<ChannelsProviderContributionV1>>((resolve, reject) => {
+      const onAbort = () => reject(signal.reason ?? new Error('Aborted'));
+      signal.addEventListener('abort', onAbort, { once: true });
+      pending.then(
+        (value) => {
+          signal.removeEventListener('abort', onAbort);
+          if (signal.aborted) reject(signal.reason ?? new Error('Aborted'));
+          else resolve(value);
+        },
+        (error) => {
+          signal.removeEventListener('abort', onAbort);
+          reject(error);
+        },
+      );
+    });
+  };
+
+  const wrapped: TargetedContributionsService = {
+    ...targetedContributions,
+    observeForSelf<TContribution>(point: Parameters<TargetedContributionsService['observeForSelf']>[0] & Readonly<{ readonly __targetedContribution?: TContribution }>, options: Parameters<TargetedContributionsService['observeForSelf']>[1]) {
+      if (disposed || !isConversationProvidersPoint(point)) {
+        return targetedContributions.observeForSelf<TContribution>(point, options);
+      }
+      ensureObservation();
+      const listener = options.onInvalidated;
+      if (listener !== undefined) listeners.add(listener);
+      return {
+        readCurrent: (readOptions) => readSharedSnapshot(readOptions) as unknown as Promise<TargetedContributionSnapshot<TContribution>>,
+        dispose() {
+          if (listener !== undefined) listeners.delete(listener);
+        },
+      };
+    },
+  };
+
+  return {
+    targetedContributions: wrapped,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      cachedSnapshot = undefined;
+      listeners.clear();
+      sharedObservation?.dispose();
+      sharedObservation = undefined;
+    },
+  };
+}
+
 async function readCurrentProviderSnapshot(
   context: ProviderContributionReadContext,
 ): Promise<TargetedContributionSnapshot<ChannelsProviderContributionV1>> {

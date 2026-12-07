@@ -13,6 +13,7 @@ import {
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import * as conversationRows from '../conversationRows.js';
 import { renderSurface } from './channelsGlance.js';
 
 /**
@@ -435,5 +436,39 @@ describe('the Channels glance activity and loading', () => {
     const support = document.querySelector<HTMLElement>('[data-testid="channels-widget-row-support"]');
     await act(async () => { support?.click(); });
     expect(opened.map((open) => [viewName(open), open.subPath])).toEqual([['conversations', 'support']]);
+  });
+
+  it('re-renders only the two toggled column rows on conversation selection change (12 -> 2)', async () => {
+    const manyBindings = jsonResource({
+      bindings: Array.from({ length: 12 }, (_, i) => binding({
+        id: `conv-${String(i).padStart(2, '0')}`,
+        connectionId: 'dc-bot',
+        label: `channel-${String(i).padStart(2, '0')}`,
+      })),
+    }, 'd');
+    const column = await mountGlance({
+      view: 'column',
+      subPath: 'conv-00',
+      bindings: manyBindings,
+      openSurface: () => undefined,
+    });
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="channels-column-row-conv-00"]')).not.toBeNull();
+      expect(document.querySelector('[data-testid="channels-column-row-conv-01"]')).not.toBeNull();
+    });
+    const mountedRows = document.querySelectorAll('[data-testid^="channels-column-row-"]');
+    expect(mountedRows.length).toBeGreaterThanOrEqual(8);
+    expect(document.querySelector('[data-testid="channels-column-row-conv-00"]')?.getAttribute('aria-current')).toBe('page');
+
+    const activitySpy = vi.spyOn(conversationRows, 'channelsConversationActivity');
+    activitySpy.mockClear();
+
+    await act(async () => { await column.updatePageLocation('conv-01'); });
+
+    expect(document.querySelector('[data-testid="channels-column-row-conv-00"]')?.getAttribute('aria-current')).toBeNull();
+    expect(document.querySelector('[data-testid="channels-column-row-conv-01"]')?.getAttribute('aria-current')).toBe('page');
+    // Only conv-00 (deselected) and conv-01 (selected) re-render; all other mounted rows bail out.
+    expect(activitySpy).toHaveBeenCalledTimes(2);
+    activitySpy.mockRestore();
   });
 });

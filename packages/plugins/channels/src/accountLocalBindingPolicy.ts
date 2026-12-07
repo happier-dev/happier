@@ -658,7 +658,7 @@ export function hasConversationBindingDeliveryDemandChanged(
     || current.inputMode !== next.inputMode;
 }
 
-function projectConversationConnectionManagementRow(
+export function projectConversationConnectionManagementRow(
   row: ChannelStateRow,
 ): ConversationConnectionManagementRow {
   let current: ConversationConnectionUpdateRow;
@@ -1129,9 +1129,11 @@ export async function readConversationBindingManagementPage(input: Readonly<{
     const bindings: ConversationBindingManagementRow[] = [];
     assertCurrent(input);
     const page = await input.collection.query({
-      ...(input.sessionId === undefined
-        ? { index: CHANNEL_STATE_INDEX_ID.byKind, prefix: [CHANNEL_STATE_RECORD_KIND.binding] }
-        : conversationSessionBindingSelection(input.sessionId)),
+      ...(input.sessionId !== undefined
+        ? conversationSessionBindingSelection(input.sessionId)
+        : input.connectionId !== undefined
+          ? { index: CHANNEL_STATE_INDEX_ID.byConnectionKindV1, prefix: [input.connectionId, CHANNEL_STATE_RECORD_KIND.binding] }
+          : { index: CHANNEL_STATE_INDEX_ID.byKind, prefix: [CHANNEL_STATE_RECORD_KIND.binding] }),
       order: 'asc',
       limit: input.limit ?? PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
       ...(input.cursor === undefined ? {} : { cursor: input.cursor }),

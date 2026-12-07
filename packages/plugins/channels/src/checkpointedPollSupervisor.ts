@@ -13,6 +13,7 @@ import {
   CHANNEL_STATE_INDEX_ID,
   CHANNEL_STATE_RECORD_KIND,
 } from './collections.js';
+import { createObservedProviderContributionsService } from './providerContributions.js';
 import { requireChannelsAccountStorage } from './requiredAccountStorage.js';
 import {
   classifySupervisorFailure,
@@ -184,11 +185,28 @@ async function readCurrentConnections(
   const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
   const result: ConnectionDiscoveryRow[] = [];
   if (rowIds !== undefined) {
+    if (rowIds.size === 0) return result;
     // Mutation IDs can include rows outside the connection watch selector.
-    for (const rowId of rowIds) {
-      const row = await collection.get(rowId, { signal: context.signal });
+    if (rowIds.size === 1) {
+      const [onlyRowId] = rowIds;
+      const row = onlyRowId === undefined ? null : await collection.get(onlyRowId, { signal: context.signal });
       const connection = row === null ? undefined : projectConnectionSchedule(row);
       if (connection !== undefined) result.push(connection);
+      return result;
+    }
+    const candidates = [...rowIds];
+    for (let start = 0; start < candidates.length && !context.signal.aborted; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
+      const page = await collection.query({
+        index: CHANNEL_STATE_INDEX_ID.byKind,
+        prefixes: candidates.slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1)
+          .map(rowId => [CHANNEL_STATE_RECORD_KIND.connection, rowId]),
+        order: 'asc',
+        limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+      }, { signal: context.signal });
+      for (const row of page.rows) {
+        const connection = projectConnectionSchedule(row);
+        if (connection !== undefined) result.push(connection);
+      }
     }
     return result;
   }
@@ -317,9 +335,14 @@ export function createIngressSupervisor(
           context.services.logger.warn('[Channels] Account Collection requires an update', status);
           supervisorController.abort(error);
         });
-        context = { ...context, services: { ...context.services, storage: {
-          ...context.services.storage, account: access.storage,
-        } } };
+        const observedProviders = createObservedProviderContributionsService(context.services.targetedContributions);
+        observations.push(observedProviders);
+        context = { ...context, services: { ...context.services,
+          ...(observedProviders.targetedContributions === undefined ? {} : { targetedContributions: observedProviders.targetedContributions }),
+          storage: {
+            ...context.services.storage, account: access.storage,
+          },
+        } };
         const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
         // Only non-terminal due obligations (`due-at >= 0`) wake due-work;
         // terminal obligations omit `due-at` and must not wake the supervisor.

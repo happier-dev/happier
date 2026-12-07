@@ -8,19 +8,33 @@ import {
   CHANNEL_STATE_INDEX_ID,
   CHANNEL_STATE_RECORD_KIND,
 } from './collections.js';
-import { readConversationConnectionManagementRows } from './accountLocalBindingPolicy.js';
+import { projectConversationConnectionManagementRow } from './accountLocalBindingPolicy.js';
 import type { ConversationPairingManager } from './pairing.js';
 import { requireChannelsResourceAccountStorage } from './requiredAccountStorage.js';
+
+const EMPTY_CONNECTION_IDS: ReadonlySet<string> = new Set();
 
 async function readPairingResource(
   pairing: ConversationPairingManager,
   options: PluginDynamicResourceInvocationOptionsV1,
 ): Promise<string> {
-  const connectionRows = await readConversationConnectionManagementRows({
-    collection: requireChannelsResourceAccountStorage(options, 'pairing').collection(CHANNEL_STATE_COLLECTION),
-    signal: options.signal,
-  });
-  const accountConnectionIds = new Set(connectionRows.connections.map((connection) => connection.connectionId));
+  const activeConnectionIds = pairing.readActiveConnectionIds();
+  if (activeConnectionIds.size === 0) {
+    return JSON.stringify(pairing.readManagementProjection(EMPTY_CONNECTION_IDS));
+  }
+  const collection = requireChannelsResourceAccountStorage(options, 'pairing').collection(CHANNEL_STATE_COLLECTION);
+  const accountConnectionIds = new Set<string>();
+  const pages = await Promise.all([...activeConnectionIds].map((connectionId) => collection.query({
+    index: CHANNEL_STATE_INDEX_ID.byKind,
+    prefix: [CHANNEL_STATE_RECORD_KIND.connection, connectionId],
+    order: 'asc',
+    limit: 1,
+  }, { signal: options.signal })));
+  for (const page of pages) {
+    for (const row of page.rows) {
+      accountConnectionIds.add(projectConversationConnectionManagementRow(row).connectionId);
+    }
+  }
   return JSON.stringify(pairing.readManagementProjection(accountConnectionIds));
 }
 
@@ -42,12 +56,19 @@ export function createConversationPairingResourceRuntime(
     },
     observe(invalidate, options) {
       const accountStorage = requireChannelsResourceAccountStorage(options, 'pairing');
-      const pairingObservation = pairing.subscribe(invalidate);
+      const pairingObservation = pairing.subscribe(() => invalidate());
       const connectionObservation = accountStorage.collection(CHANNEL_STATE_COLLECTION).watch({
         index: CHANNEL_STATE_INDEX_ID.byKind,
         prefix: [CHANNEL_STATE_RECORD_KIND.connection],
         order: 'asc',
-      }, () => invalidate());
+      }, (notice) => {
+        const activeIds = pairing.readActiveConnectionIds();
+        if (activeIds.size === 0) return;
+        if (notice?.kind === 'changed' && notice.rowIds?.length && !notice.rowIds.some((id) => activeIds.has(id))) {
+          return;
+        }
+        invalidate();
+      });
       return {
         dispose() {
           pairingObservation.dispose();

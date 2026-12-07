@@ -291,12 +291,15 @@ async function readGuildPermissionEvidence(input: Readonly<{
   return load;
 }
 
+const DISCORD_ENDPOINT_PERMISSION_CONCURRENCY = 8;
+
 async function verifyCurrentDiscordEndpointPermissions(input: Readonly<{
   api: DiscordBotApi;
   botUserId: string;
   channel: DiscordKnownChannel;
   signal: AbortSignal;
   knownChannelsByChannelId?: ReadonlyMap<string, DiscordKnownChannel>;
+  missingParentChannelCache?: Map<string, Promise<DiscordKnownChannel | DiscordApiFailure | null>>;
   guildPermissionEvidenceCache?: Map<string, Promise<DiscordGuildPermissionEvidence | ConversationProviderFailureV1>>;
 }>): Promise<ConversationProviderFailureV1 | null> {
   if (input.channel.kind === 'direct') return null;
@@ -310,9 +313,16 @@ async function verifyCurrentDiscordEndpointPermissions(input: Readonly<{
       return invalidConfiguration('Discord did not return a parent channel for this thread target.');
     }
     const knownParent = input.knownChannelsByChannelId?.get(parentChannelId);
-    permissionChannel = knownParent !== undefined
-      ? knownParent
-      : await input.api.getChannel({ channelId: parentChannelId }, { signal: input.signal });
+    if (knownParent !== undefined) {
+      permissionChannel = knownParent;
+    } else {
+      let pendingParent = input.missingParentChannelCache?.get(parentChannelId);
+      if (pendingParent === undefined) {
+        pendingParent = input.api.getChannel({ channelId: parentChannelId }, { signal: input.signal });
+        input.missingParentChannelCache?.set(parentChannelId, pendingParent);
+      }
+      permissionChannel = await pendingParent;
+    }
   } else {
     permissionChannel = input.channel;
   }
@@ -478,34 +488,53 @@ export async function resolveDiscordHostEndpoint(input: unknown, context: Plugin
   if ('kind' in channels) return failureFromApi(channels);
   const channelsById = new Map(channels.map(channel => [createDiscordChannelEndpointId(channel.channelId), channel]));
   const knownChannelsByChannelId = new Map(channels.map(channel => [channel.channelId, channel]));
+  const missingParentChannelCache = new Map<string, Promise<DiscordKnownChannel | DiscordApiFailure | null>>();
   const guildPermissionEvidenceCache = new Map<string, Promise<DiscordGuildPermissionEvidence | ConversationProviderFailureV1>>();
   const candidates = resolveDiscordEndpointCandidates({
     query: request.query, knownChannels: channels,
     ...(request.kinds === undefined ? {} : { kinds: request.kinds }),
   });
+  const isExactIdQuery = /^[0-9]+$/.test(request.query.trim());
   const permittedCandidates: typeof candidates[number][] = [];
-  for (const candidate of candidates) {
-    const channel = channelsById.get(candidate.id)!;
-    const permissionFailure = await verifyCurrentDiscordEndpointPermissions({
+  for (let index = 0; index < candidates.length;) {
+    const wave: typeof candidates[number][] = [];
+    const waveGuildIds = new Set<string>();
+    const maxWaveLength = Math.max(1, MAX_CONVERSATION_RESOLUTION_CANDIDATES + 1 - permittedCandidates.length);
+    while (index < candidates.length && wave.length < maxWaveLength) {
+      const candidate = candidates[index]!;
+      const channel = channelsById.get(candidate.id)!;
+      const guildId = channel.guildId;
+      if (guildId !== undefined && !waveGuildIds.has(guildId) && waveGuildIds.size >= DISCORD_ENDPOINT_PERMISSION_CONCURRENCY) {
+        break;
+      }
+      if (guildId !== undefined) waveGuildIds.add(guildId);
+      wave.push(candidate);
+      index += 1;
+    }
+    const waveFailures = await Promise.all(wave.map((candidate) => verifyCurrentDiscordEndpointPermissions({
       api: ready.api,
       botUserId: ready.identity.botUserId,
-      channel,
+      channel: channelsById.get(candidate.id)!,
       signal: context.signal,
       knownChannelsByChannelId,
+      missingParentChannelCache,
       guildPermissionEvidenceCache,
-    });
-    if (permissionFailure !== null) {
-      // A name search can match channels the bot cannot use; other matches
-      // remain selectable. Exact-ID lookup keeps its actionable refusal.
-      if (!/^[0-9]+$/.test(request.query.trim()) && permissionFailure.reason === 'permissionMissing') continue;
-      return ConversationEndpointResolveResultV1Schema.parse(permissionFailure);
-    }
-    permittedCandidates.push(candidate);
-    if (permittedCandidates.length > MAX_CONVERSATION_RESOLUTION_CANDIDATES) {
-      return {
-        kind: 'notReady', reason: 'unsupported',
-        diagnostic: 'Too many Discord channels match. Narrow your search with a channel or thread name, or use its numeric ID.',
-      };
+    })));
+    for (let waveIndex = 0; waveIndex < wave.length; waveIndex += 1) {
+      const permissionFailure = waveFailures[waveIndex]!;
+      if (permissionFailure !== null) {
+        // A name search can match channels the bot cannot use; other matches
+        // remain selectable. Exact-ID lookup keeps its actionable refusal.
+        if (!isExactIdQuery && permissionFailure.reason === 'permissionMissing') continue;
+        return ConversationEndpointResolveResultV1Schema.parse(permissionFailure);
+      }
+      permittedCandidates.push(wave[waveIndex]!);
+      if (permittedCandidates.length > MAX_CONVERSATION_RESOLUTION_CANDIDATES) {
+        return {
+          kind: 'notReady', reason: 'unsupported',
+          diagnostic: 'Too many Discord channels match. Narrow your search with a channel or thread name, or use its numeric ID.',
+        };
+      }
     }
   }
   return ConversationEndpointResolveResultV1Schema.parse({

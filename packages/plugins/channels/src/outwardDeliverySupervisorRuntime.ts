@@ -8,7 +8,10 @@ import { createChannelsCollectionAccess } from './collectionUpdateRequired.js';
 import { classifySupervisorFailure, isInactiveSupervisorCollectionFailure } from './supervisorFailure.js';
 import { createSessionStatusProjection } from './sessionStatusProjection.js';
 import { publishSessionStatus } from './sessionStatusProviderAction.js';
-import { readCurrentProviderContributionForPersistedSelection } from './providerContributions.js';
+import {
+  createObservedProviderContributionsService,
+  readCurrentProviderContributionForPersistedSelection,
+} from './providerContributions.js';
 
 type Clock = NonNullable<ConversationOutwardDeliverySupervisorOptions['clock']>;
 
@@ -121,6 +124,24 @@ export function createConversationOutwardDeliverySupervisorRuntime(
     let hasPendingDeletes = false;
     let hasPendingRetainedDeliveries = false;
     let ownDeliveryWriteDepth = 0;
+    const ownDeliveryChangeCursors = new Set<number>();
+    const MAX_TRACKED_OWN_CURSORS = 256;
+    const recordOwnDeliveryChangeCursor = (cursor: number | undefined): void => {
+      if (typeof cursor !== 'number' || !Number.isSafeInteger(cursor)) return;
+      ownDeliveryChangeCursors.add(cursor);
+      if (ownDeliveryChangeCursors.size > MAX_TRACKED_OWN_CURSORS) {
+        const oldest = ownDeliveryChangeCursors.values().next().value;
+        if (oldest !== undefined) ownDeliveryChangeCursors.delete(oldest);
+      }
+    };
+    const isOwnDeliveryNotice = (notice: Readonly<{ kind: string; changeCursor?: number }> | undefined): boolean => {
+      if (ownDeliveryWriteDepth > 0) return true;
+      if (notice?.kind === 'changed' && typeof notice.changeCursor === 'number' && ownDeliveryChangeCursors.has(notice.changeCursor)) {
+        ownDeliveryChangeCursors.delete(notice.changeCursor);
+        return true;
+      }
+      return false;
+    };
     const invalidate = () => {
       discoveryInvalidated = true;
       wake.wake();
@@ -148,10 +169,22 @@ export function createConversationOutwardDeliverySupervisorRuntime(
                   ownDeliveryWriteDepth -= 1;
                 }
               },
+              async forget(...args: Parameters<typeof inner.forget>) {
+                ownDeliveryWriteDepth += 1;
+                try {
+                  return await inner.forget(...args);
+                } finally {
+                  ownDeliveryWriteDepth -= 1;
+                }
+              },
               async batch(...args: Parameters<typeof inner.batch>) {
                 ownDeliveryWriteDepth += 1;
                 try {
-                  return await inner.batch(...args);
+                  const result = await inner.batch(...args);
+                  if (result.status === 'updated') {
+                    recordOwnDeliveryChangeCursor(result.changeCursor);
+                  }
+                  return result;
                 } finally {
                   ownDeliveryWriteDepth -= 1;
                 }
@@ -159,9 +192,14 @@ export function createConversationOutwardDeliverySupervisorRuntime(
             };
           },
         };
-        context = { ...context, services: { ...context.services, storage: {
-          ...context.services.storage, account: wrappedAccount,
-        } } };
+        const observedProviders = createObservedProviderContributionsService(context.services.targetedContributions);
+        observations.push(observedProviders);
+        context = { ...context, services: { ...context.services,
+          ...(observedProviders.targetedContributions === undefined ? {} : { targetedContributions: observedProviders.targetedContributions }),
+          storage: {
+            ...context.services.storage, account: wrappedAccount,
+          },
+        } };
         const account = rawAccount;
         // Only structural changes require binding discovery. Input publication
         // uses its Session selector; projection-frontier writes are our output.
@@ -181,11 +219,11 @@ export function createConversationOutwardDeliverySupervisorRuntime(
         }));
         observations.push(account.collection(CHANNEL_DELIVERIES_COLLECTION).watch({
           index: CHANNEL_DELIVERIES_INDEX_ID.byTerminalUpdatedAt, prefix: [true], order: 'asc',
-        }, () => {
+        }, notice => {
           // A foreign terminal write (such as resolving an outcomeUnknown
           // delivery) may unblock a pending delete finalization. Our own
           // delivery settlements only wake retention when no deadline exists.
-          if (ownDeliveryWriteDepth === 0) {
+          if (!isOwnDeliveryNotice(notice)) {
             deleteFinalizationInvalidated = true;
             if (retentionSweep?.notBefore === undefined) retentionInvalidated = true;
             invalidate();
@@ -200,12 +238,12 @@ export function createConversationOutwardDeliverySupervisorRuntime(
           retentionInvalidated = true;
           invalidate();
         }));
-        // Watch only non-terminal deliveries and ignore synchronous own writes
-        // so claiming/settling a delivery does not self-wake the supervisor.
+        // Watch only non-terminal deliveries and ignore own writes so
+        // claiming/settling a delivery does not self-wake the supervisor.
         observations.push(account.collection(CHANNEL_DELIVERIES_COLLECTION).watch({
           index: CHANNEL_DELIVERIES_INDEX_ID.byRetryDue, prefix: [false], order: 'asc',
-        }, () => {
-          if (ownDeliveryWriteDepth > 0) return;
+        }, notice => {
+          if (isOwnDeliveryNotice(notice)) return;
           deliveryScanInvalidated = true;
           deleteFinalizationInvalidated = true;
           invalidate();

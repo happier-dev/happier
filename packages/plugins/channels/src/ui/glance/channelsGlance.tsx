@@ -97,26 +97,86 @@ function rowStatusLabel(row: ChannelsConversationIndexRow, t: Translate): string
   return undefined;
 }
 
-function ChannelsColumnRow(props: Readonly<{
+type SelectedBindingStore = Readonly<{
+  subscribe: (bindingId: string, listener: () => void) => () => void;
+  isSelected: (bindingId: string) => boolean;
+  setSelected: (bindingId: string | undefined) => void;
+}>;
+
+function createSelectedBindingStore(initial: string | undefined): SelectedBindingStore {
+  let current = initial;
+  const listenersByBindingId = new Map<string, Set<() => void>>();
+  return {
+    subscribe(bindingId, listener) {
+      let set = listenersByBindingId.get(bindingId);
+      if (set === undefined) {
+        set = new Set();
+        listenersByBindingId.set(bindingId, set);
+      }
+      set.add(listener);
+      return () => {
+        const existing = listenersByBindingId.get(bindingId);
+        if (existing === undefined) return;
+        existing.delete(listener);
+        if (existing.size === 0) listenersByBindingId.delete(bindingId);
+      };
+    },
+    isSelected(bindingId) {
+      return current === bindingId;
+    },
+    setSelected(next) {
+      if (current === next) return;
+      const previous = current;
+      current = next;
+      if (previous !== undefined) {
+        const listeners = listenersByBindingId.get(previous);
+        if (listeners !== undefined) for (const listener of [...listeners]) listener();
+      }
+      if (next !== undefined) {
+        const listeners = listenersByBindingId.get(next);
+        if (listeners !== undefined) for (const listener of [...listeners]) listener();
+      }
+    },
+  };
+}
+
+const SelectedBindingStoreContext = React.createContext<SelectedBindingStore | null>(null);
+
+function useIsBindingSelected(bindingId: string): boolean {
+  const store = React.useContext(SelectedBindingStoreContext);
+  const subscribe = React.useCallback(
+    (listener: () => void) => (store === null ? () => {} : store.subscribe(bindingId, listener)),
+    [store, bindingId],
+  );
+  const getSnapshot = React.useCallback(
+    () => (store === null ? false : store.isSelected(bindingId)),
+    [store, bindingId],
+  );
+  return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+const ChannelsColumnRow = React.memo(function ChannelsColumnRow(props: Readonly<{
   row: ChannelsConversationIndexRow;
-  selected: boolean;
+  locale: string;
   onOpen: (bindingId: string) => void;
 }>): React.ReactElement {
   const t = usePluginTranslation();
-  const { locale } = useSurfaceContext();
   const row = props.row;
+  const bindingId = row.binding.bindingId;
+  const selected = useIsBindingSelected(bindingId);
   const sessionId = row.binding.target.kind === 'session' ? row.binding.target.sessionId : undefined;
   const session = useMountedConversationSessionState(sessionId);
   const activity = channelsConversationActivity(session);
   // Work that needs the reader is the row's state; otherwise its end says when the Session last replied.
   const workNeedsYou = activity?.work !== undefined && activity.work.tone !== 'neutral' ? activity.work : undefined;
   const statusLabel = rowStatusLabel(row, t) ?? workNeedsYou?.word;
-  const time = activity?.preview?.kind === 'ready' ? formatConversationTime(activity.preview.createdAt, locale) : undefined;
+  const time = activity?.preview?.kind === 'ready' ? formatConversationTime(activity.preview.createdAt, props.locale) : undefined;
+  const onPress = React.useCallback(() => props.onOpen(bindingId), [props.onOpen, bindingId]);
   return (
     <NavigationList.Row
-      testID={`channels-column-row-${row.binding.bindingId}`}
+      testID={`channels-column-row-${bindingId}`}
       title={row.title}
-      selected={props.selected}
+      selected={selected}
       {...(time === undefined || statusLabel !== undefined ? {} : { detail: time })}
       {...(activity?.unread === true ? {
         accessibilityLabel: `${row.title}, ${t('plugins.channels.page.activityUnread', 'Unread')}`,
@@ -124,10 +184,10 @@ function ChannelsColumnRow(props: Readonly<{
       {...(statusLabel === undefined ? {} : {
         status: { kind: row.status?.kind === 'paused' ? 'paused' as const : 'attention' as const, label: statusLabel },
       })}
-      onPress={() => props.onOpen(row.binding.bindingId)}
+      onPress={onPress}
     />
   );
-}
+});
 
 type ChannelsColumnEntry = Readonly<{ kind: 'group'; group: ChannelsConversationIndexGroup; first: boolean }>
   | Readonly<{ kind: 'row'; row: ChannelsConversationIndexRow }>;
@@ -142,9 +202,9 @@ function isColumnRow(entry: ChannelsColumnEntry): boolean {
 
 function ChannelsColumn(props: Readonly<{
   snapshot: ChannelsConversationSnapshot;
-  subPath: string | undefined;
 }>): React.ReactElement {
   const t = usePluginTranslation();
+  const { locale } = useSurfaceContext();
   const providerName = useProviderName(t);
   const navigation = useOpenChannels();
   const [query, setQuery] = React.useState('');
@@ -153,7 +213,6 @@ function ChannelsColumn(props: Readonly<{
     () => buildChannelsConversationIndex({ bindings, connections, providerName, t }),
     [bindings, connections, providerName, t],
   );
-  const selectedBindingId = readChannelsPageLocation(props.subPath).bindingId;
   // A router's threads are listed on its own page, so only the rows the column shows count.
   const rowCount = groups.reduce((count, group) => count + group.rows.length, 0);
   const searchable = rowCount > CHANNELS_COLUMN_SEARCH_THRESHOLD;
@@ -168,10 +227,31 @@ function ChannelsColumn(props: Readonly<{
     ...group.rows.map((row): ChannelsColumnEntry => ({ kind: 'row', row })),
   ]), [visibleGroups]);
   const hasBots = connections.some((connection) => connection.deletionState === 'none');
+  const openLinkPage = React.useCallback(() => navigation.openPage('link'), [navigation.openPage]);
+  const headerAction = React.useMemo(() => (hasBots ? (
+    <IconButton
+      testID="channels-column-link"
+      accessibilityLabel={t('plugins.channels.column.link', 'Link a conversation')}
+      icon={<Icon name="add" size="small" tone="secondary" />}
+      onPress={openLinkPage}
+    />
+  ) : undefined), [hasBots, openLinkPage, t]);
+  const searchProp = React.useMemo(() => (searchable ? {
+    value: query,
+    onValueChange: setQuery,
+    label: t('plugins.channels.column.search', 'Search conversations'),
+    testID: 'channels-column-search',
+  } : null), [searchable, query, t]);
+  const footerProp = React.useMemo(() => ({
+    title: t('plugins.channels.column.botsAndConnections', 'Bots & connections'),
+    icon: 'settings' as const,
+    onPress: navigation.openSettings,
+    testID: 'channels-column-bots',
+  }), [navigation.openSettings, t]);
   const renderItem = React.useCallback((entry: ChannelsColumnEntry) => entry.kind === 'row' ? (
     <ChannelsColumnRow
       row={entry.row}
-      selected={entry.row.binding.bindingId === selectedBindingId}
+      locale={locale}
       onOpen={navigation.openConversation}
     />
   ) : (
@@ -185,7 +265,7 @@ function ChannelsColumn(props: Readonly<{
         status: { kind: 'attention' as const, label: entry.group.botAttention.label },
       })}
     />
-  ), [navigation.openConversation, providerName, selectedBindingId, t]);
+  ), [locale, navigation.openConversation, providerName, t]);
 
   return (
     <MountedConversationSessionsProvider>
@@ -193,26 +273,9 @@ function ChannelsColumn(props: Readonly<{
       testID="channels-column"
       titleKey="plugins.channels.page.title"
       title="Channels"
-      headerAction={hasBots ? (
-        <IconButton
-          testID="channels-column-link"
-          accessibilityLabel={t('plugins.channels.column.link', 'Link a conversation')}
-          icon={<Icon name="add" size="small" tone="secondary" />}
-          onPress={() => navigation.openPage('link')}
-        />
-      ) : undefined}
-      search={searchable ? {
-        value: query,
-        onValueChange: setQuery,
-        label: t('plugins.channels.column.search', 'Search conversations'),
-        testID: 'channels-column-search',
-      } : null}
-      footer={{
-        title: t('plugins.channels.column.botsAndConnections', 'Bots & connections'),
-        icon: 'settings',
-        onPress: navigation.openSettings,
-        testID: 'channels-column-bots',
-      }}
+      headerAction={headerAction}
+      search={searchProp}
+      footer={footerProp}
       items={entries}
       keyForItem={columnEntryKey}
       isItemRow={isColumnRow}
@@ -374,38 +437,50 @@ function ChannelsHomeWidget(props: Readonly<{ snapshot: ChannelsConversationSnap
   );
 }
 
-type GlanceView = Readonly<{ kind: 'column'; subPath: string | undefined } | { kind: 'widget' }>;
+type GlanceKind = 'column' | 'widget';
 
-function GlanceBody(props: Readonly<{ view: GlanceView; snapshot: ChannelsConversationSnapshot }>): React.ReactElement {
-  return props.view.kind === 'widget'
+function GlanceBody(props: Readonly<{ kind: GlanceKind; snapshot: ChannelsConversationSnapshot }>): React.ReactElement {
+  return props.kind === 'widget'
     ? <ChannelsHomeWidget snapshot={props.snapshot} />
-    : <ChannelsColumn snapshot={props.snapshot} subPath={props.view.subPath} />;
+    : <ChannelsColumn snapshot={props.snapshot} />;
 }
 
-function AccountGlance(props: Readonly<{ view: GlanceView; signal: AbortSignal }>): React.ReactElement {
+const AccountGlance = React.memo(function AccountGlance(props: Readonly<{ kind: GlanceKind; signal: AbortSignal }>): React.ReactElement {
   const snapshot = useAccountConversationSnapshot(props.signal);
-  return <GlanceBody view={props.view} snapshot={snapshot} />;
-}
+  return <GlanceBody kind={props.kind} snapshot={snapshot} />;
+});
 
 /**
  * A daemon outage demotes the mount to the direct Account read, exactly as the
  * Settings and Channels pages do; the live Resources stay subscribed so the
  * store's own watch retry brings the daemon read back.
  */
-function DaemonGlance(props: Readonly<{ view: GlanceView; signal: AbortSignal }>): React.ReactElement {
+const DaemonGlance = React.memo(function DaemonGlance(props: Readonly<{ kind: GlanceKind; signal: AbortSignal }>): React.ReactElement {
   const { snapshot, unavailable } = useDaemonConversationSnapshot();
   return unavailable
-    ? <AccountGlance view={props.view} signal={props.signal} />
-    : <GlanceBody view={props.view} snapshot={snapshot} />;
-}
+    ? <AccountGlance kind={props.kind} signal={props.signal} />
+    : <GlanceBody kind={props.kind} snapshot={snapshot} />;
+});
 
 export function ChannelsGlanceSurface(context: RenderContext): React.ReactElement {
-  const view: GlanceView = context.surface.mount.kind === 'embedded'
-    ? { kind: 'widget' }
-    : { kind: 'column', subPath: context.subPath };
-  return context.hostApi.version().methods.includes('readResource')
-    ? <DaemonGlance view={view} signal={context.signal} />
-    : <AccountGlance view={view} signal={context.signal} />;
+  const kind: GlanceKind = context.surface.mount.kind === 'embedded' ? 'widget' : 'column';
+  const selectedBindingId = kind === 'column' ? readChannelsPageLocation(context.subPath).bindingId : undefined;
+  const selectedStoreRef = React.useRef<SelectedBindingStore | null>(null);
+  if (selectedStoreRef.current === null) {
+    selectedStoreRef.current = createSelectedBindingStore(selectedBindingId);
+  }
+  const selectedStore = selectedStoreRef.current;
+  React.useLayoutEffect(() => {
+    selectedStore.setSelected(selectedBindingId);
+  }, [selectedStore, selectedBindingId]);
+  const body = context.hostApi.version().methods.includes('readResource')
+    ? <DaemonGlance kind={kind} signal={context.signal} />
+    : <AccountGlance kind={kind} signal={context.signal} />;
+  return (
+    <SelectedBindingStoreContext.Provider value={selectedStore}>
+      {body}
+    </SelectedBindingStoreContext.Provider>
+  );
 }
 
 export const renderSurface: RenderSurface = defineUiSurface(ChannelsGlanceSurface);

@@ -11,7 +11,7 @@ import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { SessionAcceptedWorkspaceV1Schema, SessionIdSchema } from '@happier-dev/plugin-sdk/sessions';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
-import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
+import { PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1, PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
 import { readSessionPullRequestBindingRows, readSessionPullRequestLinks } from './sessionPullRequestBindings.js';
 import { persistConversationBindingCreation } from './bindingCreation.js';
 import { selectSessionPullRequestRelations } from './sessionPullRequestRelations.js';
@@ -161,6 +161,7 @@ import {
   assertConversationBindingInputModeIsDeliverable,
   assertConversationBindingMutationCanPersist,
   commitConversationBindingMutation,
+  hasConversationBindingDeliveryDemandChanged,
   mutateConversationConnectionLifecycleInAccountCollection,
   setConversationBindingEnabledInAccountCollection,
   updateConversationBindingPolicyInAccountCollection,
@@ -3216,6 +3217,8 @@ async function appendFinalizingBindingArtifacts(input: Readonly<{
   routingIdentityKey: string;
   bindingRow: StateRow;
   mutations: ChannelStateBatchMutation[];
+  prefetchedArtifacts?: ReadonlyMap<string, StateRow>;
+  rotationRowId?: string;
 }>): Promise<boolean> {
   const binding = readConversationBindingUpdateRow({
     row: input.bindingRow,
@@ -3224,7 +3227,17 @@ async function appendFinalizingBindingArtifacts(input: Readonly<{
   if (binding.binding.connectionId !== input.connectionId) return false;
 
   const frontierRowId = createConversationSessionProjectionFrontierRowId(input.bindingRow.rowId);
-  const frontier = await input.collection.get(frontierRowId, { signal: input.context.signal });
+  const rotationRowId = input.rotationRowId ?? await deriveConversationSessionRotationRowId({
+    routingIdentityKey: input.routingIdentityKey,
+    connectionId: input.connectionId,
+    bindingId: input.bindingRow.rowId,
+  });
+  const [frontier, rotation] = input.prefetchedArtifacts !== undefined
+    ? [input.prefetchedArtifacts.get(frontierRowId) ?? null, input.prefetchedArtifacts.get(rotationRowId) ?? null]
+    : await Promise.all([
+      input.collection.get(frontierRowId, { signal: input.context.signal }),
+      input.collection.get(rotationRowId, { signal: input.context.signal }),
+    ]);
   assertNotAborted(input.context.signal);
   if (frontier !== null) {
     const frontierRow = asChannelStateRow(frontier);
@@ -3240,13 +3253,6 @@ async function appendFinalizingBindingArtifacts(input: Readonly<{
     });
   }
 
-  const rotationRowId = await deriveConversationSessionRotationRowId({
-    routingIdentityKey: input.routingIdentityKey,
-    connectionId: input.connectionId,
-    bindingId: input.bindingRow.rowId,
-  });
-  const rotation = await input.collection.get(rotationRowId, { signal: input.context.signal });
-  assertNotAborted(input.context.signal);
   if (rotation !== null) {
     const rotationRow = asChannelStateRow(rotation);
     if (rotationRow === undefined || !hasExactStateRowIdentity({
@@ -3272,6 +3278,8 @@ async function appendFinalizingBindingDependents(input: Readonly<{
   routingIdentityKey: string;
   bindingRow: StateRow;
   mutations: ChannelStateBatchMutation[];
+  prefetchedArtifacts?: ReadonlyMap<string, StateRow>;
+  rotationRowId?: string;
 }>): Promise<boolean> {
   if (!(await appendFinalizingBindingArtifacts(input))) return false;
   input.mutations.push({
@@ -3286,19 +3294,28 @@ async function finalizeConversationConnectionDelete(input: Readonly<{
   connectionId: string;
   context: ConversationStorageContext;
   observePendingIngress?: (rowId: string) => void;
+  admittedConnectionRow?: StateRow;
+  currentRouting?: PluginMachineExecutionRoutingV1 | null;
+  connectionIdentityKey?: string | null;
 }>): Promise<true | void> {
   const collection = requireChannelsAccountStorage(input.context).collection(CHANNEL_STATE_COLLECTION);
-  const connectionStored = await collection.get(input.connectionId, { signal: input.context.signal });
-  assertNotAborted(input.context.signal);
-  if (connectionStored === null) return;
-  const connectionRow = asChannelStateRow(connectionStored);
-  if (connectionRow === undefined) return;
-  const current = readConversationConnectionUpdateRow({ row: connectionRow, connectionId: input.connectionId });
+  const connectionRow = input.admittedConnectionRow ?? (() => undefined)();
+  let resolvedConnectionRow = connectionRow;
+  if (resolvedConnectionRow === undefined) {
+    const connectionStored = await collection.get(input.connectionId, { signal: input.context.signal });
+    assertNotAborted(input.context.signal);
+    if (connectionStored === null) return;
+    resolvedConnectionRow = asChannelStateRow(connectionStored);
+    if (resolvedConnectionRow === undefined) return;
+  }
+  const current = readConversationConnectionUpdateRow({ row: resolvedConnectionRow, connectionId: input.connectionId });
   if (!finalizingDeleteIsAuthorized(current)) return;
-  if (!await hasCurrentConversationExecutionPlacement(input.context, current.transportOrigin)) return;
+  if (!await hasCurrentConversationExecutionPlacement(input.context, current.transportOrigin, input.currentRouting)) return;
 
   const reservationIdentity = readFinalizingReservationIdentity(current);
-  const connectionIdentityKey = await readExistingConnectionIdentityKey(input.context);
+  const connectionIdentityKey = input.connectionIdentityKey !== undefined
+    ? input.connectionIdentityKey
+    : await readExistingConnectionIdentityKey(input.context);
   if (connectionIdentityKey === null) return;
   const reservationRowId = await deriveReservationRowId({
     connectionIdentityKey,
@@ -3322,7 +3339,7 @@ async function finalizeConversationConnectionDelete(input: Readonly<{
     stateCollection: collection,
     deliveriesCollection: requireChannelsAccountStorage(input.context).collection(CHANNEL_DELIVERIES_COLLECTION),
     connectionId: input.connectionId,
-    connectionRevision: connectionRow.revision,
+    connectionRevision: resolvedConnectionRow.revision,
     signal: input.context.signal,
     now: Date.now,
   });
@@ -3345,17 +3362,74 @@ async function finalizeConversationConnectionDelete(input: Readonly<{
   assertNotAborted(input.context.signal);
   const mutations: ChannelStateBatchMutation[] = [{
     kind: 'assert',
-    rowId: connectionRow.rowId,
-    expectedRevision: connectionRow.revision,
+    rowId: resolvedConnectionRow.rowId,
+    expectedRevision: resolvedConnectionRow.revision,
   }];
   let hasDependentMutation = false;
+
+  // Batch-derive rotation IDs and prefetch frontier/rotation artifact rows when
+  // 2+ bindings exist on this bounded page (<=32 bindings -> <=64 prefixes in 1 query),
+  // but only if no preceding row on the page aborts cleanup (e.g. blocked ingress).
+  const pageBindingRows: StateRow[] = [];
+  let pageBlockedBeforeBindings = false;
+  for (const stored of relationPage.rows) {
+    const row = asChannelStateRow(stored);
+    if (row === undefined) { pageBlockedBeforeBindings = true; break; }
+    const recordKind = own(row.value, CHANNEL_STATE_FIELD.recordKind);
+    if (recordKind === CHANNEL_STATE_RECORD_KIND.binding) {
+      pageBindingRows.push(row);
+    } else if (recordKind === CHANNEL_STATE_RECORD_KIND.ingressObligation) {
+      const settlement = prepareConversationIngressObligationForConnectionDeletion({
+        rowId: row.rowId,
+        revision: row.revision,
+        value: row.value,
+        now: Date.now(),
+      });
+      if (settlement.kind === 'invalid' || settlement.kind === 'blocked' || settlement.connectionId !== input.connectionId) {
+        pageBlockedBeforeBindings = true;
+        break;
+      }
+    }
+  }
+  const rotationRowIdByBindingId = new Map<string, string>();
+  let prefetchedArtifacts: Map<string, StateRow> | undefined;
+  if (!pageBlockedBeforeBindings && pageBindingRows.length >= 2) {
+    const derivedRotations = await Promise.all(pageBindingRows.map(async (bindingRow) => [
+      bindingRow.rowId,
+      await deriveConversationSessionRotationRowId({
+        routingIdentityKey: current.routingIdentityKey,
+        connectionId: input.connectionId,
+        bindingId: bindingRow.rowId,
+      }),
+    ] as const));
+    const prefixes: Array<readonly [string, string]> = [];
+    for (const [bindingId, rotationRowId] of derivedRotations) {
+      rotationRowIdByBindingId.set(bindingId, rotationRowId);
+      prefixes.push(
+        [CHANNEL_STATE_RECORD_KIND.projectionFrontier, createConversationSessionProjectionFrontierRowId(bindingId)],
+        [CHANNEL_STATE_RECORD_KIND.sessionRotation, rotationRowId],
+      );
+    }
+    prefetchedArtifacts = new Map<string, StateRow>();
+    const artifactPage = await collection.query({
+      index: CHANNEL_STATE_INDEX_ID.byKind,
+      prefixes,
+      order: 'asc',
+      limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+    }, { signal: input.context.signal });
+    assertNotAborted(input.context.signal);
+    for (const stored of artifactPage.rows) {
+      const artifactRow = asChannelStateRow(stored);
+      if (artifactRow !== undefined) prefetchedArtifacts.set(artifactRow.rowId, artifactRow);
+    }
+  }
 
   for (const stored of relationPage.rows) {
     const row = asChannelStateRow(stored);
     if (row === undefined) return;
     const recordKind = own(row.value, CHANNEL_STATE_FIELD.recordKind);
     if (recordKind === CHANNEL_STATE_RECORD_KIND.connection) {
-      if (row.rowId !== connectionRow.rowId || row.revision !== connectionRow.revision) return;
+      if (row.rowId !== resolvedConnectionRow.rowId || row.revision !== resolvedConnectionRow.revision) return;
       continue;
     }
     if (recordKind === CHANNEL_STATE_RECORD_KIND.connectionReservation) {
@@ -3377,6 +3451,8 @@ async function finalizeConversationConnectionDelete(input: Readonly<{
         routingIdentityKey: current.routingIdentityKey,
         bindingRow: row,
         mutations,
+        prefetchedArtifacts,
+        rotationRowId: rotationRowIdByBindingId.get(row.rowId),
       });
       if (!appended) return;
       hasDependentMutation = true;
@@ -3423,7 +3499,7 @@ async function finalizeConversationConnectionDelete(input: Readonly<{
   if (relationPage.nextCursor !== undefined) return;
 
   const finalDelete = await collection.batch([
-    { kind: 'delete', rowId: connectionRow.rowId, expectedRevision: connectionRow.revision },
+    { kind: 'delete', rowId: resolvedConnectionRow.rowId, expectedRevision: resolvedConnectionRow.revision },
     { kind: 'delete', rowId: reservationRow.rowId, expectedRevision: reservationRow.revision },
   ], { signal: input.context.signal });
   if (finalDelete.status === 'conflict') return;
@@ -3443,31 +3519,40 @@ async function finalizeConversationBindingDelete(input: Readonly<{
   context: ConversationStorageContext;
   observePendingIngress?: (rowId: string) => void;
   reattachExpectedConnection?: number | ConversationConnectionUpdateRow;
+  admittedBindingRow?: StateRow;
+  admittedConnectionRow?: StateRow;
+  currentRouting?: PluginMachineExecutionRoutingV1 | null;
 }>): Promise<true | 'stale' | void> {
   const collection = requireChannelsAccountStorage(input.context).collection(CHANNEL_STATE_COLLECTION);
-  const bindingStored = await collection.get(input.bindingId, { signal: input.context.signal });
-  assertNotAborted(input.context.signal);
-  if (bindingStored === null) return;
-  const bindingRow = asChannelStateRow(bindingStored);
-  if (bindingRow === undefined) return;
+  let bindingRow = input.admittedBindingRow;
+  if (bindingRow === undefined) {
+    const bindingStored = await collection.get(input.bindingId, { signal: input.context.signal });
+    assertNotAborted(input.context.signal);
+    if (bindingStored === null) return;
+    bindingRow = asChannelStateRow(bindingStored);
+    if (bindingRow === undefined) return;
+  }
   const current = readConversationBindingUpdateRow({ row: bindingRow, bindingId: input.bindingId });
   if (!finalizingBindingDeleteIsAuthorized(current)) return;
 
   // Connection deletion remains the parent cleanup owner. A pending or
   // finalizing parent must consume this binding through its own bounded page,
   // rather than two finalizers racing the same relation rows.
-  const connectionStored = await collection.get(current.binding.connectionId, { signal: input.context.signal });
-  assertNotAborted(input.context.signal);
-  if (connectionStored === null) return;
-  const connectionRow = asChannelStateRow(connectionStored);
-  if (connectionRow === undefined) return;
+  let connectionRow = input.admittedConnectionRow;
+  if (connectionRow === undefined) {
+    const connectionStored = await collection.get(current.binding.connectionId, { signal: input.context.signal });
+    assertNotAborted(input.context.signal);
+    if (connectionStored === null) return;
+    connectionRow = asChannelStateRow(connectionStored);
+    if (connectionRow === undefined) return;
+  }
   const connection = readConversationConnectionUpdateRow({
     row: connectionRow,
     connectionId: current.binding.connectionId,
   });
   if (connection.lifecycle.deletionState !== 'none') return;
   if (input.reattachExpectedConnection === undefined) {
-    if (!await hasCurrentConversationExecutionPlacement(input.context, connection.transportOrigin)) return;
+    if (!await hasCurrentConversationExecutionPlacement(input.context, connection.transportOrigin, input.currentRouting)) return;
   } else if (!isCurrentConversationConnectionForBinding(connection, input.reattachExpectedConnection)) {
     return 'stale';
   }
@@ -3579,6 +3664,7 @@ async function finalizeConversationBindingDelete(input: Readonly<{
 export async function finalizeConversationConnectionDeletesForInvocation(
   context: ConversationStorageContext,
   observePendingIngress?: (rowId: string) => void,
+  readWakeRouting?: () => Promise<PluginMachineExecutionRoutingV1 | null>,
 ): Promise<boolean> {
   if (context.signal.aborted) return false;
   const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
@@ -3591,9 +3677,27 @@ export async function finalizeConversationConnectionDeletesForInvocation(
       finalizationPluginFailure = error;
     }
   };
+  let wakeRoutingPromise: Promise<PluginMachineExecutionRoutingV1 | null> | undefined;
+  const getWakeRouting = (): Promise<PluginMachineExecutionRoutingV1 | null> => {
+    if (readWakeRouting !== undefined) return readWakeRouting();
+    if (wakeRoutingPromise === undefined) {
+      wakeRoutingPromise = Promise.resolve(
+        context.services.actions?.getCurrentExecutionRouting?.({ signal: context.signal }) ?? null,
+      ).then((routing) => routing ?? null);
+    }
+    return wakeRoutingPromise;
+  };
+  let wakeIdentityKeyPromise: Promise<string | null> | undefined;
+  const getWakeIdentityKey = (): Promise<string | null> => {
+    if (wakeIdentityKeyPromise === undefined) {
+      wakeIdentityKeyPromise = readExistingConnectionIdentityKey(context);
+    }
+    return wakeIdentityKeyPromise;
+  };
   // Use wake-local placement only to skip candidates. The finalizers admit
   // cleanup from their exact parent reads and fence their state mutations.
   const placementByConnectionId = new Map<string, boolean>();
+  const connectionRowById = new Map<string, StateRow>();
   let connectionCursor: string | undefined;
   do {
     let connectionPage: Awaited<ReturnType<ChannelStateCollection['query']>> | undefined;
@@ -3625,10 +3729,20 @@ export async function finalizeConversationConnectionDeletesForInvocation(
         try {
           const current = readConversationConnectionUpdateRow({ row, connectionId });
           if (!finalizingDeleteIsAuthorized(current)) continue;
-          const placed = await hasCurrentConversationExecutionPlacement(context, current.transportOrigin);
+          const wakeRouting = await getWakeRouting();
+          const placed = await hasCurrentConversationExecutionPlacement(context, current.transportOrigin, wakeRouting);
           placementByConnectionId.set(connectionId, placed);
+          connectionRowById.set(connectionId, row);
           if (!placed) continue;
-          if (await finalizeConversationConnectionDelete({ connectionId, context, observePendingIngress })) continueFinalization = true;
+          const connectionIdentityKey = await getWakeIdentityKey();
+          if (await finalizeConversationConnectionDelete({
+            connectionId,
+            context,
+            observePendingIngress,
+            admittedConnectionRow: row,
+            currentRouting: wakeRouting,
+            connectionIdentityKey,
+          })) continueFinalization = true;
         } catch (error) {
           // Retain the canonical rows untouched; the next existing wake re-reads
           // them rather than treating an unavailable or malformed row as deleted.
@@ -3661,7 +3775,7 @@ export async function finalizeConversationConnectionDeletesForInvocation(
       recordFinalizationFailure(error);
     }
     if (bindingPage === undefined) break;
-    const authorizedBindings: Array<Readonly<{ bindingId: string; connectionId: string }>> = [];
+    const authorizedBindings: Array<Readonly<{ bindingId: string; connectionId: string; bindingRow: StateRow }>> = [];
     for (const stored of bindingPage.rows) {
       if (context.signal.aborted) return false;
       const row = asChannelStateRow(stored);
@@ -3673,7 +3787,7 @@ export async function finalizeConversationConnectionDeletesForInvocation(
       try {
         const current = readConversationBindingUpdateRow({ row, bindingId });
         if (!finalizingBindingDeleteIsAuthorized(current)) continue;
-        authorizedBindings.push({ bindingId, connectionId: current.binding.connectionId });
+        authorizedBindings.push({ bindingId, connectionId: current.binding.connectionId, bindingRow: row });
       } catch (error) {
         // Retain the canonical rows untouched; the next existing wake re-reads
         // them rather than treating an unavailable or malformed row as deleted.
@@ -3690,10 +3804,18 @@ export async function finalizeConversationConnectionDeletesForInvocation(
       const [onlyConnectionId] = missingConnectionIds;
       if (onlyConnectionId !== undefined) {
         try {
-          placementByConnectionId.set(
-            onlyConnectionId,
-            await isConversationConnectionPlacedForInvocation(context, onlyConnectionId),
-          );
+          const stored = await collection.get(onlyConnectionId, { signal: context.signal });
+          const row = asChannelStateRow(stored);
+          if (row === undefined) {
+            placementByConnectionId.set(onlyConnectionId, false);
+          } else {
+            connectionRowById.set(onlyConnectionId, row);
+            const wakeRouting = await getWakeRouting();
+            placementByConnectionId.set(
+              onlyConnectionId,
+              await isConversationConnectionPlacedForInvocation(context, onlyConnectionId, row, wakeRouting),
+            );
+          }
         } catch (error) {
           recordFinalizationFailure(error);
         }
@@ -3701,6 +3823,7 @@ export async function finalizeConversationConnectionDeletesForInvocation(
     } else if (missingConnectionIds.size >= 2 && !allConnectionsLoaded) {
       const candidates = [...missingConnectionIds];
       let loadFailed = false;
+      const wakeRouting = await getWakeRouting();
       for (let start = 0; start < candidates.length; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
         if (context.signal.aborted) return false;
         const batch = candidates.slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1);
@@ -3727,7 +3850,8 @@ export async function finalizeConversationConnectionDeletesForInvocation(
           if (typeof connId !== 'string' || placementByConnectionId.has(connId)) continue;
           try {
             const current = readConversationConnectionUpdateRow({ row, connectionId: connId });
-            placementByConnectionId.set(connId, await hasCurrentConversationExecutionPlacement(context, current.transportOrigin));
+            connectionRowById.set(connId, row);
+            placementByConnectionId.set(connId, await hasCurrentConversationExecutionPlacement(context, current.transportOrigin, wakeRouting));
           } catch (error) {
             recordFinalizationFailure(error);
           }
@@ -3743,11 +3867,19 @@ export async function finalizeConversationConnectionDeletesForInvocation(
         placementByConnectionId.set(connId, false);
       }
     }
+    const wakeRouting = authorizedBindings.length > 0 ? await getWakeRouting() : undefined;
     for (const entry of authorizedBindings) {
       if (context.signal.aborted) return false;
       if (placementByConnectionId.get(entry.connectionId) !== true) continue;
       try {
-        if (await finalizeConversationBindingDelete({ bindingId: entry.bindingId, context, observePendingIngress }) === true) continueFinalization = true;
+        if (await finalizeConversationBindingDelete({
+          bindingId: entry.bindingId,
+          context,
+          observePendingIngress,
+          admittedBindingRow: entry.bindingRow,
+          admittedConnectionRow: connectionRowById.get(entry.connectionId),
+          currentRouting: wakeRouting,
+        }) === true) continueFinalization = true;
       } catch (error) {
         // Retain the canonical rows untouched; the next existing wake re-reads
         // them rather than treating an unavailable or malformed row as deleted.
@@ -4066,6 +4198,23 @@ export async function refreshSessionPullRequestBindingsForInvocation(input: Read
   checkpointRow?: StateRow;
   endpoints: readonly ConversationResolvedEndpointV1[];
 }>, context: PluginInvocationContext): Promise<Readonly<{ connectionRow: StateRow; bindingRows: readonly StateRow[] }>> {
+  // Pre-index observed PR endpoints once to avoid O(B * E) scanning per poll tick.
+  const endpointKey = (endpoint: Readonly<{
+    kind: string;
+    audience: string;
+    id: string;
+    parentId?: string;
+    pullRequest?: Readonly<{ repository: string; number: number }>;
+  }>) => `${endpoint.kind}\0${endpoint.audience}\0${endpoint.id}\0${endpoint.parentId ?? ''}\0${endpoint.pullRequest?.repository ?? ''}\0${endpoint.pullRequest?.number ?? ''}`;
+  const latestEndpointByKey = new Map<string, Extract<ConversationResolvedEndpointV1, { kind: 'githubPullRequest' }>>();
+  for (const observed of input.endpoints) {
+    if (observed.kind !== 'githubPullRequest' || observed.pullRequestState === undefined || observed.pullRequest === undefined) continue;
+    const key = endpointKey(observed);
+    const existing = latestEndpointByKey.get(key);
+    if (existing === undefined || observed.pullRequestState.observedAt >= (existing.pullRequestState?.observedAt ?? -1)) {
+      latestEndpointByKey.set(key, observed);
+    }
+  }
   const changes = input.bindingRows.flatMap(row => {
     const current = readConversationBindingUpdateRow({ row, bindingId: row.rowId });
     const binding = current.binding;
@@ -4078,12 +4227,12 @@ export async function refreshSessionPullRequestBindingsForInvocation(input: Read
     if (sessionId === undefined || pr === undefined) return [];
     let latest = binding.endpoint;
     let currentObservation = false;
-    for (const observed of input.endpoints) {
-      if (observed.kind !== 'githubPullRequest' || observed.pullRequestState === undefined
-        || !areConversationEndpointIdentitiesEqual(binding.endpoint, observed)
-        || observed.pullRequest?.repository !== pr?.repository || observed.pullRequest?.number !== pr?.number
-        || observed.pullRequestState.observedAt < (latest.pullRequestState?.observedAt ?? -1)) continue;
-      latest = observed;
+    const matched = latestEndpointByKey.get(endpointKey({ ...binding.endpoint, pullRequest: pr }));
+    if (matched !== undefined
+      && areConversationEndpointIdentitiesEqual(binding.endpoint, matched)
+      && matched.pullRequestState !== undefined
+      && matched.pullRequestState.observedAt >= (latest.pullRequestState?.observedAt ?? -1)) {
+      latest = matched;
       currentObservation = true;
     }
     if (latest.pullRequestState === undefined) return [];
@@ -4149,18 +4298,74 @@ export async function refreshSessionPullRequestBindingsForInvocation(input: Read
   }
   let connectionRow = input.connectionRow;
   const refreshedBindings = new Map<string, StateRow>();
-  for (const change of changes) {
+  const maxBindingsPerBatch = Math.max(
+    1,
+    PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1 - (input.checkpointRow === undefined ? 1 : 2),
+  );
+  for (let start = 0; start < changes.length; start += maxBindingsPerBatch) {
+    const chunk = changes.slice(start, start + maxBindingsPerBatch);
     const updatedAt = Date.now();
-    const result = await commitConversationBindingMutation({ collection, row: change.row,
-      current: change.current,
-      connectionRow, binding: change.binding,
-      ...(input.checkpointRow === undefined ? {} : { additionalMutations: [{ kind: 'assert' as const, rowId: input.checkpointRow.rowId, expectedRevision: input.checkpointRow.revision }] }),
-      updatedAt, signal: context.signal });
-    if (result.kind !== 'updated') throw pluginError('channels_pr_observation_conflict', 'PR observation lost its retained binding revision.', true);
-    connectionRow = { ...connectionRow, revision: result.connectionRevision };
-    refreshedBindings.set(change.row.rowId, { ...change.row, revision: result.revision,
-      value: withConversationBindingPolicy({ row: change.row, current: change.current,
-        binding: change.binding, updatedAt }) });
+    const demandChanged = chunk.some((change) => hasConversationBindingDeliveryDemandChanged(
+      change.current.binding,
+      change.binding,
+    ));
+    const preparedChunk = chunk.map((change) => ({
+      change,
+      value: withConversationBindingPolicy({
+        row: change.row,
+        current: change.current,
+        binding: change.binding,
+        updatedAt,
+      }),
+    }));
+    const mutations: ChannelStateBatchMutation[] = [
+      demandChanged
+        ? {
+          kind: 'put' as const,
+          value: connectionRow.value,
+          expectedRevision: connectionRow.revision,
+        }
+        : {
+          kind: 'assert' as const,
+          rowId: connectionRow.rowId,
+          expectedRevision: connectionRow.revision,
+        },
+      ...preparedChunk.map(({ change, value }) => ({
+        kind: 'put' as const,
+        value,
+        expectedRevision: change.row.revision,
+      })),
+      ...(input.checkpointRow === undefined
+        ? []
+        : [{
+          kind: 'assert' as const,
+          rowId: input.checkpointRow.rowId,
+          expectedRevision: input.checkpointRow.revision,
+        }]),
+    ];
+    const result = await collection.batch(mutations, { signal: context.signal });
+    assertNotAborted(context.signal);
+    if (result.status !== 'updated') {
+      throw pluginError('channels_pr_observation_conflict', 'PR observation lost its retained binding revision.', true);
+    }
+    const revisionByRowId = new Map<string, number>();
+    for (const entry of result.results) {
+      if (!entry.deleted) revisionByRowId.set(entry.rowId, entry.revision);
+    }
+    const nextConnectionRevision = demandChanged
+      ? revisionByRowId.get(connectionRow.rowId)
+      : connectionRow.revision;
+    if (nextConnectionRevision === undefined) {
+      throw pluginError('channels_pr_observation_conflict', 'PR observation lost its retained binding revision.', true);
+    }
+    connectionRow = { ...connectionRow, revision: nextConnectionRevision };
+    for (const { change, value } of preparedChunk) {
+      const nextBindingRevision = revisionByRowId.get(change.row.rowId);
+      if (nextBindingRevision === undefined) {
+        throw pluginError('channels_pr_observation_conflict', 'PR observation lost its retained binding revision.', true);
+      }
+      refreshedBindings.set(change.row.rowId, { ...change.row, revision: nextBindingRevision, value });
+    }
   }
   const archiveCandidates = new Map<string, string>();
   for (const change of changes) {
@@ -4190,11 +4395,16 @@ export async function refreshSessionPullRequestBindingsForInvocation(input: Read
 }
 
 async function disableSessionPullRequestTriggerBindings(input: Readonly<{
-  sessionId: string; triggerId?: string; triggerRevision?: number; exceptBindingId?: string; automationId?: string;
+  sessionId: string;
+  triggerId?: string;
+  triggerRevision?: number;
+  exceptBindingId?: string;
+  exceptBindingIds?: ReadonlySet<string>;
+  automationId?: string;
 }>, context: PluginInvocationContext): Promise<void> {
   let retainedPullRequestTriggers: Map<string, boolean> | undefined;
   for (const { row, binding } of await readSessionPullRequestBindings(input.sessionId, context)) {
-    if (!binding.enabled || binding.id === input.exceptBindingId || binding.target.kind !== 'automation') continue;
+    if (!binding.enabled || binding.id === input.exceptBindingId || input.exceptBindingIds?.has(binding.id) || binding.target.kind !== 'automation') continue;
     const scope = binding.target.scopedTrigger;
     if (scope === undefined || (input.triggerId !== undefined && scope.triggerId !== input.triggerId)) continue;
     if (input.triggerRevision !== undefined && scope.triggerRevision > input.triggerRevision) continue;
@@ -4329,7 +4539,8 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
         }
       } else {
         const operands = 'bindings' in request ? request.bindings : [request];
-        const missingOperands = operands.filter(operand => !bindings.some(({ binding }) => binding.id === operand.bindingId));
+        const bindingsByIdMap = new Map(bindings.map((entry) => [entry.binding.id, entry]));
+        const missingOperands = operands.filter(operand => !bindingsByIdMap.has(operand.bindingId));
         const missingRows = missingOperands.length > 0
           ? new Map(await Promise.all(missingOperands.map(async operand => [
             operand.bindingId,
@@ -4338,7 +4549,7 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
           : new Map<string, Awaited<ReturnType<typeof collection.get>>>();
         // Verify the complete explicit selection before the first local mutation.
         for (const operand of operands) {
-          const selected = bindings.find(({ binding }) => binding.id === operand.bindingId);
+          const selected = bindingsByIdMap.get(operand.bindingId);
           if (selected === undefined) {
             const row = missingRows.get(operand.bindingId) ?? null;
             if (row !== null) {
@@ -4355,9 +4566,101 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
       const toDelete = bindings.filter(candidate => selectedRelations.has(relationKey(candidate.binding)));
       // Revocation is the canonical unlink fact. Its incumbent bounded wake
       // owns physical cleanup; no new finalizer or provider write is added.
-      // Enabled bindings CAS-update the shared connection row, so deletes stay sequential.
-      for (const candidate of toDelete) {
-        await deleteConversationBindingForInvocation({ bindingId: candidate.binding.id, expectedRevision: candidate.row.revision }, context);
+      if (toDelete.length === 1) {
+        const only = toDelete[0]!;
+        await deleteConversationBindingForInvocation({ bindingId: only.binding.id, expectedRevision: only.row.revision }, context);
+      } else if (toDelete.length >= 2) {
+        const byConnection = new Map<string, typeof toDelete>();
+        for (const candidate of toDelete) {
+          const bucket = byConnection.get(candidate.binding.connectionId);
+          if (bucket === undefined) byConnection.set(candidate.binding.connectionId, [candidate]);
+          else bucket.push(candidate);
+        }
+        const demandConnectionIds = new Set<string>();
+        for (const [connId, group] of byConnection) {
+          if (group.some((candidate) => candidate.binding.enabled)) demandConnectionIds.add(connId);
+        }
+        const demandConnectionRows = new Map<string, StateRow>();
+        if (demandConnectionIds.size === 1) {
+          const [onlyConnId] = demandConnectionIds;
+          const storedConnection = onlyConnId === undefined ? null : await collection.get(onlyConnId, { signal: context.signal });
+          assertNotAborted(context.signal);
+          const row = asChannelStateRow(storedConnection);
+          if (onlyConnId !== undefined && row !== undefined) {
+            readConversationConnectionUpdateRow({ row, connectionId: onlyConnId });
+            demandConnectionRows.set(onlyConnId, row);
+          }
+        } else if (demandConnectionIds.size >= 2) {
+          const ids = [...demandConnectionIds];
+          for (let start = 0; start < ids.length; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
+            const page = await collection.query({
+              index: CHANNEL_STATE_INDEX_ID.byKind,
+              prefixes: ids.slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1).map(id => [CHANNEL_STATE_RECORD_KIND.connection, id]),
+              order: 'asc',
+              limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+            }, { signal: context.signal });
+            assertNotAborted(context.signal);
+            for (const stored of page.rows) {
+              const row = asChannelStateRow(stored);
+              if (row !== undefined) {
+                readConversationConnectionUpdateRow({ row, connectionId: row.rowId });
+                demandConnectionRows.set(row.rowId, row);
+              }
+            }
+          }
+        }
+        const maxBindingsPerDeleteBatch = Math.max(1, PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1 - 1);
+        for (const [connId, group] of byConnection) {
+          let demandConnectionRow = demandConnectionRows.get(connId);
+          if (group.some((candidate) => candidate.binding.enabled) && demandConnectionRow === undefined) {
+            throw pluginError('channels_binding_delete_connection_not_found', 'Binding deletion owner connection does not exist.');
+          }
+          for (let start = 0; start < group.length; start += maxBindingsPerDeleteBatch) {
+            const chunk = group.slice(start, start + maxBindingsPerDeleteBatch);
+            const nowMs = Date.now();
+            const mutations: ChannelStateBatchMutation[] = [];
+            let chunkTouchesDemand = false;
+            for (const candidate of chunk) {
+              const current = readConversationBindingUpdateRow({ row: candidate.row, bindingId: candidate.binding.id });
+              if (current.binding.deletionState === 'finalizingDelete') continue;
+              if (current.binding.authorityEpoch >= Number.MAX_SAFE_INTEGER) {
+                throw pluginError('channels_binding_delete_authority_epoch_exhausted', 'Binding deletion cannot advance its authority epoch further.');
+              }
+              if (current.binding.enabled) chunkTouchesDemand = true;
+              mutations.push({
+                kind: 'put',
+                value: withChannelStateDeleteFinalizationDueAt(withChannelStateSessionIdentity({
+                  ...candidate.row.value,
+                  [CHANNEL_STATE_FIELD.updatedAt]: nowMs,
+                  payload: {
+                    ...current.payload,
+                    enabled: false,
+                    authorityEpoch: current.binding.authorityEpoch + 1,
+                    deletionState: 'finalizingDelete',
+                  },
+                }, current.binding.target)),
+                expectedRevision: candidate.row.revision,
+              });
+            }
+            if (mutations.length === 0) continue;
+            if (chunkTouchesDemand && demandConnectionRow !== undefined) {
+              mutations.unshift({
+                kind: 'put',
+                value: demandConnectionRow.value,
+                expectedRevision: demandConnectionRow.revision,
+              });
+            }
+            const result = await collection.batch(mutations, { signal: context.signal });
+            assertNotAborted(context.signal);
+            if (result.status === 'conflict') {
+              throw pluginError('channels_binding_delete_conflict', 'Binding deletion lost its retained-row compare-and-swap.', true);
+            }
+            if (chunkTouchesDemand && demandConnectionRow !== undefined) {
+              const nextConnRev = result.results.find(entry => entry.rowId === demandConnectionRow!.rowId && !entry.deleted)?.revision;
+              if (nextConnRev !== undefined) demandConnectionRow = { ...demandConnectionRow, revision: nextConnRev };
+            }
+          }
+        }
       }
       return { kind: 'removed' };
     }
@@ -4457,6 +4760,14 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
   };
   const retainedBindings = (await readSessionPullRequestBindings(request.sessionId, context)).map(({ binding }) => binding);
   const bindingsById = new Map(retainedBindings.map(binding => [binding.id, binding]));
+  const retainedSessionPrByNumber = new Map<number, ConversationBindingV1[]>();
+  for (const binding of retainedBindings) {
+    if (binding.connectionId === connectionId && binding.target.kind === 'session' && binding.target.pullRequestLink !== undefined) {
+      const bucket = retainedSessionPrByNumber.get(binding.target.pullRequestLink.number);
+      if (bucket === undefined) retainedSessionPrByNumber.set(binding.target.pullRequestLink.number, [binding]);
+      else bucket.push(binding);
+    }
+  }
   const attachedBindingIds: string[] = [];
   // Admission proved that every operand has this one repository identity.
   // The PR number therefore deduplicates aliases as well as identical operands.
@@ -4479,8 +4790,8 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
     if (principal === undefined) throw pluginError('channels_pr_link_principal_unavailable', 'The provider did not authenticate the selected SCM principal.', true);
     // Attaching membership must not replace a retained Watch's policy or turn
     // it off. The same canonical creation/rejoin owner still proves authority.
-    const retained = request.target === undefined ? retainedBindings
-      .find(binding => binding.connectionId === connectionId && binding.target.kind === 'session'
+    const retained = request.target === undefined ? retainedSessionPrByNumber.get(endpoint.pullRequest.number)
+      ?.find(binding => binding.target.kind === 'session'
         && areConversationEndpointIdentitiesEqual(binding.endpoint, endpoint)
         && pluginJsonValuesEqual(binding.target.pullRequestLink, endpoint.pullRequest)) : undefined;
     const target: ConversationBindingTargetV1 = retained?.target ?? (request.target === undefined ? {
@@ -4505,9 +4816,16 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
       throw pluginError('channels_pr_link_provider_not_ready', 'The selected PR conversation provider became unavailable during attachment.', true);
     }
     if (binding.kind !== 'created') throw pluginError('channels_pr_link_binding_not_ready', 'The PR binding could not be attached.', true);
-    if (request.target !== undefined) await disableSessionPullRequestTriggerBindings({ sessionId: request.sessionId, triggerId: request.target.triggerId, triggerRevision: request.target.triggerRevision, exceptBindingId: binding.binding.id }, context);
     bindingsById.set(binding.binding.id, binding.binding);
     attachedBindingIds.push(binding.binding.id);
+  }
+  if (request.target !== undefined && attachedBindingIds.length > 0) {
+    await disableSessionPullRequestTriggerBindings({
+      sessionId: request.sessionId,
+      triggerId: request.target.triggerId,
+      triggerRevision: request.target.triggerRevision,
+      exceptBindingIds: new Set(attachedBindingIds),
+    }, context);
   }
   const failures = await completeSessionPullRequestLink({ v: 1, session: {
     serverId: acceptedWorkspace.data.checkout.serverId, sessionId: request.sessionId,
