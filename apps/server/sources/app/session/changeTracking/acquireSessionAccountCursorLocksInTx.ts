@@ -66,6 +66,36 @@ export async function readSessionAccountCursorAudienceInTx(
   options?: SessionAccountCursorLockOptions,
 ) {
   const ids = [...new Set(sessionIds)].sort();
+  if (
+    resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres' &&
+    !options?.includeLifecyclePublications &&
+    ids.length <= POSTGRES_CURSOR_AUDIENCE_SINGLE_STATEMENT_MAX_SESSIONS &&
+    typeof (tx as { $queryRawUnsafe?: unknown }).$queryRawUnsafe === 'function'
+  ) {
+    const fastAudience =
+      ids.length === 0
+        ? {
+            projectionSessionIds: [] as readonly string[],
+            accountIds: [...new Set(additionalAccountIds)].sort() as readonly string[],
+          }
+        : await readPostgresCursorAudienceOnTx(tx, ids, additionalAccountIds);
+    if (fastAudience !== null) {
+      const additionalAudience =
+        (await options?.readAdditionalAccountIdsInTx?.(tx)) ?? [];
+      if (additionalAudience.length === 0) {
+        return {
+          projectionSessionIds: [...fastAudience.projectionSessionIds],
+          accountIds: [...fastAudience.accountIds],
+        };
+      }
+      return {
+        projectionSessionIds: [...fastAudience.projectionSessionIds],
+        accountIds: [
+          ...new Set([...fastAudience.accountIds, ...additionalAudience]),
+        ].sort(),
+      };
+    }
+  }
   const lifecycle = options?.includeLifecyclePublications
     ? await getSessionLifecycleAutomationPublicationAudienceInTx(tx, ids)
     : { sessionIds: [], accountIds: [] };
@@ -146,71 +176,66 @@ type PostgresCursorAudienceRow = Readonly<{
 const POSTGRES_CURSOR_AUDIENCE_SINGLE_STATEMENT_MAX_SESSIONS = 500;
 
 /**
- * Single-statement MVCC audience discovery for PostgreSQL pre-transaction lock
- * preparation: collapses SessionFollowEdge + Session + SessionShare into one
- * atomic pooled read without opening an interactive REPEATABLE READ transaction.
+ * Single-statement PostgreSQL CTE audience discovery: collapses
+ * SessionFollowEdge + Session + SessionShare into one SQL round-trip.
  * Returns null whenever any collective (team/group) grant is present so the
- * caller falls back to the full repeatable-read membership census.
+ * caller falls back to the full membership horizon census.
  */
-async function readSingleStatementPostgresCursorAudience(
+async function readPostgresCursorAudienceOnTx(
+  tx: Tx,
   seedSessionIds: readonly string[],
   additionalAccountIds: readonly string[],
 ): Promise<Readonly<{
   projectionSessionIds: readonly string[];
   accountIds: readonly string[];
 }> | null> {
+  if (typeof tx.$queryRawUnsafe !== 'function') return null;
   const collaborationEnabled = isSessionCollaborationEnabled();
-  const rows = await inReadSnapshot(
-    (tx) =>
-      typeof tx.$queryRawUnsafe === 'function'
-        ? tx.$queryRawUnsafe<PostgresCursorAudienceRow[]>(
-            `WITH seed_ids AS (
-           SELECT unnest($1::text[]) AS id
+  const rows = await tx.$queryRawUnsafe<PostgresCursorAudienceRow[]>(
+    `WITH seed_ids AS (
+       SELECT unnest($1::text[]) AS id
+     ),
+     edges AS (
+       SELECT "sourceSessionId", "destinationSessionId"
+       FROM "SessionFollowEdge"
+       WHERE "sourceSessionId" = ANY($1::text[])
+          OR "sourceExecutionRunSessionId" = ANY($1::text[])
+          OR ("relation" = 'manager' AND "destinationSessionId" = ANY($1::text[]))
+     ),
+     proj_ids AS (
+       SELECT id FROM seed_ids
+       UNION
+       SELECT "destinationSessionId" AS id FROM edges
+       UNION
+       SELECT "sourceSessionId" AS id FROM edges WHERE "sourceSessionId" IS NOT NULL
+     )
+     SELECT
+       p.id AS "sessionId",
+       s."accountId" AS "ownerAccountId",
+       CASE WHEN s."id" IS NULL THEN '[]'::jsonb ELSE COALESCE(
+         (SELECT jsonb_agg(jsonb_build_object(
+           'principalKind', g."principalKind",
+           'accountId', g."sharedWithUserId"
+         ))
+          FROM "SessionShare" g
+          LEFT JOIN "Team" t ON t."id" = g."teamId"
+          LEFT JOIN "TeamGroup" tg ON tg."id" = g."teamGroupId"
+          LEFT JOIN "Team" tgt ON tgt."id" = tg."teamId"
+          WHERE g."sessionId" = p.id
+            AND (
+              g."principalKind" = 'account'
+              OR ($2::boolean AND g."principalKind" = 'team' AND t."archivedAt" IS NULL)
+              OR ($2::boolean AND g."principalKind" = 'group' AND tg."archivedAt" IS NULL AND tgt."archivedAt" IS NULL)
+            )
          ),
-         edges AS (
-           SELECT "sourceSessionId", "destinationSessionId"
-           FROM "SessionFollowEdge"
-           WHERE "sourceSessionId" = ANY($1::text[])
-              OR "sourceExecutionRunSessionId" = ANY($1::text[])
-              OR ("relation" = 'manager' AND "destinationSessionId" = ANY($1::text[]))
-         ),
-         proj_ids AS (
-           SELECT id FROM seed_ids
-           UNION
-           SELECT "destinationSessionId" AS id FROM edges
-           UNION
-           SELECT "sourceSessionId" AS id FROM edges WHERE "sourceSessionId" IS NOT NULL
-         )
-         SELECT
-           p.id AS "sessionId",
-           s."accountId" AS "ownerAccountId",
-           CASE WHEN s."id" IS NULL THEN '[]'::jsonb ELSE COALESCE(
-             (SELECT jsonb_agg(jsonb_build_object(
-               'principalKind', g."principalKind",
-               'accountId', g."sharedWithUserId"
-             ))
-              FROM "SessionShare" g
-              LEFT JOIN "Team" t ON t."id" = g."teamId"
-              LEFT JOIN "TeamGroup" tg ON tg."id" = g."teamGroupId"
-              LEFT JOIN "Team" tgt ON tgt."id" = tg."teamId"
-              WHERE g."sessionId" = p.id
-                AND (
-                  g."principalKind" = 'account'
-                  OR ($2::boolean AND g."principalKind" = 'team' AND t."archivedAt" IS NULL)
-                  OR ($2::boolean AND g."principalKind" = 'group' AND tg."archivedAt" IS NULL AND tgt."archivedAt" IS NULL)
-                )
-             ),
-             '[]'::jsonb
-           ) END AS "grants"
-         FROM proj_ids p
-         LEFT JOIN "Session" s ON s."id" = p.id`,
-            seedSessionIds,
-            collaborationEnabled,
-          )
-        : Promise.resolve(null),
-    { singleStatementRead: true },
+         '[]'::jsonb
+       ) END AS "grants"
+     FROM proj_ids p
+     LEFT JOIN "Session" s ON s."id" = p.id`,
+    seedSessionIds,
+    collaborationEnabled,
   );
-  if (!Array.isArray(rows)) return null;
+  if (!Array.isArray(rows) || (rows.length > 0 && typeof rows[0]?.sessionId !== 'string')) return null;
   const projectionSessionIds = new Set<string>(seedSessionIds);
   const accountIds = new Set<string>(additionalAccountIds);
   for (const row of rows) {
@@ -232,6 +257,24 @@ async function readSingleStatementPostgresCursorAudience(
     projectionSessionIds: [...projectionSessionIds].sort(),
     accountIds: [...accountIds].sort(),
   };
+}
+
+/**
+ * Single-statement MVCC audience discovery for PostgreSQL pre-transaction lock
+ * preparation: collapses SessionFollowEdge + Session + SessionShare into one
+ * atomic pooled read without opening an interactive REPEATABLE READ transaction.
+ */
+async function readSingleStatementPostgresCursorAudience(
+  seedSessionIds: readonly string[],
+  additionalAccountIds: readonly string[],
+): Promise<Readonly<{
+  projectionSessionIds: readonly string[];
+  accountIds: readonly string[];
+}> | null> {
+  return inReadSnapshot(
+    (tx) => readPostgresCursorAudienceOnTx(tx, seedSessionIds, additionalAccountIds),
+    { singleStatementRead: true },
+  );
 }
 
 /** Discover outside the mutation snapshot; each attempt locks that one census. */
@@ -318,12 +361,13 @@ export async function acquireSessionAccountCursorLocksInTx(
     context?.[heldSessionAudiences]?.filter(
       (scope) =>
         sameIds(scope.sessionIds, requestedSessionIds) &&
-        sameIds(scope.additionalAccountIds, requestedAccountIds) &&
+        requestedAccountIds.every((id) => scope.accountIds.has(id)) &&
         admissionStrength[scope.intent] >= admissionStrength[requestedIntent] &&
-        scope.includeLifecyclePublications ===
-          (options?.includeLifecyclePublications === true) &&
-        scope.readAdditionalAccountIdsInTx ===
-          options?.readAdditionalAccountIdsInTx,
+        (options?.includeLifecyclePublications !== true ||
+          scope.includeLifecyclePublications) &&
+        (options?.readAdditionalAccountIdsInTx === undefined ||
+          scope.readAdditionalAccountIdsInTx ===
+            options.readAdditionalAccountIdsInTx),
     );
   if (options?.reuseHeldAudience) {
     const reusable = matchHeldScopes(

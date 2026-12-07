@@ -82,6 +82,26 @@ export type SessionFollowCandidates = Readonly<{
     factsByAccountId: ReadonlyMap<string, SessionFollowFactsV1>;
 }>;
 
+export type SessionFollowCandidateRow = Readonly<{
+    accountId: string;
+    following: boolean;
+    followPolicy: string | null;
+    notifyOnce: string | null;
+    hasPersistentFollow: boolean;
+}>;
+
+/** Project candidate rows into canonical active followers + facts without duplicating Follow rules. */
+export function projectSessionFollowCandidatesFromRows(
+    ownerAccountId: string,
+    rows: readonly SessionFollowCandidateRow[],
+): SessionFollowCandidates {
+    return {
+        ownerAccountId,
+        activelyFollowingAccountIds: rows.filter(isActiveFollowRow).map(row => row.accountId),
+        factsByAccountId: new Map(rows.map(row => [row.accountId, projectSessionFollowFacts(row)])),
+    };
+}
+
 /** The owner and the active followers of one Session, with their Follow facts, in one read. */
 export async function readSessionFollowCandidatesInTx(
     tx: Pick<Tx, "accountSessionFollow">,
@@ -91,11 +111,7 @@ export async function readSessionFollowCandidatesInTx(
         where: { sessionId: params.sessionId, OR: [...ACTIVE_FOLLOW_WHERE, { accountId: params.ownerAccountId }] },
         select: { accountId: true, following: true, followPolicy: true, notifyOnce: true, hasPersistentFollow: true },
     });
-    return {
-        ownerAccountId: params.ownerAccountId,
-        activelyFollowingAccountIds: rows.filter(isActiveFollowRow).map(row => row.accountId),
-        factsByAccountId: new Map(rows.map(row => [row.accountId, projectSessionFollowFacts(row)])),
-    };
+    return projectSessionFollowCandidatesFromRows(params.ownerAccountId, rows);
 }
 
 /** One query for the complete candidate set; absent rows project to the canonical non-Follow facts. */

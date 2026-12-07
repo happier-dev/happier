@@ -2,6 +2,8 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import { iterateResourceGrantPrincipalAccountIdsFromFacts, projectResourceGrantRows } from '@/app/teams/resourceGrantAccess';
 import type { TeamRoleV1 } from '@happier-dev/protocol/teams';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
+import { getDbProviderFromEnv } from '@/storage/prisma';
+import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { TEAM_PRINCIPAL_ROLES_V1 } from '@happier-dev/protocol/teams';
 import {
@@ -45,6 +47,104 @@ export async function resolveCurrentSessionRecipientAccountIdsBySessionInTx(
   return resolveCurrentSessionRecipientsInTx(tx, params);
 }
 
+type PostgresRecipientGrantJson = Readonly<{
+  principalKind: string;
+  accountId: string | null;
+  teamId: string | null;
+  teamGroupId: string | null;
+  effectiveAt: string | null;
+}>;
+
+type PostgresRecipientSessionRawRow = Readonly<{
+  id: string;
+  accountId: string;
+  seq: number | string;
+  currentStorageState: string;
+  acceptedThroughServerSeq: number | string | null;
+  materializationPublicationId: string | null;
+  materializedThroughSourceAt: bigint | number | string | null;
+  publishedThroughServerSeq: number | string | null;
+  accountStatus: string;
+  grants: readonly PostgresRecipientGrantJson[] | string | null;
+}>;
+
+const POSTGRES_RECIPIENT_SESSIONS_AND_GRANTS_SQL = `SELECT
+  s."id",
+  s."accountId",
+  s."seq",
+  s."currentStorageState",
+  s."acceptedThroughServerSeq",
+  s."materializationPublicationId",
+  s."materializedThroughSourceAt",
+  s."publishedThroughServerSeq",
+  CAST(owner_acc."status" AS TEXT) AS "accountStatus",
+  CASE WHEN ($3::boolean OR s."currentStorageState" IN ('hosted', 'snapshot_complete')) THEN COALESCE(grant_agg."grants", '[]'::jsonb) ELSE '[]'::jsonb END AS "grants"
+FROM "public"."Session" s
+INNER JOIN "public"."Account" owner_acc ON owner_acc."id" = s."accountId"
+LEFT JOIN LATERAL (
+  SELECT jsonb_agg(jsonb_build_object(
+    'principalKind', g."principalKind",
+    'accountId', g."sharedWithUserId",
+    'teamId', g."teamId",
+    'teamGroupId', g."teamGroupId",
+    'effectiveAt', to_char(g."effectiveAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+  )) AS "grants"
+  FROM "public"."SessionShare" g
+  LEFT JOIN "public"."Account" ga ON g."principalKind" = 'account' AND ga."id" = g."sharedWithUserId"
+  LEFT JOIN "public"."Team" t ON g."principalKind" = 'team' AND t."id" = g."teamId"
+  LEFT JOIN "public"."TeamGroup" tg ON g."principalKind" = 'group' AND tg."id" = g."teamGroupId"
+  LEFT JOIN "public"."Team" tgt ON g."principalKind" = 'group' AND tgt."id" = tg."teamId"
+  WHERE g."sessionId" = s."id"
+    AND (
+      (g."principalKind" = 'account' AND ($2::boolean OR ga."status" = 'active'))
+      OR ($4::boolean AND g."principalKind" = 'team' AND t."archivedAt" IS NULL)
+      OR ($4::boolean AND g."principalKind" = 'group' AND tg."archivedAt" IS NULL AND tgt."archivedAt" IS NULL)
+    )
+) grant_agg ON ($3::boolean OR s."currentStorageState" IN ('hosted', 'snapshot_complete'))
+WHERE s."id" = ANY($1::text[])`;
+
+function isPostgresRawTx(tx: Tx): boolean {
+  return resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres'
+    && typeof (tx as { $queryRawUnsafe?: unknown }).$queryRawUnsafe === 'function';
+}
+
+function parsePostgresRecipientGrants(
+  sessionId: string,
+  raw: PostgresRecipientSessionRawRow['grants'],
+) {
+  const parsed: readonly PostgresRecipientGrantJson[] = raw === null
+    ? []
+    : typeof raw === 'string'
+      ? (JSON.parse(raw) as PostgresRecipientGrantJson[])
+      : raw;
+  return parsed.map((grant) => ({
+    sessionId,
+    principalKind: grant.principalKind,
+    accountId: grant.accountId,
+    teamId: grant.teamId,
+    teamGroupId: grant.teamGroupId,
+    effectiveAt: grant.effectiveAt === null ? null : new Date(grant.effectiveAt),
+  }));
+}
+
+function toRecipientSessionRow(row: PostgresRecipientSessionRawRow): CurrentSessionRecipientSessionRow {
+  return {
+    id: row.id,
+    accountId: row.accountId,
+    seq: Number(row.seq),
+    currentStorageState: row.currentStorageState,
+    acceptedThroughServerSeq: row.acceptedThroughServerSeq === null ? null : Number(row.acceptedThroughServerSeq),
+    materializationPublicationId: row.materializationPublicationId,
+    materializedThroughSourceAt: row.materializedThroughSourceAt === null
+      ? null
+      : typeof row.materializedThroughSourceAt === 'bigint'
+        ? row.materializedThroughSourceAt
+        : BigInt(row.materializedThroughSourceAt),
+    publishedThroughServerSeq: row.publishedThroughServerSeq === null ? null : Number(row.publishedThroughServerSeq),
+    account: { status: row.accountStatus },
+  };
+}
+
 async function resolveCurrentSessionRecipientsInTx(
   tx: Tx,
   params: CurrentSessionRecipientParams,
@@ -57,6 +157,24 @@ async function resolveCurrentSessionRecipientsInTx(
   if (sessionIds.length === 0) return new Map();
   const teamGrants: Array<{ sessionId: string; teamId: string; effectiveAt: Date }> = [];
   const groupGrants: Array<{ sessionId: string; teamGroupId: string; effectiveAt: Date }> = [];
+  const usePostgresRaw = isPostgresRawTx(tx);
+  const collaborationEnabled = isSessionCollaborationEnabled();
+  const includeInactiveAccounts = params.includeInactiveAccounts === true;
+  const includeUnpublishedGrants = params.includeUnpublishedGrants === true;
+
+  const collectGrants = (grants: ReadonlyArray<{
+    sessionId: string;
+    principalKind: string;
+    accountId: string | null;
+    teamId: string | null;
+    teamGroupId: string | null;
+    effectiveAt: Date | null;
+  }>): void => {
+    const projected = projectResourceGrantRows(grants);
+    for (const grant of projected.accountGrants) recipientsBySessionId.get(grant.sessionId)?.add(grant.accountId);
+    teamGrants.push(...projected.teamGrants.map(grant => ({ sessionId: grant.sessionId, teamId: grant.teamId, effectiveAt: grant.effectiveAt! })));
+    groupGrants.push(...projected.groupGrants.map(grant => ({ sessionId: grant.sessionId, teamGroupId: grant.teamGroupId, effectiveAt: grant.effectiveAt! })));
+  };
 
   // Relation predicates and Prisma offset share the portable bind budget.
   for (const sessionIdChunk of portableQueryChunks({
@@ -66,45 +184,83 @@ async function resolveCurrentSessionRecipientsInTx(
   })) {
     const known = params.sessions?.filter(session => sessionIdChunk.includes(session.id)) ?? [];
     const unread = sessionIdChunk.filter(sessionId => !known.some(session => session.id === sessionId));
-    const sessions: readonly CurrentSessionRecipientSessionRow[] = unread.length === 0 ? known : [...known, ...await tx.session.findMany({
-      where: { id: { in: unread } },
-      select: withSessionContentSelect({
-        id: true,
-        ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
-        account: { select: { status: true } },
-      }),
-    }).then(decodeSessionStoredContent)];
     const shareableSessionIds: string[] = [];
-    for (const session of sessions) {
-      onPublicationRead?.(session);
-      if (
-        params.includeInactiveAccounts ||
-        session.account.status === 'active'
-      ) {
-        recipientsBySessionId.get(session.id)?.add(session.accountId);
+
+    let usedPostgresRawChunk = false;
+    if (usePostgresRaw && unread.length > 0) {
+      const rawRows = await tx.$queryRawUnsafe<PostgresRecipientSessionRawRow[]>(
+        POSTGRES_RECIPIENT_SESSIONS_AND_GRANTS_SQL,
+        unread,
+        includeInactiveAccounts,
+        includeUnpublishedGrants,
+        collaborationEnabled,
+      );
+      if (Array.isArray(rawRows) && (rawRows.length === 0 || typeof rawRows[0]?.accountStatus === 'string')) {
+        usedPostgresRawChunk = true;
+        for (const session of known) {
+          onPublicationRead?.(session);
+          if (includeInactiveAccounts || session.account.status === 'active') {
+            recipientsBySessionId.get(session.id)?.add(session.accountId);
+          }
+          if (includeUnpublishedGrants || isSessionTranscriptShareable(session)) {
+            shareableSessionIds.push(session.id);
+          }
+        }
+        const unreadGrants: Array<{
+          sessionId: string;
+          principalKind: string;
+          accountId: string | null;
+          teamId: string | null;
+          teamGroupId: string | null;
+          effectiveAt: Date | null;
+        }> = [];
+        for (const rawRow of rawRows) {
+          const session = toRecipientSessionRow(rawRow);
+          onPublicationRead?.(session);
+          if (includeInactiveAccounts || session.account.status === 'active') {
+            recipientsBySessionId.get(session.id)?.add(session.accountId);
+          }
+          if (includeUnpublishedGrants || isSessionTranscriptShareable(session)) {
+            unreadGrants.push(...parsePostgresRecipientGrants(session.id, rawRow.grants));
+          }
+        }
+        if (unreadGrants.length > 0) {
+          collectGrants(unreadGrants);
+        }
       }
-      if (
-        params.includeUnpublishedGrants ||
-        isSessionTranscriptShareable(session)
-      )
-        shareableSessionIds.push(session.id);
+    }
+    if (!usedPostgresRawChunk) {
+      const sessions: readonly CurrentSessionRecipientSessionRow[] = unread.length === 0 ? known : [...known, ...await tx.session.findMany({
+        where: { id: { in: unread } },
+        select: withSessionContentSelect({
+          id: true,
+          ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
+          account: { select: { status: true } },
+        }),
+      }).then(decodeSessionStoredContent)];
+      for (const session of sessions) {
+        onPublicationRead?.(session);
+        if (includeInactiveAccounts || session.account.status === 'active') {
+          recipientsBySessionId.get(session.id)?.add(session.accountId);
+        }
+        if (includeUnpublishedGrants || isSessionTranscriptShareable(session)) {
+          shareableSessionIds.push(session.id);
+        }
+      }
     }
 
     if (shareableSessionIds.length > 0) {
       const grants = await tx.sessionGrant.findMany({
         where: { sessionId: { in: shareableSessionIds }, OR: [
-          { principalKind: 'account', ...(params.includeInactiveAccounts ? {} : { account: { status: 'active' as const } }) },
-          ...(isSessionCollaborationEnabled() ? [
+          { principalKind: 'account', ...(includeInactiveAccounts ? {} : { account: { status: 'active' as const } }) },
+          ...(collaborationEnabled ? [
             { principalKind: 'team', team: { archivedAt: null } },
             { principalKind: 'group', teamGroup: { archivedAt: null, team: { archivedAt: null } } },
           ] : []),
         ] },
         select: { sessionId: true, principalKind: true, accountId: true, teamId: true, teamGroupId: true, effectiveAt: true },
       });
-      const projected = projectResourceGrantRows(grants);
-      for (const grant of projected.accountGrants) recipientsBySessionId.get(grant.sessionId)?.add(grant.accountId);
-      teamGrants.push(...projected.teamGrants.map(grant => ({ sessionId: grant.sessionId, teamId: grant.teamId, effectiveAt: grant.effectiveAt! })));
-      groupGrants.push(...projected.groupGrants.map(grant => ({ sessionId: grant.sessionId, teamGroupId: grant.teamGroupId, effectiveAt: grant.effectiveAt! })));
+      collectGrants(grants);
     }
   }
 

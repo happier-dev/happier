@@ -1,5 +1,5 @@
 import { z } from '../../zodRuntimePolicy.js';
-import { ExecutionRunIdSchema, SessionIdSchema } from '../idsV1.js';
+import { ExecutionRunIdSchema, SessionIdSchema, SessionIndexedIdentifierMaxLengthV1 } from '../idsV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { SessionSystemRecordAddressSchema } from '../system/records/sessionSystemRecordAddress.js';
 import { getUsageSessionFactRecordAddress, USAGE_SESSION_FACT_KINDS } from '../../usage/usageSessionFactKinds.js';
@@ -128,7 +128,189 @@ export const SESSION_ROW_ONLY_HINT_KEYS: ReadonlySet<string> = new Set([
   'sessionDiscussions',
 ]);
 
+function isNonNegativeSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isPositiveSafeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
+}
+
+function isValidExecutionRunId(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  return trimmed.length >= 1 && trimmed.length <= SessionIndexedIdentifierMaxLengthV1;
+}
+
+function isValidPendingActivationHint(value: unknown): boolean {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  let keyCount = 0;
+  for (const key in record) {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+    keyCount += 1;
+    if (key === 'requestId') {
+      const v = record[key];
+      if (typeof v !== 'string' || v.length < 1) return false;
+    } else if (key === 'pendingVersion') {
+      if (!isNonNegativeSafeInt(record[key])) return false;
+    } else if (key === 'afterCursor') {
+      if (!isPositiveSafeInt(record[key])) return false;
+    } else {
+      return false;
+    }
+  }
+  return keyCount === 3;
+}
+
+// Bitmask for SessionRowOnlyHintSchema's 9 strict union arms:
+// Arm 1: lastMessageSeq (1) [| lastMessageId (2)]
+// Arm 2: updatedMessageSeq (4) [| updatedMessageId (8)] [| updatedMessageUpdatedAt (16)]
+// Arm 3: sharedMetadataVersion (32)
+// Arm 4: lastViewedSessionSeq (64)
+// Arm 5: metadataVersion (128) [| agentStateVersion (256)]
+// Arm 6: agentStateVersion (256, non-undefined)
+// Arm 7: runtimeActivityRevision (512)
+// Arm 8: latestTurnStatusObservedAt (1024)
+// Arm 9: latestReadyEventSeq (2048) | latestReadyEventAt (4096)
+const ARM_LAST_MESSAGE_SEQ = 1;
+const ARM_LAST_MESSAGE_ID = 2;
+const ARM_UPDATED_MESSAGE_SEQ = 4;
+const ARM_UPDATED_MESSAGE_ID = 8;
+const ARM_UPDATED_MESSAGE_UPDATED_AT = 16;
+const ARM_SHARED_METADATA_VERSION = 32;
+const ARM_LAST_VIEWED_SESSION_SEQ = 64;
+const ARM_METADATA_VERSION = 128;
+const ARM_AGENT_STATE_VERSION = 256;
+const ARM_RUNTIME_ACTIVITY_REVISION = 512;
+const ARM_LATEST_TURN_STATUS_OBSERVED_AT = 1024;
+const ARM_LATEST_READY_EVENT_SEQ = 2048;
+const ARM_LATEST_READY_EVENT_AT = 4096;
+
 /** Unknown and legacy hints remain conservative; only known row facts exclude record changes. */
-export function isSessionSystemRecordUnchangedHintV1(hint: unknown) {
-  return SessionRowOnlyHintSchema.safeParse(hint).success;
+export function isSessionSystemRecordUnchangedHintV1(hint: unknown): boolean {
+  if (hint === null || typeof hint !== 'object' || Array.isArray(hint)) return false;
+  const record = hint as Record<string, unknown>;
+  let armMask = 0;
+  let agentStateVersionDefined = false;
+
+  for (const key in record) {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+    const value = record[key];
+    switch (key) {
+      // Union arm keys
+      case 'lastMessageSeq':
+        if (!isNonNegativeSafeInt(value)) return false;
+        armMask |= ARM_LAST_MESSAGE_SEQ;
+        break;
+      case 'lastMessageId':
+        if (value !== undefined && typeof value !== 'string') return false;
+        armMask |= ARM_LAST_MESSAGE_ID;
+        break;
+      case 'updatedMessageSeq':
+        if (!isNonNegativeSafeInt(value)) return false;
+        armMask |= ARM_UPDATED_MESSAGE_SEQ;
+        break;
+      case 'updatedMessageId':
+        if (value !== undefined && typeof value !== 'string') return false;
+        armMask |= ARM_UPDATED_MESSAGE_ID;
+        break;
+      case 'updatedMessageUpdatedAt':
+        if (value !== undefined && !isNonNegativeSafeInt(value)) return false;
+        armMask |= ARM_UPDATED_MESSAGE_UPDATED_AT;
+        break;
+      case 'sharedMetadataVersion':
+        if (!isNonNegativeSafeInt(value)) return false;
+        armMask |= ARM_SHARED_METADATA_VERSION;
+        break;
+      case 'lastViewedSessionSeq':
+        if (!isNonNegativeSafeInt(value)) return false;
+        armMask |= ARM_LAST_VIEWED_SESSION_SEQ;
+        break;
+      case 'metadataVersion':
+        if (!isNonNegativeSafeInt(value)) return false;
+        armMask |= ARM_METADATA_VERSION;
+        break;
+      case 'agentStateVersion':
+        if (value !== undefined) {
+          if (!isNonNegativeSafeInt(value)) return false;
+          agentStateVersionDefined = true;
+        }
+        armMask |= ARM_AGENT_STATE_VERSION;
+        break;
+      case 'runtimeActivityRevision':
+        if (!isNonNegativeSafeInt(value)) return false;
+        armMask |= ARM_RUNTIME_ACTIVITY_REVISION;
+        break;
+      case 'latestTurnStatusObservedAt':
+        if (!isNonNegativeSafeInt(value)) return false;
+        armMask |= ARM_LATEST_TURN_STATUS_OBSERVED_AT;
+        break;
+      case 'latestReadyEventSeq':
+        if (!isNonNegativeSafeInt(value)) return false;
+        armMask |= ARM_LATEST_READY_EVENT_SEQ;
+        break;
+      case 'latestReadyEventAt':
+        if (!isNonNegativeSafeInt(value)) return false;
+        armMask |= ARM_LATEST_READY_EVENT_AT;
+        break;
+
+      // Shared optional rowHintFacts keys
+      case 'pendingActivationHint':
+        if (value !== undefined && !isValidPendingActivationHint(value)) return false;
+        break;
+      case 'pendingExecutionRunIds':
+        if (value !== undefined) {
+          if (!Array.isArray(value)) return false;
+          for (let i = 0; i < value.length; i += 1) {
+            if (!isValidExecutionRunId(value[i])) return false;
+          }
+        }
+        break;
+      case 'teamSharedResourcesAffect':
+      case 'followSourceChanged':
+      case 'usageAccountingChanged':
+      case 'memoryInputsChanged':
+      case 'memoryLocalityChanged':
+        if (value !== undefined && value !== false) return false;
+        break;
+      case 'followReceiverAvailabilityChanged':
+        if (value !== undefined && typeof value !== 'boolean') return false;
+        break;
+      case 'teamSharedResourcesUnchangedSinceCursor':
+      case 'followSourceUnchangedSinceCursor':
+      case 'workflowOriginUnchangedSinceCursor':
+      case 'usageAccountingUnchangedSinceCursor':
+      case 'memoryInputsUnchangedSinceCursor':
+      case 'memoryLocalityUnchangedSinceCursor':
+      case 'transcriptSeq':
+      case 'followReceiverAvailabilityChangedAtCursor':
+      case 'transcriptRevisedAtCursor':
+        if (value !== undefined && !isNonNegativeSafeInt(value)) return false;
+        break;
+      default:
+        return false;
+    }
+  }
+
+  switch (armMask) {
+    case ARM_LAST_MESSAGE_SEQ:
+    case ARM_LAST_MESSAGE_SEQ | ARM_LAST_MESSAGE_ID:
+    case ARM_UPDATED_MESSAGE_SEQ:
+    case ARM_UPDATED_MESSAGE_SEQ | ARM_UPDATED_MESSAGE_ID:
+    case ARM_UPDATED_MESSAGE_SEQ | ARM_UPDATED_MESSAGE_UPDATED_AT:
+    case ARM_UPDATED_MESSAGE_SEQ | ARM_UPDATED_MESSAGE_ID | ARM_UPDATED_MESSAGE_UPDATED_AT:
+    case ARM_SHARED_METADATA_VERSION:
+    case ARM_LAST_VIEWED_SESSION_SEQ:
+    case ARM_METADATA_VERSION:
+    case ARM_METADATA_VERSION | ARM_AGENT_STATE_VERSION:
+    case ARM_RUNTIME_ACTIVITY_REVISION:
+    case ARM_LATEST_TURN_STATUS_OBSERVED_AT:
+    case ARM_LATEST_READY_EVENT_SEQ | ARM_LATEST_READY_EVENT_AT:
+      return true;
+    case ARM_AGENT_STATE_VERSION:
+      return agentStateVersionDefined;
+    default:
+      return false;
+  }
 }

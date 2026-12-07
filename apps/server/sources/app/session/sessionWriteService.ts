@@ -15,7 +15,9 @@ import { projectSessionInputRepliesFromTurnInTx } from './messages/sessionMessag
 import * as z from 'zod/mini';
 import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmissionIssuer, SessionInputPermissionModesDisjointError } from "./messages/sessionInputAdmission";
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { assertSessionCapabilityInTx, assertSessionOwnerInTx, buildSessionDeliveryAccessSelect, readSessionAccessProjectionContextInTx, readSessionDeliveryAccessInTx, resolveSessionAccessForOperation, type SessionCapabilityAssertion, type EffectiveSessionAccess, type SessionCapability, type SessionDeliveryAccess } from "@/app/session/access/sessionAccess";
+import { assertSessionCapabilityInTx, assertSessionOwnerInTx, buildSessionDeliveryAccessSelect, isSessionCollaborationEnabled, readSessionAccessProjectionContextInTx, readSessionDeliveryAccessInTx, resolveSessionAccessForOperation, type SessionCapabilityAssertion, type EffectiveSessionAccess, type SessionCapability, type SessionDeliveryAccess, type SessionDeliveryAccessRow } from "@/app/session/access/sessionAccess";
+import { TEAM_PRINCIPAL_ROLES_V1 } from "@happier-dev/protocol/teams";
+import { isSessionTranscriptShareable } from "./sessionTranscriptPublicationPolicy";
 import { buildSessionAccessWhere } from "@/app/session/access/sessionAccessWhere";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { resolveCurrentSessionRecipientAccountIdsInTx } from "@/app/session/access/sessionRecipients";
@@ -46,7 +48,7 @@ import { resolveRequestFollowEventV1 } from '@happier-dev/protocol/sessions/foll
 import { readSessionFinishedTurnInTx, SESSION_FINISHED_TURN_SELECT } from './awareness/sessionManagerProjection';
 import { readSessionManagerInTx } from './follow/sessionManagerService';
 import { acceptSessionPersonalEventOnceInTx, canSessionFollowEventSelectAnyCandidate } from '@/app/session/personal/eventEligibility';
-import { readSessionFollowCandidatesInTx } from '@/app/session/personal/followFacts';
+import { projectSessionFollowCandidatesFromRows, readSessionFollowCandidatesInTx, type SessionFollowCandidateRow, type SessionFollowCandidates } from '@/app/session/personal/followFacts';
 import { SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT, agentEventLocalIdAttentionImpact, buildAgentEventLocalId, type SessionMessageAttentionImpact } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { AccountEncryptionMigrateSessionsDirectiveSchema, type AccountEncryptionMigrateSessionsDirective } from '@happier-dev/protocol/account/encryptionMigrate';
 import { VOICE_TRANSCRIPT_HISTORY_SYSTEM_SESSION_TAG } from '@happier-dev/protocol/sessions/control/contract';
@@ -804,6 +806,8 @@ export type SessionMutationContextResult =
         deliveryAccess: SessionDeliveryAccess;
         /** The Session owner's display profile loaded in the same joined read, avoiding a second Account lookup. */
         sessionOwnerAccountProfile?: AccountDisplayProfileRow | null;
+        /** Active Follow candidates loaded in the same locked Session read when requested by transcript writes. */
+        followCandidates?: SessionFollowCandidates;
       }
     | { ok: false; error: "session-not-found" | "forbidden" };
 
@@ -811,8 +815,8 @@ type SessionMutationContextTypedResult = Exclude<SessionMutationContextResult, {
     | { ok: false; error: "session-not-found" | "forbidden" | "authentication_required" | "authentication_unavailable" | "unavailable" };
 
 type SessionMutationContextInput =
-    | Readonly<{ actorUserId: string; sessionId: string; kind: "owner"; admittedAccess?: EffectiveSessionAccess }>
-    | Readonly<{ actorUserId: string; sessionId: string; kind: "capability"; capability: SessionCapability; authentication: SessionAccessAuthentication; preserveAccessFailure?: boolean; admittedAccess?: EffectiveSessionAccess }>;
+    | Readonly<{ actorUserId: string; sessionId: string; kind: "owner"; admittedAccess?: EffectiveSessionAccess; includeFollowCandidates?: boolean }>
+    | Readonly<{ actorUserId: string; sessionId: string; kind: "capability"; capability: SessionCapability; authentication: SessionAccessAuthentication; preserveAccessFailure?: boolean; admittedAccess?: EffectiveSessionAccess; includeFollowCandidates?: boolean }>;
 type SessionMutationContextPreservingInput = Readonly<{
     actorUserId: string;
     sessionId: string;
@@ -820,6 +824,7 @@ type SessionMutationContextPreservingInput = Readonly<{
     capability: SessionCapability;
     authentication: SessionAccessAuthentication;
     preserveAccessFailure: true;
+    includeFollowCandidates?: boolean;
 }>;
 
 function isTypedSessionMutationContextInput(input: SessionMutationContextInput): input is SessionMutationContextPreservingInput {
@@ -860,6 +865,245 @@ async function loadSessionMutationContextInTx(
     return readSessionMutationContextInTx(tx, params);
 }
 
+type PostgresMutationContextGrantJson = Readonly<{
+    id: string;
+    principalKind: string;
+    accountId: string | null;
+    teamId: string | null;
+    teamGroupId: string | null;
+    effectiveAt: string | null;
+    accessLevel: SessionDeliveryAccessRow['grants'][number]['accessLevel'];
+    canApprovePermissions: boolean;
+    requiredByTeamPolicy: boolean;
+    account: Readonly<{ status: SessionDeliveryAccessRow['account']['status'] }> | null;
+    team: Readonly<{
+        authenticationPolicy: Prisma.JsonValue | null;
+        memberships: readonly Readonly<{
+            accountId: string;
+            role: NonNullable<SessionDeliveryAccessRow['grants'][number]['team']>['memberships'][number]['role'];
+            sessionAccessStartsAt: string | null;
+        }>[];
+    }> | null;
+    teamGroup: Readonly<{
+        teamId: string;
+        team: Readonly<{ authenticationPolicy: Prisma.JsonValue | null }>;
+        memberships: readonly Readonly<{
+            sessionAccessStartsAt: string | null;
+            teamMembership: Readonly<{ accountId: string }>;
+        }>[];
+    }> | null;
+}>;
+
+type PostgresMutationContextRawRow = Readonly<{
+    id: string;
+    primaryTeamId: string | null;
+    metadataLayoutVersion: number | string;
+    accountId: string;
+    seq: number | string;
+    currentStorageState: string;
+    acceptedThroughServerSeq: number | string | null;
+    materializationPublicationId: string | null;
+    materializedThroughSourceAt: bigint | number | string | null;
+    publishedThroughServerSeq: number | string | null;
+    tag: string;
+    encryptionMode: string;
+    agentStateVersion: number | string;
+    latestTurnStatusObservedAt: bigint | number | string | null;
+    projectKey: string | null;
+    runtimeMachineTarget: Prisma.JsonValue | null;
+    launchProfileDigest: string | null;
+    runtimeActivityScheduledWake: Prisma.JsonValue | null;
+    latestReadyEventSeq: number | string | null;
+    latestTurnId: string | null;
+    pendingCount: number | string;
+    pendingBlockedCount: number | string;
+    pendingPermissionRequestCount: number | string;
+    pendingUserActionRequestCount: number | string;
+    latestTurnStatus: string | null;
+    lastRuntimeIssue: string | null;
+    active: boolean;
+    archivedAt: Date | string | null;
+    accountStatus: SessionDeliveryAccessRow['account']['status'];
+    ownerAccountId: string;
+    ownerAccountName: string | null;
+    ownerAccountFirstName: string | null;
+    ownerAccountLastName: string | null;
+    ownerAccountUsername: string | null;
+    ownerAccountAvatar: unknown;
+    grants: readonly PostgresMutationContextGrantJson[] | string | null;
+    followCandidates: readonly SessionFollowCandidateRow[] | string | null;
+}>;
+
+const POSTGRES_SESSION_MUTATION_CONTEXT_SQL = `SELECT
+    s."id",
+    s."primaryTeamId",
+    s."metadataLayoutVersion",
+    s."accountId",
+    s."seq",
+    s."currentStorageState",
+    s."acceptedThroughServerSeq",
+    s."materializationPublicationId",
+    s."materializedThroughSourceAt",
+    s."publishedThroughServerSeq",
+    s."tag",
+    s."encryptionMode",
+    s."agentStateVersion",
+    s."latestTurnStatusObservedAt",
+    s."projectKey",
+    s."runtimeMachineTarget",
+    s."launchProfileDigest",
+    s."runtimeActivityScheduledWake",
+    s."latestReadyEventSeq",
+    s."latestTurnId",
+    s."pendingCount",
+    s."pendingBlockedCount",
+    s."pendingPermissionRequestCount",
+    s."pendingUserActionRequestCount",
+    s."latestTurnStatus",
+    s."lastRuntimeIssue",
+    s."active",
+    s."archivedAt",
+    CAST(owner_acc."status" AS TEXT) AS "accountStatus",
+    owner_acc."id" AS "ownerAccountId",
+    owner_acc."name" AS "ownerAccountName",
+    owner_acc."firstName" AS "ownerAccountFirstName",
+    owner_acc."lastName" AS "ownerAccountLastName",
+    owner_acc."username" AS "ownerAccountUsername",
+    owner_acc."avatar" AS "ownerAccountAvatar",
+    grant_agg."grants" AS "grants",
+    follow_agg."followCandidates" AS "followCandidates"
+FROM "public"."Session" s
+INNER JOIN "public"."Account" owner_acc ON owner_acc."id" = s."accountId"
+LEFT JOIN LATERAL (
+    SELECT COALESCE(jsonb_agg(grant_row), '[]'::jsonb) AS "grants"
+    FROM (
+        SELECT
+            jsonb_build_object(
+                'id', g."id",
+                'principalKind', g."principalKind",
+                'accountId', g."sharedWithUserId",
+                'teamId', g."teamId",
+                'teamGroupId', g."teamGroupId",
+                'effectiveAt', to_char(g."effectiveAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                'accessLevel', CAST(g."accessLevel" AS TEXT),
+                'canApprovePermissions', g."canApprovePermissions",
+                'requiredByTeamPolicy', g."requiredByTeamPolicy",
+                'account', jsonb_build_object('status', CAST(ga."status" AS TEXT)),
+                'team', NULL,
+                'teamGroup', NULL
+            ) AS grant_row
+        FROM "public"."SessionShare" g
+        INNER JOIN "public"."Account" ga ON ga."id" = g."sharedWithUserId" AND ga."status" = 'active'
+        WHERE g."sessionId" = s."id"
+          AND g."principalKind" = 'account'
+
+        UNION ALL
+
+        SELECT
+            jsonb_build_object(
+                'id', g."id",
+                'principalKind', g."principalKind",
+                'accountId', g."sharedWithUserId",
+                'teamId', g."teamId",
+                'teamGroupId', g."teamGroupId",
+                'effectiveAt', to_char(g."effectiveAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                'accessLevel', CAST(g."accessLevel" AS TEXT),
+                'canApprovePermissions', g."canApprovePermissions",
+                'requiredByTeamPolicy', g."requiredByTeamPolicy",
+                'account', NULL,
+                'team', jsonb_build_object(
+                    'authenticationPolicy', t."authenticationPolicy",
+                    'memberships', COALESCE(tm_agg."memberships", '[]'::jsonb)
+                ),
+                'teamGroup', NULL
+            ) AS grant_row
+        FROM "public"."SessionShare" g
+        INNER JOIN "public"."Team" t ON t."id" = g."teamId" AND t."archivedAt" IS NULL
+        LEFT JOIN LATERAL (
+            SELECT jsonb_agg(jsonb_build_object(
+                'accountId', tm."accountId",
+                'role', CAST(tm."role" AS TEXT),
+                'sessionAccessStartsAt', to_char(tm."sessionAccessStartsAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+            )) AS "memberships"
+            FROM "public"."TeamMembership" tm
+            INNER JOIN "public"."Account" tma ON tma."id" = tm."accountId" AND tma."status" = 'active'
+            WHERE tm."teamId" = t."id"
+              AND tm."status" = 'active'
+              AND CAST(tm."role" AS TEXT) = ANY($4::text[])
+              AND tm."accountId" = $2
+        ) tm_agg ON TRUE
+        WHERE $3::boolean
+          AND g."sessionId" = s."id"
+          AND g."principalKind" = 'team'
+
+        UNION ALL
+
+        SELECT
+            jsonb_build_object(
+                'id', g."id",
+                'principalKind', g."principalKind",
+                'accountId', g."sharedWithUserId",
+                'teamId', g."teamId",
+                'teamGroupId', g."teamGroupId",
+                'effectiveAt', to_char(g."effectiveAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                'accessLevel', CAST(g."accessLevel" AS TEXT),
+                'canApprovePermissions', g."canApprovePermissions",
+                'requiredByTeamPolicy', g."requiredByTeamPolicy",
+                'account', NULL,
+                'team', NULL,
+                'teamGroup', jsonb_build_object(
+                    'teamId', tg."teamId",
+                    'team', jsonb_build_object('authenticationPolicy', t."authenticationPolicy"),
+                    'memberships', COALESCE(tgm_agg."memberships", '[]'::jsonb)
+                )
+            ) AS grant_row
+        FROM "public"."SessionShare" g
+        INNER JOIN "public"."TeamGroup" tg ON tg."id" = g."teamGroupId" AND tg."archivedAt" IS NULL
+        INNER JOIN "public"."Team" t ON t."id" = tg."teamId" AND t."archivedAt" IS NULL
+        LEFT JOIN LATERAL (
+            SELECT jsonb_agg(jsonb_build_object(
+                'sessionAccessStartsAt', to_char(tgm."sessionAccessStartsAt", 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                'teamMembership', jsonb_build_object('accountId', tm."accountId")
+            )) AS "memberships"
+            FROM "public"."TeamGroupMembership" tgm
+            INNER JOIN "public"."TeamMembership" tm ON tm."id" = tgm."teamMembershipId" AND tm."teamId" = tgm."teamId"
+            INNER JOIN "public"."Account" tma ON tma."id" = tm."accountId" AND tma."status" = 'active'
+            WHERE tgm."teamGroupId" = tg."id"
+              AND tgm."teamId" = tg."teamId"
+              AND tm."status" = 'active'
+              AND tm."accountId" = $2
+        ) tgm_agg ON TRUE
+        WHERE $3::boolean
+          AND g."sessionId" = s."id"
+          AND g."principalKind" = 'group'
+    ) grant_rows
+) grant_agg ON TRUE
+LEFT JOIN LATERAL (
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+        'accountId', f."accountId",
+        'following', f."following",
+        'followPolicy', f."followPolicy",
+        'notifyOnce', f."notifyOnce",
+        'hasPersistentFollow', f."hasPersistentFollow"
+    )), '[]'::jsonb) AS "followCandidates"
+    FROM "public"."AccountSessionFollow" f
+    WHERE f."sessionId" = s."id"
+      AND ((f."following" = true AND f."hasPersistentFollow" = true)
+        OR f."notifyOnce" IS NOT NULL
+        OR f."accountId" = s."accountId")
+) follow_agg ON $5::boolean
+WHERE s."id" = $1`;
+
+function parsePgNullableBigInt(value: bigint | number | string | null): bigint | null {
+    if (value === null) return null;
+    return typeof value === "bigint" ? value : BigInt(value);
+}
+
+function parsePgNullableDate(value: Date | string | null): Date | null {
+    if (value === null) return null;
+    return value instanceof Date ? value : new Date(value);
+}
+
 function readSessionMutationContextInTx(
     tx: Tx,
     params: SessionMutationContextPreservingInput,
@@ -874,6 +1118,208 @@ async function readSessionMutationContextInTx(
 ): Promise<SessionMutationContextResult | SessionMutationContextTypedResult> {
     const contextSelect = SESSION_MUTATION_CONTEXT_SELECT;
     const input = { tx, accountId: params.actorUserId, sessionId: params.sessionId };
+
+    if (
+        resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "postgres"
+        && typeof (tx as { $queryRawUnsafe?: unknown }).$queryRawUnsafe === "function"
+    ) {
+        const collaborationEnabled = isSessionCollaborationEnabled();
+        const includeFollowCandidates = params.includeFollowCandidates === true;
+        const rows = await tx.$queryRawUnsafe<PostgresMutationContextRawRow[]>(
+            POSTGRES_SESSION_MUTATION_CONTEXT_SQL,
+            params.sessionId,
+            params.actorUserId,
+            collaborationEnabled,
+            [...TEAM_PRINCIPAL_ROLES_V1],
+            includeFollowCandidates,
+        );
+        const raw = Array.isArray(rows) ? rows[0] : undefined;
+        if (Array.isArray(rows) && rows.length === 0) return { ok: false, error: "session-not-found" };
+        if (raw && typeof raw.accountStatus === "string") {
+        const parsedAllGrants: readonly PostgresMutationContextGrantJson[] = raw.grants === null
+            ? []
+            : typeof raw.grants === "string"
+                ? (JSON.parse(raw.grants) as PostgresMutationContextGrantJson[])
+                : Array.isArray(raw.grants)
+                    ? raw.grants
+                    : [];
+
+        let hasCollectiveGrant = false;
+        const directRecipientIds: string[] = [];
+        const actorGrants: SessionDeliveryAccessRow["grants"] = [];
+        for (const grant of parsedAllGrants) {
+            if (grant.principalKind === "account") {
+                if (typeof grant.accountId === "string" && grant.accountId.length > 0) {
+                    directRecipientIds.push(grant.accountId);
+                }
+                if (grant.accountId === params.actorUserId) {
+                    actorGrants.push({
+                        id: grant.id,
+                        principalKind: grant.principalKind,
+                        accountId: grant.accountId,
+                        teamId: grant.teamId,
+                        teamGroupId: grant.teamGroupId,
+                        effectiveAt: parsePgNullableDate(grant.effectiveAt),
+                        accessLevel: grant.accessLevel,
+                        canApprovePermissions: grant.canApprovePermissions,
+                        requiredByTeamPolicy: grant.requiredByTeamPolicy,
+                        account: grant.account ? { status: grant.account.status } : null,
+                        team: null,
+                        teamGroup: null,
+                    });
+                }
+            } else if (grant.principalKind === "team") {
+                hasCollectiveGrant = true;
+                if (grant.team && grant.team.memberships.length > 0) {
+                    actorGrants.push({
+                        id: grant.id,
+                        principalKind: grant.principalKind,
+                        accountId: grant.accountId,
+                        teamId: grant.teamId,
+                        teamGroupId: grant.teamGroupId,
+                        effectiveAt: parsePgNullableDate(grant.effectiveAt),
+                        accessLevel: grant.accessLevel,
+                        canApprovePermissions: grant.canApprovePermissions,
+                        requiredByTeamPolicy: grant.requiredByTeamPolicy,
+                        account: null,
+                        team: {
+                            authenticationPolicy: grant.team.authenticationPolicy,
+                            memberships: grant.team.memberships.map((member) => ({
+                                accountId: member.accountId,
+                                role: member.role,
+                                sessionAccessStartsAt: parsePgNullableDate(member.sessionAccessStartsAt),
+                            })),
+                        },
+                        teamGroup: null,
+                    });
+                }
+            } else if (grant.principalKind === "group") {
+                hasCollectiveGrant = true;
+                if (grant.teamGroup && grant.teamGroup.memberships.length > 0) {
+                    actorGrants.push({
+                        id: grant.id,
+                        principalKind: grant.principalKind,
+                        accountId: grant.accountId,
+                        teamId: grant.teamId,
+                        teamGroupId: grant.teamGroupId,
+                        effectiveAt: parsePgNullableDate(grant.effectiveAt),
+                        accessLevel: grant.accessLevel,
+                        canApprovePermissions: grant.canApprovePermissions,
+                        requiredByTeamPolicy: grant.requiredByTeamPolicy,
+                        account: null,
+                        team: null,
+                        teamGroup: {
+                            teamId: grant.teamGroup.teamId,
+                            team: { authenticationPolicy: grant.teamGroup.team.authenticationPolicy },
+                            memberships: grant.teamGroup.memberships.map((member) => ({
+                                sessionAccessStartsAt: parsePgNullableDate(member.sessionAccessStartsAt),
+                                teamMembership: { accountId: member.teamMembership.accountId },
+                            })),
+                        },
+                    });
+                }
+            }
+        }
+
+        const session: SessionMutationContextState = {
+            tag: raw.tag,
+            encryptionMode: raw.encryptionMode,
+            agentStateVersion: Number(raw.agentStateVersion),
+            latestTurnStatusObservedAt: parsePgNullableBigInt(raw.latestTurnStatusObservedAt),
+            projectKey: raw.projectKey,
+            runtimeMachineTarget: raw.runtimeMachineTarget,
+            launchProfileDigest: raw.launchProfileDigest,
+            runtimeActivityScheduledWake: raw.runtimeActivityScheduledWake,
+            accountId: raw.accountId,
+            seq: Number(raw.seq),
+            currentStorageState: raw.currentStorageState,
+            acceptedThroughServerSeq: raw.acceptedThroughServerSeq === null ? null : Number(raw.acceptedThroughServerSeq),
+            materializationPublicationId: raw.materializationPublicationId,
+            materializedThroughSourceAt: parsePgNullableBigInt(raw.materializedThroughSourceAt),
+            publishedThroughServerSeq: raw.publishedThroughServerSeq === null ? null : Number(raw.publishedThroughServerSeq),
+            latestReadyEventSeq: raw.latestReadyEventSeq === null ? null : Number(raw.latestReadyEventSeq),
+            latestTurnId: raw.latestTurnId,
+            pendingCount: Number(raw.pendingCount),
+            pendingBlockedCount: Number(raw.pendingBlockedCount),
+            pendingPermissionRequestCount: Number(raw.pendingPermissionRequestCount),
+            pendingUserActionRequestCount: Number(raw.pendingUserActionRequestCount),
+            latestTurnStatus: raw.latestTurnStatus,
+            lastRuntimeIssue: raw.lastRuntimeIssue,
+            active: raw.active,
+            archivedAt: parsePgNullableDate(raw.archivedAt),
+        };
+        const deliveryRow: SessionDeliveryAccessRow = {
+            id: raw.id,
+            primaryTeamId: raw.primaryTeamId,
+            metadataLayoutVersion: Number(raw.metadataLayoutVersion),
+            accountId: session.accountId,
+            seq: session.seq,
+            currentStorageState: session.currentStorageState,
+            acceptedThroughServerSeq: session.acceptedThroughServerSeq,
+            materializationPublicationId: session.materializationPublicationId,
+            materializedThroughSourceAt: session.materializedThroughSourceAt,
+            publishedThroughServerSeq: session.publishedThroughServerSeq,
+            account: { status: raw.accountStatus },
+            grants: actorGrants,
+        };
+        const admitted: SessionCapabilityAssertion = params.admittedAccess
+            ? { ok: true, access: params.admittedAccess }
+            : params.kind === "owner"
+                ? await assertSessionOwnerInTx({ ...input, row: deliveryRow })
+                : await assertSessionCapabilityInTx({ ...input, capability: params.capability, authentication: params.authentication, row: deliveryRow });
+        if (!admitted.ok) return { ok: false, error: mapSessionMutationContextFailure(params, admitted.reason) };
+
+        let recipientAccountIds: string[];
+        if (hasCollectiveGrant) {
+            recipientAccountIds = await resolveCurrentSessionRecipientAccountIdsInTx(tx, {
+                sessionId: params.sessionId,
+                session: deliveryRow,
+            });
+        } else {
+            const recipientSet = new Set<string>();
+            if (deliveryRow.account.status === "active") {
+                recipientSet.add(deliveryRow.accountId);
+            }
+            if (isSessionTranscriptShareable(deliveryRow)) {
+                for (const accountId of directRecipientIds) recipientSet.add(accountId);
+            }
+            recipientAccountIds = [...recipientSet].sort();
+        }
+
+        const sessionOwnerAccountProfile: AccountDisplayProfileRow = {
+            id: raw.ownerAccountId,
+            name: raw.ownerAccountName ?? null,
+            firstName: raw.ownerAccountFirstName ?? null,
+            lastName: raw.ownerAccountLastName ?? null,
+            username: raw.ownerAccountUsername ?? null,
+            avatar: raw.ownerAccountAvatar ?? null,
+        };
+        const followCandidates = includeFollowCandidates
+            ? projectSessionFollowCandidatesFromRows(
+                session.accountId,
+                raw.followCandidates === null
+                    ? []
+                    : typeof raw.followCandidates === "string"
+                        ? (JSON.parse(raw.followCandidates) as SessionFollowCandidateRow[])
+                        : raw.followCandidates,
+            )
+            : undefined;
+            return {
+                ok: true,
+                sessionOwnerId: session.accountId,
+                access: admitted.access,
+                sessionTag: session.tag,
+                sessionEncryptionMode: session.encryptionMode === "plain" ? "plain" : "e2ee",
+                recipientAccountIds,
+                sessionActivityBadgeInputs: toSessionActivityBadgeInputs(session),
+                sessionState: session,
+                deliveryAccess: new Map([[params.actorUserId, deliveryRow]]),
+                sessionOwnerAccountProfile,
+                ...(followCandidates ? { followCandidates } : {}),
+            };
+        }
+    }
+
     // One Session read (after the Session lock) serves the context, the access decision, the
     // owner's display profile, and the current recipients: the access projection already joins Account.
     const deliverySelect = buildSessionDeliveryAccessSelect([params.actorUserId],
@@ -931,7 +1377,7 @@ export async function loadSessionInputMutationContextInTx(tx: Tx, params: { acto
 }
 
 async function loadSessionInputWriteContextInTx(
-    tx: Tx, params: { actorUserId: string; sessionId: string; authentication: SessionAccessAuthentication },
+    tx: Tx, params: { actorUserId: string; sessionId: string; authentication: SessionAccessAuthentication; includeFollowCandidates?: boolean },
 ): Promise<SessionMutationContextResult | { ok: false; error: "forbidden"; code: "session_access_forbidden" }> {
     const context = await loadSessionMutationContextPreservingAccessFailureInTx(tx, {
         ...params, kind: "capability", capability: "submitAgentInput", preserveAccessFailure: true,
@@ -950,9 +1396,10 @@ async function loadSessionMutationContextForCapabilityInTx(
 }
 
 /** Publisher and storage-owner mutation context never broadens to collaborators. */
-export async function loadSessionOwnerMutationContextInTx(tx: Tx, params: { actorUserId: string; sessionId: string; admittedAccess?: EffectiveSessionAccess }): Promise<SessionMutationContextResult> {
+export async function loadSessionOwnerMutationContextInTx(tx: Tx, params: { actorUserId: string; sessionId: string; admittedAccess?: EffectiveSessionAccess; includeFollowCandidates?: boolean }): Promise<SessionMutationContextResult> {
     return loadSessionMutationContextInTx(tx, { actorUserId: params.actorUserId, sessionId: params.sessionId,
-        kind: "owner", ...(params.admittedAccess ? { admittedAccess: params.admittedAccess } : {}) });
+        kind: "owner", ...(params.admittedAccess ? { admittedAccess: params.admittedAccess } : {}),
+        ...(params.includeFollowCandidates ? { includeFollowCandidates: true } : {}) });
 }
 
 async function preflightOwnerSessionLifecycleAccess(accountId: string, sessionId: string): Promise<EffectiveSessionAccess | undefined> {
@@ -1129,6 +1576,7 @@ async function reconcileExistingTrustedLocalIdInTx(params: Readonly<{
     const access = await loadSessionOwnerMutationContextInTx(params.tx, {
         actorUserId: params.actorUserId,
         sessionId: params.sessionId,
+        includeFollowCandidates: true,
     });
     observeCreateSessionMessageStage({
         stage: "access",
@@ -1544,8 +1992,9 @@ async function createSessionMessageAttempt(
                         actorUserId,
                         sessionId,
                         authentication: params.authentication,
+                        includeFollowCandidates: true,
                     })
-                    : await loadSessionOwnerMutationContextInTx(tx, { actorUserId, sessionId });
+                    : await loadSessionOwnerMutationContextInTx(tx, { actorUserId, sessionId, includeFollowCandidates: true });
                 observeCreateSessionMessageStage({
                     stage: "access",
                     durationMs: Date.now() - accessStartedAt,
@@ -1578,7 +2027,8 @@ async function createSessionMessageAttempt(
 
             const persistStartedAt = Date.now();
             // One Follow read serves the writer's read-state stamping and the alert decision below.
-            const followCandidates = await readSessionFollowCandidatesInTx(tx, { sessionId, ownerAccountId: access.sessionOwnerId });
+            const followCandidates = access.followCandidates
+                ?? await readSessionFollowCandidatesInTx(tx, { sessionId, ownerAccountId: access.sessionOwnerId });
             const persisted = await writeSessionTranscriptMessageInTx(tx, {
                 usageTimingV1: params.usageTimingV1,
                 sessionId,
