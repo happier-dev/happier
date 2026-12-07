@@ -11,7 +11,11 @@ import { HAPPIER_MENU_ROW_METRICS, HappierPressable } from '@happier-dev/plugin-
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useConnectedAccountPurposeDefaults } from '@/hooks/server/connectedServices/useConnectedAccountPurposeDefaults';
-import { useConnectedServiceQuotaSummaries } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
+import {
+  type ConnectedServiceQuotaAccountPresentation,
+  type ConnectedServiceQuotaSummary,
+  useConnectedServiceQuotaSummaries,
+} from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { presentConnectedAccountNames } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import { useSetting } from '@/sync/domains/state/storage';
@@ -24,6 +28,7 @@ import {
   buildSessionModelRoutingHint,
   collectSessionModelRoutingHintPools,
   observeSessionModelRoutingHintSelections,
+  type SessionModelRoutingHint as RoutingHint,
   type SessionModelRoutingHintSelection,
   type SessionModelRoutingHintCandidate,
   type SessionModelRoutingHintPool,
@@ -50,10 +55,10 @@ export function SessionModelRoutingHint(
   const { setSetting } = useSettingActionFeedback();
   if (enabled === false || (props.serverId !== undefined && !activeScope)
     || (props.accountScope && !areServerAccountScopesEqual(props.accountScope, activeScope))) return null;
-  return <RoutingHintBody {...props} onHide={() => { void setSetting(SESSION_PROVIDER_LIMITS_SETTINGS.settings.routingHints, false); }} />;
+  return <RoutingHintSelection {...props} onHide={() => { void setSetting(SESSION_PROVIDER_LIMITS_SETTINGS.settings.routingHints, false); }} />;
 }
 
-function RoutingHintBody(
+function RoutingHintSelection(
   props: Readonly<{
     entry: ResolvedAgentCatalogEntry;
     machineId: string | null;
@@ -119,15 +124,32 @@ function RoutingHintBody(
     targets,
     selections: loaded?.scope === readScope && lifetime?.isCurrent() !== false ? loaded.selections : EMPTY_SELECTIONS,
   });
-  // Catalog identity can name a candidate before usage is read. Plan labels come from the cached quota only.
-  const summaries = useConnectedServiceQuotaSummaries({
-    fetchPolicy: 'cache_only',
-  });
+  if (!hint) return null;
+  return <RoutingHintWithQuotaLabels hint={hint} testID={props.testID} onHide={props.onHide} />;
+}
+
+type RoutingHintPresentationProps = Readonly<{
+  hint: RoutingHint;
+  testID?: string;
+  onHide: () => void;
+}>;
+
+function RoutingHintWithQuotaLabels(props: RoutingHintPresentationProps) {
+  // Pool plan labels come from the account-scoped quota snapshots already in the cache.
+  const { accountIdentities, summaries } = useConnectedServiceQuotaSummaries({ fetchPolicy: 'cache_only' });
+  return <RoutingHintBody {...props} accountIdentities={accountIdentities} summaries={summaries} />;
+}
+
+function RoutingHintBody(props: RoutingHintPresentationProps & Readonly<{
+  accountIdentities: readonly ConnectedServiceQuotaAccountPresentation[];
+  summaries: readonly ConnectedServiceQuotaSummary[];
+}>) {
+  const { hint, accountIdentities, summaries } = props;
   const { present } = useConnectedAccountIdentityPrivacy();
   const names = React.useMemo(
     () =>
       presentConnectedAccountNames(
-        summaries.accountIdentities.map((summary) => ({
+        accountIdentities.map((summary) => ({
           key: `${summary.service.pluginId}/${summary.service.localId}:${summary.profileId}`,
           serviceTitle: summary.serviceLabel,
           userLabel: summary.profileLabel,
@@ -137,10 +159,10 @@ function RoutingHintBody(
           presentIdentity: present,
         })),
       ),
-    [present, summaries.accountIdentities],
+    [present, accountIdentities],
   );
   const serviceLabelOf = (pool: SessionModelRoutingHintPool) =>
-    summaries.accountIdentities.find(
+    accountIdentities.find(
       (summary) =>
         summary.service.pluginId === pool.group.service.pluginId &&
         summary.service.localId === pool.group.service.localId,
@@ -150,7 +172,7 @@ function RoutingHintBody(
     candidate: SessionModelRoutingHintCandidate,
   ) => {
     const key = `${pool.group.service.pluginId}/${pool.group.service.localId}:${candidate.accountId}`;
-    const summary = summaries.summaries.find(
+    const summary = summaries.find(
       (entry) =>
         `${entry.service.pluginId}/${entry.service.localId}:${entry.profileId}` ===
         key,
@@ -164,7 +186,6 @@ function RoutingHintBody(
       })
     );
   };
-  if (!hint) return null;
   return (
     <View
       testID={props.testID ?? 'session-model-routing-hint'}
