@@ -699,7 +699,7 @@ function parseFailure(value: unknown): AgentExternalSessionsResult<never> | null
 }
 
 /** Strict shared reader for a source-resolution value from an Agent leaf. */
-export function parseAgentExternalSessionsResolveSourceResult(value: unknown): AgentExternalSessionsResolveSourceResult | null {
+function parseAgentExternalSessionsResolveSourceResult(value: unknown): AgentExternalSessionsResolveSourceResult | null {
     const record = readStrictRecord(value, ['source'], ['transcriptMediaReadRoots', 'accountingSource']);
     const parsedSource = record ? parseSource(record.source) : null;
     const transcriptMediaReadRoots = record

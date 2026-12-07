@@ -14,9 +14,7 @@ import type {
 } from '@happier-dev/plugin-sdk/sessions/external';
 import { agentRoutingIdAddressesContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { buildLinkedExternalSessionQualifiedIdentityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
-import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import type { ExternalAgentObservationLeafFactV1, ExternalAgentObservationTargetV1, LinkedExternalSessionQualifiedIdentityV1, PluginContributionIdentityV1 } from '@happier-dev/protocol';
-import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 
 import type {
     ExternalSessionIndexedTagLookupProof,
@@ -24,10 +22,7 @@ import type {
 import {
     preservesExternalSessionSourceIdentity,
 } from '@/session/external/sourceIdentity';
-import {
-    parseAgentExternalSessionsResolveSourceResult,
-    type BoundedAgentExternalSessionsContribution,
-} from '@/session/external/agentExternalSessionsInvocation';
+import type { BoundedAgentExternalSessionsContribution } from '@/session/external/agentExternalSessionsInvocation';
 
 const TOTAL_FORWARDING_DEADLINE_MS =
     AGENT_EXTERNAL_SESSION_HOOK_LIMITS.totalHookDeadlineMs;
@@ -199,23 +194,6 @@ function normalizedId(value: string): string | null {
         : null;
 }
 
-/**
- * The Agent minted the remote session id and is its only reader, so the host
- * keeps the exact bytes the leaf resolved and only decides presence. The
- * released `maxIdCodeUnits` ceiling therefore measures what is actually kept,
- * not a trimmed projection of it.
- *
- * Happier-minted ids above (machine, agent, plugin, variant, event, generation)
- * stay on `normalizedId`: those Happier canonicalizes.
- */
-function boundedOpaqueRemoteSessionId(value: unknown): string | null {
-    const opaque = readNonBlankOpaqueIdentifier(value);
-    return opaque !== null
-        && opaque.length <= AGENT_EXTERNAL_SESSION_HOOK_LIMITS.maxIdCodeUnits
-        ? opaque
-        : null;
-}
-
 function principalScopeKey(input: Readonly<{
     installationIdentity: string;
     machineId: string;
@@ -233,16 +211,6 @@ function principalScopeKey(input: Readonly<{
         input.variantId,
         input.eventId,
     ]);
-}
-
-function readSuccessfulValue(value: unknown): unknown | null {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-    const record = value as Record<string, unknown>;
-    return record.ok === true
-        && Object.keys(record).length === 2
-        && Object.prototype.hasOwnProperty.call(record, 'value')
-        ? record.value
-        : null;
 }
 
 function composeDeliverySignal(params: Readonly<{
@@ -321,48 +289,6 @@ async function acquireBeforeAbort(
         }
     });
     return null;
-}
-
-function parseResolvedSource(
-    value: unknown,
-): AgentExternalSessionSource | null {
-    return parseAgentExternalSessionsResolveSourceResult(value)?.source ?? null;
-}
-
-function parseResolvedIdentity(value: unknown): Readonly<{
-    source: AgentExternalSessionSource;
-    remoteSessionId: string;
-    linkData: AgentExternalSessionLinkData;
-}> | null {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-    const record = value as Record<string, unknown>;
-    const remoteSessionId = boundedOpaqueRemoteSessionId(record.remoteSessionId);
-    if (
-        Object.keys(record).some(
-            (key) => !['source', 'remoteSessionId', 'linkData'].includes(key),
-        )
-        || remoteSessionId === null
-    ) {
-        return null;
-    }
-    const source = parseResolvedSource({ source: record.source });
-    const linkData = AgentRuntimeJsonValueV1Schema.safeParse(record.linkData);
-    if (
-        !source
-        || !linkData.success
-        || !linkData.data
-        || typeof linkData.data !== 'object'
-        || Array.isArray(linkData.data)
-    ) {
-        return null;
-    }
-    return {
-        source,
-        remoteSessionId,
-        linkData: Object.freeze({
-            ...(linkData.data as Record<string, unknown>),
-        }) as AgentExternalSessionLinkData,
-    };
 }
 
 export function createQualifiedExternalSessionHookIngress(
@@ -689,16 +615,14 @@ export function createQualifiedExternalSessionHookIngress(
                     }),
                     composed.terminal,
                 );
-                const resolvedSource = parseResolvedSource(
-                    readSuccessfulValue(resolvedSourceEnvelope),
-                );
                 if (
-                    !resolvedSource
+                    !resolvedSourceEnvelope?.ok
                     || composed.signal.aborted
                     || !isDeliveryCurrent(principal, runtime, ingressSignal)
                 ) {
                     return { state: 'rejected' };
                 }
+                const resolvedSource = resolvedSourceEnvelope.value.source;
 
                 const resolvedIdentityEnvelope = await settleBeforeAbort(
                     () => runtime.externalSessions.resolveLinkIdentity({
@@ -713,16 +637,13 @@ export function createQualifiedExternalSessionHookIngress(
                     }),
                     composed.terminal,
                 );
-                const resolvedIdentity = parseResolvedIdentity(
-                    readSuccessfulValue(resolvedIdentityEnvelope),
-                );
+                if (!resolvedIdentityEnvelope?.ok) return { state: 'rejected' };
+                const { source, remoteSessionId, linkData } =
+                    resolvedIdentityEnvelope.value;
                 if (
-                    !resolvedIdentity
-                    || !preservesExternalSessionSourceIdentity(
-                        resolvedSource,
-                        resolvedIdentity.source,
-                    )
-                    || resolvedIdentity.remoteSessionId !== mapped.remoteSessionId
+                    !preservesExternalSessionSourceIdentity(resolvedSource, source)
+                    || remoteSessionId !== mapped.remoteSessionId
+                    || remoteSessionId.length > AGENT_EXTERNAL_SESSION_HOOK_LIMITS.maxIdCodeUnits
                     || composed.signal.aborted
                     || !isDeliveryCurrent(principal, runtime, ingressSignal)
                 ) {
@@ -732,10 +653,12 @@ export function createQualifiedExternalSessionHookIngress(
                 const qualifiedIdentity =
                     buildLinkedExternalSessionQualifiedIdentityV1({
                         agent: principal.qualifiedContributionId,
-                        sourceKind: resolvedIdentity.source.kind,
+                        sourceKind: source.kind,
                     });
                 const identity: ResolvedMappedIdentity = {
-                    ...resolvedIdentity,
+                    source,
+                    remoteSessionId,
+                    linkData,
                     qualifiedIdentity,
                 };
                 const admitCurrentLink = async (currentLink: Readonly<{
@@ -819,7 +742,7 @@ export function createQualifiedExternalSessionHookIngress(
                         machineId: principal.machineId,
                         agentId: principal.agentId,
                         qualifiedIdentity,
-                        source: resolvedIdentity.source,
+                        source,
                         admittedSource: resolvedSource,
                     }),
                     composed.terminal,
@@ -840,9 +763,9 @@ export function createQualifiedExternalSessionHookIngress(
                     principal.machineId,
                     principal.agentId,
                     qualifiedIdentity,
-                    resolvedIdentity.source,
-                    resolvedIdentity.remoteSessionId,
-                    resolvedIdentity.linkData ?? null,
+                    source,
+                    remoteSessionId,
+                    linkData,
                 ]);
                 const currentCommitGuard = () => (
                     !composed.signal.aborted
@@ -876,9 +799,9 @@ export function createQualifiedExternalSessionHookIngress(
                         qualifiedIdentity,
                         sourcePolicyId: policy.sourcePolicyId,
                         expectedSourceKey: policy.canonicalResolvedSourceKey,
-                        source: resolvedIdentity.source,
-                        remoteSessionId: resolvedIdentity.remoteSessionId,
-                        linkData: resolvedIdentity.linkData,
+                        source,
+                        remoteSessionId,
+                        linkData,
                         storageMode: 'machine_only',
                         ...(indexedTagLookupProof
                             ? { indexedTagLookupProof }
