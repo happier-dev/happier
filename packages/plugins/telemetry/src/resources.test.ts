@@ -216,7 +216,11 @@ describe('capture demanded Resource through real public Actions', () => {
             if (!resource?.createProducer) throw new Error('Resource registration missing');
             const producer = await resource.createProducer(options);
             let invalidations = 0;
-            const observation = await producer.observe(() => { invalidations++; }, options);
+            let invalidatedScopes: PluginDynamicResourceInvocationOptionsV1['invalidatedScopes'];
+            const observation = await producer.observe((change) => {
+                invalidations++;
+                invalidatedScopes = change && 'length' in change ? change : undefined;
+            }, options);
             try {
                 const first = PluginServiceListFieldResourceResultV1Schema.parse(JSON.parse(String(await producer.read(options))));
                 expect(first).toMatchObject({ items: [
@@ -263,9 +267,28 @@ describe('capture demanded Resource through real public Actions', () => {
                     }] });
                     expect(admitTelemetryRead.mock.calls.map(([input]) => input.environmentId)).toEqual(['app', 'empty', 'app']);
                 } finally { await summary.dispose(); }
+                const query = vi.spyOn(fixture.db, 'query');
+                await lease.runtime.store.write([{ id: 'one-scope-change', kind: 'span', spanKind: 2,
+                    source: 'otlp', worktree: 'environment:app', serviceName: 'one-scope', durationMs: 1, at: 2190 }]);
+                expect(invalidations).toBe(2);
+                query.mockClear();
+                const next = PluginServiceListFieldResourceResultV1Schema.parse(JSON.parse(String(await producer.read({
+                    ...options, invalidatedScopes,
+                }))));
+                expect(next.items.map(({ environmentId, value }) => [environmentId, value])).toEqual([['app', 4], ['empty', 1]]);
+                const selects = (partition: string) => query.mock.calls.filter(([sql, bindings]) =>
+                    /^\s*(SELECT|WITH)\b/i.test(sql) && bindings?.includes(partition)).length;
+                const reads = { changed: selects('environment:app'), sibling: selects('environment:empty') };
+                console.log('Telemetry SQL reads after one changed partition', reads);
+                expect(reads.changed).toBeGreaterThan(0);
+                expect(reads.sibling).toBe(0);
+                query.mockClear();
+                await producer.read(options);
+                expect(selects('environment:app')).toBeGreaterThan(0);
+                expect(selects('environment:empty')).toBeGreaterThan(0);
                 await observation.dispose(); await producer.dispose();
                 await lease.runtime.clear('environment:app');
-                expect(invalidations).toBe(1);
+                expect(invalidations).toBe(2);
             } finally { await observation.dispose(); await producer.dispose(); }
         } finally { vi.useRealTimers(); lifetime.abort(); await host.dispose(); await lease.release(); fixture.close(); }
     });

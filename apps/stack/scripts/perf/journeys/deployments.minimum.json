@@ -1,5 +1,5 @@
 {
-  "basis": "Deployments index (/projects/deployments) on a warm authenticated document with one seeded Project Source and Environment; static code-split chunks excluded.",
+  "basis": "Deployments index (/projects/deployments) on a warm authenticated document with one seeded Project Source and Environment; the optional Telemetry Requests field is off and contributes zero Resource reads; static code-split chunks excluded.",
   "responseBytes": "decodedBytes",
   "operations": [
     {

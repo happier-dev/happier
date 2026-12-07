@@ -8587,6 +8587,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 const service = await resourcesOwner.bindForResource({
                     pluginId: resourceParams.callerPluginId,
                     resourceId: resourceParams.resourceId,
+                    preferDemandedSnapshot: true,
                     ...(resourceParams.requesterAccountId ? { requesterAccountId: resourceParams.requesterAccountId } : {}),
                     ...(resourceParams.requesterContext ? { requesterContext: resourceParams.requesterContext } : {}),
                     ...(resourceParams.query ? { query: resourceParams.query } : {}),

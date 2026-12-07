@@ -121,6 +121,7 @@ function requirePluginOccurrenceId(
 type DynamicResourceFixtureControl = {
     value: string;
     inputTypeActionInvocations?: number;
+    dynamicReads?: number;
     readQuery?: (query: unknown) => string;
     observedAccountStorage?: boolean;
     factoryCreations?: number;
@@ -240,6 +241,7 @@ async function seedFixture(options: Readonly<{
         if (registersDynamicResource) {
             api.resources.registerDynamicResource('live-status', {
                 read: async (options) => {
+                    control.dynamicReads = (control.dynamicReads ?? 0) + 1;
                     ${options.contextProducer ? "throw new PluginError({ code: 'fixture_context_producer_required' });" : ''}
                     ${options.admissionFailure ? `throw new PluginError({ code: ${JSON.stringify(options.admissionFailure)} });` : ''}
                     if (control.readQuery && options.query) return control.readQuery(options.query);
@@ -1142,7 +1144,7 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
         }
     }, 60_000);
 
-    it('delivers a real producer invalidation to a parked host poll and re-reads the new snapshot', async () => {
+    it('delivers a real producer invalidation to a parked host poll and serves the admitted snapshot', async () => {
         const { happyHomeDir, pluginRoot } = await seedFixture();
         let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
         try {
@@ -1170,14 +1172,16 @@ describe('executable plugin dynamic resource observation (EU-4b)', () => {
                 event: { kind: 'invalidated', subscriptionId: 'surface-1' },
             });
 
-            // The signal carries no bytes: the observer re-reads through the
-            // single snapshot authority and gets the CURRENT value.
+            const readsAfterInvalidation = control().dynamicReads;
+            expect(readsAfterInvalidation).toBeGreaterThan(0);
+            // The owner settled the invalidation before waking the UI.
             const reread = await runtime.readUiResource?.({
                 expectedCallerOccurrenceId,
                 callerPluginId: PLUGIN_ID,
                 resourceId: 'live-status',
             });
             expect(new TextDecoder().decode(reread?.bytes)).toEqual(JSON.stringify({ revision: 1 }));
+            expect(control().dynamicReads).toBe(readsAfterInvalidation);
 
             expect(runtime.closeUiResourceWatch?.({
                 callerPluginId: PLUGIN_ID,

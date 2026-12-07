@@ -11815,6 +11815,15 @@ schema. No predecessor data or published SDK epoch changes.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, a dynamic Resource producer can supply partition and purpose
+pairs to its in-process invalidation callback. The same daemon passes the pairs
+to the producer's optional `invalidatedScopes` read option. Callbacks with no
+argument or the existing watch digest request a full read. Producers that ignore
+the option continue to read in full. The scope only selects work inside an
+already admitted Resource. Match the 0.3 Plugin SDK, daemon and Telemetry plugin
+to use scoped refreshes. The socket and persisted Resource shapes keep their
+existing versions.
+
 In unreleased 0.3, a Home can attach `managedMachineChanges` to the open Account
 wake envelope. The value carries changed managed row IDs, an empty list when no
 managed rows changed, or `true` when Machine access needs to be reopened. A

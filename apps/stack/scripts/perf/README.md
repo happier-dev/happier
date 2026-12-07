@@ -516,6 +516,13 @@ correctness, or security obligation and the smallest request, RPC, and SQL
 budgets that satisfy it. Review changes against the obligation and use the
 fixture's representative payload for the byte budget.
 
+The Deployments index minimum has the optional Requests field disabled.
+With the field enabled across two admitted Environments on one collector,
+the Telemetry Resource test fixture budgets a collector push for one partition
+as one Environment metrics refresh and zero reads for the other partition.
+An unscoped invalidation refreshes both Environments. The fixture measures
+SQLite query counts at the producer in `packages/plugins/telemetry/src/resources.test.ts`.
+
 HTTP and RPC limits match the normalized census endpoint. SQL limits match the
 endpoint, physical verb, and schema table. HTTP bytes sum the request body and
 the response metric selected by the ledger. RPC bytes cover the captured

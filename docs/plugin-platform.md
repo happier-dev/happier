@@ -2065,9 +2065,12 @@ Services' default-off Requests field and compact HTTP facts consume the existing
 development the host uses the signed `telemetry.capture` continuation of the
 metrics Action to admit that batch. The Resource retains those Environment
 admissions and shares the Action's collector projection, which aggregates emitted
-services and preserves unknown coverage. It advances the 24-hour window on
-demand or collector pushes. Compact facts omit intervals when no mounted cell
-draws a trend.
+services and preserves unknown coverage. A producer can pass changed partition
+and purpose pairs to the dynamic Resource invalidation callback. The daemon
+passes the pairs to the next producer read in `options.invalidatedScopes`. A
+callback without scope requests a full read. Collector pushes advance the
+24-hour window for the changed Environments and retain the other rows in the
+mounted snapshot. Compact facts omit intervals when no mounted cell draws a trend.
 See [collection presentation](collection-presentation.md)
 for the held-fact evaluator and deferred host-row loading boundary.
 

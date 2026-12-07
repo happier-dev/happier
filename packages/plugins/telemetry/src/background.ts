@@ -24,7 +24,7 @@ type LocalCaptureBinding = LocalCaptureProject & {
  partition: string;
  restartRequired?: true;
 };
-type PartitionListener = () => void;
+type PartitionListener = (partitions: readonly string[]) => void;
 type CaptureSubscription = Readonly<{ kinds: readonly CaptureChangeKind[]; databaseMember?: DatabaseWorktreeTargetV1 }>;
 type CaptureListenerSelection = Readonly<{ kinds: readonly CaptureChangeKind[]; databaseMemberKey?: string }>;
 type CaptureRuntimeContext = {
@@ -56,7 +56,7 @@ export function createCaptureBackgroundOwner() {
  let shared: { opening: Promise<CaptureRuntime>; runtime?: CaptureRuntime; bindings: Set<Binding> } | null = null;
  const listeners = new Map<string, Map<PartitionListener, CaptureListenerSelection | undefined>>();
  const publish: CapturePublish = (partitions, changes) => {
-  const affected = new Set<PartitionListener>();
+  const affected = new Map<PartitionListener, string[]>();
   for (const partition of partitions) {
    const changed = changes?.get(partition);
    for (const [listener, selection] of listeners.get(partition) ?? []) {
@@ -65,10 +65,14 @@ export function createCaptureBackgroundOwner() {
      const members = changed.queryDatabaseMembers;
      return kind !== 'query' || selection.databaseMemberKey === undefined || !members
       || members.has(undefined) || members.has(selection.databaseMemberKey);
-    })) affected.add(listener);
+    })) {
+     const selectedPartitions = affected.get(listener);
+     if (selectedPartitions) selectedPartitions.push(partition);
+     else affected.set(listener, [partition]);
+    }
    }
   }
-  for (const listener of affected) listener();
+  for (const [listener, selectedPartitions] of affected) listener(selectedPartitions);
  };
  const databaseDefinition = { ...captureDatabaseDefinition, onRetention(change: DaemonDatabaseRetentionChange) {
   publish(change.keys);

@@ -271,6 +271,7 @@ function resourceDescriptor(
  */
 /** The registered runtime behind one dynamic resource, derived from the canonical registration union. */
 type PluginDynamicResourceRuntime = Extract<PluginRuntimeRegistration, { family: 'resources' }>['value'];
+type DynamicResourceInvalidatedScopes = NonNullable<PluginDynamicResourceInvocationOptionsV1['invalidatedScopes']>;
 type ContextDynamicResourceProducer = Awaited<ReturnType<NonNullable<PluginDynamicResourceRuntime['createProducer']>>>;
 type DynamicResourceRuntimeBinding = Readonly<{
     runtime: Pick<PluginDynamicResourceRuntime, 'read' | 'observe'>;
@@ -869,6 +870,7 @@ async function readDynamicBytes(
     query?: PluginDynamicResourceInvocationOptionsV1['query'],
     requesterContext?: PluginResourceRequesterContext,
     requesterAccountId?: string,
+    invalidatedScopes?: DynamicResourceInvalidatedScopes,
 ): Promise<Readonly<{ bytes: Uint8Array; digest: string }>> {
     guard();
     if (!await isOccurrenceCurrent()) {
@@ -896,6 +898,7 @@ async function readDynamicBytes(
         signal,
         context: context.context,
         ...(query ? { query } : {}),
+        ...(invalidatedScopes ? { invalidatedScopes } : {}),
         resources,
         ...(accountStorage === undefined ? {} : { accountStorage }),
         ...(bindActions?.({ pluginId: resource.pluginId, resourceId: resource.id,
@@ -1571,7 +1574,8 @@ async function createStablePluginResourcesOwnerFromNormalized(
         /** The final release result, retained for aborted and repeatedly disposed handles. */
         cleanupPromise: Promise<void> | null;
         settling: boolean;
-        pending: boolean;
+        /** Undefined is idle. Null means a pending full read. */
+        pendingScopes: DynamicResourceInvalidatedScopes | null | undefined;
         /** One same-digest wake drives stale LKG; success wakes recovery once. */
         failureWakeDelivered: boolean;
         retryTimer: ReturnType<typeof setTimeout> | null;
@@ -1739,10 +1743,14 @@ async function createStablePluginResourcesOwnerFromNormalized(
         context: DynamicResourceContextState,
         signal: AbortSignal,
         guard: () => void,
-        preferDemandedSnapshot = false,
-        readChain: readonly DynamicResourceContextState[] = [],
+        options: Readonly<{
+            preferDemandedSnapshot?: boolean;
+            readChain?: readonly DynamicResourceContextState[];
+            invalidatedScopes?: DynamicResourceInvalidatedScopes;
+        }> = {},
     ): Promise<Readonly<{ bytes: Uint8Array; digest: string }>> {
         guard();
+        const { preferDemandedSnapshot, readChain = [], invalidatedScopes } = options;
         const parent = readChain.at(-1);
         if (readChain.includes(context) || (parent && reachesReadDependency(context, parent))) {
             return fail('plugin_resource_dependency_cycle', 'Resource dependency contains a cycle');
@@ -1771,7 +1779,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
                 bindOwnResources(resource, context, controller.signal, [...readChain, context]),
                 () => controller.abort(),
                 params.bindDynamicResourceAccountStorage, params.bindDynamicResourceActions, runtime, undefined,
-                context.requesterContext ?? undefined, context.requesterAccountId ?? undefined)).then((observed) => {
+                context.requesterContext ?? undefined, context.requesterAccountId ?? undefined, invalidatedScopes)).then((observed) => {
                     assertCurrent();
                     // Publish to the demanded owner before releasing in-flight
                     // custody, so a dependent read cannot fall between them.
@@ -2179,24 +2187,27 @@ async function createStablePluginResourcesOwnerFromNormalized(
         return isDynamicWatchCurrent(watch, callbackController);
     }
 
+    function queueDynamicInvalidation(watch: DynamicWatch, scopes?: DynamicResourceInvalidatedScopes): void {
+        if (!scopes || watch.pendingScopes === null) watch.pendingScopes = null;
+        else watch.pendingScopes = watch.pendingScopes ? [...watch.pendingScopes, ...scopes] : scopes;
+    }
+
     function settleDynamicInvalidation(
         resource: AdmittedDynamicResource,
         context: DynamicResourceContextState,
+        scopes?: DynamicResourceInvalidatedScopes,
     ): void {
         const watch = dynamicWatches.get(context);
         if (!watch || watch.resource !== resource || !isDynamicWatchCurrent(watch)) return;
         context.demandedSnapshot = null;
-        if (watch.settling) {
-            watch.pending = true;
-            return;
-        }
+        queueDynamicInvalidation(watch, scopes);
+        if (watch.settling) return;
         const callbackController = watch.callbackController;
         watch.settling = true;
         void (async () => {
             try {
                 while (isDynamicWatchCurrent(watch, callbackController)) {
                     if (!await isDynamicWatchSettlementCurrent(watch, callbackController)) return;
-                    watch.pending = false;
                     if (watch.producerSubscription === null) {
                         try {
                             await ensureDynamicProducer(watch);
@@ -2210,8 +2221,12 @@ async function createStablePluginResourcesOwnerFromNormalized(
                             continue;
                         }
                     }
+                    // A previous failure leaves the snapshot's coverage uncertain.
+                    const invalidatedScopes = watch.failureWakeDelivered ? undefined : watch.pendingScopes ?? undefined;
+                    watch.pendingScopes = undefined;
                     const accountLifetimeToken = captureDynamicResourceAccountLifetime(resource);
                     let observed: Readonly<{ bytes: Uint8Array; digest: string }>;
+                    const joinedEarlierRead = context.inFlight !== null;
                     try {
                         // One shared watch owns its producer callback edge, but
                         // every re-read is a separate Account-bearing callback.
@@ -2228,6 +2243,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
                                     settlementReadController.signal,
                                 ]),
                                 () => guardDynamicWatchCurrent(watch, callbackController),
+                                { invalidatedScopes },
                             );
                         } finally {
                             settlementReadController.abort();
@@ -2241,6 +2257,11 @@ async function createStablePluginResourcesOwnerFromNormalized(
                             callbackController,
                             error,
                         )) return;
+                        continue;
+                    }
+                    if (joinedEarlierRead && invalidatedScopes) {
+                        // The earlier read may have captured its operands before this change.
+                        queueDynamicInvalidation(watch, invalidatedScopes);
                         continue;
                     }
                     // Fence ignored-abort producer results before every state
@@ -2269,7 +2290,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
                     watch.failureWakeDelivered = false;
                     deliverDynamicWatchers(watch, observed.digest, recoveredFromFailure);
                     if (!isDynamicWatchCurrent(watch, callbackController)) return;
-                    if (!watch.pending) return;
+                    if (watch.pendingScopes === undefined) return;
                 }
             } finally {
                 watch.settling = false;
@@ -2277,8 +2298,10 @@ async function createStablePluginResourcesOwnerFromNormalized(
                 // this sole settlement loop is still marked active. Its new
                 // callback edge marks `pending`; restart through the same
                 // watch owner once the old edge has fenced itself out.
-                if (watch.pending && isDynamicWatchCurrent(watch)) {
-                    settleDynamicInvalidation(resource, context);
+                const pending = watch.pendingScopes;
+                if (pending !== undefined && isDynamicWatchCurrent(watch)) {
+                    watch.pendingScopes = undefined;
+                    settleDynamicInvalidation(resource, context, pending ?? undefined);
                 }
             }
         })();
@@ -2455,7 +2478,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
     async function observeDynamicProducer(
         resource: AdmittedDynamicResource,
         context: DynamicResourceContextState,
-        notify: () => void,
+        notify: Parameters<PluginDynamicResourceRuntime['observe']>[0],
         watch: DynamicWatch,
         callbackController: AbortController,
     ): Promise<Disposable> {
@@ -2543,12 +2566,12 @@ async function createStablePluginResourcesOwnerFromNormalized(
         watch: DynamicWatch,
     ): Promise<Disposable> {
         const callbackController = watch.callbackController;
-        return observeDynamicProducer(resource, context, () => {
+        return observeDynamicProducer(resource, context, change => {
             // A producer can retain and invoke an old callback after its
             // Account binding was replaced. It has no authority to settle the
             // new Account edge or wake its consumers.
             if (!isDynamicWatchCurrent(watch, callbackController)) return;
-            settleDynamicInvalidation(resource, context);
+            settleDynamicInvalidation(resource, context, change && 'length' in change ? change : undefined);
         }, watch, callbackController);
     }
 
@@ -2650,7 +2673,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
             producerAttachment: null,
             cleanupPromise: null,
             settling: false,
-            pending: false,
+            pendingScopes: undefined,
             failureWakeDelivered: false,
             retryTimer: null,
             resolveRetry: null,
@@ -3137,8 +3160,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
                                 acquired.context,
                                 operationSignal,
                                 guardDynamicRead,
-                                bindParams.preferDemandedSnapshot,
-                                bindParams.readChain,
+                                { preferDemandedSnapshot: bindParams.preferDemandedSnapshot, readChain: bindParams.readChain },
                             ));
                             if (observed.bytes.byteLength > normalizedOptions.maxBytes) {
                                 return fail('plugin_resource_too_large', 'Resource read exceeds its byte limit');

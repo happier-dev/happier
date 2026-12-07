@@ -668,6 +668,38 @@ describe('dynamic Resource HostAccess callback binding (SDK-RESOURCE-01)', () =>
         expect(changes).toEqual([]);
     });
 
+    it('passes the changed partitions to the producer read and keeps unscoped invalidation full', async () => {
+        const first = { partition: 'environment:app', purpose: 'metrics' };
+        const second = { partition: 'environment:worker', purpose: 'metrics' };
+        let notify: ((scopes?: readonly typeof first[]) => void) | undefined;
+        let revision = 0;
+        const reads: (readonly typeof first[] | undefined)[] = [];
+        const owner = await createStablePluginResourcesOwner({
+            registry: registry([dynamicContribution('acme.alpha', 'scoped')]),
+            generations: new Map(), dynamicOccurrenceIdsByPluginId: dynamicGenerationIds(),
+            dynamicProducers: [{ pluginId: 'acme.alpha', localId: 'scoped', runtime: {
+                read({ invalidatedScopes }) { reads.push(invalidatedScopes); return String(++revision); },
+                observe(invalidate) { notify = invalidate; return { dispose() {} }; },
+            } }],
+        });
+        const controller = new AbortController();
+        const service = owner.bind({ pluginId: 'acme.alpha', signal: controller.signal, isOccurrenceCurrent: () => true });
+        const watch = await service.watch('scoped', () => undefined);
+        try {
+            await service.read('scoped');
+            const baselineReads = reads.length;
+            notify!([first]);
+            notify!([second]);
+            await expect.poll(() => reads.slice(baselineReads).flatMap(value => value ?? [])).toEqual([first, second]);
+            expect(reads.slice(baselineReads).every(Boolean)).toBe(true);
+            notify!();
+            await expect.poll(() => reads.at(-1)).toBeUndefined();
+        } finally {
+            controller.abort();
+            await watch.dispose();
+        }
+    });
+
     it('disposes an async observer that attaches after its demand was cancelled', async () => {
         const attachment = deferred<Disposable>();
         let disposals = 0;

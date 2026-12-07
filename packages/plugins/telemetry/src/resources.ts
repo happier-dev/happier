@@ -34,28 +34,29 @@ async function readResourceAction(context: ResourceContext, action: PluginContri
     return outcome.result;
 }
 
-function projectServiceColumnSnapshot(result: database.TelemetryEnvironmentMetricsReadResultV1): PluginServiceListFieldResourceResultV1 {
-    return { items: result.items.map(({ environmentId, result, trend }) => {
-        const measurement = result.measurements;
-        const provenance = measurement && {
-            basis: measurement.basis, producers: measurement.producers, window: measurement.window,
-            ...(measurement.observedWindow ? { observedWindow: measurement.observedWindow } : {}),
-            completeness: measurement.completeness, reasons: measurement.reasons,
-        };
-        // The mixed request count includes both populations. Its latency and error share cover only the histogram.
-        const facts = Object.fromEntries(Object.entries(TELEMETRY_SERVICE_SUMMARY_FIELDS).map(([id, field]) => {
-            const value = result.status === 'unknown' || measurement?.basis === 'mixed_telemetry'
-                ? null : measurement?.[field.property] ?? null;
-            return [id, { value, ...(value !== null && provenance ? { provenance } : {}) }];
-        }));
-        return {
-            environmentId,
-            value: result.status === 'unknown' ? null : measurement?.value ?? null,
-            ...(provenance ? { provenance } : {}),
-            facts,
-            trend: trend.map(interval => ({ at: interval.until, value: interval.value ?? null })),
-        };
-    }) };
+type ServiceColumnItem = PluginServiceListFieldResourceResultV1['items'][number];
+const serviceColumnPurpose = 'service-column-metrics';
+
+function projectServiceColumnItem({ environmentId, result, trend }: database.TelemetryEnvironmentMetricsReadResultV1['items'][number]): ServiceColumnItem {
+    const measurement = result.measurements;
+    const provenance = measurement && {
+        basis: measurement.basis, producers: measurement.producers, window: measurement.window,
+        ...(measurement.observedWindow ? { observedWindow: measurement.observedWindow } : {}),
+        completeness: measurement.completeness, reasons: measurement.reasons,
+    };
+    // The mixed request count includes both populations. Its latency and error share cover only the histogram.
+    const facts = Object.fromEntries(Object.entries(TELEMETRY_SERVICE_SUMMARY_FIELDS).map(([id, field]) => {
+        const value = result.status === 'unknown' || measurement?.basis === 'mixed_telemetry'
+            ? null : measurement?.[field.property] ?? null;
+        return [id, { value, ...(value !== null && provenance ? { provenance } : {}) }];
+    }));
+    return {
+        environmentId,
+        value: result.status === 'unknown' ? null : measurement?.value ?? null,
+        ...(provenance ? { provenance } : {}),
+        facts,
+        trend: trend.map(interval => ({ at: interval.until, value: interval.value ?? null })),
+    };
 }
 
 async function createServiceColumnProducer(context: ResourceContext, input: PluginServiceListFieldResourceInputV1,
@@ -65,24 +66,34 @@ async function createServiceColumnProducer(context: ResourceContext, input: Plug
     const databaseService = context.daemonStorage?.database;
     if (!databaseService) throw new PluginError({ code: 'plugin_service_unavailable' });
     const admitted = await Promise.all([...new Set(input.environmentIds)].map(async environmentId => ({
-        ...await admit({ serverId: input.serverId, environmentId }), environmentId,
+        ...await admit({ serverId: input.serverId, environmentId }), environmentId, partition: telemetryPartition(environmentId),
     })));
     context.signal.throwIfAborted();
     const lease = await localCaptureBackground.acquireRuntime({ signal: context.signal,
         services: { storage: { daemon: { ...context.daemonStorage, database: databaseService } } } });
-    let invalidate: (() => void) | undefined;
-    const stop = subscribe(admitted.map(({ environmentId }) => telemetryPartition(environmentId)), () => invalidate?.(), { kinds: ['metric', 'span'] });
+    let invalidate: Parameters<PluginDynamicResourceRuntime['observe']>[0] | undefined;
+    let snapshot: readonly ServiceColumnItem[] = [];
+    const stop = subscribe(admitted.map(({ partition }) => partition), partitions => {
+        invalidate?.(partitions.map(partition => ({ partition, purpose: serviceColumnPurpose })));
+    }, { kinds: ['metric', 'span'] });
     return {
         async read(invocation: Parameters<NonNullable<PluginDynamicResourceRuntime['read']>>[0]) {
             invocation.signal.throwIfAborted();
             const until = Date.now();
             const selection = { since: Math.max(0, until - database.TELEMETRY_REQUESTS_WINDOW_MS_V1), until,
                 measure: { kind: 'http', statistic: 'requests' } as const, includeTrend: input.includeTrend };
-            const items = await Promise.all(admitted.map(row => readTelemetryEnvironmentMetrics(lease.runtime, selection, row, until)));
+            const changed = invocation.invalidatedScopes && new Set(invocation.invalidatedScopes
+                .filter(scope => scope.purpose === serviceColumnPurpose).map(scope => scope.partition));
+            const items = await Promise.all(admitted.map(async (row, index) => {
+                const current = snapshot[index];
+                if (current && changed && !changed.has(row.partition)) return current;
+                return projectServiceColumnItem(await readTelemetryEnvironmentMetrics(lease.runtime, selection, row, until));
+            }));
             invocation.signal.throwIfAborted();
-            return JSON.stringify(projectServiceColumnSnapshot({ items }));
+            snapshot = items;
+            return JSON.stringify({ items } satisfies PluginServiceListFieldResourceResultV1);
         },
-        observe(callback: () => void) {
+        observe(callback: Parameters<PluginDynamicResourceRuntime['observe']>[0]) {
             invalidate = callback;
             return { dispose() { if (invalidate === callback) invalidate = undefined; } };
         },

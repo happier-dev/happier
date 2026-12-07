@@ -69,6 +69,8 @@ export type PluginDynamicResourceInvocationOptionsV1 = Readonly<{
     context: PluginResourceContextV1;
     /** Finite input-options operands; these never establish Resource authority or a mounted surface. */
     query?: InputTypeOptionsQueryV1;
+    /** Producer-reported partitions and purposes for this refresh. Omitted means a full read. */
+    invalidatedScopes?: readonly Readonly<{ partition: string; purpose: string }>[];
     /** Own-plugin Resources in this exact host context. Reads share live demanded snapshots. */
     resources: ResourcesService;
     /** Present only when this dynamic Resource declares an admitted storage.account request. */
@@ -103,7 +105,8 @@ export type PluginDynamicResourceProducer = Readonly<{
      * admission. Rejection fails watch establishment; the host disposes late
      * subscriptions if options.signal aborts while admission is pending.
      */
-    observe(invalidate: () => void, options: PluginDynamicResourceInvocationOptionsV1): Disposable | Promise<Disposable>;
+    observe(invalidate: (change?: PluginDynamicResourceInvocationOptionsV1['invalidatedScopes'] | { digest: string }) => void,
+        options: PluginDynamicResourceInvocationOptionsV1): Disposable | Promise<Disposable>;
     /** Releases this exact admitted context's producer and all of its pending work. */
     dispose(): void | Promise<void>;
 }>;
