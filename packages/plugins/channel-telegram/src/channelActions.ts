@@ -1102,6 +1102,7 @@ export async function deliverTelegramMessage(input: unknown, context: PluginInvo
 export async function deliverTelegramHostMessage(input: unknown, context: PluginInvocationContext,
   attachments?: readonly Readonly<{ filename: string; mime: string; bytes: Uint8Array }>[]): Promise<ConversationDeliveryResultV1> {
   const request = ConversationDeliveryInputV1Schema.parse(input);
+  if (attachments?.some(attachment => !attachment.mime.startsWith('image/'))) return { kind: 'notReady', reason: 'unsupported' };
   if (request.newThread !== undefined && (request.endpoint.kind !== 'shared' || request.endpoint.audience !== 'shared')) {
     return { kind: 'notReady', reason: 'unsupported' };
   }
@@ -1121,7 +1122,6 @@ export async function deliverTelegramHostMessage(input: unknown, context: Plugin
       && requestedThreadId !== request.endpoint.id)
   ) {
     return { kind: 'notDelivered', retry: 'never' };
-  if (attachments?.some(attachment => !attachment.mime.startsWith('image/'))) return { kind: 'notReady', reason: 'unsupported' };
   }
   const expectedAudience = chatId.startsWith('-') ? 'shared' : 'direct';
   if (

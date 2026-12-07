@@ -2909,6 +2909,16 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
       "column"
     ]
   },
+  "side-chat": {
+    "hasRootCommand": false,
+    "secondWords": [
+      "open",
+      "close",
+      "focus",
+      "switch",
+      "list"
+    ]
+  },
   "skills": {
     "hasRootCommand": false,
     "secondWords": [
