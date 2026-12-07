@@ -33,6 +33,7 @@ import { resolveSessionCoordinatorMenuControls } from './sessionActionAvailabili
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { serializeSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { VoiceConversationActionOutputSchemas } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { SessionArchiveActionResultV1Schema, SessionDeleteResultSchema } from '@happier-dev/protocol/sessions/control/contract';
@@ -464,7 +465,10 @@ export async function executeSessionAction(params: Readonly<{
         }
         case SESSION_ACTION_CLEAR_STATUS_ID: {
             const result = await sessionDisplayActions.clearStatus(params.target.sessionId, { serverId: params.target.serverId });
-            if (!result.ok) throw new HappyError(result.error, false);
+            if (!result.ok) {
+                alertActionExecutionFailure(result);
+                return false;
+            }
             return;
         }
         case SESSION_ACTION_PUT_UNDER_ID: {

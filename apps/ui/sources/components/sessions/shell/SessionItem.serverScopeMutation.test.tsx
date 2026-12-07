@@ -14,8 +14,10 @@ import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessi
 import { createExternalActionAccountHttpBoundary, type ExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { readSessionAuthoredDisplayV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
+import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { HappyError } from '@/utils/errors/errors';
+import type { IModal } from '@/modal';
 import {
     createModelBackedSessionItemTestComponent,
     type ModelBackedSessionItemTestProps,
@@ -45,11 +47,18 @@ vi.mock('react-native-gesture-handler', () => ({
 
 
 
-const modalConfirmSpy = vi.fn(async () => true);
+const modalConfirmSpy = vi.hoisted(() => vi.fn(async () => true));
 let hideInactiveSessions = false;
 let rejectFirstArchive = false;
 
-const modalAlertSpy = vi.fn();
+const modalAlertSpy = vi.hoisted(() => vi.fn<IModal['alert']>());
+
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock({ confirmResult: true,
+        spies: { alert: modalAlertSpy, confirm: modalConfirmSpy },
+    }).module;
+});
 
 installSessionShellCommonModuleMocks({
     reactNative: async () => {
@@ -63,16 +72,6 @@ installSessionShellCommonModuleMocks({
     text: async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
         return createTextModuleMock({ translate: (key) => key });
-    },
-    modal: async () => {
-        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-        return createModalModuleMock({
-            confirmResult: true,
-            spies: {
-                alert: modalAlertSpy,
-                confirm: modalConfirmSpy,
-            },
-        }).module;
     },
     storage: async (importOriginal) => importOriginal(),
 });
@@ -101,10 +100,11 @@ async function renderScreen(
     options: {
         machineBound?: boolean;
         machineOnline?: boolean;
+        metadataPatchRefusal?: () => Response;
         nativeDelete?: { serverIdentityId: string; boundary: ExternalActionAccountHttpBoundary };
     } = {},
 ) {
-    const { machineBound = true, machineOnline = true, nativeDelete } = options;
+    const { machineBound = true, machineOnline = true, metadataPatchRefusal, nativeDelete } = options;
     const props = element.props;
     if (props.session && props.serverId) {
         const homeUrl = `https://${props.serverId.replaceAll('_', '-')}.test`;
@@ -151,6 +151,15 @@ async function renderScreen(
                     return Response.json({ archivedAt: 1 });
                 }
                 return Response.json({ success: true, state: 'unread', lastViewedSessionSeq: 0, didChange: true });
+            }
+            if (method === 'PATCH' && url.pathname === `/v2/sessions/${session.id}` && metadataPatchRefusal) {
+                const patch = SessionMetadataTuplePatchV1Schema.parse(JSON.parse(String(init?.body)));
+                const ownerMetadata = patch.mode === 'owner_migration' ? patch.target.ownerMetadata
+                    : patch.mode === 'owner' ? patch.ownerMetadata : undefined;
+                // Refuse the Clear status write, leaving background metadata projection repairs alone.
+                if (ownerMetadata?.t === 'plain' && !readSessionAuthoredDisplayV1(ownerMetadata.v.work)?.statusReason) {
+                    return metadataPatchRefusal();
+                }
             }
             const sessionResponse = sessionHttp.handle(input, init);
             if (method === 'PATCH' && url.pathname === `/v2/sessions/${session.id}` && sessionResponse?.ok) {
@@ -245,6 +254,43 @@ describe('SessionItem server-scoped mutations', () => {
             token: `Bearer ${account!.credentials.token}`,
         }]);
         expect(modalAlertSpy).not.toHaveBeenCalled();
+    });
+
+    it.each(['context', 'more'] as const)('shows technical details for an exact-Home Clear status refusal from the %s row menu', async entry => {
+        const { useSessionRowActionMenu } = await import('./row/actionMenu/useSessionRowActionMenu');
+        const { createSessionActionTarget } = await import('@/components/sessions/actions/sessionActionContext');
+        const sessionId = 'sess_clear_status_refused';
+        const refuseMetadataPatch = vi.fn(() => Response.json({ error: 'Forbidden' }, { status: 403 }));
+        let menu: ReturnType<typeof useSessionRowActionMenu>;
+        function RowMenu({ session, serverId }: ModelBackedSessionItemTestProps) {
+            const target = createSessionActionTarget({ session, serverId, isConnected: true, currentUserId: 'row-account' });
+            menu = useSessionRowActionMenu({ target, sessionName: 'Scoped row', hideInactiveSessions: false, iconColor: '#000000',
+                activeTags: [], knownTags: [], tagsEnabled: false, touchPrimaryPointer: entry === 'context',
+                setContextMenuOpen: () => {}, openTagsMenuFromContext: () => {},
+            });
+            return null;
+        }
+        await renderScreen(<RowMenu
+            session={createSessionFixture({ id: sessionId, metadata: {
+                path: '/repo', host: 'tester.local',
+                work: { statusReason: 'Check Session rows', statusReasonSetAt: 12,
+                    statusProgress: { label: 'QA', done: 1, total: 24 } },
+            } })}
+            serverId="server_a" selected={false} compact={false}
+        />, { machineBound: false, metadataPatchRefusal: refuseMetadataPatch });
+
+        const items = entry === 'context' ? menu!.contextMenuItems : menu!.moreMenuItems;
+        expect(items.map(item => item.id)).toContain(SESSION_ACTION_CLEAR_STATUS_ID);
+        const select = entry === 'context' ? menu!.handleContextMenuSelect : menu!.handleMoreMenuSelect;
+        await act(async () => { await select(SESSION_ACTION_CLEAR_STATUS_ID); });
+        await vi.waitFor(() => expect(refuseMetadataPatch).toHaveBeenCalledOnce());
+
+        await vi.waitFor(() => expect(modalAlertSpy).toHaveBeenCalledWith(expect.any(String), expect.any(String),
+            expect.arrayContaining([expect.objectContaining({ quiet: true, onPress: expect.any(Function) })])));
+        const details = modalAlertSpy.mock.lastCall?.[2]?.find(button => button.quiet === true);
+        details?.onPress?.();
+        expect(modalAlertSpy).toHaveBeenLastCalledWith(details?.text, expect.stringContaining('forbidden'));
+        expect(readSessionOwnerMetadataView(storage.getState().sessions[sessionId])?.work?.statusReason).toBe('Check Session rows');
     });
 
     it('deletes an archived row through its native menu, confirmation and exact-Home Action transport', async () => {
