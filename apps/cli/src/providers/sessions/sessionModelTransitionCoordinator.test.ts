@@ -10,6 +10,7 @@ import { createAgentRuntimeDaemonServiceAuthorityFixture } from '@/agent/runtime
 import { publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 import { authorizeCurrentAgentRuntimeDaemonModelTransition } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
 import { AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { createAuthenticationHttpStatusError } from '@/api/client/httpStatusError';
 
 import {
   projectAgentSessionProviderBindingV1,
@@ -1072,6 +1073,41 @@ describe('createSessionModelTransitionCoordinator', () => {
     await vi.waitFor(async () => expect(await harness.coordinator.readAppliedTarget()).toMatchObject({ status: 'applied', target: { selection: next } }));
     expect(harness.publishActive).toHaveBeenLastCalledWith(expect.objectContaining({ selection: next }), 'runtime_readback');
     await harness.coordinator.dispose();
+  });
+  it('returns the observed model and Home refusal after asynchronous active-model publication fails', async () => {
+    let runtimeModelId = 'old';
+    let observe!: (modelId: string) => void;
+    const old = provider('pc_work', 'old');
+    const next = provider('pc_work', 'next');
+    const harness = createHarness({
+      initial: old,
+      readRuntimeModelId: () => runtimeModelId,
+      subscribeRuntimeModelChanges: handler => { observe = handler; return () => undefined; },
+    });
+    harness.applyRuntime.mockResolvedValue({ status: 'deferred' });
+    harness.publishActive.mockImplementation(async (target, evidence) => {
+      if (target.selection.modelId === next.modelId && evidence === 'runtime_readback') {
+        throw createAuthenticationHttpStatusError(403, 'Unauthorized (403)', { error: 'Forbidden' });
+      }
+    });
+    try {
+      expect(await harness.coordinator.submit(next, { source: 'command' })).toMatchObject({ ok: true, status: 'armed' });
+      await harness.coordinator.submit(next, { source: 'prompt', runWithActiveSelection: async transfer => {
+        await transfer({ abortSignal: new AbortController().signal, dispatch: async () => undefined });
+      } });
+      runtimeModelId = next.modelId;
+      observe(runtimeModelId);
+      await vi.waitFor(async () => expect(await harness.coordinator.readAppliedTarget()).toEqual({
+        status: 'unavailable', reason: 'reconciliation_required',
+      }));
+      expect(await harness.coordinator.submit(next, { source: 'command' })).toMatchObject({
+        ok: false, status: 'reconciliation_required', activeSelection: next, requestedSelection: next,
+        reason: 'runtime_readback_publication_failed', failureCause: { phase: 'turn_start', httpStatus: 403 },
+      });
+      expect(harness.applyRuntime).toHaveBeenCalledOnce();
+    } finally {
+      await harness.coordinator.dispose();
+    }
   });
   it('keeps a configured route usable after prompt dispatch fails and never publishes proof from the retry', async () => {
     const harness = createHarness({ initial: native('old'), readRuntimeModelId: () => 'old' });

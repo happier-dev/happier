@@ -411,6 +411,9 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   let reconciliationRequired = false;
   let reconciliationActiveSelection: ProviderBoundModelRef | null =
     activeTarget.selection;
+  let reconciliationReadbackRefusal: Readonly<{
+    failureCause: SessionRuntimeIssueV1['failureCause'];
+  }> | null = null;
   let reconciliationTargets: readonly AuthorizedSessionModelTransitionTarget[] =
     [];
   let runtimeObservedDriftModelId: string | null = null;
@@ -429,6 +432,13 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   let awaitingRuntimeConfirmation = params.initialActiveTargetConfirmed === false
     ? { basis: params.initialActiveTarget }
     : null;
+
+  const readReconciliationFailure = (selection: ProviderBoundModelRef) => reconciliationFailure(
+    reconciliationActiveSelection,
+    selection,
+    reconciliationReadbackRefusal === null ? undefined : 'runtime_readback_publication_failed',
+    reconciliationReadbackRefusal?.failureCause,
+  );
 
   /**
    * The runtime readback proof this owner last published, cleared by any other active-fact
@@ -1020,10 +1030,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   const processProposal = async (proposal: Proposal): Promise<void> => {
     if (await settleIfInterruptedBeforeRuntimeEffect(proposal)) return;
     if (reconciliationRequired) {
-      proposal.resolve(reconciliationFailure(
-        reconciliationActiveSelection,
-        proposal.selection,
-      ));
+      proposal.resolve(readReconciliationFailure(proposal.selection));
       return;
     }
     if (proposal.expected) {
@@ -1729,11 +1736,13 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
           || !observationStillCurrent()) return;
         observedAppliedTarget = target;
         if (observedModelId === configuredTarget.selection.modelId) awaitingRuntimeConfirmation = null;
-      } catch {
+      } catch (error) {
+        if (!observationStillCurrent()) return;
         observedAppliedTarget = null;
         reconciliationRequired = true;
-        reconciliationActiveSelection = null;
-        reconciliationTargets = [configuredTarget];
+        reconciliationActiveSelection = target.selection;
+        reconciliationTargets = [target];
+        reconciliationReadbackRefusal = { failureCause: projectSessionRuntimeFailureCause(error, 'turn_start') };
         try {
           await ensureActiveFence();
         } catch {
@@ -1811,6 +1820,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       }
       reconciliationRequired = false;
       reconciliationTargets = [];
+      reconciliationReadbackRefusal = null;
       await clearActiveFence();
       if (!isCurrent()) return;
       if (reconciliationRequired || runtimeObservedDriftModelId !== null) {
@@ -1964,6 +1974,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         reconciliationRequired = true;
         reconciliationActiveSelection = null;
         reconciliationTargets = [];
+        reconciliationReadbackRefusal = null;
       }
       readbackReconciliationRequested = true;
       ensurePump();
@@ -2020,10 +2031,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       ));
     }
     if (reconciliationRequired) {
-      return Promise.resolve(reconciliationFailure(
-        reconciliationActiveSelection,
-        selection,
-      ));
+      return Promise.resolve(readReconciliationFailure(selection));
     }
     // Owner-authored intent publication can synchronously echo through the
     // metadata observer before this proposal reaches its effect boundary.
