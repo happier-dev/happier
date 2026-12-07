@@ -1,5 +1,13 @@
+import { readFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+
+import { getAgentAuthProbeConfig } from '@happier-dev/agents';
+import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
+
+import { resolveGithubCliCommandPath } from '@/capabilities/deps/gh';
 import { createCatalogCliAuthSpec } from '@/capabilities/cliAuth/createCatalogCliAuthSpec';
 import { resolveCommonApiKeyStatus, runCliCommandBestEffort } from '@/capabilities/cliAuth/shared';
+import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
 import type { CliAuthSpec } from '@/backends/types';
 
 const DEFAULT_COPILOT_CLI_AUTH_PROBE_TIMEOUT_MS = 1_500;
@@ -19,7 +27,7 @@ async function readGhAuthTokenStatus(): Promise<Readonly<{
   exitCode: number | null;
 }>> {
   const result = await runCliCommandBestEffort({
-    resolvedPath: 'gh',
+    resolvedPath: resolveGithubCliCommandPath(),
     args: ['auth', 'token'],
     timeoutMs: resolveCopilotCliAuthProbeTimeoutMs(),
   });
@@ -30,11 +38,67 @@ async function readGhAuthTokenStatus(): Promise<Readonly<{
   };
 }
 
+type CopilotLoginRecord =
+  | Readonly<{ kind: 'unavailable' }>
+  | Readonly<{ kind: 'read'; logins: ReadonlyArray<string>; lastLogin: string | null }>;
+
+function readLoginName(value: unknown): string | null {
+  if (!value || typeof value !== 'object') return null;
+  const login = (value as { login?: unknown }).login;
+  return typeof login === 'string' && login.trim().length > 0 ? login.trim() : null;
+}
+
+// `copilot login` stores the token in the OS credential store (or a plain-text
+// fallback) and records the signed-in accounts as `loggedInUsers` in the
+// catalog's config path (`~/.copilot/config.json`), whose directory
+// COPILOT_HOME replaces. The file is JSON with comment lines. Copilot has no
+// status command, so this record is its only local sign-in signal. Shape
+// observed with GitHub Copilot CLI 1.0.121.
+function resolveCopilotConfigPath(): string | null {
+  const catalogPath = getAgentAuthProbeConfig('copilot').credentialPaths?.[0];
+  if (!catalogPath) return null;
+  const copilotHome = expandHomeDirPath(process.env.COPILOT_HOME?.trim() ?? '', process.env);
+  return copilotHome
+    ? join(copilotHome, basename(catalogPath))
+    : expandHomeDirPath(catalogPath, process.env);
+}
+
+function readCopilotLoginRecord(): CopilotLoginRecord {
+  const configPath = resolveCopilotConfigPath();
+  if (!configPath) return { kind: 'unavailable' };
+  let text: string;
+  try {
+    text = readFileSync(configPath, 'utf8');
+  } catch {
+    return { kind: 'unavailable' };
+  }
+  const errors: ParseError[] = [];
+  const parsed: unknown = parseJsonc(text, errors);
+  if (errors.length > 0 || !parsed || typeof parsed !== 'object') return { kind: 'unavailable' };
+
+  const { loggedInUsers, lastLoggedInUser } = parsed as { loggedInUsers?: unknown; lastLoggedInUser?: unknown };
+  const logins = Array.isArray(loggedInUsers)
+    ? loggedInUsers.map(readLoginName).filter((login): login is string => login !== null)
+    : [];
+  return { kind: 'read', logins, lastLogin: readLoginName(lastLoggedInUser) };
+}
+
 export const copilotCliAuthSpec: CliAuthSpec = createCatalogCliAuthSpec('copilot', {
   detectAuthStatus: async () => {
-    const envStatus = resolveCommonApiKeyStatus(['COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN']);
+    const envStatus = resolveCommonApiKeyStatus(getAgentAuthProbeConfig('copilot').envVars ?? []);
     if (envStatus.state === 'logged_in') {
       return envStatus;
+    }
+
+    const loginRecord = readCopilotLoginRecord();
+    if (loginRecord.kind === 'read' && loginRecord.logins.length > 0) {
+      const lastLogin = loginRecord.lastLogin;
+      return {
+        state: 'logged_in',
+        method: 'oauth_cli',
+        source: 'file',
+        accountLabel: lastLogin && loginRecord.logins.includes(lastLogin) ? lastLogin : loginRecord.logins[0],
+      };
     }
 
     const ghAuth = await readGhAuthTokenStatus();
@@ -50,6 +114,13 @@ export const copilotCliAuthSpec: CliAuthSpec = createCatalogCliAuthSpec('copilot
         state: 'logged_out',
         reason: 'missing_credentials',
         source: 'command',
+      };
+    }
+    if (loginRecord.kind === 'read') {
+      return {
+        state: 'logged_out',
+        reason: 'missing_credentials',
+        source: 'file',
       };
     }
 
