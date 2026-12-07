@@ -338,7 +338,7 @@ describe('own-server target at the Action host boundary', () => {
     for (const { scenario, sourceKind } of [
         ...(['iroh_publication_refused', 'iroh_publication_loopback', 'iroh_publication_host_network', 'private_publication_matching_restore', 'private_publication_refused', 'private_publication_withdrawal_refused', 'private_publication_failed_attempt', 'private_publication_forward_withdrawal'] as const)
             .map(scenario => ({ scenario, sourceKind: 'stored' as const })),
-        ...(['promote_repository_production', 'promote_archive_custody', 'promote_cleanup_refused', 'promote_build_refused', 'promote_source_demoted', 'promote_destination_demoted', 'admitted_placement_changed', 'adopted_origin', 'adopted_origin_changed', 'adopted_generation_changed', 'adopted_generation_admission_changed', 'adopted_installation_changed', 'routing_review', 'review_receipt_scope', 'runtime_reads', 'runtime_failed_logs', 'runtime_health', 'runtime_stage', 'cleanup_without_candidate', 'cleanup_source_failure', 'cleanup_native_candidate', 'transition_provenance_reason', 'transition_log_reason', 'retained_health', 'retained_health_remote', 'retained_health_denied', 'member_cost', 'member_child_cost', 'member_health', 'member_health_changed', 'member_source_environment', 'joining_current', 'joining_current_successor', 'candidate_first_deploy', 'candidate_start_first', 'candidate_start_first_unknown', 'candidate_start_first_restore', 'candidate_start_first_restore_unknown', 'candidate_start_first_restore_refused', 'candidate_start_first_restore_candidate', 'candidate_start_first_restore_unhealthy', 'candidate_start_first_restore_join_recovery', 'candidate_pending_check_zero', 'candidate_direct_url', 'candidate_backup_required', 'candidate_backup_configured', 'candidate_backup_configured_failure', 'candidate_backup_configured_native_failure', 'candidate_check_nonzero', 'canonical_home_prepare', 'canonical_home_build', 'public_restore', 'standalone_public_restore', 'standalone_public_restore_upload', 'standalone_public_restore_volume_upload', 'standalone_public_restore_volume', 'standalone_public_restore_snapshot_confirmed', 'standalone_public_restore_stale_input', 'public_copy', 'public_restore_drill', 'public_preview_copy', 'public_preview_copy_review', 'public_preview_copy_review_changed_policy', 'public_preview_copy_review_changed_permission', 'public_preview_copy_review_link', 'public_preview_copy_failure', 'public_preview_configure_failure', 'public_preview_companion_copy', 'public_preview_companion_create_failure', 'public_preview_companion_main_deleted', 'public_preview_companion_connect_failure', 'native_preview_cleanup', 'native_preview_cleanup_failure', 'native_preview_cleanup_crash_failure', 'native_preview_cleanup_companion', 'native_preview_cleanup_companion_failure', 'public_backup', 'public_backup_restore', 'public_backup_restore_local', 'public_backup_restore_sftp', 'public_backup_retention', 'public_backup_recorded_health', 'public_backup_probe', 'public_backup_inventory_concurrency', 'required_project_secret'] as const).map(scenario => ({ scenario, sourceKind: 'repository' as const })),
+        ...(['promote_repository_production', 'promote_archive_custody', 'promote_cleanup_refused', 'promote_build_refused', 'promote_source_demoted', 'promote_destination_demoted', 'admitted_placement_changed', 'adopted_origin', 'adopted_origin_changed', 'adopted_generation_changed', 'adopted_generation_admission_changed', 'adopted_installation_changed', 'routing_review', 'review_receipt_scope', 'runtime_reads', 'runtime_failed_logs', 'runtime_health', 'runtime_stage', 'cleanup_without_candidate', 'cleanup_source_failure', 'cleanup_native_candidate', 'transition_provenance_reason', 'transition_log_reason', 'retained_health', 'retained_health_first_deploy', 'retained_health_remote', 'retained_health_denied', 'member_cost', 'member_child_cost', 'member_health', 'member_health_changed', 'member_source_environment', 'joining_current', 'joining_current_successor', 'candidate_first_deploy', 'candidate_start_first', 'candidate_start_first_unknown', 'candidate_start_first_restore', 'candidate_start_first_restore_unknown', 'candidate_start_first_restore_refused', 'candidate_start_first_restore_candidate', 'candidate_start_first_restore_unhealthy', 'candidate_start_first_restore_join_recovery', 'candidate_pending_check_zero', 'candidate_direct_url', 'candidate_backup_required', 'candidate_backup_configured', 'candidate_backup_configured_failure', 'candidate_backup_configured_native_failure', 'candidate_check_nonzero', 'canonical_home_prepare', 'canonical_home_build', 'public_restore', 'standalone_public_restore', 'standalone_public_restore_upload', 'standalone_public_restore_volume_upload', 'standalone_public_restore_volume', 'standalone_public_restore_snapshot_confirmed', 'standalone_public_restore_stale_input', 'public_copy', 'public_restore_drill', 'public_preview_copy', 'public_preview_copy_review', 'public_preview_copy_review_changed_policy', 'public_preview_copy_review_changed_permission', 'public_preview_copy_review_link', 'public_preview_copy_failure', 'public_preview_configure_failure', 'public_preview_companion_copy', 'public_preview_companion_create_failure', 'public_preview_companion_main_deleted', 'public_preview_companion_connect_failure', 'native_preview_cleanup', 'native_preview_cleanup_failure', 'native_preview_cleanup_crash_failure', 'native_preview_cleanup_companion', 'native_preview_cleanup_companion_failure', 'public_backup', 'public_backup_restore', 'public_backup_restore_local', 'public_backup_restore_sftp', 'public_backup_retention', 'public_backup_recorded_health', 'public_backup_probe', 'public_backup_inventory_concurrency', 'required_project_secret'] as const).map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         ...(['telemetry_delivery', 'telemetry_own_collector', 'telemetry_no_header'] as const)
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         ...(['stop_first_route_direct', 'stop_first_route_tunnel', 'stop_first_replaces_start_first'] as const)
@@ -599,6 +599,7 @@ describe('own-server target at the Action host boundary', () => {
         // Retain coverage of builder refusal in the definition-writing legacy flow.
         environment.environment.protection = scenario === 'promote_build_refused' ? 'nonProduction' : 'production';
         environment.environment.controllerMachineId = scenario === 'retained_health_remote' ? 'other-controller' : 'machine-a';
+        if (scenario === 'retained_health_first_deploy') environment.targetLinks[0].targetLink.members[0].state = 'joining';
         if (scenario === 'retained_health_remote') receipt.deployment.acceptedExecution!.controller = {
             machineId: 'other-controller', installationId: 'controller-installation',
         };
@@ -1022,10 +1023,13 @@ describe('own-server target at the Action host boundary', () => {
                             compose: { ...definition.compose, path: 'changed-compose.yaml' } };
                     }
                 }
-                if ((runtimeRead || scenario === 'runtime_stage' || previewCopy || uploadedVolume)
+                if ((runtimeRead || scenario === 'runtime_stage' || scenario === 'retained_health_first_deploy' || previewCopy || uploadedVolume)
                     && receipt.deployment.operation !== 'teardown'
                     && (input.state === 'succeeded' || input.state === 'running_unverified')) {
                     environment.targetLinks[0].targetLink.activeDeploymentId = receipt.deployment.id;
+                    if (scenario === 'retained_health_first_deploy') {
+                        environment.targetLinks[0].targetLink.members[0].state = 'active';
+                    }
                 }
                 return { ok: true, environmentId: input.environmentId,
                 revision: environment.environment.revision, deploymentId: input.deploymentId,
@@ -4770,7 +4774,7 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                     expect(deploymentAdmissionRevisions).toEqual([reviewedRevision]);
                     expect(dispatchedAfterConflict).toBe(0);
                     expect((await docker.readInvocations()).length).toBe(nativeBeforeConflict);
-                    expect(stored.size).toBe(0);
+                    if (scenario !== 'retained_health_first_deploy') expect(stored.size).toBe(0);
                 } finally {
                     environment.environment = { ...environment.environment, revision: reviewedRevision };
                 }
@@ -4781,7 +4785,7 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
             if (scenario === 'runtime_stage') await docker.setStageOutputEnvironmentKey('DEPLOY_PASSWORD');
             // Isolate the real member attachment from the controller's
             // separate deployment-settlement notice admission.
-            if (scenario === 'runtime_stage' || retainedHealth) {
+            if (scenario === 'runtime_stage' || (retainedHealth && scenario !== 'retained_health_first_deploy')) {
                 phase('activation');
                 receipt.deployment.state = 'running';
                 expect(await target.executeMember({ request: { ...request, context: { ...request.context,
@@ -4829,7 +4833,7 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                 expect(JSON.stringify(receipt.content)).not.toContain('review-secret-value-sentinel');
                 return;
             }
-            expect(stored.size).toBe(0);
+            if (scenario !== 'retained_health_first_deploy') expect(stored.size).toBe(0);
             if (scenario !== 'runtime_stage' && scenario !== 'runtime_failed_logs') caller.abort();
             if (retainedHealth) expect(await readAcquiredHealthAlertSource?.(createHealthCheckSourceInstanceIdV1({
                 kind: 'environment', environmentId: environment.environment.id,
@@ -5059,6 +5063,34 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                 } finally { await admitted?.dispose?.(); }
                 return;
             }
+            if (scenario === 'retained_health_first_deploy') {
+                await waitForNativeRead(() => expect(retainedReads, 'joining first deploy admits on settlement').toBeGreaterThanOrEqual(1));
+                const readHeader = (id: string) => {
+                    const storedHeader = stored.get(id)?.header;
+                    if (typeof storedHeader !== 'string') throw new Error('Expected stored artifact header bytes');
+                    return AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(storedHeader));
+                };
+                const readServiceHealthHeaders = () => [...stored.keys()].map(readHeader)
+                    .filter(header => header.source.kind === 'host' && header.source.topic === 'service_health');
+                expect(readServiceHealthHeaders()).toHaveLength(0);
+                await docker.changeNativeHealth('app', 'unhealthy');
+                await service.inspectCurrentOccurrence();
+                await waitForNativeRead(() => expect(readServiceHealthHeaders(), 'first deploy must emit both service and environment health notices').toHaveLength(2));
+                expect(readServiceHealthHeaders()).toEqual(expect.arrayContaining([
+                    expect.objectContaining({
+                        source: expect.objectContaining({ kind: 'host', topic: 'service_health', subject: expect.objectContaining({ kind: 'deployment', composeService: 'app' }) }),
+                        healthPhase: 'open',
+                    }),
+                    expect.objectContaining({
+                        source: expect.objectContaining({ kind: 'host', topic: 'service_health', subject: expect.objectContaining({ kind: 'environment', environmentId: environment.environment.id }) }),
+                        healthPhase: 'open',
+                    }),
+                ]));
+                await docker.changeNativeHealth('app', 'healthy');
+                await service.inspectCurrentOccurrence();
+                await waitForNativeRead(() => expect(readServiceHealthHeaders().every(header => header.healthPhase === 'recovered')).toBe(true));
+                return;
+            }
             expect(retainedReads, 'the retained observer reads its Environment once at attachment').toBe(1);
             const healthAdmissionStart = retainedReads;
             await docker.changeNativeHealth('app', 'unhealthy');
@@ -5138,7 +5170,7 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
             expect(writes, 'one health transition commits each condition once').toBe(noticeCount);
             expect.soft(retainedReads - healthAdmissionStart, 'an admitted health transition does not reread its Environment').toBe(0);
             expect(sendPush.mock.calls.map(call => call[2])).toContainEqual(expect.objectContaining({ topic: 'account_notice', accountId, artifactId }));
-            expect(retainedReads).toBe(1);
+            expect(retainedReads).toBe(healthAdmissionStart);
             const priorWrites = writes;
             await service.inspectCurrentOccurrence();
             expect(writes).toBe(priorWrites);

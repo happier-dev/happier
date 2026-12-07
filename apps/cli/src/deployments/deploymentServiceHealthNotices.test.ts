@@ -6,7 +6,7 @@ import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } fro
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import type { MachineServiceRowV1 } from '@happier-dev/protocol/actions/specs/machine/services';
 import type { ProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
-import { attachDeploymentServiceHealthNotices } from '@/deployments/deploymentServiceHealthNotices';
+import { attachDeploymentServiceHealthNotices, notifyDeploymentServiceHealthNoticesSettled } from '@/deployments/deploymentServiceHealthNotices';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
@@ -423,6 +423,130 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             expect(http.counts.artifactWrites, 'only the 1 open alert is updated to recovered').toBe(1);
             expect(http.counts.machineLabelReads, 'only the 1 open alert reads machine labels').toBe(1);
             expect(http.counts.artifact404Gets, 'the other 9 healthy services issue 0 404 GETs').toBe(0);
+        } finally {
+            attachment.dispose();
+            http.restore();
+        }
+    });
+
+    it('admits a joining first-deploy observer upon settlement and writes open/recovered notices on up -> down (stopped) -> up without a saved alert rule', async () => {
+        const http = createHttpHarness(accountId);
+        const environment = createDeploymentEnvironmentDetailV1();
+        const targetLink = environment.targetLinks[0]!.targetLink;
+        const member = targetLink.members[0]!;
+        // First deploy: member starts as joining and activeDeploymentId is not yet set during executeMember.
+        member.state = 'joining';
+        delete targetLink.activeDeploymentId;
+
+        const harness = createServiceHarness({
+            environmentId: environment.environment.id,
+            machineId: 'machine-a',
+            serverId: environment.environment.serverId,
+            serviceNames: ['worker'],
+        });
+        const attachment = attachDeploymentServiceHealthNotices({
+            credentials: { token, encryption: null },
+            serverId: environment.environment.serverId,
+            homeServerIdentityId: environment.environment.serverId,
+            serverHttpBaseUrl,
+            machineId: 'machine-a',
+            environment,
+            handles: harness.handles,
+            serviceRows: harness.serviceRows as unknown as Parameters<typeof attachDeploymentServiceHealthNotices>[0]['serviceRows'],
+            readEnvironment: async () => structuredClone(environment),
+            readHealthAlertSource: async () => ({ kind: 'unconfigured' as const }),
+        });
+
+        try {
+            await attachment.settled();
+            expect(http.stored.size, 'joining member must not write notices before settlement').toBe(0);
+
+            // Rollout settles: member becomes active and activeDeploymentId points to this generation.
+            member.state = 'active';
+            targetLink.activeDeploymentId = harness.handles[0]!.deploymentId;
+            notifyDeploymentServiceHealthNoticesSettled({
+                environmentId: environment.environment.id,
+                deploymentId: harness.handles[0]!.deploymentId,
+            });
+            await attachment.settled();
+
+            // Native Compose worker stops unexpectedly (up -> down, reason: stopped, no saved alert rule).
+            harness.setHealth(harness.handles[0]!, 'down');
+            await attachment.settled();
+
+            expect(http.stored.size, 'first-deploy up -> down (stopped) must write Deployment-linked service_health notice').toBe(1);
+            expect(http.readStoredHeaders()[0]).toMatchObject({
+                source: {
+                    kind: 'host',
+                    topic: 'service_health',
+                    subject: {
+                        kind: 'deployment',
+                        machineId: 'machine-a',
+                        environmentId: environment.environment.id,
+                        composeService: 'worker',
+                    },
+                },
+                page: {
+                    kind: 'host',
+                    page: 'machine_service',
+                    environment: {
+                        environmentId: environment.environment.id,
+                        projectSourceId: environment.environment.projectSourceId,
+                    },
+                },
+                healthPhase: 'open',
+                resolved: false,
+                title: 'worker needs attention',
+            });
+
+            // Restart recovers the notice.
+            harness.setHealth(harness.handles[0]!, 'up');
+            await attachment.settled();
+            expect(http.readStoredHeaders()[0]).toMatchObject({
+                healthPhase: 'recovered',
+                resolved: false,
+                title: 'worker recovered',
+            });
+        } finally {
+            attachment.dispose();
+            http.restore();
+        }
+    });
+
+    it('admits notices when input.serverId is a local profile ID and Home returns homeServerIdentityId', async () => {
+        const http = createHttpHarness(accountId);
+        const homeServerIdentityId = 'srv_portable_home';
+        const environment = createDeploymentEnvironmentDetailV1();
+        environment.environment.serverId = homeServerIdentityId;
+        const harness = createServiceHarness({
+            environmentId: environment.environment.id,
+            machineId: 'machine-a',
+            serverId: homeServerIdentityId,
+            serviceNames: ['worker'],
+        });
+        const attachment = attachDeploymentServiceHealthNotices({
+            credentials: { token, encryption: null },
+            serverId: 'default',
+            homeServerIdentityId,
+            serverHttpBaseUrl,
+            machineId: 'machine-a',
+            environment,
+            handles: harness.handles,
+            serviceRows: harness.serviceRows as unknown as Parameters<typeof attachDeploymentServiceHealthNotices>[0]['serviceRows'],
+            readEnvironment: async () => structuredClone(environment),
+            readHealthAlertSource: async () => ({ kind: 'unconfigured' as const }),
+        });
+
+        try {
+            await attachment.settled();
+            harness.setHealth(harness.handles[0]!, 'down');
+            await attachment.settled();
+
+            expect(http.stored.size, 'profile serverId must not silently drop admission against homeServerIdentityId').toBe(1);
+            expect(http.readStoredHeaders()[0]).toMatchObject({
+                healthPhase: 'open',
+                title: 'worker needs attention',
+            });
         } finally {
             attachment.dispose();
             http.restore();
