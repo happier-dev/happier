@@ -73,10 +73,19 @@ describe("pushRoutes (clientServerUrl) (integration)", () => {
         expect((await read()).json()).toEqual({ ...empty, pushTokens: true });
         const change = await db.accountChange.findFirstOrThrow({ where: { accountId: account.id, entityId: 'push-registrations' } });
 
+        const clientServerUrl = 'https://updated-registration.test';
+        const update = () => app.inject({ method: 'POST', url: '/v1/push-tokens', headers, payload: { token, clientServerUrl } });
+        expect((await update()).statusCode).toBe(200);
+        const changedLink = await db.accountChange.findFirstOrThrow({ where: { accountId: account.id, entityId: 'push-registrations' } });
+        expect(changedLink.cursor).toBeGreaterThan(change.cursor);
+        expect((await update()).statusCode).toBe(200);
+        expect((await db.accountChange.findFirstOrThrow({ where: { accountId: account.id, entityId: 'push-registrations' } })).cursor)
+            .toBe(changedLink.cursor);
+
         expect((await app.inject({ method: 'DELETE', url: `/v1/push-tokens/${encodeURIComponent(token)}`, headers })).statusCode).toBe(200);
         expect((await read()).json()).toEqual(empty);
         const deletion = await db.accountChange.findFirstOrThrow({ where: { accountId: account.id, entityId: 'push-registrations' } });
-        expect(deletion.cursor).toBeGreaterThan(change.cursor);
+        expect(deletion.cursor).toBeGreaterThan(changedLink.cursor);
     });
 
     it('sends a deliberate diagnostic only to the addressed authenticated registration', async () => {

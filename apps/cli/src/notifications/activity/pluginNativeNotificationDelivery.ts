@@ -3,7 +3,8 @@ import { PushNotificationClient } from '@/api/pushNotifications';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
-import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken,
+  isActiveAccountSettingsSnapshotLifetimeCurrent } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { hydrateNotificationChannelCatalogForActiveAccount } from '@/settings/notifications/hydrateNotificationChannelCatalog';
 import type { StablePluginNotificationsHost } from '@/plugins/runtime/invocation/services/notifications';
@@ -33,13 +34,12 @@ export function createPluginNativeNotificationDelivery(params: Readonly<{
     const none = { attemptedChannels: 0, deliveredChannels: 0 };
     const accountId = readAccountIdFromToken(params.credentials.token);
     const scopeKey = resolveAccountSettingsScopeKey(params.credentials);
-    const isCurrent = async () => {
-      const current = await params.readCredentials();
-      return !signal.aborted && seed.isOccurrenceCurrent() && await params.isCurrent()
-        && Boolean(accountId && current && readAccountIdFromToken(current.token) === accountId)
-        && getActiveAccountSettingsSnapshot()?.scopeKey === scopeKey;
-    };
+    const lifetime = { scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() };
+    const isCurrent = async () => !signal.aborted && seed.isOccurrenceCurrent()
+      && await params.isCurrent() && isActiveAccountSettingsSnapshotLifetimeCurrent(lifetime);
     if (!accountId || !await isCurrent()) return none;
+    const currentCredentials = await params.readCredentials();
+    if (!currentCredentials || readAccountIdFromToken(currentCredentials.token) !== accountId || !await isCurrent()) return none;
     let data: Record<string, unknown>;
     if (request.notice) {
       data = AccountNoticePushDataV1Schema.parse({ v: 1, topic: 'account_notice', accountId,

@@ -1362,7 +1362,7 @@ describe('dispatchActivityNotificationAsync', () => {
       'Review branch',
       'The branch is ready to review.',
       { sessionId: 'session-1' },
-      { sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' },
+      expect.objectContaining({ sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' }),
     );
     expect(webhookRequests).toHaveLength(0);
     expect(fetchSpy).not.toHaveBeenCalled();
@@ -1469,7 +1469,7 @@ describe('dispatchActivityNotificationAsync', () => {
         providerLimitId: 'weekly',
         action: { kind: 'open_url', url: 'https://chatgpt.com/codex/settings/usage' },
       }),
-      { sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' },
+      expect.objectContaining({ sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' }),
     );
     const firstSendCall = sendToAllDevicesAsync.mock.calls[0] as unknown[] | undefined;
     const body = firstSendCall?.[1];
@@ -1718,14 +1718,14 @@ describe('dispatchActivityNotificationAsync', () => {
       expect.stringContaining('OpenAI'),
       expect.stringContaining('OpenAI'),
       expect.objectContaining({ topic: 'connected_service_quota_blocked', issueFingerprint: 'issue-1', serviceDisplayName: 'OpenAI' }),
-      { sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' },
+      expect.objectContaining({ sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' }),
     );
     expect(sendToAllDevicesAsync).toHaveBeenNthCalledWith(
       2,
       expect.stringContaining('OpenAI'),
       expect.stringContaining('OpenAI'),
       expect.objectContaining({ topic: 'connected_service_quota_recovered', issueFingerprint: 'issue-1', serviceDisplayName: 'OpenAI' }),
-      { sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' },
+      expect.objectContaining({ sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' }),
     );
   });
 
@@ -2130,7 +2130,7 @@ describe('dispatchActivityNotificationAsync', () => {
       'Review branch',
       'The branch is ready to review.',
       { sessionId: 'session-silent' },
-      { sound: null, priority: 'high', androidSoundId: 'none' },
+      expect.objectContaining({ sound: null, priority: 'high', androidSoundId: 'none' }),
     );
   });
 
@@ -2166,7 +2166,7 @@ describe('dispatchActivityNotificationAsync', () => {
       expect.any(String),
       expect.any(String),
       expect.objectContaining({ sessionId: 'session-sound', kind: 'permission' }),
-      { sound: 'happier_urgent.wav', priority: 'high', androidSoundId: 'urgent' },
+      expect.objectContaining({ sound: 'happier_urgent.wav', priority: 'high', androidSoundId: 'urgent' }),
     );
   });
 
@@ -2199,7 +2199,7 @@ describe('dispatchActivityNotificationAsync', () => {
       'Review branch',
       expect.stringContaining('Bash'),
       expect.objectContaining({ sessionId: 'session-custom-sound', kind: 'permission' }),
-      { sound: null, priority: 'high', androidSoundId: 'none' },
+      expect.objectContaining({ sound: null, priority: 'high', androidSoundId: 'none' }),
     );
   });
 
@@ -2240,7 +2240,7 @@ describe('dispatchActivityNotificationAsync', () => {
       'Review branch',
       'The branch is ready to review.',
       { sessionId: 'session-live' },
-      { sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' },
+      expect.objectContaining({ sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' }),
     );
     expect(sendLiveActivityRemoteUpdateAsync).toHaveBeenCalledTimes(1);
     const request = sendLiveActivityRemoteUpdateAsync.mock.calls[0]?.[0];

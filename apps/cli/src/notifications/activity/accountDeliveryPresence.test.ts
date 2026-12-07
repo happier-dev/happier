@@ -126,6 +126,44 @@ it('removes empty Workflow routing, push-registration and Account mute reads unt
   }
 });
 
+it('reads registration routing once while the daemon observation is current and refreshes it on wake', async () => {
+  const scope = { token: 'fixture', serverHttpBaseUrl: 'https://push-routing.test' };
+  let registrationReads = 0;
+  let registrationId = 'initial';
+  const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+    if (new URL(String(url)).pathname === '/v1/push-tokens') {
+      registrationReads += 1;
+      return { status: 200, data: { tokens: [{ id: registrationId, token: `ExpoPushToken[${registrationId}]` }] } };
+    }
+    return { status: 200, data: { workflowReceivers: false, personalSources: false, pushTokens: true, muteScopes: [],
+      emptyNotificationChannelCatalogRevision: null } };
+  });
+  const expo = vi.spyOn(Expo.prototype, 'sendPushNotificationsAsync').mockResolvedValue([{ status: 'ok', id: 'ticket' }]);
+  const receipts = vi.spyOn(Expo.prototype, 'getPushNotificationReceiptsAsync').mockResolvedValue({});
+  const presence = createAccountDeliveryPresence(scope);
+  const push = new PushNotificationClient(scope.token, scope.serverHttpBaseUrl);
+  try {
+    await presence.refresh();
+    await expect(push.sendToAllDevicesAsync('First', 'Body')).resolves.toBe(true);
+    await expect(push.sendToAllDevicesAsync('Second', 'Body')).resolves.toBe(true);
+    expect(registrationReads).toBe(1);
+
+    registrationId = 'replacement';
+    await presence.refresh();
+    await expect(push.sendToAllDevicesAsync('After wake', 'Body')).resolves.toBe(true);
+    expect(registrationReads).toBe(2);
+    expect(expo).toHaveBeenLastCalledWith([expect.objectContaining({ to: 'ExpoPushToken[replacement]' })]);
+
+    await push.sendToAllDevicesAsync('Focus-sensitive', 'Body', undefined, { suppressIfComputerFocused: true });
+    expect(registrationReads).toBe(3);
+  } finally {
+    presence.dispose();
+    receipts.mockRestore();
+    expo.mockRestore();
+    get.mockRestore();
+  }
+});
+
 it('reads an observed empty channel catalog without the row GET and resumes row reads when a channel appears', async () => {
   const credentials = { token: 'e30.eyJzdWIiOiJhY2NvdW50LWNoYW5uZWxzIn0.signature', encryption: null };
   const home = 'https://activity-channels.test';

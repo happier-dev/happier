@@ -314,23 +314,34 @@ type NotificationChannelOutcome = Readonly<{
   cause?: Readonly<{ errorCode: string; retryable: boolean }>;
 }>;
 
+type DispatchOutcome = {
+  attemptedChannels: number;
+  deliveredChannels: number;
+  channels: NotificationChannelOutcome[];
+  pushSettlements: Promise<void>[];
+  markDelivered?: () => void;
+};
+
 /** One file-only info receipt per dispatch, including zero-attempt and failed preparation. */
 export async function dispatchActivityNotificationAsync(params: Parameters<typeof dispatchActivityNotification>[0]) {
-  const outcome: { attemptedChannels: number; deliveredChannels: number; channels: NotificationChannelOutcome[] } = {
-    attemptedChannels: 0, deliveredChannels: 0, channels: [],
+  const outcome: DispatchOutcome = {
+    attemptedChannels: 0, deliveredChannels: 0, channels: [], pushSettlements: [],
   };
   let cause: ReturnType<typeof notificationFailureCause> | undefined;
   try {
-    return await dispatchActivityNotification(params, outcome);
+    await dispatchActivityNotification(params, outcome);
   } catch (error) {
     cause = notificationFailureCause(error);
     throw error;
   } finally {
+    if (outcome.pushSettlements.length > 0) await Promise.all(outcome.pushSettlements);
+    if (!cause && outcome.deliveredChannels > 0) outcome.markDelivered?.();
     logger.infoFile('[activityNotifications] Dispatch outcome', { ...notificationOccurrenceDiagnostic(params.event),
       topic: params.event.topic, attemptedChannels: outcome.attemptedChannels, deliveredChannels: outcome.deliveredChannels,
       failedChannels: outcome.attemptedChannels - outcome.deliveredChannels, channels: outcome.channels,
       ...(cause ? { cause } : {}) });
   }
+  return { attemptedChannels: outcome.attemptedChannels, deliveredChannels: outcome.deliveredChannels };
 }
 
 /** A diagnostic borrows the same policy decision and transport as real delivery. */
@@ -387,8 +398,7 @@ async function dispatchActivityNotification(params: Readonly<{
   usageNoticeArtifactStore?: Readonly<{ accountId: string; store: Pick<ReturnType<typeof createAccountArtifactStore>, 'create'> }>;
   /** Existing source-owned personal Follow CAS before outward delivery. Inbox rows stay derived. */
   acceptSourceFollowDelivery?: () => Promise<boolean>;
-}>, outcome: { attemptedChannels: number; deliveredChannels: number; channels: NotificationChannelOutcome[] }
-): Promise<Readonly<{ attemptedChannels: number; deliveredChannels: number }>> {
+}>, outcome: DispatchOutcome): Promise<void> {
   params.signal?.throwIfAborted();
   const readRuntimeCatalog = prepareRuntimeNotificationCatalogRead(params);
   const serviceHealth = params.event.topic === 'service_health';
@@ -402,20 +412,20 @@ async function dispatchActivityNotification(params: Readonly<{
       || receipt.artifactId !== opening.data.data.artifactId || !isDeepStrictEqual(opening.data, params.event)
       || !admission.controllerMachineId || admission.controllerMachineId !== admission.machineId
       || !params.isCurrent || !await params.isCurrent(params.signal)) {
-      return { attemptedChannels: 0, deliveredChannels: 0 };
+      return;
     }
     params.signal?.throwIfAborted();
     const alerts = admission.alerts;
     const phase = opening.data.healthPhase ?? 'open';
     if (alerts ? alerts.channels.length === 0 || !alerts.phases.includes(phase)
       : phase !== 'open' || opening.data.type !== 'blocked') {
-      return { attemptedChannels: 0, deliveredChannels: 0 };
+      return;
     }
   }
   const admission = await resolveSessionActivityNotificationAdmission(params);
   params.signal?.throwIfAborted();
   if (!admission.eligible) {
-    return { attemptedChannels: 0, deliveredChannels: 0 };
+    return;
   }
   const sourceSessionId = params.event.topic === 'ready' || params.event.topic === 'permission_request'
     || params.event.topic === 'user_action_request' || params.event.topic === 'follow_update' && 'sessionId' in params.event ? params.event.sessionId : null;
@@ -434,12 +444,12 @@ async function dispatchActivityNotification(params: Readonly<{
     if (scopes === null || isFollowDeliveryMutedV1(scopes, source ? { source,
       ...(source.kind === 'execution_run' && 'sessionId' in source ? { senderSessionId: source.sessionId } : {}) }
       : { senderSessionId: sourceSessionId!, source: { kind: 'session', sessionId: sourceSessionId! } }))
-      return { attemptedChannels: 0, deliveredChannels: 0 };
+      return;
   }
   if (params.event.topic === 'connected_service_usage'
     && !isUsageQuotaNotificationEnabled((params.operationContext?.readSnapshot()?.settings
       ?? params.settings)?.usageQuotaNotificationsV1 ?? DEFAULT_USAGE_QUOTA_NOTIFICATIONS_V1, params.event.kind)) {
-    return { attemptedChannels: 0, deliveredChannels: 0 };
+    return;
   }
   const runtime = await readRuntimeCatalog();
   const policy = runtime.settings?.attentionDeliveryPolicyV1 ?? readAccountAttentionDeliveryPolicy(runtime.settings);
@@ -456,7 +466,7 @@ async function dispatchActivityNotification(params: Readonly<{
   const dedupeWindowMs = params.dedupeWindowMs ?? DEFAULT_ACTIVITY_DEDUPE_WINDOW_MS;
   const accountId = params.usageNoticeArtifactStore?.accountId;
   if (!clearingLiveActivity && isSuppressedDuplicate({ event: params.event, accountId, nowMs, dedupeWindowMs })) {
-    return { attemptedChannels: 0, deliveredChannels: 0 };
+    return;
   }
   const policyNow = new Date(nowMs);
   const channelDecision = (channel: PluginNotificationChannelKindV1) => resolveChannelDecision({
@@ -527,7 +537,7 @@ async function dispatchActivityNotification(params: Readonly<{
         // its read/dismiss state or deliver the same occurrence again.
         if (error !== null && typeof error === 'object' && 'code' in error && error.code === 'conflict') {
           recordChannel('account_notice', 'account_notice', { errorCode: 'conflict', retryable: false });
-          return { attemptedChannels: outcome.attemptedChannels, deliveredChannels: outcome.deliveredChannels };
+          return;
         } else {
           recordChannel('account_notice', 'account_notice', notificationFailureCause(error));
           throw error;
@@ -538,7 +548,7 @@ async function dispatchActivityNotification(params: Readonly<{
   if (sourceFollow || params.event.topic === 'follow_update' && 'sourceTurn' in params.event.follow) preparationSignal = undefined;
   if ((sourceFollow || params.event.topic === 'follow_update' && 'sourceTurn' in params.event.follow)
     && !await params.acceptSourceFollowDelivery?.()) {
-    return { attemptedChannels: outcome.attemptedChannels, deliveredChannels: outcome.deliveredChannels };
+    return;
   }
 
   const expoDecision = channelDecision('expo_push');
@@ -551,12 +561,21 @@ async function dispatchActivityNotification(params: Readonly<{
     }
     if (params.expoPushSender) {
       const event = await readEventContent();
-      if (event === null) return { attemptedChannels: outcome.attemptedChannels, deliveredChannels: outcome.deliveredChannels };
+      if (event === null) return;
       outcome.attemptedChannels += 1;
       try { await assertCurrent(); } catch (error) {
         recordChannel(channel.id, 'expo_push', notificationFailureCause(error));
         throw error;
       }
+      const completeChannel = (accepted: boolean) => {
+        if (accepted) outcome.deliveredChannels += 1;
+        recordChannel(channel.id, 'expo_push', accepted ? undefined : { errorCode: 'not_accepted', retryable: false });
+      };
+      const failChannel = (error: unknown) => {
+        recordChannel(channel.id, 'expo_push', notificationFailureCause(error));
+        logger.debug('[activityNotifications] Failed to dispatch outbound notification', serializeAxiosErrorForLog(error));
+      };
+      let settlementPending = false;
       try {
         preparationSignal = undefined;
         const accepted = await sendExpoPushActivityNotificationAsync({
@@ -565,6 +584,10 @@ async function dispatchActivityNotification(params: Readonly<{
           sender: params.expoPushSender,
           deliveryOptions: {
             ...resolveExpoPushDeliveryOptions(expoDecision),
+            onPushSettlementPending(settlement) {
+              settlementPending = true;
+              outcome.pushSettlements.push(settlement.then(completeChannel, failChannel));
+            },
             ...(params.event.topic === 'resource_limit' && params.event.phase === 'recovered'
               ? { sound: null, priority: 'normal' as const, androidSoundId: 'none' } : {}),
             ...(expoDecision.suppressIfComputerFocused === true ? { suppressIfComputerFocused: true } : {}),
@@ -572,11 +595,9 @@ async function dispatchActivityNotification(params: Readonly<{
           previewBehavior: expoDecision.previewBehavior,
           nowMs,
         });
-        if (accepted) outcome.deliveredChannels += 1;
-        recordChannel(channel.id, 'expo_push', accepted ? undefined : { errorCode: 'not_accepted', retryable: false });
+        if (!settlementPending) completeChannel(accepted);
       } catch (error) {
-        recordChannel(channel.id, 'expo_push', notificationFailureCause(error));
-        logger.debug('[activityNotifications] Failed to dispatch outbound notification', serializeAxiosErrorForLog(error));
+        failChannel(error);
       }
     } else {
       outcome.attemptedChannels += 1;
@@ -611,7 +632,7 @@ async function dispatchActivityNotification(params: Readonly<{
     }
   }
 
-  if (clearingLiveActivity) return { attemptedChannels: outcome.attemptedChannels, deliveredChannels: outcome.deliveredChannels };
+  if (clearingLiveActivity) return;
 
   for (const channel of channels) {
     if (channel.kind !== 'webhook') continue;
@@ -623,7 +644,7 @@ async function dispatchActivityNotification(params: Readonly<{
       continue;
     }
     const event = await readEventContent();
-    if (event === null) return { attemptedChannels: outcome.attemptedChannels, deliveredChannels: outcome.deliveredChannels };
+    if (event === null) return;
     // Prepared content keeps the occurrence's topic; plugin-native events never reach webhooks.
     if (event.topic === 'plugin_notification') continue;
     await assertCurrent();
@@ -663,7 +684,7 @@ async function dispatchActivityNotification(params: Readonly<{
         const eligibleDestinations = channel.destinationSetup ? destinations.filter(destination => destination != null) : destinations;
         if (eligibleDestinations.length === 0) continue;
         const event = await readEventContent();
-        if (event === null) return { attemptedChannels: outcome.attemptedChannels, deliveredChannels: outcome.deliveredChannels };
+        if (event === null) return;
         for (const destination of eligibleDestinations) {
           outcome.attemptedChannels += 1;
           preparationSignal = undefined;
@@ -691,12 +712,5 @@ async function dispatchActivityNotification(params: Readonly<{
     }
   }
 
-  if (outcome.deliveredChannels > 0) {
-    recordDeliveredNotificationForDedupe({ event: params.event, accountId, nowMs, dedupeWindowMs });
-  }
-
-  return {
-    attemptedChannels: outcome.attemptedChannels,
-    deliveredChannels: outcome.deliveredChannels,
-  };
+  outcome.markDelivered = () => recordDeliveredNotificationForDedupe({ event: params.event, accountId, nowMs, dedupeWindowMs });
 }

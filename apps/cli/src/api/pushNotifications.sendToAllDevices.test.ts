@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import axios from 'axios';
 
+import type { ExpoPushReceipt } from 'expo-server-sdk';
+import { createDeferred } from '@/testkit/async/deferred';
 import { logger } from '@/ui/logger';
 import { PushNotificationClient } from './pushNotifications';
 import { sendReadyWithPushNotification } from '@/agent/runtime/notifications/sendReadyWithPushNotification';
@@ -27,7 +29,7 @@ type MockExpoPushTicket = Readonly<{
 const sendPushNotificationsAsyncSpy = vi.fn(async (_chunk: any[]): Promise<MockExpoPushTicket[]> =>
   _chunk.map((_, index): MockExpoPushTicket => ({ status: 'ok', id: `receipt-${index}` })),
 );
-const getPushNotificationReceiptsAsyncSpy = vi.fn(async (_ids: string[]) => ({}));
+const getPushNotificationReceiptsAsyncSpy = vi.fn(async (_ids: string[]): Promise<Record<string, ExpoPushReceipt>> => ({}));
 
 vi.mock('@/ui/logger', () => ({
   logger: {
@@ -79,6 +81,38 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     resetActiveAccountSettingsSnapshotForTests();
+  });
+
+  it('sends through a later channel while the first push receipt is pending', async () => {
+    const receipt = createDeferred<Record<string, ExpoPushReceipt>>();
+    const started = createDeferred();
+    getPushNotificationReceiptsAsyncSpy.mockImplementationOnce(() => {
+      started.resolve();
+      return receipt.promise;
+    });
+    vi.mocked(axios.get).mockResolvedValue({ data: { tokens: [{ id: 'device', token: 'ExponentPushToken[fixture]' }] } });
+    vi.mocked(axios.delete).mockResolvedValue({ status: 200 });
+    const settings = accountSettingsParse({});
+    const pluginDelivery = vi.fn(async () => true);
+    const dispatch = dispatchActivityNotificationAsync({
+      settings, ...notificationCatalogFixture(settings),
+      expoPushSender: new PushNotificationClient('fixture', 'https://owner-home.example.test'),
+      pluginNotifications: {
+        availableHostChannels: async () => [{ kind: 'plugin', value: 'fixture.delivery/notification', label: 'Fixture' }],
+        sendHostNotification: pluginDelivery,
+      },
+      event: { topic: 'notify_me', message: 'A new notification' },
+    });
+    try {
+      await started.promise;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(pluginDelivery).toHaveBeenCalledTimes(1);
+    } finally {
+      receipt.resolve({ 'receipt-0': { status: 'error', message: 'fixture', details: { error: 'DeviceNotRegistered' } } });
+      await dispatch;
+    }
+    await expect(dispatch).resolves.toEqual({ attemptedChannels: 2, deliveredChannels: 1 });
+    expect(axios.delete).toHaveBeenCalledTimes(1);
   });
 
   it('reports partial push acceptance without inventing complete success', async () => {
@@ -221,7 +255,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
             ? [{ status: 'error', details: { error: 'DeviceNotRegistered' } }]
             : [{ status: 'ok', id: 'rejected-receipt' }]);
           if (failure === 'receipt') getPushNotificationReceiptsAsyncSpy.mockResolvedValueOnce({
-            'rejected-receipt': { status: 'error', details: { error: 'DeviceNotRegistered' } },
+            'rejected-receipt': { status: 'error', message: 'Fixture rejection', details: { error: 'DeviceNotRegistered' } },
           });
         }
         const settings = accountSettingsParse({});
@@ -389,7 +423,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
     sendPushNotificationsAsyncSpy.mockResolvedValueOnce(source === 'ticket'
       ? [{ status: 'error', details: { error: 'MessageTooBig' } }]
       : [{ status: 'ok', id: 'oversize' }]);
-    if (source === 'receipt') getPushNotificationReceiptsAsyncSpy.mockResolvedValueOnce({ oversize: { status: 'error', details: { error: 'MessageTooBig' } } });
+    if (source === 'receipt') getPushNotificationReceiptsAsyncSpy.mockResolvedValueOnce({ oversize: { status: 'error', message: 'Fixture rejection', details: { error: 'MessageTooBig' } } });
     await new PushNotificationClient('t').sendPushNotifications([{ to: 'ExponentPushToken[a]', body: 'Body' }]);
     expect(sendPushNotificationsAsyncSpy).toHaveBeenCalledTimes(1);
     expect(logger.infoFile).toHaveBeenCalledWith('[PUSH] Expo rejected oversized notification payload', { count: 1 });
@@ -406,7 +440,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
         : [{ status: 'ok', id: 'credential-error' }]);
       if (source === 'receipt') {
         getPushNotificationReceiptsAsyncSpy.mockResolvedValueOnce({
-          'credential-error': { status: 'error', details: { error: 'InvalidCredentials' } },
+          'credential-error': { status: 'error', message: 'Fixture rejection', details: { error: 'InvalidCredentials' } },
         });
       }
       const result = new PushNotificationClient('t').sendToAllDevicesAsync('Title', 'Body');
@@ -775,11 +809,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
     const client = new PushNotificationClient('t', 'https://api.example.test');
     await client.sendToAllDevicesAsync('Title', 'Body', { sessionId: 's_1' });
 
-    expect(logger.debug).toHaveBeenCalledWith(
-      '[PUSH] Failed to delete invalid push token:',
-      expect.not.objectContaining({
-        token: 'ExponentPushToken[dead-token]',
-      }),
-    );
+    expect(logger.infoFile).toHaveBeenCalledWith('[PUSH] Failed to delete invalid push tokens', { failedCount: 1 });
+    expect(JSON.stringify(vi.mocked(logger.infoFile).mock.calls)).not.toContain('dead-token');
   });
 });

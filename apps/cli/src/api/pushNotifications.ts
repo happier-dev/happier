@@ -4,7 +4,7 @@ import { resolveServerHttpBaseUrl } from './client/serverHttpBaseUrl';
 import axios from '@/api/client/credentialAxios';
 import { boundExpoPushMessage } from './boundExpoPushMessage'
 import { logger } from '@/ui/logger'
-import type { Expo, ExpoPushErrorTicket, ExpoPushMessage, ExpoPushReceipt } from 'expo-server-sdk'
+import type { Expo, ExpoPushErrorTicket, ExpoPushMessage, ExpoPushReceipt, ExpoPushTicket } from 'expo-server-sdk'
 import { withServerUrlInPushData } from './pushNotificationData'
 import { serializeAxiosErrorForLog } from './client/serializeAxiosErrorForLog'
 import { summarizeExpoPushTicketErrorsForLog } from './pushTicketLogSummary'
@@ -38,6 +38,28 @@ export type PushNotificationDeliveryOptions = Readonly<{
     priority?: ExpoPushMessage['priority']
     androidSoundId?: string | null
     suppressIfComputerFocused?: boolean
+    /** Lets fan-out continue while the caller retains responsibility for the final outcome. */
+    onPushSettlementPending?: (settlement: Promise<boolean>) => void
+}>
+
+type PushSubmission = Readonly<{
+    messages: ExpoPushMessage[]
+    tickets: ExpoPushTicket[]
+    receiptIds: string[]
+    startedAtMs: number
+}>
+
+const EXPO_SEND_RETRY_WINDOW_MS = 300_000
+// The connected Account observer replaces this identity on invalidation or reconnect.
+const pushRegistrationsByPresence = new WeakMap<NonNullable<ReturnType<typeof readAccountDeliveryPresence>>, {
+    registrations?: PushToken[]
+}>()
+
+type PushSendResult = Readonly<{
+    acceptedCount: number
+    failedCount: number
+    invalidTokens: ReadonlyArray<string>
+    invalidCredentials: boolean
 }>
 
 function isExpoMessageTooBig(result: unknown): boolean {
@@ -219,13 +241,6 @@ export class PushNotificationClient {
 
             if (debugPush) logger.debug(`Fetched ${response.data.tokens.length} push tokens`)
             
-            // Log token information
-            if (debugPush) {
-                response.data.tokens.forEach((token, index) => {
-                    logger.debug(`[PUSH] Token ${index + 1}: id=${token.id}, created=${new Date(token.createdAt).toISOString()}, updated=${new Date(token.updatedAt).toISOString()}`)
-                })
-            }
-            
             return response.data.tokens
         } catch (error) {
             const cooldownMs = readPushFetchTokensFailureCooldownMs(this.environment)
@@ -242,6 +257,16 @@ export class PushNotificationClient {
         }
     }
 
+    private async readDeliveryRegistrations(options?: PushNotificationDeliveryOptions): Promise<PushToken[]> {
+        const presence = readAccountDeliveryPresence({ token: this.token, serverHttpBaseUrl: this.baseUrl })
+        if (presence?.pushTokens !== true || options?.suppressIfComputerFocused) return this.fetchPushTokens(options)
+        let held = pushRegistrationsByPresence.get(presence)
+        if (!held) pushRegistrationsByPresence.set(presence, held = {})
+        if (held.registrations) return held.registrations
+        // If deletion occurs while this read is pending, it removes this slot.
+        return held.registrations = await this.fetchPushTokens(options)
+    }
+
     async deletePushToken(token: string): Promise<void> {
         await axios.delete(
             `${this.baseUrl}/v1/push-tokens/${encodeURIComponent(token)}`,
@@ -253,6 +278,8 @@ export class PushNotificationClient {
                 timeout: readPushFetchTokensTimeoutMs(),
             }
         )
+        const presence = readAccountDeliveryPresence({ token: this.token, serverHttpBaseUrl: this.baseUrl })
+        if (presence) pushRegistrationsByPresence.delete(presence)
     }
 
     async deletePushTokens(tokens: ReadonlyArray<string>): Promise<void> {
@@ -261,27 +288,21 @@ export class PushNotificationClient {
 
         const debugPush = isPushDebugEnabled(this.environment)
         const results = await Promise.allSettled(uniqueTokens.map((token) => this.deletePushToken(token)))
-        for (const [index, result] of results.entries()) {
-            if (result.status === 'fulfilled') continue
-            logger.debug('[PUSH] Failed to delete invalid push token:', {
-                tokenIndex: index,
-                total: uniqueTokens.length,
-                error: serializeAxiosErrorForLog(result.reason),
-            })
-        }
+        const failedCount = results.filter(result => result.status === 'rejected').length
+        if (failedCount > 0) logger.infoFile('[PUSH] Failed to delete invalid push tokens', { failedCount })
         if (debugPush) logger.debug(`[PUSH] Deleted ${results.filter((result) => result.status === 'fulfilled').length} invalid push token(s)`)
     }
 
-    /**
-     * Send push notification via Expo Push API with retry
-     * @param messages - Array of push messages to send
-     */
-    async sendPushNotifications(messages: ExpoPushMessage[]): Promise<Readonly<{ acceptedCount: number; failedCount: number; invalidTokens: ReadonlyArray<string>; invalidCredentials: boolean }>> {
+    async sendPushNotifications(messages: ExpoPushMessage[]): Promise<PushSendResult> {
+        return (await this.submitPushNotifications(messages)).settlement
+    }
+
+    private async submitPushNotifications(messages: ExpoPushMessage[]): Promise<{
+        settlement: Promise<PushSendResult>
+        settlesAfterSubmission: boolean
+    }> {
         const debugPush = isPushDebugEnabled(this.environment)
         if (debugPush) logger.debug(`Sending ${messages.length} push notifications`)
-        const invalidTokens = new Set<string>()
-        let invalidCredentials = false
-        let acceptedCount = 0
         const targetCount = messages.reduce((count, message) => count + (Array.isArray(message.to) ? message.to.length : 1), 0)
 
         const { Expo } = await loadExpoSdk()
@@ -297,7 +318,8 @@ export class PushNotificationClient {
         if (validMessages.length === 0) {
             if (debugPush) logger.debug('No valid Expo push tokens found')
             if (targetCount > 0) logger.infoFile('[PUSH] Push service did not confirm acceptance for every recipient', { acceptedCount: 0, failedCount: targetCount })
-            return { acceptedCount: 0, failedCount: targetCount, invalidTokens: [], invalidCredentials: false }
+            return { settlement: Promise.resolve({ acceptedCount: 0, failedCount: targetCount, invalidTokens: [], invalidCredentials: false }),
+                settlesAfterSubmission: false }
         }
 
         // Create chunks to respect Expo's rate limits
@@ -314,129 +336,116 @@ export class PushNotificationClient {
         if (boundedMessages.length === 0) throw payloadError
         const chunks = expo.chunkPushNotifications(boundedMessages)
 
+        const submissions: PushSubmission[] = []
         for (const chunk of chunks) {
-            // Retry with exponential backoff for 5 minutes
-            const startTime = Date.now()
-            const timeout = 300000 // 5 minutes
-            let attempt = 0
-            let retryChunk = [...chunk]
-            
-            while (true) {
-                try {
-                    const ticketChunk = await expo.sendPushNotificationsAsync(retryChunk)
-                    let receipts: Record<string, ExpoPushReceipt> | undefined
-                    const receiptIds = ticketChunk
-                        .map((ticket) => typeof (ticket as { id?: unknown })?.id === 'string' ? (ticket as { id: string }).id : null)
-                        .filter((ticketId): ticketId is string => typeof ticketId === 'string' && ticketId.length > 0)
-
-                    if (receiptIds.length > 0) {
-                        try {
-                            receipts = await expo.getPushNotificationReceiptsAsync(receiptIds)
-                        } catch (error) {
-                            logger.debug('[PUSH] Failed to fetch Expo push receipts:', serializeAxiosErrorForLog(error))
-                        }
-                    }
-
-                    // A successful request alone is not delivery evidence. Count
-                    // accepted tickets unless an available receipt rejects them.
-                    for (const ticket of ticketChunk) {
-                        if (ticket.status === 'ok' && receipts?.[ticket.id]?.status !== 'error') {
-                            acceptedCount += 1
-                        }
-                    }
-
-                    const oversizedMessages = new Set<ExpoPushMessage>()
-                    const invalidCredentialMessages = new Set<ExpoPushMessage>()
-                    let ticketOffset = 0
-                    for (const message of retryChunk) {
-                        const targetCount = Array.isArray(message.to) ? message.to.length : 1
-                        const tickets = ticketChunk.slice(ticketOffset, ticketOffset + targetCount)
-                        ticketOffset += targetCount
-                        if (tickets.some((ticket) => isExpoMessageTooBig(ticket)
-                            || (ticket.status === 'ok' && isExpoMessageTooBig(receipts?.[ticket.id])))) {
-                            oversizedMessages.add(message)
-                        }
-                        if (tickets.some((ticket) => getExpoErrorCode(ticket) === 'InvalidCredentials'
-                            || (ticket.status === 'ok' && getExpoErrorCode(receipts?.[ticket.id]) === 'InvalidCredentials'))) {
-                            invalidCredentialMessages.add(message)
-                        }
-                    }
-                    if (oversizedMessages.size > 0) {
-                        logger.infoFile('[PUSH] Expo rejected oversized notification payload', { count: oversizedMessages.size })
-                    }
-
-                    const chunkInvalidTokens = collectExpoPushTokensMarkedUnregistered({
-                        messages: retryChunk,
-                        tickets: ticketChunk,
-                        receipts,
-                    })
-                    for (const token of chunkInvalidTokens) {
-                        invalidTokens.add(token)
-                    }
-                    if (chunkInvalidTokens.length > 0) {
-                        const deadTokens = new Set(chunkInvalidTokens)
-                        retryChunk = retryChunk.filter((message) => {
-                            if (Array.isArray(message.to)) {
-                                return message.to.some((token) => !deadTokens.has(token))
-                            }
-                            return !deadTokens.has(message.to)
-                        })
-                    }
-                    
-                    retryChunk = retryChunk.filter((message) => !oversizedMessages.has(message))
-                    if (invalidCredentialMessages.size > 0) {
-                        invalidCredentials = true
-                        retryChunk = retryChunk.filter((message) => !invalidCredentialMessages.has(message))
-                        logger.infoFile('[PUSH] Expo rejected push notification credentials', {
-                            error: 'InvalidCredentials',
-                            count: invalidCredentialMessages.size,
-                        })
-                    }
-
-                    // Log any errors but don't throw
-                    const errors = ticketChunk.filter((ticket): ticket is ExpoPushErrorTicket => ticket.status === 'error')
-                    if (errors.length > 0) {
-                        logger.debug('[PUSH] Some notifications failed:', summarizeExpoPushTicketErrorsForLog(errors))
-                    }
-                    
-                    // If all notifications failed, throw to trigger retry
-                    if (errors.length === ticketChunk.length) {
-                        if (retryChunk.length === 0) {
-                            if (debugPush) {
-                                logger.debug('[PUSH] Not retrying terminal push failures')
-                            }
-                            break
-                        }
-                        throw new Error('All push notifications in chunk failed')
-                    }
-                    
-                    // Success - break out of retry loop
-                    break
-                } catch (error) {
-                    const elapsed = Date.now() - startTime
-                    if (elapsed >= timeout) {
-                        logger.infoFile('[PUSH] Push send retries exhausted; service acceptance was not confirmed', { error: serializeAxiosErrorForLog(error) })
-                        break
-                    }
-                    
-                    // Calculate exponential backoff delay
-                    attempt++
-                    const delay = Math.min(1000 * Math.pow(2, attempt), 30000) // Max 30 seconds between retries
-                    const remainingTime = timeout - elapsed
-                    const waitTime = Math.min(delay, remainingTime)
-                    
-                    if (waitTime > 0) {
-                        if (debugPush) logger.debug(`[PUSH] Retrying in ${waitTime}ms (attempt ${attempt})`)
-                        await new Promise(resolve => setTimeout(resolve, waitTime))
-                    }
-                }
+            try {
+                submissions.push(await this.submitChunk(expo, chunk, Date.now()))
+            } catch {
+                // An ambiguous submission can have reached Expo. Replaying here
+                // could duplicate delivery and block the remaining channels.
+                logger.infoFile('[PUSH] Expo push submission failed; service acceptance was not confirmed')
             }
         }
 
-        if (debugPush) logger.debug('[PUSH] Push notification acceptance result', { acceptedCount })
+        return {
+            settlesAfterSubmission: submissions.some(submission => submission.receiptIds.length > 0 || this.retryablePushMessages(submission).length > 0),
+            settlement: this.settlePushNotifications(expo, submissions, targetCount),
+        }
+    }
+
+    private async submitChunk(expo: Expo, messages: ExpoPushMessage[], startedAtMs: number): Promise<PushSubmission> {
+        const tickets = await expo.sendPushNotificationsAsync(messages)
+        const receiptIds = tickets.flatMap(ticket => ticket.status === 'ok' && ticket.id ? [ticket.id] : [])
+        return { messages, tickets, receiptIds, startedAtMs }
+    }
+
+    private retryablePushMessages({ tickets, messages }: PushSubmission): ExpoPushMessage[] {
+        if (tickets.some(ticket => ticket.status === 'ok')) return []
+        let offset = 0
+        return messages.flatMap(message => {
+            const targets = Array.isArray(message.to) ? message.to : [message.to]
+            const retryable = targets.filter((_, index) => getExpoErrorCode(tickets[offset + index]) === 'MessageRateExceeded')
+            offset += targets.length
+            return retryable.length === 0 ? [] : [{ ...message, to: Array.isArray(message.to) ? retryable : retryable[0]! }]
+        })
+    }
+
+    private async retryRejectedChunk(expo: Expo, submission: PushSubmission): Promise<PushSubmission[]> {
+        const history = [submission]
+        let current = submission
+        let attempt = 0
+        while (true) {
+            const retryable = this.retryablePushMessages(current)
+            const remainingMs = EXPO_SEND_RETRY_WINDOW_MS - (Date.now() - submission.startedAtMs)
+            if (retryable.length === 0 || remainingMs <= 0) return history
+            const delayMs = Math.min(1_000 * 2 ** ++attempt, 30_000)
+            if (delayMs >= remainingMs) {
+                logger.infoFile('[PUSH] Expo push retry window exhausted', { attempt: attempt - 1 })
+                return history
+            }
+            logger.infoFile('[PUSH] Retrying Expo rate-limited push recipients', { attempt, recipientGroups: retryable.length })
+            await new Promise<void>(resolve => setTimeout(resolve, delayMs))
+            if (Date.now() - submission.startedAtMs >= EXPO_SEND_RETRY_WINDOW_MS) {
+                logger.infoFile('[PUSH] Expo push retry window exhausted', { attempt: attempt - 1 })
+                return history
+            }
+            try {
+                current = await this.submitChunk(expo, retryable, submission.startedAtMs)
+                history.push(current)
+            } catch {
+                logger.infoFile('[PUSH] Expo push retry failed; service acceptance was not confirmed')
+                return history
+            }
+        }
+    }
+
+    private async settlePushNotifications(
+        expo: Expo,
+        submissions: readonly PushSubmission[],
+        targetCount: number,
+    ): Promise<PushSendResult> {
+        const settle = async ({ messages, tickets, receiptIds }: PushSubmission) => {
+            let receipts: Record<string, ExpoPushReceipt> | undefined
+            if (receiptIds.length > 0) {
+                try {
+                    receipts = await expo.getPushNotificationReceiptsAsync(receiptIds)
+                } catch {
+                    logger.infoFile('[PUSH] Expo push receipt lookup failed', { receiptCount: receiptIds.length })
+                }
+            }
+
+            const results = tickets.map(ticket => ticket.status === 'ok' ? receipts?.[ticket.id] ?? ticket : ticket)
+            const oversizedCount = results.filter(isExpoMessageTooBig).length
+            if (oversizedCount > 0) logger.infoFile('[PUSH] Expo rejected oversized notification payload', { count: oversizedCount })
+            const invalidCredentialCount = results.filter(result => getExpoErrorCode(result) === 'InvalidCredentials').length
+            if (invalidCredentialCount > 0) logger.infoFile('[PUSH] Expo rejected push notification credentials', {
+                error: 'InvalidCredentials',
+                count: invalidCredentialCount,
+            })
+            const errors = tickets.filter((ticket): ticket is ExpoPushErrorTicket => ticket.status === 'error')
+            if (errors.length > 0) {
+                logger.debug('[PUSH] Some notifications failed:', summarizeExpoPushTicketErrorsForLog(errors))
+            }
+            return {
+                acceptedCount: results.filter(result => result.status === 'ok').length,
+                invalidTokens: collectExpoPushTokensMarkedUnregistered({ messages, tickets, receipts }),
+                invalidCredentials: invalidCredentialCount > 0,
+            }
+        }
+        const outcomes = (await Promise.all(submissions.map(async submission => {
+            const attempts = await this.retryRejectedChunk(expo, submission)
+            return Promise.all(attempts.map(settle))
+        }))).flat()
+
+        const acceptedCount = outcomes.reduce((count, outcome) => count + outcome.acceptedCount, 0)
         const failedCount = targetCount - acceptedCount
         if (failedCount > 0) logger.infoFile('[PUSH] Push service did not confirm acceptance for every recipient', { acceptedCount, failedCount })
-        return { acceptedCount, failedCount, invalidTokens: [...invalidTokens], invalidCredentials }
+        return {
+            acceptedCount,
+            failedCount,
+            invalidTokens: [...new Set(outcomes.flatMap(outcome => [...outcome.invalidTokens]))],
+            invalidCredentials: outcomes.some(outcome => outcome.invalidCredentials),
+        }
     }
 
     /**
@@ -463,15 +472,8 @@ export class PushNotificationClient {
         try {
             // Fetch all push tokens
             if (debugPush) logger.debug('[PUSH] Fetching push tokens...')
-            const tokens = await this.fetchPushTokens(options)
+            const tokens = await this.readDeliveryRegistrations(options)
             if (debugPush) logger.debug(`[PUSH] Fetched ${tokens.length} push tokens`)
-
-            // Log token details for debugging
-            if (debugPush) {
-                tokens.forEach((token, index) => {
-                    logger.debug(`[PUSH] Using token ${index + 1}: id=${token.id}`)
-                })
-            }
 
             if (tokens.length === 0) {
                 if (debugPush) logger.debug('No push tokens found for user')
@@ -510,12 +512,20 @@ export class PushNotificationClient {
 
             // Send notifications
             if (debugPush) logger.debug(`[PUSH] Sending ${messages.length} push notifications...`)
-            const sendResult = await this.sendPushNotifications(messages)
-            await this.deletePushTokens(sendResult.invalidTokens)
-            if (sendResult.invalidCredentials && sendResult.acceptedCount === 0) {
-                throw new Error('Expo push failed: InvalidCredentials. Check the app\'s FCM V1 or APNs credentials in Expo.')
+            const { settlement, settlesAfterSubmission } = await this.submitPushNotifications(messages)
+            const delivery = settlement.then(async sendResult => {
+                await this.deletePushTokens(sendResult.invalidTokens)
+                if (sendResult.invalidCredentials && sendResult.acceptedCount === 0) {
+                    throw new Error('Expo push failed: InvalidCredentials. Check the app\'s FCM V1 or APNs credentials in Expo.')
+                }
+                return sendResult.acceptedCount > 0
+            })
+            if (settlesAfterSubmission && options?.onPushSettlementPending) {
+                options.onPushSettlementPending(delivery)
+                // The caller records the channel outcome from the receipt settlement.
+                return true
             }
-            return sendResult.acceptedCount > 0
+            return await delivery
         } catch (error) {
             logger.debug('[PUSH] Error sending to all devices:', serializeAxiosErrorForLog(error))
             throw error

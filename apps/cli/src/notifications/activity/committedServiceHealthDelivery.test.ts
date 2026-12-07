@@ -58,11 +58,13 @@ describe('committed service health receiver admission', () => {
     let savedSource: ReturnType<typeof AutomationDefinitionDetailSchema.parse> | null = null;
     let sourceReads = 0;
     let sourceUnavailable = false;
+    let pushRegistrationUnavailable = false;
     // Only Home HTTP, installed-runtime lifetime and native push are boundary
     // substitutes; RPC admission, C1 codecs/privacy and dispatch remain real.
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
       reads.push(path);
+      if (path === '/v1/push-tokens' && pushRegistrationUnavailable) throw new Error('Fixture Home unavailable');
       if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
       if (path === '/v1/account/encryption/currentness') return { status: 200,
         data: currentness };
@@ -95,6 +97,7 @@ describe('committed service health receiver admission', () => {
         seq: version, createdAt: 1, updatedAt: version });
       return { status: 200, data: { id, success: true, headerVersion: version, bodyVersion: version } };
     });
+    const realSend = PushNotificationClient.prototype.sendToAllDevicesAsync;
     const push = vi.spyOn(PushNotificationClient.prototype, 'sendToAllDevicesAsync').mockResolvedValue(true);
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
       loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
@@ -146,6 +149,23 @@ describe('committed service health receiver admission', () => {
     sourceUnavailable = false;
     expect(await invoke(accountId, receipt.revision, 'home', { channels: [], phases: ['open'] })).toEqual({ kind: 'attempted' });
     expect(push).not.toHaveBeenCalled();
+    // A failed send leaves this same opening eligible for a subsequent RPC attempt.
+    if (mode === 'plain') {
+      reads.length = 0;
+      pushRegistrationUnavailable = true;
+      vi.stubEnv('HAPPIER_PUSH_FETCH_TOKENS_FAILURE_COOLDOWN_MS', '30000');
+      try {
+        await push.withImplementation(realSend, async () => {
+          expect(await invoke()).toEqual({ kind: 'attempted' });
+          expect(await invoke()).toEqual({ kind: 'attempted' });
+        });
+        expect(reads.filter(path => path === '/v1/push-tokens')).toHaveLength(1);
+      } finally {
+        push.mockClear();
+        vi.unstubAllEnvs();
+        pushRegistrationUnavailable = false;
+      }
+    }
     admissionReads = 0;
     reads.length = 0;
     expect(await invoke()).toEqual({ kind: 'attempted' });

@@ -11,6 +11,7 @@ import { createCliNotificationCatalogForHost } from '@/session/actions/cliAction
 import { createHostPluginNotificationChannels } from './pluginNotificationChannels';
 import { dispatchSavedHealthAlertTestAsync, listActivityNotificationChannels } from './dispatchActivityNotification';
 import { PushNotificationClient } from '@/api/pushNotifications';
+import type { ExpoPushActivityNotificationSender } from './sendExpoPushActivityNotification';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliDeploymentActionDeps } from '@/deployments/createCliDeploymentActionDeps';
 import { DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -23,6 +24,7 @@ export type SavedHealthAlertTestForHostResult = SavedHealthAlertTestResult | Act
 type SavedHealthAlertTestHost = Readonly<{
     credentials: StoredCredentials; accountId: string; serverId: string; serverHttpBaseUrl: string;
     machineId: string; isCurrent?: () => boolean | Promise<boolean>;
+    readPushSender?: () => ExpoPushActivityNotificationSender;
 }>;
 
 /** Each preview or effect boundary reads its current saved selection once. */
@@ -116,7 +118,7 @@ export function createSavedHealthAlertTestReceiverForHost(host: SavedHealthAlert
             const notificationContext = await catalog.readContext(signal);
             const result = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => dispatchSavedHealthAlertTestAsync({
                 ...notificationContext, channel, signal, pluginNotifications,
-                expoPushSender: new PushNotificationClient(host.credentials.token, host.serverHttpBaseUrl, host.serverId),
+                expoPushSender: host.readPushSender?.() ?? new PushNotificationClient(host.credentials.token, host.serverHttpBaseUrl, host.serverId),
             }));
             return { ...result, ...target };
         } catch (error) {

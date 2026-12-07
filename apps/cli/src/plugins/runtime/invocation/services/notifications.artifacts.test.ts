@@ -11,6 +11,7 @@ import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKi
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { decodeBase64, decryptWithDataKey, encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import axios from '@/api/client/credentialAxios';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createStablePluginNotificationsService, type StablePluginNotificationsHost } from './notifications';
 import { createPluginNativeNotificationDelivery } from '@/notifications/activity/pluginNativeNotificationDelivery';
@@ -36,6 +37,48 @@ vi.mock('expo-server-sdk', () => ({ Expo: class {
 } }));
 
 afterEach(() => { resetActiveAccountSettingsSnapshotForTests(); nativePush.messages.length = 0; });
+
+it.each(['plain', 'e2ee'] as const)('reads credentials once for a %s plugin-native push', async mode => {
+  const token = 'header.eyJzdWIiOiJvd25lciJ9.signature';
+  const secret = randomBytes(32);
+  const credentials = { token, encryption: mode === 'plain' ? null : {
+    type: 'dataKey' as const, publicKey: x25519.getPublicKey(secret), machineKey: secret,
+  } };
+  const home = 'https://plugin-push.example.test';
+  const serverId = 'srv_bound_home';
+  const settings = notificationSettingsFixture({});
+  const { notificationChannelCatalog } = notificationCatalogFixture(settings);
+  setActiveAccountSettingsSnapshot({ source: 'network', settings, scopeKey: resolveAccountSettingsScopeKey(credentials),
+    settingsVersion: 1, settingsSecretsReadKeys: [], loadedAtMs: Date.now(), notificationChannelCatalog });
+  const readCredentials = vi.fn(async () => credentials);
+  const signal = new AbortController().signal;
+  const seed = { plugin: { id: 'acme.tasks', version: '1.0.0' },
+    contribution: { id: 'run', qualifiedId: 'acme.tasks/actions/run' },
+    occurrenceId: 'push-credentials', correlationId: 'push-credentials', surface: 'cli' as const, signal, isOccurrenceCurrent: () => true };
+  const get = vi.spyOn(axios, 'get').mockImplementation(async rawUrl => {
+    const { pathname } = new URL(String(rawUrl));
+    if (pathname.startsWith('/v2/sessions/')) return { status: 200, data: { session: createSessionNotificationContextFixture('session-bound') } };
+    if (pathname === '/v1/push-tokens') return { status: 200, data: { tokens: [{ id: 'device', token: 'ExponentPushToken[fixture]' }] } };
+    throw new Error('Unexpected request in the plugin push fixture');
+  });
+  const sendNative = createPluginNativeNotificationDelivery({
+    credentials, readCredentials, serverUrl: home, serverHttpBaseUrl: home, serverId, isCurrent: () => true,
+    resolveServerFeaturesSnapshot: () => ({ status: 'ready',
+      features: FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: serverId } } }) }),
+  });
+  const service = createStablePluginNotificationsService(seed, {
+    categories: [{ pluginId: 'acme.tasks', definition: { id: 'updates', kind: 'plugin', title: 'Updates', eventIds: [] } }],
+    channels: [], async activateChannel() {}, readChannel: () => null, sendNative,
+  });
+  try {
+    await expect(service.send({ clientRequestId: 'push-credentials', categoryId: 'updates', title: 'Deployment update',
+      type: 'blocked', data: { sessionId: 'session-bound' } })).resolves.toMatchObject({ deliveries: [{ status: 'accepted' }] });
+    expect(readCredentials).toHaveBeenCalledTimes(1);
+    expect(nativePush.messages).toHaveLength(1);
+  } finally {
+    get.mockRestore();
+  }
+});
 
 describe('plugin notification Account Artifact custody', () => {
   it.each(['plain', 'e2ee'] as const)('persists and updates one %s private item with badges disabled, preserving dismissal, resolution, and plugin isolation', async mode => {

@@ -103,14 +103,20 @@ export function pushRoutes(app: Fastify) {
                 if (!isServerFeatureEnabledForRequest("sessions.following", requestHomeEnv)) {
                     return reply.code(404).send({ error: 'push_token_not_found' });
                 }
-                const result = await db.accountPushToken.updateMany({
-                    where: { accountId: userId, token, id: request.body.remoteAlerts.registrationId },
-                    data: {
-                        ...update,
-                        remoteAlerts: request.body.remoteAlerts.policy === null
-                            ? getActivePrismaRuntime().DbNull
-                            : request.body.remoteAlerts.policy,
-                    },
+                const registrationId = request.body.remoteAlerts.registrationId;
+                const policy = request.body.remoteAlerts.policy;
+                const where = { accountId: userId, token, id: registrationId };
+                const result = await inTx(async tx => {
+                    const previous = clientServerUrl === undefined ? null
+                        : await tx.accountPushToken.findFirst({ where, select: { clientServerUrl: true } });
+                    const written = await tx.accountPushToken.updateMany({
+                        where,
+                        data: { ...update, remoteAlerts: policy === null ? getActivePrismaRuntime().DbNull : policy },
+                    });
+                    if (written.count > 0 && previous && previous.clientServerUrl !== clientServerUrl) {
+                        await markAccountPushRegistrationsChanged(tx, [userId]);
+                    }
+                    return written;
                 });
                 if (result.count === 0) return reply.code(404).send({ error: 'push_token_not_found' });
                 return reply.send({ success: true });
@@ -130,7 +136,9 @@ export function pushRoutes(app: Fastify) {
                     create: { accountId: userId, token, clientServerUrl: clientServerUrl ?? null },
                     select: { id: true },
                 });
-                if (row.id !== current?.id) await markAccountPushRegistrationsChanged(tx, [userId]);
+                if (row.id !== current?.id || (clientServerUrl !== undefined && current?.clientServerUrl !== clientServerUrl)) {
+                    await markAccountPushRegistrationsChanged(tx, [userId]);
+                }
                 return row;
             });
             if (registration.id !== current?.id) forgetAccountActivityBadgeDevice(userId, token);

@@ -14,6 +14,11 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { dispatchActivityNotificationAsync } from './dispatchActivityNotification';
 
+// The Session client owns this lifetime signal across its original occurrences.
+const pushBySessionLifetime = new WeakMap<AbortSignal, {
+  token: string; server: Readonly<{ serverId: string; serverUrl: string }>; sender: PushNotificationClient;
+}>();
+
 /** Capture before daemon IPC so a replacement Account cannot inherit an original's fallback. */
 export function capturePersonalFollowMessageFallback(params: Readonly<{
   credentials: StoredCredentials | null;
@@ -57,7 +62,14 @@ export function capturePersonalFollowMessageFallback(params: Readonly<{
         occurrence: { sourceSessionId: params.sessionId, sourceMessage: params.sourceMessage,
           sourcePublisher: params.sourcePublisher, evidence: params.evidence } }) : null;
     if (params.evidence.event.kind === 'failed_or_stopped' && !terminal) return;
-    const push = new PushNotificationClient(credentials.token, params.server.serverUrl, params.server.serverId);
+    let delivery = pushBySessionLifetime.get(params.signal);
+    if (!delivery || delivery.token !== credentials.token || delivery.server.serverId !== params.server.serverId
+      || delivery.server.serverUrl !== params.server.serverUrl) {
+      delivery = { token: credentials.token, server: params.server,
+        sender: new PushNotificationClient(credentials.token, params.server.serverUrl, params.server.serverId) };
+      pushBySessionLifetime.set(params.signal, delivery);
+    }
+    const push = delivery.sender;
     // Unaccepted/missing rule contributions cannot confer private eligibility;
     // the incumbent Activity owner reads ordinary explicit Follow policy itself.
     await dispatchActivityNotificationAsync({ operationContext, settings: operationContext.readSnapshot()?.settings,

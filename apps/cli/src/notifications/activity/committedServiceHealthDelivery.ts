@@ -17,13 +17,15 @@ import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifet
   isActiveAccountSettingsSnapshotLifetimeCurrent } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { dispatchActivityNotificationAsync } from './dispatchActivityNotification';
+import type { ExpoPushActivityNotificationSender } from './sendExpoPushActivityNotification';
 import { NotificationConfigurationActionInputSchemas } from '@happier-dev/protocol/actions/notificationConfigurationActionFamily';
 
 /** Producer adapters supply current authority; C1 retains every delivery decision. */
 export function createCommittedServiceHealthDelivery(host: Readonly<{
   credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string; machineId: string;
+  readPushSender?: () => ExpoPushActivityNotificationSender;
 }>) {
-  let pushSender: PushNotificationClient | undefined;
+  let pushSender: ExpoPushActivityNotificationSender | undefined;
   return async (input: Readonly<{
     receipt: AccountNoticeWriteReceipt;
     signal: AbortSignal;
@@ -55,7 +57,7 @@ export function createCommittedServiceHealthDelivery(host: Readonly<{
       settings: settings.settings, event: opening, signal: input.signal,
       serviceHealthCommit: { receipt: input.receipt, machineId: host.machineId, controllerMachineId, alerts: input.alerts },
       isCurrent: async () => !input.signal.aborted && isActiveAccountSettingsSnapshotLifetimeCurrent(incumbent),
-      expoPushSender: pushSender ??= new PushNotificationClient(host.credentials.token,
+      expoPushSender: pushSender ??= host.readPushSender?.() ?? new PushNotificationClient(host.credentials.token,
         host.serverHttpBaseUrl, host.serverId, host.serverHttpBaseUrl),
     }));
     return { kind: 'attempted' as const };
@@ -70,6 +72,9 @@ export function registerDaemonCommittedServiceHealthDeliveryRpcHandler(rpc: RpcH
     isCurrent?: () => boolean | Promise<boolean>;
   }> | null>;
 }>) {
+  // The registrar owns the daemon sender. A newly admitted Home or bearer
+  // replaces it without carrying cooldown across Accounts or carriers.
+  let push: { token: string; serverId: string; baseUrl: string; sender: PushNotificationClient } | undefined;
   rpc.registerHandler(RPC_METHODS.DAEMON_SERVICE_HEALTH_DELIVER, async (raw: unknown, context) => {
     const rawObject = raw !== null && typeof raw === 'object' ? raw : null;
     const testKind = rawObject && 'kind' in rawObject
@@ -92,10 +97,18 @@ export function registerDaemonCommittedServiceHealthDeliveryRpcHandler(rpc: RpcH
       || !await isServerProfileHomeIdentity(runtime.serverId, request.serverId)) {
       throw new RpcError('Private notice custody is unavailable', RPC_ERROR_CODES.FORBIDDEN);
     }
+    const readPushSender = () => {
+      const token = runtime.credentials.token;
+      const { serverId, serverHttpBaseUrl: baseUrl } = runtime;
+      if (!push || push.token !== token || push.serverId !== serverId || push.baseUrl !== baseUrl) {
+        push = { token, serverId, baseUrl, sender: new PushNotificationClient(token, baseUrl, serverId, baseUrl) };
+      }
+      return push.sender;
+    };
     if ('sourceInstanceId' in request) {
       const { createSavedHealthAlertTestReceiverForHost, createSavedHealthAlertTestPreparationReceiverForHost } = await import('./savedHealthAlertDelivery');
       return (testKind === 'prepareTest' ? createSavedHealthAlertTestPreparationReceiverForHost(runtime)
-        : createSavedHealthAlertTestReceiverForHost(runtime))(request, context.signal);
+        : createSavedHealthAlertTestReceiverForHost({ ...runtime, readPushSender }))(request, context.signal);
     }
     const store = createCredentialedAccountArtifactStore(runtime.credentials);
     // The private committed revision is the content source. Source access was
@@ -114,7 +127,7 @@ export function registerDaemonCommittedServiceHealthDeliveryRpcHandler(rpc: RpcH
     }
     const opening = projectServiceHealthNoticeNotification({ header: notice, accountId: runtime.accountId, artifactId: artifact.artifactId });
     if (!opening?.data.serverId) return { kind: 'suppressed' as const };
-    return createCommittedServiceHealthDelivery(runtime)({ receipt: { changed: true, artifactId: request.artifactId,
+    return createCommittedServiceHealthDelivery({ ...runtime, readPushSender })({ receipt: { changed: true, artifactId: request.artifactId,
       revision: request.revision, healthOpening: { ...opening, data: { ...opening.data, serverUrl: runtime.serverHttpBaseUrl } } },
       signal: context.signal, controllerMachineId: target.machineId, alerts: request.alerts });
   });
