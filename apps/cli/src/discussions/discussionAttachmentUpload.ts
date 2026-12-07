@@ -2,8 +2,7 @@ import type { BinaryBlobReferenceV1 } from '@happier-dev/protocol/storage/binary
 import { DiscussionAttachmentUploadRequestV1Schema, DISCUSSION_ATTACHMENT_ENCRYPTED_OVERHEAD_BYTES_V1,
   type DiscussionAttachmentUploadRequestV1 } from '@happier-dev/protocol/discussions/attachmentsUpload';
 import type { ResourceDataKey } from '@/api/encryption/resourceDataKey';
-import { sealResourceBinaryContent } from '@/api/encryption/resourceBinaryContent';
-import { decodeBase64 } from '@/api/encryption';
+import { sealResourceBinaryBytes } from '@/api/encryption/resourceBinaryContent';
 import { createHash } from 'node:crypto';
 import { iterateDiscussionUploadFrameV1 } from '@happier-dev/transfers';
 import type { DiscussionAttachmentSourceV1 } from '@happier-dev/protocol/discussions/attachments';
@@ -63,9 +62,9 @@ export function prepareDiscussionAttachmentUpload(input: Readonly<{
       if (bytes.byteLength !== reference.sizeBytes || createHash('sha256').update(bytes).digest('hex') !== reference.sha256) {
         throw Object.assign(new Error('discussion_attachment_source_invalid'), { code: 'discussion_attachment_source_invalid' });
       }
-      const content = await sealResourceBinaryContent(input.key, bytes);
+      const sealed = await sealResourceBinaryBytes(input.key, bytes);
       input.signal?.throwIfAborted();
-      yield decodeBase64(content.t === 'plain' ? content.v : content.c);
+      yield sealed;
     })(),
   }));
   return { metadata, body: iterateDiscussionUploadFrameV1(metadata, segments) };

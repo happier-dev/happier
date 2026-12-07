@@ -31,7 +31,7 @@ async function* base64JsonChunks(prefix: string, chunks: AsyncIterable<Uint8Arra
     for await (const chunk of chunks) {
         const bytes = carry.byteLength ? Buffer.concat([carry, chunk]) : chunk;
         const end = bytes.byteLength - bytes.byteLength % 3;
-        if (end) yield Buffer.from(privacyKit.encodeBase64(Uint8Array.from(bytes.subarray(0, end))));
+        if (end) yield Buffer.from(privacyKit.encodeBase64(bytes.subarray(0, end)));
         carry = Buffer.from(bytes.subarray(end));
     }
     if (carry.byteLength) yield Buffer.from(privacyKit.encodeBase64(carry));

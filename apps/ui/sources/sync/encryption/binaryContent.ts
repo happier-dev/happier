@@ -8,6 +8,7 @@ import { AES256Encryption } from './encryptor';
 
 export type BinaryContentEncryption = Readonly<{
     encryptBytes: (bytes: Uint8Array) => Promise<string>;
+    encryptRawBytes?: (bytes: Uint8Array) => Promise<Uint8Array>;
     decryptBytes: (ciphertext: string) => Promise<Uint8Array>;
 }>;
 
@@ -16,12 +17,20 @@ export function createBinaryContentEncryption(dataKey: Uint8Array): BinaryConten
     const cipher = new AES256Encryption(dataKey);
     return {
         encryptBytes: async bytes => encodeBase64(await cipher.encryptBytes(bytes), 'base64'),
+        encryptRawBytes: bytes => cipher.encryptBytes(bytes),
         decryptBytes: ciphertext => cipher.decryptBytes(decodeBase64(ciphertext, 'base64')),
     };
 }
 
 export function hashBinaryContent(bytes: Uint8Array): string {
     return bytesToHex(sha256(bytes));
+}
+
+export async function sealBinaryBytes(bytes: Uint8Array, mode: 'plain' | 'e2ee', encryption: BinaryContentEncryption | null): Promise<Uint8Array> {
+    if (mode === 'plain') return bytes;
+    if (!encryption) throw new HappyError('File encryption material is unavailable', false, { code: 'binary_content_unavailable' });
+    if (encryption.encryptRawBytes) return await encryption.encryptRawBytes(bytes);
+    return decodeBase64(await encryption.encryptBytes(bytes), 'base64');
 }
 
 export async function sealBinaryContent(bytes: Uint8Array, mode: 'plain' | 'e2ee', encryption: BinaryContentEncryption | null): Promise<BinaryBlobStoredContentV1> {
