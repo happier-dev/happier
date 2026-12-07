@@ -330,6 +330,26 @@ describe("local service public exposure routes", () => {
         expect(foreign.send).toHaveBeenCalledWith({ error: 'public_preview_denied', reasonCode: 'preview_binding_mismatch' });
     });
 
+    it('refuses a temporary public preview when Home has no maximum lifetime', async () => {
+        const { registerLocalServicePublicRoutes } = await import('./registerRoutes');
+        const app = createFakeRouteApp();
+        registerLocalServicePublicRoutes(app as never, {
+            ...publicRouteFixture(), resolvePreview: () => preview,
+            createExposure: vi.fn(), authorizeSessionAccess: allowSessionAccess(),
+            revokeExposure: vi.fn(), validateAccess: vi.fn(),
+            featureEnabled: () => false, temporaryAdmission: () => ({}),
+        });
+        const request = { authAuthority: 'present_user', userId: 'user_1', body: {
+            machineId: preview.machineId, sessionId: preview.sessionId, previewId: preview.previewId,
+            mode: 'public', ttlMs: 120_000, confirmation: { acknowledged: true },
+            temporaryProvider: 'cloudflareQuick',
+        } };
+        const reply = createReplyStub();
+        await getRouteHandler(app, 'POST', '/v1/local-services/public')(request, reply);
+        expect(reply.statusCode).toBe(503);
+        expect(reply.send).toHaveBeenCalledWith({ error: 'public_preview_unavailable', reasonCode: 'invalid_policy' });
+    });
+
     it("rejects every restricted Runner public-preview control request for a sibling Session before resource lookup", async () => {
         const mod = await loadPublicRoutesModule();
         expect(mod?.registerLocalServicePublicRoutes).toBeTypeOf("function");

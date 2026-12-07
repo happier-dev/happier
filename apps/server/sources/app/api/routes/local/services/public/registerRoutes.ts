@@ -460,6 +460,12 @@ async function handleCreateExposure(
     }
 
     const { data: createRequest } = parsed;
+    if (temporary && (typeof temporary.maxTtlMs !== 'number'
+        || !Number.isSafeInteger(temporary.maxTtlMs) || temporary.maxTtlMs <= 0)) {
+        const failure = resolveLocalServicePublicPreviewCreateFailureV1('invalid_policy');
+        sendError(reply, failure.statusCode, failure.error, failure.reasonCode);
+        return;
+    }
     if (!isLocalServicePublicPreviewCreateConfirmed(createRequest)) {
         sendError(reply, 403, "public_preview_denied", "confirmation_required");
         return;
@@ -491,7 +497,7 @@ async function handleCreateExposure(
                 return;
             }
             reply.code?.(200).send?.(LocalServiceTemporaryPreviewAdmissionV1Schema.parse({ binding,
-                ttlMs: Math.min(createRequest.ttlMs, temporary.maxTtlMs ?? createRequest.ttlMs) }));
+                ttlMs: Math.min(createRequest.ttlMs, temporary.maxTtlMs) }));
             return;
         }
 

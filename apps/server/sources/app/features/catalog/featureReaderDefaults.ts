@@ -309,7 +309,7 @@ export const FEATURE_READER_DEFAULTS = {
         bounds: { min: 1 },
         ...AT_STARTUP,
         featureId: 'localServices.publicPreview',
-        description: 'Longest a public preview stays exposed, in milliseconds. Unset leaves the protocol limit.',
+        description: 'Longest a public preview stays exposed, in milliseconds. Required before public or temporary previews can be shared.',
     },
     localServicesPublicPreviewMaxConcurrentExposures: {
         type: 'int',
