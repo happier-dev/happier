@@ -7,6 +7,13 @@ export function productKind(item: PolarSubscription | PolarOrder): string | null
     return typeof kind === 'string' ? kind : null;
 }
 
+/** Recover a legacy Vault lapse receipt when its older lapse marker lacks purchase identity. */
+export function isIdentifiedBackupVaultOrder(order: PolarOrder, config: BackupVaultConfig | null): boolean {
+    if (resolveBackupVaultTierByProductId(config, order.product_id ?? undefined)) return true;
+    const kind = productKind(order);
+    return kind === 'backup_vault' || BACKUP_VAULT_TIER_IDS.some(id => id === kind);
+}
+
 /** Monthly-only launch rule: missing, yearly and annual intervals never grant access. */
 export function isMonthlySubscription(item: PolarSubscription): boolean {
     if (item.recurring_interval?.toLowerCase() !== 'month') return false;

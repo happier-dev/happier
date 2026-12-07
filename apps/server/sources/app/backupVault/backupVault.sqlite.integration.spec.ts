@@ -432,6 +432,26 @@ describe('Backup Vault B2 admission', () => {
             to: { address: verified ? 'vault-owner@example.test' : 'receipt@example.test' } }]);
     });
 
+    it('uses a configured Vault receipt for a legacy lapse without stored purchase identity', async () => {
+        await db.accountEmail.deleteMany({ where: { accountId } });
+        const lapsedAt = new Date().toISOString();
+        await db.simpleCache.create({ data: { key: `backup-vault.lapsed-at.v1:${accountId}`, value: lapsedAt } });
+        const delivered: AuthEmailMessage[] = [];
+        const mailDelivery: AuthEmailDelivery = { isReady: async () => true,
+            deliver: async message => { delivered.push(message); return { status: 'sent' }; } };
+        const polar: PolarClient = { listSubscriptionsForRef: async () => [], listOrdersForRef: async () => [{
+            id: 'legacy-vault-receipt', status: 'paid', paid: true, product_id: productId,
+            email: 'legacy-receipt@example.test', created_at: new Date().toISOString(), subscription_id: null,
+            billing_reason: null, metadata: null, product: null,
+        }, { id: 'unrelated-receipt', status: 'paid', paid: true,
+            product_id: '55555555-5555-4555-8555-555555555501', email: 'other-payer@example.test',
+            created_at: new Date(Date.now() + 1000).toISOString(), subscription_id: null,
+            billing_reason: null, metadata: null, product: null }] };
+        await deliverBackupVaultLapseNotices({ accountId, lapsedAt, now: new Date(), env: process.env, polar, mailDelivery });
+        expect(delivered).toMatchObject([{ kind: 'backup_vault_lapse_notice', phase: 'read_only',
+            to: { address: 'legacy-receipt@example.test' } }]);
+    });
+
     it('does not describe a late day-30 warning as seven days before deletion', async () => {
         const lapsedAt = new Date(Date.now() - 30 * 86_400_000).toISOString();
         await db.simpleCache.create({ data: { key: `backup-vault.lapsed-at.v1:${accountId}`, value: lapsedAt } });

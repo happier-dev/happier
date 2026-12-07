@@ -7,6 +7,8 @@ import { readAccountVerifiedMailboxInTx } from '@/app/auth/verifiedMailboxEviden
 import type { AuthEmailDelivery } from '@/app/auth/email/authEmailDelivery';
 import { createHomeAuthEmailDelivery } from '@/app/auth/email/homeAuthEmailDelivery';
 import { createPolarClient, readPolarConfig, type PolarClient } from '@/app/billing/polarClient';
+import { isIdentifiedBackupVaultOrder } from '@/app/billing/polarProductFacts';
+import { readBackupVaultConfig } from '@/app/plans/backupVaultConfig';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
@@ -39,14 +41,18 @@ async function readMailRecipient(accountId: string, env: NodeJS.ProcessEnv,
         where: { key: lapsePurchaseKey(accountId) }, select: { value: true },
     }), { singleStatementRead: true });
     const purchase = parseBackupVaultLapsePurchase(purchaseRow?.value);
-    if (!purchase) return null;
+    if (purchaseRow && !purchase) return null;
+    const catalog = purchase ? null : readBackupVaultConfig(env);
+    if (catalog && !catalog.ok) return null;
     const polarConfig = readPolarConfig(env);
     const provider = polar ?? (polarConfig ? createPolarClient(polarConfig) : null);
     if (!provider) return null;
     const orders = await provider.listOrdersForRef(accountId);
     const receipt = orders.filter(order => (order.paid === true || order.status === 'paid' || order.status === 'partially_refunded')
-        && order.email && order.product_id === purchase.productId
-        && (!purchase.subscriptionId || order.subscription_id === purchase.subscriptionId))
+        && order.email && (purchase
+            ? order.product_id === purchase.productId
+                && (!purchase.subscriptionId || order.subscription_id === purchase.subscriptionId)
+            : isIdentifiedBackupVaultOrder(order, catalog?.config ?? null)))
         .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
     return receipt?.email ? normalizeVerifiedEmail(receipt.email) : null;
 }
