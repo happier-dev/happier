@@ -880,6 +880,65 @@ describe('useExternalSessionBrowseCandidates pagination', () => {
         });
     });
 
+    it('rebuilds the listing when a full-search continuation expires', async () => {
+        const preview = { remoteSessionId: 'preview', title: 'Preview', updatedAtMs: 1 };
+        const recovered = { remoteSessionId: 'recovered', title: 'Recovered', updatedAtMs: 2 };
+        candidatesListSpy
+            .mockResolvedValueOnce({ ...page([preview], 'fast-cursor'), searchIncomplete: true })
+            .mockResolvedValueOnce({ ...page([], 'full-cursor'), searchIncomplete: true })
+            .mockResolvedValueOnce({ ...page([], null), cursorReset: true })
+            .mockResolvedValueOnce(page([recovered], null));
+        const { useExternalSessionBrowseCandidates } = await import('./useExternalSessionBrowseCandidates');
+        const hook = await renderHook(() => useExternalSessionBrowseCandidates({
+            ...params,
+            searchTerm: 'target',
+        }));
+
+        expect(hook.getCurrent()).toMatchObject({
+            candidates: [expect.objectContaining(recovered)],
+            error: null,
+            searchIncomplete: false,
+            searchAugmenting: false,
+        });
+        expect(candidatesListSpy).toHaveBeenCalledTimes(4);
+        expect(candidatesListSpy.mock.calls[3]?.[0]).not.toHaveProperty('cursor');
+    });
+
+    it('keeps the preview and allows a fresh Retry when the rebuilt search also expires', async () => {
+        const preview = { remoteSessionId: 'preview', title: 'Preview', updatedAtMs: 1 };
+        const recovered = { remoteSessionId: 'recovered', title: 'Recovered', updatedAtMs: 2 };
+        candidatesListSpy
+            .mockResolvedValueOnce({ ...page([preview], 'fast-cursor-1'), searchIncomplete: true })
+            .mockResolvedValueOnce({ ...page([], 'full-cursor-1'), searchIncomplete: true })
+            .mockResolvedValueOnce({ ...page([], null), cursorReset: true })
+            .mockResolvedValueOnce({ ...page([preview], 'fast-cursor-2'), searchIncomplete: true })
+            .mockResolvedValueOnce({ ...page([], 'full-cursor-2'), searchIncomplete: true })
+            .mockResolvedValueOnce({ ...page([], null), cursorReset: true })
+            .mockResolvedValueOnce(page([recovered], null));
+        const { useExternalSessionBrowseCandidates } = await import('./useExternalSessionBrowseCandidates');
+        const hook = await renderHook(() => useExternalSessionBrowseCandidates({
+            ...params,
+            searchTerm: 'target',
+        }));
+
+        expect(candidatesListSpy).toHaveBeenCalledTimes(6);
+        expect(hook.getCurrent()).toMatchObject({
+            candidates: [expect.objectContaining(preview)],
+            error: expect.any(String),
+            nextCursor: null,
+            searchIncomplete: true,
+            searchAugmenting: false,
+        });
+        await act(async () => { await hook.getCurrent().reload(); });
+        expect(candidatesListSpy).toHaveBeenCalledTimes(7);
+        expect(candidatesListSpy.mock.calls[6]?.[0]).not.toHaveProperty('cursor');
+        expect(hook.getCurrent()).toMatchObject({
+            candidates: [expect.objectContaining(recovered)],
+            error: null,
+            searchIncomplete: false,
+        });
+    });
+
     it.each([false, true])('exhausts more than twenty empty full-search pages (terminal match: %s)', async (hasMatch) => {
         candidatesListSpy.mockResolvedValueOnce({
             ...page([], 'fast-cursor'),

@@ -291,6 +291,7 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
         continuation?: CandidateContinuation;
         append?: boolean;
         callerContext?: ActionExecutorContext;
+        afterCursorReset?: boolean;
     }>): Promise<PageSettlement> => {
         const unchanged = { ok: true, value: { status: 'unchanged' } } as const;
         const loaded = { ok: true, value: { status: 'loaded' } } as const;
@@ -585,29 +586,26 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
             }
             return result;
         };
+        const recoverCursorReset = (result: ExternalSessionsCandidatesListResponse): Promise<PageSettlement> | null => {
+            if (!result.ok || result.cursorReset !== true) return null;
+
+            setNextPage(null);
+            // Both Load More and automatic search can receive a retired cursor.
+            // Keep the preview on a second reset and let the existing Retry start fresh.
+            if (opts?.afterCursorReset) {
+                setError(t('externalSessions.browseFailedToLoad'));
+                return Promise.resolve(loaded);
+            }
+            return loadCandidates({ callerContext: opts?.callerContext, afterCursorReset: true });
+        };
 
         try {
             const initialSearchMode = shouldStartWithFastSearch ? 'fast' : requestedSearchMode;
             const result = await requestCandidatePage(initialSearchMode);
             if (!result) return cancelled;
 
-            /**
-             * The daemon answered that the continuation this request carried can no
-             * longer address a page. Retrying it is guaranteed to fail again, so the
-             * rejected continuation is dropped and the listing is rebuilt from the
-             * root exactly once — the rebuild carries no cursor, so it cannot come
-             * back here. Rows already on screen stay visible through the rebuild but
-             * stop being authoritative until it publishes.
-             */
-            if (requestedCursor !== null && result.ok && result.cursorReset === true) {
-                setNextPage(null);
-                setCandidatesAuthoritative(false);
-                seenPageContinuationsRef.current = {
-                    scopeKey: currentScopeKey,
-                    continuations: new Set<string>(),
-                };
-                return await loadCandidates({ callerContext: opts?.callerContext });
-            }
+            const recovery = recoverCursorReset(result);
+            if (recovery) return await recovery;
 
             const ok = applyResult(result, append ? 'append' : 'replace', initialSearchMode);
             if (!result.ok) return { ok: false, code: result.errorCode };
@@ -635,6 +633,9 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
                     if (!continuationPage) return cancelled;
                     augmentedPageResult = continuationPage;
                 }
+                const recovery = recoverCursorReset(augmentedPageResult);
+                if (recovery) return await recovery;
+
                 const fullSearchIsComplete = augmentedPageResult.ok
                     && !augmentedPageResult.searchIncomplete;
                 applyResult(
