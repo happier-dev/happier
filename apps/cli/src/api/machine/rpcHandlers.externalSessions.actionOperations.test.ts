@@ -67,11 +67,14 @@ vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => {
   };
 });
 
-vi.mock('@/api/client/connectedServiceCredentialApi', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/api/client/connectedServiceCredentialApi')>();
-  return { ...actual, fetchAccountEncryptionCurrentness: async () => ({
-    mode: 'plain' as const, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
-  }) };
+vi.mock('@/api/client/credentialAxios', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/api/client/credentialAxios')>();
+  return { ...actual, default: { ...actual.default, get: async (url: string) => {
+    if (new URL(url).pathname !== '/v1/account/encryption/currentness') throw new Error('Unexpected Home GET');
+    return { status: 200, data: {
+      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+    } };
+  } } };
 });
 
 const roots: string[] = [];
