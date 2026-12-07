@@ -65,7 +65,7 @@ describe('CodeBuddy native conversation reader', () => {
     await appendFile(t.file, JSON.stringify({ type: 'message', id: 'oversized', parentId: 'result1', role: 'assistant', content: 'after', padding: 'x'.repeat(8192) }) + '\n');
     const result = operation === 'page' ? await t.page(undefined, 10)
       : await t.contribution.readAfterTranscript({ ...t.invocation, source: t.source, remoteSessionId: 'fixture-session', maxItems: 10, cursor: initial.value.tailCursor });
-    expect(result).toMatchObject({ ok: false, code: 'agent_error', retryable: false, message: expect.stringContaining('JSONL') });
+    expect(result).toMatchObject({ ok: false, code: 'JSONL_RECORD_TOO_LARGE', retryable: false, message: expect.stringContaining('JSONL') });
   });
   it('matches decoded real-producer bodies with stable locators and excludes tool metadata', async () => {
     const t = await setup();

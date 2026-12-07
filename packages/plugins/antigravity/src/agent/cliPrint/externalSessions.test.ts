@@ -56,7 +56,7 @@ describe('Antigravity external-session pure leaf', () => {
       await appendFile(file, JSON.stringify({ id: 'oversized', type: 'PLANNER_RESPONSE', text: 'after', padding: 'x'.repeat(9 * 1024 * 1024) }) + '\n');
       const result = operation === 'page' ? await contribution.pageTranscript({ ...request, direction: 'older' })
         : await contribution.readAfterTranscript({ ...request, cursor: initial.value.tailCursor });
-      expect(result).toMatchObject({ ok: false, code: 'agent_error', retryable: false, message: expect.stringContaining('JSONL') });
+      expect(result).toMatchObject({ ok: false, code: 'JSONL_RECORD_TOO_LARGE', retryable: false, message: expect.stringContaining('JSONL') });
     } finally { await rm(home, { recursive: true, force: true }); }
   });
   it('preserves literal whitespace in a content query', async () => {

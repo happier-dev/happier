@@ -30,7 +30,7 @@ function bounded<T>(value: T, request: AgentExternalSessionsInvocation): AgentEx
 function failure(error: unknown, request: AgentExternalSessionsInvocation): AgentExternalSessionsResult<never> {
   const stopped = getAgentExternalSessionsInvocationFailure(request);
   if (stopped) return stopped;
-  if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return { ok: false, code: 'agent_error', message: error.message, retryable: false };
+  if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return { ok: false, code: error.code, message: error.message, retryable: error.retryable };
   const token = error instanceof Error ? error.message : '';
   if (isAgentExternalSessionsFailureCode(token)) return { ok: false, code: token };
   if (isRecord(error) && error.code === 'ENOENT') return { ok: false, code: 'unavailable', retryable: true };

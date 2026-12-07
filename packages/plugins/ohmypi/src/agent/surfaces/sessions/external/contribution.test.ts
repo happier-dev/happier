@@ -85,7 +85,7 @@ describe('Oh My Pi public External Sessions contribution', () => {
     await appendFile(file, jsonlLine({ type: 'message', id: 'after', parentId: 'before', message: { role: 'assistant', content: 'after' }, padding: 'x'.repeat(9 * 1024 * 1024) }));
     const result = operation === 'page' ? await contribution.pageTranscript({ ...request, direction: 'older' })
       : await contribution.readAfterTranscript({ ...request, cursor: initial.value.tailCursor });
-    expect(result).toMatchObject({ ok: false, code: 'agent_error', retryable: false, message: expect.stringContaining('JSONL') });
+    expect(result).toMatchObject({ ok: false, code: 'JSONL_RECORD_TOO_LARGE', retryable: false, message: expect.stringContaining('JSONL') });
   });
   it('lists only the explicitly configured source when ambient Pi storage points elsewhere', async () => {
     const configured = await createAgentDir();

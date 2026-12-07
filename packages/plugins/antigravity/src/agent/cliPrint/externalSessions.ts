@@ -1031,7 +1031,7 @@ function mapReadAfterOutcome(
       return ok({ outcome: 'source_unavailable' });
     case 'read_failed':
       return outcome.code === 'JSONL_RECORD_TOO_LARGE'
-        ? failed('agent_error', outcome.error, false)
+        ? failed(outcome.code, outcome.error, false)
         : ok({ outcome: 'read_failed' });
   }
 }
@@ -1180,7 +1180,7 @@ export function createAntigravityExternalSessionsContribution(params: Readonly<{
       } catch (error) {
         const after = getAgentExternalSessionsInvocationFailure(request);
         if (after) return after;
-        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed('agent_error', error.message, false);
+        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed(error.code, error.message, error.retryable);
         if (error instanceof AntigravityCandidateSourceChangedError) {
           return boundedResult(request, failed('source_invalid', error.message, true));
         }
@@ -1262,7 +1262,7 @@ export function createAntigravityExternalSessionsContribution(params: Readonly<{
       const after = getAgentExternalSessionsInvocationFailure(request);
       if (after) return after;
       if (outcome.kind === 'source_unavailable') return failed('unavailable', undefined, true);
-      if (outcome.kind === 'read_failed') return boundedResult(request, failed('agent_error', outcome.error,
+      if (outcome.kind === 'read_failed') return boundedResult(request, failed(outcome.code ?? 'agent_error', outcome.error,
         outcome.code === 'JSONL_RECORD_TOO_LARGE' ? false : undefined));
       if (outcome.kind === 'source_replaced') {
         return boundedResult(request, ok({ items: [], nextCursor: null, hasMore: false, truncated: true }));

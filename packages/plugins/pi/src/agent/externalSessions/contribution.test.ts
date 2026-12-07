@@ -219,7 +219,7 @@ describe('Pi pure External Sessions contribution leaf', () => {
     await appendFile(sessionFile, line({ type: 'message', id: 'oversized', parentId: 'record-limit-title', message: { role: 'assistant', content: 'after' }, padding: 'x'.repeat(8192) }));
     const result = operation === 'page' ? await contribution.pageTranscript({ ...request, direction: 'older' })
       : await contribution.readAfterTranscript({ ...request, cursor: initial.value.tailCursor });
-    expect(result).toMatchObject({ ok: false, code: 'agent_error', retryable: false, message: expect.stringContaining('JSONL') });
+    expect(result).toMatchObject({ ok: false, code: 'JSONL_RECORD_TOO_LARGE', retryable: false, message: expect.stringContaining('JSONL') });
   });
 
   it.each(['page', 'follow'] as const)('preserves the shared malformed UTF-8 diagnostic for %s reads', async operation => {
@@ -275,7 +275,7 @@ describe('Pi pure External Sessions contribution leaf', () => {
       expect(first).toMatchObject({ ok: true, value: { hasMore: true, nextCursor: expect.any(String) } });
     }
     expect(blocked).toMatchObject({
-      ok: false, code: 'agent_error', retryable: false, message: expect.stringContaining('JSONL'),
+      ok: false, code: 'JSONL_RECORD_TOO_LARGE', retryable: false, message: expect.stringContaining('JSONL'),
     });
   });
 
@@ -301,7 +301,7 @@ describe('Pi pure External Sessions contribution leaf', () => {
     await expect(contribution.readAfterTranscript({
       ...invocation(4_096), source, remoteSessionId: sessionId,
       cursor: initial.value.tailCursor, maxItems: 10,
-    })).resolves.toMatchObject({ ok: false, code: 'agent_error', retryable: false, message: expect.stringContaining('JSONL') });
+    })).resolves.toMatchObject({ ok: false, code: 'JSONL_RECORD_TOO_LARGE', retryable: false, message: expect.stringContaining('JSONL') });
   });
 
   it('reports required diagnostics for malformed UTF-8 even when the backward page has no items', async () => {

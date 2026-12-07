@@ -1928,7 +1928,7 @@ export function createPiExternalSessionsContribution(params: Readonly<{
         } catch (error) {
           const after = getAgentExternalSessionsInvocationFailure(request);
           if (after) return after;
-          if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed('agent_error', error.message, false);
+          if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed(error.code, error.message, error.retryable);
           return failed('agent_error', error instanceof Error ? error.message : 'Pi external-session listing failed.', true);
         }
       }
@@ -2165,7 +2165,7 @@ export function createPiExternalSessionsContribution(params: Readonly<{
         if (after) {
           return after;
         }
-        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed('agent_error', error.message, false);
+        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed(error.code, error.message, error.retryable);
         if (error instanceof PiCandidateSourceChangedError) {
           return failed('source_invalid', error.message, true);
         }
@@ -2480,7 +2480,7 @@ export function createPiExternalSessionsContribution(params: Readonly<{
       } catch (error) {
         const stopped = getAgentExternalSessionsInvocationFailure(request);
         if (stopped) return stopped;
-        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed('agent_error', error.message, false);
+        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed(error.code, error.message, error.retryable);
         throw error;
       }
     },
@@ -2706,7 +2706,7 @@ export function createPiExternalSessionsContribution(params: Readonly<{
       } catch (error) {
         const stopped = getAgentExternalSessionsInvocationFailure(request);
         if (stopped) return stopped;
-        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed('agent_error', error.message, false);
+        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed(error.code, error.message, error.retryable);
         throw error;
       }
     },

@@ -59,7 +59,7 @@ describe('Copilot native event history contribution', () => {
     await appendFile(file, JSON.stringify({ type: 'user.message', id: 'oversized', timestamp: '2026-10-20T10:00:00Z', data: { content: 'after' }, padding: 'x'.repeat(9 * 1024 * 1024) }) + '\n');
     const result = operation === 'page' ? await reader.pageTranscript({ ...request, remoteSessionId: 'native', direction: 'older' })
       : await reader.readAfterTranscript({ ...request, remoteSessionId: 'native', cursor: initial.value.tailCursor });
-    expect(result).toMatchObject({ ok: false, code: 'agent_error', retryable: false, message: expect.stringContaining('JSONL') });
+    expect(result).toMatchObject({ ok: false, code: 'JSONL_RECORD_TOO_LARGE', retryable: false, message: expect.stringContaining('JSONL') });
   });
   it('finds decoded body phrases, tool output and long Unicode text, excluding metadata and deltas', async () => {
     const { reader, request, file } = await fixture();

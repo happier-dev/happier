@@ -460,7 +460,7 @@ describe('Codex public Agent External Sessions contribution', () => {
       await appendFile(file, jsonl({ type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'after' }], padding: 'x'.repeat(9 * 1024 * 1024) } }));
       const result = operation === 'page' ? await contribution.pageTranscript({ ...request, direction: 'older' })
         : await contribution.readAfterTranscript({ ...request, cursor: initial.value.tailCursor });
-      expect(result).toMatchObject({ ok: false, code: 'agent_error', retryable: false, message: expect.stringContaining('JSONL') });
+      expect(result).toMatchObject({ ok: false, code: 'JSONL_RECORD_TOO_LARGE', retryable: false, message: expect.stringContaining('JSONL') });
     } finally { await rm(home, { recursive: true, force: true }); }
   });
   it('pages complete native history through the existing plugin execution boundary and follows appends', async () => {

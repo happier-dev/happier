@@ -326,7 +326,7 @@ function serializedByteLength(value: unknown): number {
 }
 
 function transcriptFailure(error: unknown): AgentExternalSessionsResult<never> {
-  if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed('agent_error', error.message, false);
+  if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed(error.code, error.message, error.retryable);
   if (error instanceof OhMyPiExternalSessionSourceUnavailableError) {
     return failed('source_unreachable', error.message, true);
   }
@@ -659,7 +659,7 @@ export function createOhMyPiExternalSessionsContribution(params: Readonly<{
       } catch (error) {
         const after = invocationFailure(request);
         if (after) return after;
-        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed('agent_error', error.message, false);
+        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed(error.code, error.message, error.retryable);
         if (error instanceof OhMyPiCandidateSourceChangedError) {
           return failed('source_invalid', error.message, true);
         }
@@ -802,7 +802,7 @@ export function createOhMyPiExternalSessionsContribution(params: Readonly<{
       } catch (error) {
         const after = invocationFailure(request);
         if (after) return after;
-        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed('agent_error', error.message, false);
+        if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return failed(error.code, error.message, error.retryable);
         if (error instanceof OhMyPiExternalSessionSourceUnavailableError) {
           return ok({ outcome: 'source_unavailable' });
         }
