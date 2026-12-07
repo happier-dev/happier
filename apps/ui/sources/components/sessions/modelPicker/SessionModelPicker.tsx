@@ -79,11 +79,13 @@ import { AgentInputChipPickerCloseContext } from '@/components/sessions/agentInp
 import type { SelectionListKeyboardHint, SelectionListQuickActionShortcut } from '@/components/ui/selectionList';
 import { resolveModModifier } from '@/keyboard/bindings';
 import { resolveKeyboardPlatform } from '@/keyboard/runtime';
+import { useInlineLevelFocusReturn } from '@/keyboard/focusReturn';
 import { providerConnectionDetailRoute } from '@/components/settings/providers/collection/providerCollectionModel';
 import {
     SessionModelHiddenSources,
     type SessionModelBrowseScope,
     type SessionModelHiddenSource,
+    type SessionModelBrowseOrigin,
 } from './SessionModelSourceScope';
 import { SelectionListBackChip } from '@/components/ui/selectionList/SelectionListBackChip';
 import {
@@ -374,12 +376,21 @@ function SessionModelPickerContent(props: SessionModelPickerRenderProps) {
     const requestedScopeRef = React.useRef(requested?.scope ?? null);
     requestedScopeRef.current = requested?.scope ?? null;
     const [browseScope, setBrowseScope] = React.useState<SessionModelBrowseScope | null>(requestedScopeRef.current);
+    const originConnectionId = React.useRef<string | null>(null);
     const requestKey = requested?.key ?? null;
     React.useEffect(() => {
+        originConnectionId.current = null;
         setBrowseScope(requestedScopeRef.current);
     }, [requestKey, props.agentTargetKey]);
+    const focusOriginId = originConnectionId.current;
+    const { attachOrigin, attachEntry } = useInlineLevelFocusReturn(browseScope !== null && focusOriginId !== null);
+    const openHiddenSource = React.useCallback((next: SessionModelBrowseScope) => {
+        originConnectionId.current = next.connectionId;
+        setBrowseScope(next);
+    }, []);
     const exitBrowse = React.useCallback(() => setBrowseScope(null), []);
-    const scope = React.useMemo(() => browseScope ? { scope: browseScope, onExit: exitBrowse } : undefined, [browseScope, exitBrowse]);
+    const scope = React.useMemo(() => browseScope ? { scope: browseScope, onExit: exitBrowse, attachEntry } : undefined,
+        [browseScope, exitBrowse, attachEntry]);
     if (browseScope) {
         if (browseScope.connectionId === null) {
             return <SessionModelPickerPane
@@ -399,7 +410,7 @@ function SessionModelPickerContent(props: SessionModelPickerRenderProps) {
             />;
         }
         if (props.sourceBrowse) return <SessionModelSourceBrowse picker={props} sourceBrowse={props.sourceBrowse}
-            scope={browseScope} onExit={exitBrowse} />;
+            scope={browseScope} onExit={exitBrowse} attachEntry={attachEntry} />;
     }
     // Provider discovery is a separate catalog from the authored native probe. Its failures
     // describe the selected Provider (or an empty picker), never the selected native catalog.
@@ -413,7 +424,8 @@ function SessionModelPickerContent(props: SessionModelPickerRenderProps) {
         projectionError={nativeCatalogSelected && (props.projectionError?.connectionId || nativeCatalogReady)
             ? null : props.projectionError}
         projectionFailures={nativeCatalogSelected ? undefined : props.projectionFailures}
-        onBrowseSource={props.sourceBrowse ? setBrowseScope : undefined} />;
+        onBrowseSource={props.sourceBrowse ? openHiddenSource : undefined}
+        focusOrigin={focusOriginId === null ? undefined : { connectionId: focusOriginId, attachOrigin }} />;
 }
 
 /** One source, in the same pane: its models, the scope bar, nothing committed until a card is picked. */
@@ -422,6 +434,7 @@ function SessionModelSourceBrowse(props: Readonly<{
     sourceBrowse: NonNullable<SessionModelPickerProps['sourceBrowse']>;
     scope: SessionModelBrowseScope & Readonly<{ connectionId: string }>;
     onExit: () => void;
+    attachEntry: ReturnType<typeof useInlineLevelFocusReturn>['attachEntry'];
 }>) {
     const { picker } = props;
     const sourceUsage = useProviderConnectionUsageForSource({ ...props.sourceBrowse,
@@ -434,7 +447,8 @@ function SessionModelSourceBrowse(props: Readonly<{
         sourceConnectionId: props.scope.connectionId,
         ...(picker.selected ? { currentSelection: picker.selected } : {}),
     });
-    const scope = React.useMemo(() => ({ scope: props.scope, onExit: props.onExit }), [props.onExit, props.scope]);
+    const scope = React.useMemo(() => ({ scope: props.scope, onExit: props.onExit, attachEntry: props.attachEntry }),
+        [props.onExit, props.scope, props.attachEntry]);
     const gatewaySlotTitle = useGatewaySlotTitle(projection.data?.groups ?? EMPTY_PROJECTION_GROUPS, props.sourceBrowse.serverId);
     const notes = React.useMemo(() => [t('agentInput.model.nativeSubagentNote')], []);
     const sourceAuthorization = projection.data?.groups.find(group => group.connectionId === props.scope.connectionId)?.authorization;
@@ -492,10 +506,11 @@ function SessionModelSourceBrowse(props: Readonly<{
 function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<{
     sourceUsage?: ReturnType<typeof useProviderConnectionUsageForSource>;
     onBrowseSource?: (scope: SessionModelBrowseScope) => void;
+    focusOrigin?: SessionModelBrowseOrigin;
     /** While one Gateway is browsed: names the subscription behind each vendor slot so models group by it. */
     gatewaySlotTitle?: (slot: SessionModelGatewaySlot) => string | null;
     /** Set while one source is browsed: the scope bar and its way back to every shown source. */
-    scope?: Readonly<{ scope: SessionModelBrowseScope; onExit: () => void }>;
+    scope?: Readonly<{ scope: SessionModelBrowseScope; onExit: () => void; attachEntry: ReturnType<typeof useInlineLevelFocusReturn>['attachEntry'] }>;
 }>) {
     const canConfirmExperimental = Boolean(props.experimentalConfirmation);
     const declarations = useDaemonMergedProjectionInputs({ machineId: props.sourceBrowse?.machineId,
@@ -1045,7 +1060,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     } : undefined;
     const hiddenSourcesLine = !props.scope && (nativeSource || (props.onBrowseSource && hiddenSources.length > 0))
         ? <SessionModelHiddenSources sources={props.onBrowseSource ? hiddenSources : []}
-            onBrowse={scope => props.onBrowseSource?.(scope)} nativeSource={nativeSource} />
+            onBrowse={scope => props.onBrowseSource?.(scope)} nativeSource={nativeSource} focusOrigin={props.focusOrigin} />
         : null;
     const emptyFailureContent = props.scope && !presentedSections.some(section => section.options.length > 0)
         && sourceFailureLines.length > 0 ? <>
@@ -1090,7 +1105,8 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             favoriteActionVisibility={props.favoriteActionVisibility}
             multiColumn={props.multiColumn}
             title={props.scope ? props.scope.scope.label : t('agentInput.model.title')}
-            titleLeading={props.scope ? <SelectionListBackChip testID="model-picker-source-scope-back" label="" onPress={props.scope.onExit} /> : undefined}
+            titleLeading={props.scope ? <SelectionListBackChip testID="model-picker-source-scope-back" label=""
+                onPress={props.scope.onExit} controlRef={props.scope.attachEntry} /> : undefined}
             notes={notes}
             options={[]}
             sections={presentedSections}

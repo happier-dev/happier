@@ -10,6 +10,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { providerConnectionSourceLabel } from '@/providers/session/resolveSessionRoutePresentation';
 import { t } from '@/text';
+import type { useInlineLevelFocusReturn } from '@/keyboard/focusReturn';
 
 export type SessionModelHiddenSource =
   DaemonProviderModelProjectionHiddenSourceV1;
@@ -18,6 +19,11 @@ export type SessionModelHiddenSource =
 export type SessionModelBrowseScope = Readonly<{
   label: string;
 } & ({ connectionId: string } | { connectionId: null })>;
+
+export type SessionModelBrowseOrigin = Readonly<{
+  connectionId: string;
+  attachOrigin: ReturnType<typeof useInlineLevelFocusReturn>['attachOrigin'];
+}>;
 
 export function sessionModelBrowseScope(
   source: SessionModelHiddenSource,
@@ -36,6 +42,7 @@ export function SessionModelHiddenSources(
   props: Readonly<{
     sources: readonly SessionModelHiddenSource[];
     onBrowse: (scope: SessionModelBrowseScope) => void;
+    focusOrigin?: SessionModelBrowseOrigin;
     nativeSource?: Readonly<{ label: string; onSelect: () => void }>;
   }>,
 ) {
@@ -54,6 +61,7 @@ export function SessionModelHiddenSources(
         return (
           <OptionPickerPaneRow
             key={source.connectionId}
+            ref={props.focusOrigin?.connectionId === source.connectionId ? props.focusOrigin.attachOrigin : undefined}
             testID={`model-picker-hidden-source:${source.connectionId}`}
             title={scope.label}
             trailing={<Icon name="caret-right" size={14} color={theme.colors.text.tertiary} />}

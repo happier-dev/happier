@@ -7,7 +7,7 @@ import { t } from '@/text';
 import { Icon } from '@/components/ui/icons/Icon';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, type HappierPressableProps } from '@happier-dev/plugin-ui/presentation';
 
 const stylesheet = StyleSheet.create((theme) => ({
     chip: {
@@ -33,6 +33,7 @@ export type SelectionListBackChipProps = Readonly<{
     label: string;
     onPress: () => void;
     testID?: string;
+    controlRef?: HappierPressableProps['controlRef'];
 }>;
 
 /**
@@ -48,6 +49,7 @@ export function SelectionListBackChip(props: SelectionListBackChipProps): React.
     return (
         <HappierPressable
             testID={props.testID}
+            controlRef={props.controlRef}
             accessibilityRole="button"
             // With no parent name to show (the sheet already says it) the chip is the chevron alone, named Back.
             accessibilityLabel={props.label ? t('selectionList.backTo', { label: props.label }) : t('common.back')}

@@ -194,6 +194,31 @@ describe('SessionModelPicker source browsing', () => {
     expect(onSelect).toHaveBeenCalledWith(row.ref);
   });
 
+  it('moves focus into a hidden Provider pane and returns it to that source when Back replaces the pane', async () => {
+    const otherConnectionId = ProviderConnectionIdSchema.parse('pc_other_gateway');
+    const hiddenSources = [GATEWAY, otherConnectionId].map(connectionId => ({
+      connectionId, providerName: 'Gateway', connectionName: String(connectionId), modelCount: 1,
+      connectionRole: 'named' as const, connectionDisplayNameMode: 'custom' as const,
+    }));
+    describeProviderModels.mockReturnValue(createProviderModelProjectionFixture({ agentTargetKey: AGENT, groups: [] }));
+    const selected = { agentTargetKey: AGENT, providerConnectionId: null, modelId: 'native-model' };
+    const select = vi.fn();
+    const hiddenSourceId = `model-picker-hidden-source:${GATEWAY}`;
+    const backId = 'model-picker-source-scope-back';
+    const platformFocus = vi.fn();
+    const screen = await renderScreen(<SessionModelPicker agentTargetKey={AGENT} declarationContext={{ kind: 'account' }}
+      nativeModels={[{ value: selected.modelId, label: 'Machine model' }]}
+      providerGroups={[]} providerProjectionAuthoritative hiddenSources={hiddenSources}
+      selected={selected} onSelect={select} sourceBrowse={{ machineId: CUSTOM_PROVIDER_MACHINE, serverId }} />, {
+      createNodeMock: ({ props }) => ({ focus: () => platformFocus(props.testID) }),
+    });
+    await screen.pressByTestIdAsync(hiddenSourceId);
+    expect(platformFocus).toHaveBeenLastCalledWith(backId);
+    await screen.pressByTestIdAsync(backId);
+    expect(platformFocus).toHaveBeenLastCalledWith(hiddenSourceId);
+    expect(select).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])('retains the runner protocol restriction when browsing a hidden Provider (allowed: %s)', async (allowed) => {
     const row = gatewayRow('gateway-model', 'Gateway model');
     describeProviderModels.mockImplementation((payload: { sourceConnectionId?: string }) => ({
