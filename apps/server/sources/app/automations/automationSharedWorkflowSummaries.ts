@@ -3,7 +3,7 @@ import { summarizeWorkflowTriggerRowsV1, type WorkflowTriggerSummarySourceTrigge
 import { resolveWorkflowRunAdmissionRecipientAccountIdsInTx, resolveWorkflowRunVisibilityScopesInTx } from '@/app/workflows/workflowRunAccess';
 import { afterTx, inReadSnapshot, type Tx } from '@/storage/inTx';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
-import { markAccountsChanged, type AccountChangePublication } from '@/app/changes/markAccountChanged';
+import { markAccountProjectionChanges, markAccountsChanged, type AccountChangePublication } from '@/app/changes/markAccountChanged';
 import { automationTriggerWorkflowSummarySelect, automationWorkflowSummarySelect } from './automationPersistenceSelect';
 import { decodeAutomationActionTriggerConfiguration } from './automationActionTriggerConfiguration';
 import { decodeAutomationSessionLifecycleConfiguration } from './automationSessionLifecycleConfigurationCodec';
@@ -123,17 +123,43 @@ async function readSharedWorkflowTriggerSummaryRecipientsInTx(tx: Tx, row: Share
 
 /** Reuse Artifact invalidation so every mounted library consumer refreshes without private Automation events. */
 export async function markSharedWorkflowTriggerSummaryChangedInTx(tx: Tx, automationId: string): Promise<void> {
-    const row = await tx.automation.findUnique({ where: { id: automationId }, select: {
-        accountId: true, workflowDefinitionId: true, scopeSessionId: true, templateCiphertext: true,
-        account: { select: { encryptionMode: true } },
-        triggers: { select: automationConsentReferenceSelect },
-    } });
-    if (!row || row.workflowDefinitionId === null) return;
-    const recipients = await readSharedWorkflowTriggerSummaryRecipientsInTx(tx, {
-        ...row, consentFor: readAutomationDefinitionConsentFor(row.triggers),
-    });
-    await markAccountsChanged(tx, { accountIds: recipients.filter(id => id !== row.accountId),
-        kind: 'artifact', entityId: row.workflowDefinitionId });
+    await markSharedWorkflowTriggerSummariesChangedInTx(tx, [automationId]);
+}
+
+/** Batched sibling for multi-Automation trigger/cursor updates: 1 Automation query + 1 Artifact projection batch. */
+export async function markSharedWorkflowTriggerSummariesChangedInTx(tx: Tx, automationIds: readonly string[]): Promise<void> {
+    const uniqueIds = [...new Set(automationIds)];
+    if (uniqueIds.length === 0) return;
+    const rows = [];
+    for (const ids of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        rows.push(...await tx.automation.findMany({
+            where: { id: { in: [...ids] }, workflowDefinitionId: { not: null } },
+            select: {
+                accountId: true, workflowDefinitionId: true, scopeSessionId: true, templateCiphertext: true,
+                account: { select: { encryptionMode: true } },
+                triggers: { select: automationConsentReferenceSelect },
+            },
+        }));
+    }
+    if (rows.length === 0) return;
+    const recipientsByArtifactId = new Map<string, Set<string>>();
+    for (const row of rows) {
+        if (row.workflowDefinitionId === null) continue;
+        const recipients = await readSharedWorkflowTriggerSummaryRecipientsInTx(tx, {
+            ...row, consentFor: readAutomationDefinitionConsentFor(row.triggers),
+        });
+        const otherRecipients = recipients.filter(id => id !== row.accountId);
+        if (otherRecipients.length === 0) continue;
+        const set = recipientsByArtifactId.get(row.workflowDefinitionId) ?? new Set<string>();
+        for (const recipientId of otherRecipients) set.add(recipientId);
+        recipientsByArtifactId.set(row.workflowDefinitionId, set);
+    }
+    if (recipientsByArtifactId.size === 0) return;
+    await markAccountProjectionChanges(
+        tx,
+        'artifact',
+        new Map([...recipientsByArtifactId].map(([artifactId, ids]) => [artifactId, [...ids]])),
+    );
 }
 
 /** The attachment and Workflow surfaces disclose the same Action facts. */

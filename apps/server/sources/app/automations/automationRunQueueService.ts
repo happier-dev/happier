@@ -9,14 +9,21 @@ import type { Tx } from "@/storage/inTx";
 import { afterTx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
-import { admitAutomationRunsTx, type AutomationRunAdmissionRequest } from "./automationRunAdmissionService";
-import type { AutomationPresetPoolSelection } from "./automationPresetPoolSelection";
+import {
+    admitAutomationRunsTx,
+    type AutomationRunAdmissionRequest,
+    type PreloadedAutomationAdmissionTrigger,
+} from "./automationRunAdmissionService";
 import { computeNextDueAtForAutomation } from "./automationSchedulingService";
 import type { AutomationListItem, AutomationRunItem, AutomationScheduleKind } from "./automationTypes";
 import { AUTOMATION_RUN_TERMINAL_STATES, isTerminalAutomationRunState } from "./automationTypes";
 import { emitAutomationScheduleWake } from "./automationScheduleWake";
+import type { AutomationPresetPoolSelection } from './automationPresetPoolSelection';
 import { catchUpAutomationRunLifecycleSourcesTx, type WorkflowLifecyclePoolSelections } from "./automationRunLifecycleAdmission";
-import { markSharedWorkflowTriggerSummaryChangedInTx } from "./automationSharedWorkflowSummaries";
+import {
+    markSharedWorkflowTriggerSummariesChangedInTx,
+    markSharedWorkflowTriggerSummaryChangedInTx,
+} from "./automationSharedWorkflowSummaries";
 
 function isCanonicalScheduleKind(value: string | null): value is AutomationScheduleKind {
     return value === "cron" || value === "interval" || value === "once";
@@ -270,27 +277,109 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
             evidence: { scheduledFor: item.scheduledFor },
         },
     }));
+    const preloadedTriggers = new Map<string, PreloadedAutomationAdmissionTrigger>(
+        eligible.map((item) => [item.trigger.id, {
+            id: item.trigger.id,
+            automationId: item.trigger.automationId,
+            enabled: true,
+            revision: item.trigger.revision,
+            kind: "schedule",
+            scheduleKind: item.trigger.scheduleKind,
+            scopeSessionId: item.trigger.automation.scopeSessionId,
+        }] as const),
+    );
     const results = await admitAutomationRunsTx({
         tx: params.tx,
         accountId,
         admissions,
         ...(params.presetPoolSelections ? { presetPoolSelections: params.presetPoolSelections } : {}),
+        preloadedTriggers,
         ...(params.shouldStop ? { shouldStop: params.shouldStop } : {}),
     });
 
     const admitted: Array<Readonly<{ kind: "admitted" | "rejoined"; run: AutomationRunItem }>> = [];
+    const onceTriggersToTombstone: Array<(typeof eligible)[number]["trigger"] & Readonly<{ nextRunAt: Date }>> = [];
+    const recurringTriggersToAdvance: Array<(typeof eligible)[number]["trigger"] & Readonly<{
+        scheduleKind: Exclude<AutomationScheduleKind, "once">;
+        nextRunAt: Date;
+    }>> = [];
+    let shouldEmitScheduleWake = false;
     for (let index = 0; index < eligible.length; index += 1) {
         const result = results[index];
         if (!result || result.kind === "ineligible") continue;
         const item = eligible[index]!;
         if (item.trigger.scheduleKind === "once" || !item.oneOpen || isTerminalAutomationRunState(result.run.state)) {
-            await advanceAutomationScheduleCursorTx({
-                tx: params.tx,
-                run: result.run,
-                now: params.now,
-            });
+            if (
+                result.run.triggerId !== null
+                && result.run.causeTriggerKind === "schedule"
+                && result.run.causeTriggerRevision !== null
+                && result.run.causeScheduledFor !== null
+            ) {
+                shouldEmitScheduleWake = true;
+                const trigger = item.trigger;
+                if (
+                    result.run.triggerId === trigger.id
+                    && result.run.causeTriggerRevision === trigger.revision
+                    && trigger.nextRunAt !== null
+                    && result.run.causeScheduledFor.getTime() === trigger.nextRunAt.getTime()
+                    && isCanonicalScheduleKind(trigger.scheduleKind)
+                ) {
+                    if (trigger.scheduleKind === "once") {
+                        onceTriggersToTombstone.push({ ...trigger, nextRunAt: trigger.nextRunAt });
+                    } else {
+                        recurringTriggersToAdvance.push({
+                            ...trigger,
+                            scheduleKind: trigger.scheduleKind,
+                            nextRunAt: trigger.nextRunAt,
+                        });
+                    }
+                }
+            }
         }
         admitted.push({ kind: result.kind, run: result.run });
+    }
+    if (shouldEmitScheduleWake) afterTx(params.tx, emitAutomationScheduleWake);
+    const advancedAutomationIds: string[] = [];
+    if (onceTriggersToTombstone.length > 0) {
+        for (const chunk of portableQueryChunks({ values: onceTriggersToTombstone, bindingsPerValue: 4, fixedBindings: 2 })) {
+            const updated = await params.tx.automationTrigger.updateMany({
+                where: {
+                    OR: chunk.map((trigger) => ({
+                        id: trigger.id,
+                        automationId: trigger.automationId,
+                        revision: trigger.revision,
+                        nextRunAt: trigger.nextRunAt,
+                    })),
+                },
+                data: { nextRunAt: null, remainingOccurrences: 0 },
+            });
+            if (updated.count > 0) {
+                for (const trigger of chunk) advancedAutomationIds.push(trigger.automationId);
+            }
+        }
+    }
+    for (const trigger of recurringTriggersToAdvance) {
+        const nextRunAt = resolveScheduledRunDueAt({
+            now: params.now,
+            scheduleKind: trigger.scheduleKind,
+            everyMs: trigger.everyMs,
+            scheduleExpr: trigger.scheduleExpr,
+            timezone: trigger.timezone,
+            nextRunAt: trigger.nextRunAt,
+        });
+        const updated = await params.tx.automationTrigger.updateMany({
+            where: {
+                id: trigger.id,
+                automationId: trigger.automationId,
+                revision: trigger.revision,
+                nextRunAt: trigger.nextRunAt,
+            },
+            data: { nextRunAt },
+        });
+        if (updated.count > 0) advancedAutomationIds.push(trigger.automationId);
+    }
+    if (advancedAutomationIds.length > 0) {
+        await markSharedWorkflowTriggerSummariesChangedInTx(params.tx, advancedAutomationIds);
     }
     return admitted;
 }

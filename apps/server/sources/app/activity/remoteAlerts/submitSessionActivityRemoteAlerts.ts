@@ -15,7 +15,8 @@ import { hasExactCurrentPublisherAuthorityInTx } from "@/app/session/pending/has
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
 import { eventRouter } from '@/app/events/eventRouter';
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { isSessionPersonalStalledOccurrenceCurrent } from '@/app/session/personal/publishPersonalEvent';
 import type { SessionFollowStalledOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1';
 import { log } from "@/utils/logging/log";
@@ -166,10 +167,18 @@ export async function submitSessionActivityRemoteAlerts(
 
     const acceptedOnceAccountIds = new Set(params.acceptedOnceAccountIds ?? []);
 
-    const readDevices = (accountIds: readonly string[]) => db.accountPushToken.findMany({
-        where: { accountId: { in: [...accountIds] } },
-        select: { accountId: true, token: true, remoteAlerts: true },
-    });
+    const readDevices = async (accountIds: readonly string[]) => {
+        const uniqueIds = [...new Set(accountIds)];
+        if (uniqueIds.length === 0) return [];
+        const rows = [];
+        for (const chunk of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            rows.push(...await db.accountPushToken.findMany({
+                where: { accountId: { in: [...chunk] } },
+                select: { accountId: true, token: true, remoteAlerts: true },
+            }));
+        }
+        return rows;
+    };
     // Without a one-shot Follow occurrence a recipient's only effect here is a
     // push to its devices, so Accounts without one are not evaluated at all.
     const narrowed: { devices?: Awaited<ReturnType<typeof readDevices>> } = {};
@@ -251,10 +260,13 @@ export async function submitSessionActivityRemoteAlerts(
     const policyEvent = ACTIVITY_REMOTE_ALERT_POLICY_EVENT_V1[alertEvent.type];
     const now = params.now ?? new Date();
     const serverId = await getOrCreateServerIdentityId(process.env);
-    const accounts = await db.account.findMany({
-        where: { id: { in: candidates } },
-        select: { id: true, settingsVersion: true, remoteAlertPolicy: true },
-    });
+    const accounts = [];
+    for (const chunk of portableQueryChunks({ values: [...new Set(candidates)], bindingsPerValue: 1, fixedBindings: 1 })) {
+        accounts.push(...await db.account.findMany({
+            where: { id: { in: [...chunk] } },
+            select: { id: true, settingsVersion: true, remoteAlertPolicy: true },
+        }));
+    }
     const candidateSet = new Set(candidates);
     const tokens = narrowed.devices
         ? narrowed.devices.filter(device => candidateSet.has(device.accountId))
@@ -400,7 +412,7 @@ async function resolveRichOwnerSenderResponsibility(params: Readonly<{
             && REPORTED_RICH_OWNER_SEMANTIC_ALERT_EVENTS.has(params.alertEventType))) return false;
     const authority = composition.publisherAuthority;
     if (authority.sessionId !== params.sessionId || authority.accountId !== params.sessionOwnerAccountId) return false;
-    return await inTx(async (tx) => {
+    return await inReadSnapshot(async (tx) => {
         if (!await hasExactCurrentPublisherAuthorityInTx(
             tx,
             authority,

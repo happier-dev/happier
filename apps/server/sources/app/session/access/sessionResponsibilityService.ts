@@ -18,7 +18,7 @@ import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracki
 import { scheduleSessionPersonalEvent } from "@/app/session/personal/publishPersonalEvent";
 import { AccountStatus, getDbProviderFromEnv } from "@/storage/prisma";
 import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
-import { afterAccountChangePublication } from "@/app/changes/markAccountChanged";
+import { afterAccountChangePublication, markAccountProjectionChanges } from "@/app/changes/markAccountChanged";
 import {
     assertSessionCapabilityInTx,
     resolveEffectiveSessionAccess,
@@ -27,7 +27,10 @@ import {
     type SessionCapability,
 } from "./sessionAccess";
 import { buildSessionReadableAccountWhereInTx } from "./sessionAccessWhere";
-import { resolveCurrentSessionRecipientAccountIdsInTx } from "./sessionRecipients";
+import {
+    resolveCurrentSessionRecipientAccountIdsBySessionInTx,
+    resolveCurrentSessionRecipientAccountIdsInTx,
+} from "./sessionRecipients";
 import type { SessionAccessAuthentication } from "./sessionAccessAuthentication";
 
 type SessionResponsibilityAdmissionError =
@@ -287,15 +290,19 @@ export async function clearSessionResponsibilitiesForAccountRemovalInTx(
         where: { responsibleAccountId: params.accountId },
         data: { responsibleAccountId: null },
     });
+    const recipientsBySession = await resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, { sessionIds });
+    const filteredRecipientsBySession = new Map<string, readonly string[]>();
     for (const sessionId of sessionIds) {
-        const accountIds = await resolveCurrentSessionRecipientAccountIdsInTx(tx, { sessionId });
-        await markCurrentSessionReadersChanged({
-            tx,
-            sessionId,
-            accountIds: accountIds.filter(accountId => accountId !== params.accountId),
-            hint: { responsibleAccountId: null, responsibleAccount: null },
-        });
+        const recipients = (recipientsBySession.get(sessionId) ?? [])
+            .filter(accountId => accountId !== params.accountId);
+        if (recipients.length > 0) filteredRecipientsBySession.set(sessionId, recipients);
     }
+    await markAccountProjectionChanges(
+        tx,
+        "session",
+        filteredRecipientsBySession,
+        { responsibleAccountId: null, responsibleAccount: null },
+    );
 }
 
 export type SessionResponsibilityCandidate = Readonly<{

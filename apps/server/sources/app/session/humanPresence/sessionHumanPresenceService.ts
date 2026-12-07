@@ -11,11 +11,12 @@ import { ACCOUNT_DISPLAY_PROFILE_SELECT, projectAccountDisplayProfileV1, resolve
 import {
     isSessionDeliveryAccessBatchCurrentInTx,
     readSessionDeliveryAccessInTx,
+    resolveSessionAccessDecisionsForSessionsInTx,
     resolveSessionAccessForOperation,
     SESSION_DELIVERY_ACCESS_ACCOUNT_BATCH_SIZE,
 } from "@/app/session/access/sessionAccess";
 import { buildSessionAccessWhere } from "@/app/session/access/sessionAccessWhere";
-import { readSessionAccessAuthenticationFromSocket } from "@/app/session/access/sessionAccessAuthentication";
+import { readSessionAccessAuthenticationFromSocket, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { resolveDiscussionContextInTx, filterDiscussionsWithCurrentReadAccessInTx } from "@/app/discussions/access";
 import { projectDiscussionCapabilitiesV1 } from "@/app/discussions/projection";
 import { readDiscussionRowInTx } from "@/app/discussions/queries";
@@ -44,6 +45,18 @@ const PROJECTION_RETRY_MS = 5_000;
 // the canonical access owner's repeated Account filters. This never truncates a set.
 const QUERY_BATCH_SIZE = 100;
 type PresenceLocation = HumanPresenceLocation;
+
+function socketAccessDedupeKey(accountId: string, authentication: SessionAccessAuthentication): string {
+    return JSON.stringify([
+        accountId,
+        authentication.authority,
+        authentication.authenticationEvidence ?? null,
+        authentication.sessionRuntimePrincipal ?? null,
+        authentication.contentDisclosureSessionId ?? null,
+        authentication.apiTokenGrant ?? null,
+        authentication.callerInputConstraints ?? null,
+    ]);
+}
 
 function sameLocation(left: PresenceLocation, right: PresenceLocation): boolean {
     return left.sessionId === right.sessionId && left.discussionId === right.discussionId && left.artifactId === right.artifactId;
@@ -211,27 +224,39 @@ export function createSessionHumanPresenceService(input: Readonly<{
             : await readDiscussionRowInTx(db, { discussionId });
         const sessionAccessRows = sessionId === undefined ? undefined
             : await readSessionDeliveryAccessInTx(db, { sessionId, recipientAccountIds: accountIds, known: new Map() });
+        const accessByCredentialKey = new Map<string, Readonly<{ canRead: boolean; canType: boolean }>>();
         for (const socket of sockets) {
+            const accountId = socket.data.userId!;
             const authentication = readSessionAccessAuthenticationFromSocket(socket);
-            if (discussionId !== undefined) {
-                const context = discussion ? await resolveDiscussionContextInTx(db, {
-                    accountId: socket.data.userId!, discussionId, authentication,
-                }) : null;
-                canReadBySocketId.set(socket.id, context !== null);
-                canTypeBySocketId.set(socket.id, !!context && !!discussion && projectDiscussionCapabilitiesV1({
-                    access: context.access,
-                    keyReadiness: context.keyReadiness,
-                    discussionArchived: discussion.archivedAt !== null,
-                }).postMessages);
-            } else {
-                const row = sessionAccessRows?.get(socket.data.userId!);
-                const decision = row && await resolveSessionAccessForOperation(db, {
-                    accountId: socket.data.userId!, sessionId: sessionId!, row, authentication,
-                });
-                canReadBySocketId.set(socket.id, decision?.status === "allowed" && decision.access.capabilities.readTranscript);
-                canTypeBySocketId.set(socket.id, decision?.status === "allowed"
-                    && decision.access.capabilities.submitAgentInput);
+            const credentialKey = socketAccessDedupeKey(accountId, authentication);
+            let resolved = accessByCredentialKey.get(credentialKey);
+            if (!resolved) {
+                if (discussionId !== undefined) {
+                    const context = discussion ? await resolveDiscussionContextInTx(db, {
+                        accountId, discussionId, authentication,
+                    }) : null;
+                    resolved = {
+                        canRead: context !== null,
+                        canType: !!context && !!discussion && projectDiscussionCapabilitiesV1({
+                            access: context.access,
+                            keyReadiness: context.keyReadiness,
+                            discussionArchived: discussion.archivedAt !== null,
+                        }).postMessages,
+                    };
+                } else {
+                    const row = sessionAccessRows?.get(accountId);
+                    const decision = row && await resolveSessionAccessForOperation(db, {
+                        accountId, sessionId: sessionId!, row, authentication,
+                    });
+                    resolved = {
+                        canRead: decision?.status === "allowed" && decision.access.capabilities.readTranscript,
+                        canType: decision?.status === "allowed" && decision.access.capabilities.submitAgentInput,
+                    };
+                }
+                accessByCredentialKey.set(credentialKey, resolved);
             }
+            canReadBySocketId.set(socket.id, resolved.canRead);
+            canTypeBySocketId.set(socket.id, resolved.canType);
         }
         const profiles = new Map<string, SessionAccessAccountSummaryV1>();
         for (let offset = 0; offset < accountIds.length; offset += QUERY_BATCH_SIZE) {
@@ -405,12 +430,13 @@ export function createSessionHumanPresenceService(input: Readonly<{
             admittedPendingMessageEdits: [],
             admittedArtifactLocations: [],
         } : await inReadSnapshot(async tx => {
+            const authentication = readSessionAccessAuthenticationFromSocket(socket);
             const where = await buildSessionAccessWhere({
                 tx,
                 accountId,
                 capability: "readTranscript",
                 mode: "effective_access_v1",
-                authentication: readSessionAccessAuthenticationFromSocket(socket),
+                authentication,
             });
             const ids: string[] = [];
             for (let offset = 0; offset < requestedSessionIds.length; offset += QUERY_BATCH_SIZE) {
@@ -426,7 +452,7 @@ export function createSessionHumanPresenceService(input: Readonly<{
             for (let offset = 0; offset < discussionIds.length; offset += QUERY_BATCH_SIZE) {
                 const readable = (await filterDiscussionsWithCurrentReadAccessInTx(tx, {
                     discussionIds: discussionIds.slice(offset, offset + QUERY_BATCH_SIZE),
-                    accountIds: [accountId], authentication: readSessionAccessAuthenticationFromSocket(socket),
+                    accountIds: [accountId], authentication,
                 })).get(accountId);
                 for (const discussionId of readable ?? []) admittedLocations.push({ discussionId });
             }
@@ -447,16 +473,25 @@ export function createSessionHumanPresenceService(input: Readonly<{
                 edits.push(edit);
                 editsBySession.set(edit.sessionId, edits);
             }
+            const sessionIdsNeedingEditAdmission: string[] = [];
             for (const [sessionId, edits] of editsBySession) {
                 const admittedHoldIds = admittedHoldIdsBySession.get(sessionId);
-                let admitNewEdits = false;
                 if (edits.some(edit => !admittedHoldIds?.has(edit.holdId))) {
-                    const decision = await resolveSessionAccessForOperation(tx, {
-                        accountId, sessionId, authentication: readSessionAccessAuthenticationFromSocket(socket),
-                        capability: "submitAgentInput",
-                    });
-                    admitNewEdits = decision.status === "allowed" && decision.access.capabilities.submitAgentInput;
+                    sessionIdsNeedingEditAdmission.push(sessionId);
                 }
+            }
+            const editDecisionsBySessionId = sessionIdsNeedingEditAdmission.length > 0
+                ? await resolveSessionAccessDecisionsForSessionsInTx(tx, {
+                    accountId,
+                    sessionIds: sessionIdsNeedingEditAdmission,
+                    authentication,
+                    capability: "submitAgentInput",
+                })
+                : new Map();
+            for (const [sessionId, edits] of editsBySession) {
+                const admittedHoldIds = admittedHoldIdsBySession.get(sessionId);
+                const decision = editDecisionsBySessionId.get(sessionId);
+                const admitNewEdits = decision?.status === "allowed" && decision.access.capabilities.submitAgentInput;
                 admittedPendingMessageEdits.push(...edits.filter(edit => admittedHoldIds?.has(edit.holdId) || admitNewEdits));
             }
             const admittedArtifactLocations: ArtifactHumanPresenceLocationV1[] = [];
@@ -559,16 +594,9 @@ export function createSessionHumanPresenceService(input: Readonly<{
 
     function scheduleSessionAccessChanged(sessionId: string): void {
         input.onSessionAccessChanged?.(sessionId);
-        const locations = new Map<string, PresenceLocation>();
-        locations.set(sessionHumanPresenceLocationRoom({ sessionId }), { sessionId });
-        for (const socket of io.sockets.sockets.values()) {
-            for (const location of sessionHumanPresenceLocationsFromRooms(socket.rooms)) {
-                if (location.sessionId === sessionId) {
-                    locations.set(sessionHumanPresenceLocationRoom(location), location);
-                }
-            }
-        }
-        schedule([...locations.values()]);
+        // HumanPresenceLocation has a single Session room variant (`{ sessionId }`),
+        // so queuing it directly is O(1) and avoids scanning unrelated server sockets.
+        schedule([{ sessionId }]);
     }
 
     const onClusterAccessChanged = (raw: unknown): void => {

@@ -5,7 +5,6 @@ import { assertAccountChangePublicationAudienceInTx, beforeAccountChangePublicat
 import {
     emitAutomationAssignmentMutationAfterTx,
     ensureAutomationEventCatalogStateTx,
-    loadAutomationTx,
     markAutomationChangedTx,
 } from "./automationCrudService";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
@@ -15,10 +14,14 @@ import type { AccountEncryptionInconsistencyReason } from "@/app/encryption/acco
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { readManagedWakeControllerPublicationAccountIdsInTx } from "@/app/machines/managed/managedWakeAvailability";
 import { cancelWorkflowRunTx, WorkflowRunServiceError } from "@/app/workflows/workflowRunService";
+import { resolveDbSqlDialect } from "@/config/databaseProvider";
+import { getDbProviderFromEnv } from "@/storage/prisma";
 import { portableQueryChunks as automationPortableQueryChunks } from "@/storage/portableQueryChunks";
-import { automationRunItemSelect } from "./automationPersistenceSelect";
+import { automationListItemSelect, automationRunItemSelect } from "./automationPersistenceSelect";
+import { projectAutomationPullRequestWatches } from "./automationPullRequestWatch";
 import {
     AUTOMATION_RUN_TERMINAL_STATES,
+    type AutomationListItem,
 } from "./automationTypes";
 import { settleAutomationReplyHandoffsForRevokedMachineTx } from "./automationReplyHandoffService";
 
@@ -134,6 +137,18 @@ export class AutomationMachineAssignmentRemovalFenceUnavailableError extends Err
         this.name = "AutomationMachineAssignmentRemovalFenceUnavailableError";
         this.reason = reason;
     }
+}
+
+async function loadLiveAutomationsByIdTx(tx: Tx, automationIds: readonly string[]) {
+    const byId = new Map<string, Awaited<ReturnType<typeof tx.automation.findMany<{ select: typeof automationListItemSelect }>>>[number]>();
+    for (const ids of automationPortableQueryChunks({ values: automationIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.automation.findMany({
+            where: { id: { in: [...ids] }, deletedAt: null },
+            select: automationListItemSelect,
+        });
+        for (const row of rows) byId.set(row.id, row);
+    }
+    return byId;
 }
 
 /**
@@ -256,90 +271,172 @@ export async function removeAutomationMachineAssignmentsTx(
     const affectedAutomationIds: string[] = [];
     const disabledAutomationIds: string[] = [];
     const now = new Date();
+    const rawAutomationsById = await loadLiveAutomationsByIdTx(params.tx, [...removedRowsByAutomationId.keys()]);
+    type AutomationListItemRow = typeof rawAutomationsById extends Map<string, infer TRow> ? TRow : never;
+    const projectRow = (row: AutomationListItemRow) => projectAutomationPullRequestWatches(row);
+
+    type LiveAffectedAutomation = Readonly<{
+        automationId: string;
+        accountId: string;
+        removed: typeof removedRows;
+        raw: AutomationListItemRow;
+        previous: ReturnType<typeof projectRow>;
+        needsDisable: boolean;
+    }>;
+    const liveAffected: LiveAffectedAutomation[] = [];
     for (const [automationId, removed] of removedRowsByAutomationId) {
         const automationAccountId = removed[0]?.automation.accountId;
         if (!automationAccountId) throw new Error('Machine assignment group has no Automation Account');
-        const automation = await loadAutomationTx(params.tx, {
-            accountId: automationAccountId,
-            automationId,
-        });
+        const raw = rawAutomationsById.get(automationId);
         // A soft-deleted Automation has no live definition to keep valid; its
         // delete owner already removed assignments and disabled its triggers.
-        if (!automation) continue;
+        if (!raw || raw.accountId !== automationAccountId) continue;
+        const previous = projectRow(raw);
         affectedAutomationIds.push(automationId);
-
-        const hasRemainingEnabledAssignment = automation.assignments.some(
+        const hasRemainingEnabledAssignment = previous.assignments.some(
             (assignment) => assignment.enabled && assignment.machineId !== params.machineId,
         );
-        let disabled = false;
-        if (automation.enabled && !hasRemainingEnabledAssignment) {
-            // Assignment-liveness: an enabled Automation cannot survive the
-            // loss of its last enabled execution assignment. The exact CAS
-            // makes concurrent definition writers pick one winner instead of
-            // double-publishing the disable transition.
-            const updated = await params.tx.automation.updateMany({
-                where: {
-                    id: automationId,
-                    accountId: automationAccountId,
-                    enabled: true,
-                    deletedAt: null,
-                },
-                data: { enabled: false, updatedAt: now },
-            });
-            disabled = updated.count === 1;
-            if (disabled) {
-                // Canonical disable composition: a disabled Automation owns no
-                // due schedule cursor; re-enable re-seeds cursors through the
-                // canonical cursor owner.
-                await params.tx.automationTrigger.updateMany({
-                    where: { automationId, kind: "schedule", deletedAt: null },
-                    data: { nextRunAt: null },
-                });
-                if (automation.triggers.some((trigger) => (
-                    trigger.kind === "pluginEvent" && trigger.enabled
-                ))) {
-                    // The enabled Event definition left the visible source
-                    // projection, so watchers must re-adopt through the
-                    // canonical catalog revision owner.
-                    await ensureAutomationEventCatalogStateTx({
-                        tx: params.tx,
-                        accountId: automationAccountId,
-                        projectionChanged: true,
+        liveAffected.push({
+            automationId,
+            accountId: automationAccountId,
+            removed,
+            raw,
+            previous,
+            needsDisable: previous.enabled && !hasRemainingEnabledAssignment,
+        });
+    }
+
+    const disableCandidates = liveAffected.filter((item) => item.needsDisable);
+    const disabledIdSet = new Set<string>();
+    if (disableCandidates.length > 0) {
+        // Assignment-liveness: an enabled Automation cannot survive the
+        // loss of its last enabled execution assignment. The exact CAS
+        // makes concurrent definition writers pick one winner instead of
+        // double-publishing the disable transition.
+        const supportsUpdateManyAndReturn = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) !== "mysql";
+        if (supportsUpdateManyAndReturn) {
+            const disableIdsByAccount = new Map<string, string[]>();
+            for (const candidate of disableCandidates) {
+                const list = disableIdsByAccount.get(candidate.accountId);
+                if (list) list.push(candidate.automationId);
+                else disableIdsByAccount.set(candidate.accountId, [candidate.automationId]);
+            }
+            for (const [accountId, ids] of disableIdsByAccount) {
+                for (const chunk of automationPortableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 3 })) {
+                    const updated = await params.tx.automation.updateManyAndReturn({
+                        where: {
+                            id: { in: [...chunk] },
+                            accountId,
+                            enabled: true,
+                            deletedAt: null,
+                        },
+                        data: { enabled: false, updatedAt: now },
+                        select: { id: true },
                     });
+                    for (const row of updated) disabledIdSet.add(row.id);
                 }
-                disabledAutomationIds.push(automationId);
+            }
+        } else {
+            for (const candidate of disableCandidates) {
+                const updated = await params.tx.automation.updateMany({
+                    where: {
+                        id: candidate.automationId,
+                        accountId: candidate.accountId,
+                        enabled: true,
+                        deletedAt: null,
+                    },
+                    data: { enabled: false, updatedAt: now },
+                });
+                if (updated.count === 1) disabledIdSet.add(candidate.automationId);
             }
         }
-        if (!disabled) {
-            // The definition mutation is real even without an enablement flip;
-            // keep updatedAt truthful for the published upsert payload.
+    }
+
+    for (const item of liveAffected) {
+        if (disabledIdSet.has(item.automationId)) disabledAutomationIds.push(item.automationId);
+    }
+
+    if (disabledAutomationIds.length > 0) {
+        // Canonical disable composition: a disabled Automation owns no
+        // due schedule cursor; re-enable re-seeds cursors through the
+        // canonical cursor owner.
+        for (const chunk of automationPortableQueryChunks({ values: disabledAutomationIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+            await params.tx.automationTrigger.updateMany({
+                where: { automationId: { in: [...chunk] }, kind: "schedule", deletedAt: null },
+                data: { nextRunAt: null },
+            });
+        }
+        const catalogChangedAccountIds = new Set<string>();
+        for (const item of liveAffected) {
+            if (!disabledIdSet.has(item.automationId)) continue;
+            if (item.raw.triggers.some((trigger) => trigger.kind === "pluginEvent" && trigger.enabled)) {
+                catalogChangedAccountIds.add(item.accountId);
+            }
+        }
+        for (const accountId of [...catalogChangedAccountIds].sort()) {
+            // The enabled Event definition left the visible source
+            // projection, so watchers must re-adopt through the
+            // canonical catalog revision owner — once per affected Account.
+            await ensureAutomationEventCatalogStateTx({
+                tx: params.tx,
+                accountId,
+                projectionChanged: true,
+            });
+        }
+    }
+
+    const touchUpdatedAtByAccount = new Map<string, string[]>();
+    for (const item of liveAffected) {
+        if (disabledIdSet.has(item.automationId)) continue;
+        const list = touchUpdatedAtByAccount.get(item.accountId);
+        if (list) list.push(item.automationId);
+        else touchUpdatedAtByAccount.set(item.accountId, [item.automationId]);
+    }
+    for (const [accountId, ids] of touchUpdatedAtByAccount) {
+        // The definition mutation is real even without an enablement flip;
+        // keep updatedAt truthful for the published upsert payload.
+        for (const chunk of automationPortableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 2 })) {
             await params.tx.automation.updateMany({
                 where: {
-                    id: automationId,
-                    accountId: automationAccountId,
+                    id: { in: [...chunk] },
+                    accountId,
                     deletedAt: null,
                 },
                 data: { updatedAt: now },
             });
         }
+    }
 
-        // Reload after the mutation so the post-commit publication carries the
-        // committed definition state.
-        const publishedAutomation = await loadAutomationTx(params.tx, {
-            accountId: automationAccountId,
-            automationId,
+    for (const item of liveAffected) {
+        const disabled = disabledIdSet.has(item.automationId);
+        // Derive the committed definition state from the pre-mutation row plus
+        // our exact in-tx updates, preserving PR watch deadline projection.
+        const publishedRow = projectAutomationPullRequestWatches({
+            ...item.raw,
+            enabled: disabled ? false : item.raw.enabled,
+            updatedAt: now,
+            triggers: disabled
+                ? item.raw.triggers.map((trigger) => (
+                    trigger.kind === "schedule" && trigger.deletedAt === null
+                        ? { ...trigger, nextRunAt: null }
+                        : trigger
+                ))
+                : item.raw.triggers,
         });
-        if (!publishedAutomation) continue;
         const cursor = await markAutomationChangedTx(params.tx, {
-            accountId: automationAccountId, automationId,
-            publication: { previous: automation, current: publishedAutomation },
+            accountId: item.accountId,
+            automationId: item.automationId,
+            publication: {
+                previous: item.previous as Parameters<typeof markAutomationChangedTx>[1]["publication"] extends { previous?: infer P } ? P : never,
+                current: publishedRow as Parameters<typeof markAutomationChangedTx>[1]["publication"] extends { current?: infer C } ? C : never,
+            },
         });
         emitAutomationAssignmentMutationAfterTx({
             tx: params.tx,
-            accountId: automationAccountId,
-            automation: publishedAutomation,
+            accountId: item.accountId,
+            automation: publishedRow as unknown as AutomationListItem,
             cursor,
-            previousAssignments: removed,
+            previousAssignments: item.removed,
         });
     }
 
