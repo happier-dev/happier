@@ -37,13 +37,14 @@ import { createRequire } from 'node:module';
 import { resolveTypeScriptApiExecutable } from './resolveTypeScriptApiExecutable.mjs';
 import { diagnosticHunks, diagnosticMessageText, newDiagnostics } from './commitTypeCoherenceDiagnostics.mjs';
 import { uiTypedRoutesDeclaration } from '../../apps/ui/scripts/uiTypedRoutesDeclaration.mjs';
-import { commitChangedPaths, commitProducerClosure, gitIn } from './commitProducerClosure.mjs';
+import { commitChangedPaths, commitProducerClosure, createRevisionViewReader, gitIn } from './commitProducerClosure.mjs';
 import { COMMIT_COHERENCE_RESULT, commitPackageTypecheckStateDir, kickRollingHeadTypecheck, workerCommitTypeCoherence } from './commitPackageTypecheck.mjs';
 import { commitExtensionBoundaries, parseJsonc } from './commitExtensionBoundaries.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 import { readStaleServerGeneratedClients, resolveServerGeneratedClients } from '../../apps/stack/scripts/build/server_generated_clients.mjs';
 import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, HEAVYWEIGHT_COMMAND_RESOURCES } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { getForegroundCommandResult, spawnForegroundCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
+import { TEST_FILE_RE } from '../testing/lib/testFileNames.mjs';
 
 // The textual producer-closure scan (missing modules/exports, untracked lockfile importers) runs
 // before any compiler or admission on every commit path, including the fast private-index path.
@@ -742,12 +743,33 @@ async function compileDiagnostics({ repo, base, tree, paths }) {
 /** Prove the exact packet removes diagnostics from current HEAD without adding any. */
 export async function verifyCommitTypeRestoration({ repo, head, tree }) {
   const changed = commitChangedPaths({ repo, base: head, tree });
-  if (!changed.length || changed.some(({ path, status }) => status !== 'M' || !TYPESCRIPT_SOURCE.test(path))) return;
-  const paths = changed.map(({ path }) => path);
+  const modified = changed.filter(({ status }) => status === 'M');
+  if (!modified.length || changed.some(({ path, status }) => !TYPESCRIPT_SOURCE.test(path)
+    || (status !== 'M' && (status !== 'A' || !TEST_FILE_RE.test(path))))) return;
+  const git = repository(repo);
+  ts ??= require('typescript');
+  const paths = [...new Set([...changed.map(({ path }) => path),
+    ...git.importersOf(head, modified), ...git.importersOf(tree, changed)])];
   const repaired = await compileDiagnostics({ repo, base: head, tree, paths });
-  if (repaired.unowned.length || repaired.roots !== paths.length || repaired.fresh.length) return;
-  const verified = repaired.resolved.filter(row => paths.includes(row.file));
-  if (paths.every(path => verified.some(row => row.file === path))) return verified;
+  if (repaired.unowned.length || repaired.fresh.length || !repaired.resolved.length) return;
+  const headView = createRevisionViewReader(repo, { trackedOnly: true })(head);
+  const modifiedPaths = new Set(modified.map(({ path }) => path));
+  const attributed = new Set();
+  const verified = repaired.resolved.filter(({ file }) => {
+    const source = headView.read(file);
+    if (source === undefined) return false;
+    const related = [file];
+    // Importer discovery over-includes similar paths. Resolve the actual HEAD
+    // import before attributing a repaired caller diagnostic to a changed file.
+    for (const specifier of importSpecifiers(file, source).keys()) {
+      const target = headView.resolveImport(file, specifier);
+      if (target.kind === 'file') related.push(target.path);
+    }
+    const owners = related.filter(path => modifiedPaths.has(path));
+    for (const path of owners) attributed.add(path);
+    return owners.length > 0;
+  });
+  if (attributed.size === modifiedPaths.size) return verified;
 }
 
 /** Publish the frozen packet through the same exact-tree gate as every other writer. */

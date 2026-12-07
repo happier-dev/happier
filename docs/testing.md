@@ -881,8 +881,10 @@ when the gate verifies that the named ancestor introduced a missing local import
 that still breaks HEAD. The packet must close the outstanding imports using only
 their missing producers or edits to the affected import declarations. An exact
 compile repair uses a reachable cause SHA and compares current HEAD with the
-exact candidate. The TypeScript checker must find a diagnostic removed from
-every modified TypeScript file and zero new diagnostics in those files.
+exact candidate. Each modified TypeScript file must remove a diagnostic from
+itself or a direct HEAD importer. The proof also checks the candidate's direct
+importers and any added TypeScript regression tests for new diagnostics, using
+each project's configured file membership.
 A manifest or generated-output repair must clear an active finding introduced by
 the named ancestor without adding a finding to either freshness check. The gate
 checks the exact HEAD and candidate before taking a priority ticket. If HEAD

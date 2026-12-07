@@ -788,6 +788,7 @@ const frozenWriterOwners = [
   'commitGateDiskFloor.mjs', 'commitGateStatus.mjs', 'commitSourceSyntax.mjs', 'commitPluginManifests.mjs',
   'commitLockfile.mjs', 'commitProducerClosure.mjs', 'commitPrismaRuntimeImports.mjs',
   'commitExtensionBoundaries.mjs', 'commitImportCycles.mjs', 'commitTreeEntryLoads.mjs',
+  'checkCommitTypeCoherence.mjs', 'commitTypeCoherenceDiagnostics.mjs',
   '../../apps/stack/scripts/utils/proc/admission_client.mjs',
   '../../apps/stack/scripts/utils/proc/admission_memory.mjs',
   '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs',

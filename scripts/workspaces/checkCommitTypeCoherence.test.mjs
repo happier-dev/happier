@@ -108,6 +108,51 @@ test('publication priority proves a compile repair on current HEAD when the hist
     assert.doesNotMatch(await run(breaking, 'export const value: number = "invalid";\n'), /verified compile repair/u);
   });
 
+test('publication priority proves CLI caller diagnostics fixed by a backend change with a regression test',
+  { skip: !hasFlock }, async t => {
+    const { repo, write, commitOnly, git } = await checkout(t);
+    const native = await installWorkspaceAdmissionProcessFixture(t, repo);
+    const dir = 'apps/cli/src';
+    await mkdir(join(repo, dir), { recursive: true });
+    const backend = `${dir}/createBackend.ts`;
+    const caller = `${dir}/createPublicSession.ts`;
+    const regression = `${dir}/createBackend.test.ts`;
+    const unrelated = `${dir}/unrelated.ts`;
+    await write('apps/cli/tsconfig.json', '{"extends":"../../tsconfig.json","include":["src/*.ts"]}');
+    await write(backend, 'export function createBackend(options: { agent: string }) { return options; }\n');
+    await write(caller, "import { createBackend } from './createBackend';\nexport const session = createBackend({ agent: 'test' });\n");
+    await write(unrelated, 'export const unrelated = 1;\n');
+    commitOnly('apps/cli/tsconfig.json', backend, caller, unrelated);
+    await write(caller, "import { createBackend } from './createBackend';\nexport const session = createBackend({ agent: 'test', holderKeys: undefined });\n");
+    const breaking = commitOnly(caller);
+    await write('consumer.ts', 'export const unrelatedHeadChange = 1;\n');
+    const head = commitOnly('consumer.ts');
+    const ref = 'refs/heads/repair';
+    const gate = fileURLToPath(new URL('./commitGate.mjs', import.meta.url));
+    const packet = join(repo, 'packet.patch');
+    const message = join(repo, 'message.txt');
+    await write(backend, 'export function createBackend(options: { agent: string; holderKeys?: string[] }) { return options; }\n');
+    const run = async (testSource, extra = []) => {
+      git('update-ref', ref, head);
+      await write(regression, testSource);
+      git('add', '--', backend, regression, ...extra);
+      const tree = git('write-tree').trim();
+      const claim = `fix: repair compile error\n\nRestores-HEAD: ${breaking}\n`;
+      const candidate = git('commit-tree', tree, '-p', head, '-m', claim).trim();
+      await write('message.txt', claim);
+      await write('packet.patch', git('diff', '--binary', head, tree));
+      const result = spawnSync(process.execPath, [gate, `--ref=${ref}`, `--candidate=${candidate}`,
+        `--packet=${packet}`, `--message=${message}`], { cwd: repo, env: native.env, encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stderr;
+    };
+    const testSource = "import { createBackend } from './createBackend';\ncreateBackend({ agent: 'test', holderKeys: ['token'] });\n";
+    assert.match(await run(testSource), /verified compile repair: .*createPublicSession\.ts:2 TS2353/u);
+    assert.doesNotMatch(await run(testSource + 'const invalid: number = "bad";\n'), /verified compile repair/u);
+    await write(unrelated, 'export const unrelated = 2;\n');
+    assert.doesNotMatch(await run(testSource, [unrelated]), /verified compile repair/u);
+  });
+
 test('compile repair proof includes errors from a project declaration emit', async t => {
   const { repo, write, commitOnly, git } = await checkout(t);
   const native = await installWorkspaceAdmissionProcessFixture(t, repo);
