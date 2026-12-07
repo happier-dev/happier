@@ -1,14 +1,20 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { removeServerProfile, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { writeCachedMachineDoctorSnapshot } from './cache/machineDoctorSnapshotCache';
 
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
-vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: (key) => key }));
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
+    translate: (key, params) => key === 'systemStatus.sections.machinesOtherServer'
+        ? `${key} ${params?.server}`
+        : key,
+}));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 vi.mock('expo-updates', () => ({
     isEnabled: false,
@@ -26,6 +32,27 @@ afterEach(() => {
 });
 
 describe('SystemStatusView daemon attribution', () => {
+    it('shows one machine group for a saved relay with a server identity', async () => {
+        const serverUrl = 'https://identity-relay.example.com';
+        const relayName = 'Identity relay';
+        const server = upsertAndActivateServer({ serverUrl, name: relayName });
+        const serverIdentityId = 'srv_identity_relay';
+        setServerProfileIdentityForUrl(serverUrl, serverIdentityId);
+        const machine = createMachineFixture({ active: false, activeAt: 0 });
+        storage.setState({ machineListByServerId: { [serverIdentityId]: [machine] } });
+
+        try {
+            const { SystemStatusView } = await import('./SystemStatusView');
+            const screen = await renderScreen(<SystemStatusView />);
+            const content = screen.getTextContent();
+            expect(content).toContain('systemStatus.sections.machinesActiveServer');
+            expect(content).toContain('systemStatus.machine.offline');
+            expect(content).not.toContain(`systemStatus.sections.machinesOtherServer ${relayName}`);
+        } finally {
+            await act(async () => { removeServerProfile(server.id); });
+        }
+    });
+
     it.each([
         ['root trailing slash', 'https://relay.example.com/', 'https://relay.example.com', 'account-1', false],
         ['default port and host casing', 'https://RELAY.example.com:443/', 'https://relay.example.com', 'account-1', false],

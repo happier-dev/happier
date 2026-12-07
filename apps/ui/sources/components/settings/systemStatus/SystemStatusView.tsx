@@ -20,7 +20,7 @@ import { layout } from '@/components/ui/layout/layout';
 import { Modal } from '@/modal';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { listServerProfiles, type ServerProfile } from '@/sync/domains/server/serverProfiles';
+import { listServerProfiles, resolveServerProfileScopeId, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { createDiagnosticServerUrlKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { readCurrentAppRuntimeInfo } from '@/sync/runtime/readCurrentAppRuntimeInfo';
 import {
@@ -263,19 +263,17 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeServerSnapshot.serverId]);
 
-  const machineGroups = React.useMemo(() => {
-    const ids = new Set<string>();
-    ids.add(activeServerSnapshot.serverId);
-    for (const id of Object.keys(machineListByServerId)) ids.add(id);
-    for (const sp of serverProfiles) ids.add(sp.id);
-    return Array.from(ids);
-  }, [activeServerSnapshot.serverId, machineListByServerId, serverProfiles]);
-
-  const serverProfileById = React.useMemo(() => {
+  const serverProfileByScopeId = React.useMemo(() => {
     const map = new Map<string, ServerProfile>();
-    for (const p of serverProfiles) map.set(p.id, p);
+    for (const profile of serverProfiles) map.set(resolveServerProfileScopeId(profile), profile);
     return map;
   }, [serverProfiles]);
+
+  const machineGroups = React.useMemo(() => Array.from(new Set([
+    activeServerSnapshot.serverId,
+    ...Object.keys(machineListByServerId),
+    ...serverProfileByScopeId.keys(),
+  ])), [activeServerSnapshot.serverId, machineListByServerId, serverProfileByScopeId]);
 
   const openDiagnosis = React.useCallback(() => {
     router.push('/settings/diagnosis');
@@ -359,7 +357,7 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
             icon={<Icon name="pulse" size={24} color={theme.colors.accent.indigo} />}
           />
           <Item
-            title={t('systemStatus.ui.realtime')}
+            title={t('settingsVoice.modeTitle')}
             detail={String(realtimeStatus)}
             icon={<Icon name="wifi-high" size={24} color={theme.colors.accent.blue} />}
           />
@@ -427,7 +425,7 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
         <View style={{ maxWidth: layout.maxWidth, alignSelf: 'center', width: '100%' }}>
           {machineGroups.map((serverId) => {
             const list = machineListByServerId[serverId];
-            const serverProfile = serverProfileById.get(serverId);
+            const serverProfile = serverProfileByScopeId.get(serverId);
             const title = serverId === activeServerSnapshot.serverId
               ? t('systemStatus.sections.machinesActiveServer')
               : t('systemStatus.sections.machinesOtherServer', { server: serverProfile?.name ?? serverId });

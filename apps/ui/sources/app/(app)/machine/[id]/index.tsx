@@ -487,17 +487,7 @@ export default function MachineDetailScreen() {
         return recentPaths.slice(0, 5);
     }, [recentPaths, showAllPaths]);
 
-    // Determine daemon status from metadata
-    const daemonStatus = useMemo((): 'unknown' | 'stopped' | 'likelyAlive' => {
-        if (!machine) return 'unknown';
-
-        if (machine.metadata?.daemonLastKnownStatus === 'shutting-down') {
-            return 'stopped';
-        }
-
-        // Use machine online status as proxy for daemon status
-        return isMachineOnline(machine) ? 'likelyAlive' : 'stopped';
-    }, [machine]);
+    const daemonStatus = !machine ? 'unknown' : isOnline ? 'likelyAlive' : 'stopped';
     const daemonStatusLabel =
         daemonStatus === 'likelyAlive'
             ? t('machine.daemonStatus.likelyAlive')
@@ -849,7 +839,6 @@ export default function MachineDetailScreen() {
         machine?.metadata?.displayName ||
         machine?.metadata?.host ||
         t('machine.unknownMachine');
-    const machineIsOnline = machine ? isMachineOnline(machine) : false;
 
     const headerTitle = React.useCallback(() => {
         if (!machine) return null;
@@ -871,19 +860,19 @@ export default function MachineDetailScreen() {
                         width: 6,
                         height: 6,
                         borderRadius: 3,
-                        backgroundColor: machineIsOnline ? '#34C759' : '#999',
+                        backgroundColor: isOnline ? '#34C759' : '#999',
                         marginRight: 4
                     }} />
                     <Text style={[Typography.default(), {
                         fontSize: 12,
-                        color: machineIsOnline ? '#34C759' : '#999'
+                        color: isOnline ? '#34C759' : '#999'
                     }]}>
-                        {machineIsOnline ? t('status.online') : t('status.offline')}
+                        {isOnline ? t('status.online') : t('status.offline')}
                     </Text>
                 </View>
             </View>
         );
-    }, [machineIsOnline, machine, machineName, theme.colors.chrome.header.foreground]);
+    }, [isOnline, machine, machineName, theme.colors.chrome.header.foreground]);
 
     const headerRight = React.useCallback(() => {
         if (!machine) return null;
