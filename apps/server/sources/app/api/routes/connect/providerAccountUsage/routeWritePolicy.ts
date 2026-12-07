@@ -284,11 +284,17 @@ async function writeProviderAccountUsageRecordWithPolicyInClient(
         const errorSnapshot = advancesFailure ? params.snapshot : existing.snapshot;
         const acceptsIncomingPayload = isNewer || (advancesFailure && params.fetchedAt === existingFetchedAt);
         const basePayload = acceptsIncomingPayload ? params.sealedPayload : existing.sealedPayload;
-        // A composed sealed record can claim a full fingerprint only when it
-        // preserves the fingerprint's facets, or the producer witnessed equality.
-        const materialFingerprint = basePayload && !sameFingerprint
-            && mergedSealedSubscription !== basePayload.subscription ? undefined
-            : acceptsIncomingPayload ? incomingFingerprint : existingFingerprint;
+        // An independent subscription may advance against the same sealed quota.
+        // Carry the incoming full fingerprint only when its facets were accepted.
+        const incomingPayload = params.sealedPayload;
+        const acceptsIncomingFingerprint = incomingFingerprint !== undefined && basePayload && incomingPayload
+            && basePayload.format === incomingPayload.format
+            && basePayload.ciphertext === incomingPayload.ciphertext
+            && basePayload.recoveryCreditDetails?.ciphertext === incomingPayload.recoveryCreditDetails?.ciphertext
+            && mergedSealedSubscription === incomingSealedSubscription;
+        const materialFingerprint = acceptsIncomingFingerprint ? incomingFingerprint
+            : basePayload && !sameFingerprint && mergedSealedSubscription !== basePayload.subscription ? undefined
+                : acceptsIncomingPayload ? incomingFingerprint : existingFingerprint;
         let nextWrite: UpsertProviderAccountUsageRecordParams = buildWriteParams(params, {
             status: nextErrorAt !== undefined ? "error"
                 : isNewer || existing.status === "refresh_requested" ? params.status : existing.status,
@@ -317,7 +323,7 @@ async function writeProviderAccountUsageRecordWithPolicyInClient(
         nextWrite = { ...nextWrite, metadata: { ...nextWrite.metadata, daySummaryPendingDays,
             ...(existing.metadata?.pageProjection ? { pageProjection: existing.metadata.pageProjection } : {}) } };
         await params.beforeWrite?.();
-        const written = await persistProviderAccountUsageObservation(nextWrite, captured.guard, params.client);
+        const written = await persistProviderAccountUsageObservation(nextWrite, captured.guard, params.client, existing);
         if (written) {
             const { historyChanged } = written;
             // An accepted observation or independently changed subscription

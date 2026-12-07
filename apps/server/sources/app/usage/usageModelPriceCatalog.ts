@@ -2,7 +2,7 @@ import { retainUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageC
 import { bundledUsageModelPriceCatalog, LITELLM_MODEL_PRICE_URL, parseLiteLlmModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { UsageModelPriceCatalogSchema, type UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
-import { readFromSimpleCache, writeToSimpleCache } from '@/storage/cache/simpleCache';
+import { compareAndSetSimpleCache, readFromSimpleCache } from '@/storage/cache/simpleCache';
 import { readHomeConfigEnv, readHomeConfigEnvInTx } from '@/app/home/settings/homeSettings';
 import { createOutboundFetch } from '@/app/net/outboundIdentityFetch';
 import { OutboundIdentityEndpointError } from '@/app/net/outboundIdentityNetworkPolicy';
@@ -10,10 +10,6 @@ import { USAGE_PRICE_SERVER_CONFIG } from './usagePriceServerConfig';
 import type { Tx } from '@/storage/inTx';
 
 export const USAGE_MODEL_PRICE_CACHE_KEY = 'usage:model-price-catalog:v1';
-
-async function readStoredCatalog(reader?: Pick<Tx, 'simpleCache'>): Promise<UsageModelPriceCatalog> {
-    return resolveStoredCatalog(await readFromSimpleCache(USAGE_MODEL_PRICE_CACHE_KEY, reader));
-}
 
 let lastStoredCatalog: { stored: string; catalog: UsageModelPriceCatalog } | undefined;
 
@@ -62,7 +58,8 @@ export function resolveCapturedUsageModelPriceCatalog(captured: CapturedUsageMod
 /** Only this explicit action accesses the static public source; no Account data enters the request. */
 export async function refreshUsageModelPriceCatalog(): Promise<UsageModelPriceCatalog> {
     if (!await isFetchEnabled()) return disabledCatalog;
-    const previous = await readStoredCatalog();
+    let expected = await readFromSimpleCache(USAGE_MODEL_PRICE_CACHE_KEY);
+    const previous = resolveStoredCatalog(expected);
     const outbound = createOutboundFetch({ policy: { address: { kind: 'publicOnly' }, allowedPorts: [443], allowLoopbackHttp: false } });
     let errorCode = 'invalid_catalog';
     let catalog: UsageModelPriceCatalog;
@@ -84,6 +81,15 @@ export async function refreshUsageModelPriceCatalog(): Promise<UsageModelPriceCa
         await outbound.close();
     }
     // Storage failure is not a public-source failure and must not be labelled as one.
-    await writeToSimpleCache(USAGE_MODEL_PRICE_CACHE_KEY, JSON.stringify(catalog));
+    const serialized = JSON.stringify(catalog);
+    while (!await compareAndSetSimpleCache(USAGE_MODEL_PRICE_CACHE_KEY, expected, serialized)) {
+        expected = await readFromSimpleCache(USAGE_MODEL_PRICE_CACHE_KEY);
+        const current = resolveStoredCatalog(expected);
+        // A successful refresh can replace a peer's error for the same tariff.
+        // All other superseded settlements return the catalog that won the CAS.
+        if (catalog.provenance.fetchStatus === 'error' || current.provenance.fetchStatus !== 'error'
+            || current.provenance.revision !== previous.provenance.revision
+            || current.provenance.asOfMs !== previous.provenance.asOfMs) return current;
+    }
     return catalog;
 }

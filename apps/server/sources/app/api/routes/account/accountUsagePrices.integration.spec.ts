@@ -1,6 +1,8 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Response as HttpResponse, fetch as httpFetch } from 'undici';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol';
+import { UsageModelPriceCatalogSchema } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
+import { USAGE_MODEL_PRICE_CACHE_KEY as cacheKey } from '@/app/usage/usageModelPriceCatalog';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
@@ -10,7 +12,6 @@ import { registerAccountUsageRoutes } from './registerAccountUsageRoutes';
 vi.mock('undici', async (importOriginal) => ({ ...await importOriginal<typeof import('undici')>(), fetch: vi.fn() }));
 vi.mock('node:dns/promises', () => ({ lookup: vi.fn(async () => [{ address: '185.199.108.133', family: 4 }]) }));
 
-const cacheKey = 'usage:model-price-catalog:v1';
 const rawCatalog = { 'catalog-model': { mode: 'chat', input_cost_per_token: 0.000002, output_cost_per_token: 0.000004 } };
 
 describe('Account Usage public model prices', () => {
@@ -85,6 +86,51 @@ describe('Account Usage public model prices', () => {
             expect(offline.json()).toMatchObject({ models: recovered.json().models, provenance: { origin: 'cached', fetchStatus: 'error' } });
             const read = await app.inject({ method: 'GET', url: '/v1/account/usage/prices', headers });
             expect(read.json()).toMatchObject({ models: recovered.json().models, provenance: { origin: 'cached', fetchStatus: 'error' } });
+        });
+    });
+
+    it.each(['failure', 'success'] as const)('keeps the successful catalog when the overlapping %s settles last', async (settlesLast) => {
+        const account = await db.account.create({ data: { publicKey: 'price-overlap' } });
+        await withAuthenticatedTestApp(registerAccountUsageRoutes, async (app) => {
+            const headers = { 'x-test-user-id': account.id };
+            const refresh = () => app.inject({ method: 'POST', url: '/v1/account/usage/prices/refresh', headers, payload: {} });
+            const response = (revision: string, inputRate: number) => new HttpResponse(JSON.stringify({
+                'catalog-model': { ...rawCatalog['catalog-model'], input_cost_per_token: inputRate },
+            }), { status: 200, headers: { etag: revision } });
+            vi.mocked(httpFetch).mockResolvedValueOnce(response('old', 0.000002));
+            const seeded = await refresh();
+            expect(seeded.statusCode).toBe(200);
+            expect(UsageModelPriceCatalogSchema.parse(seeded.json()).provenance.revision).toBe('old');
+
+            let entered!: () => void;
+            let settle!: (result: HttpResponse) => void;
+            const enteredFetch = new Promise<void>(resolve => { entered = resolve; });
+            const heldResponse = new Promise<HttpResponse>(resolve => { settle = resolve; });
+            const failure = new HttpResponse('{}', { status: 503 });
+            const success = response('new', 0.000005);
+            vi.mocked(httpFetch).mockImplementationOnce(() => {
+                entered();
+                return heldResponse;
+            }).mockResolvedValueOnce(settlesLast === 'failure' ? success : failure);
+            const delayed = refresh();
+            await enteredFetch;
+            try {
+                const first = await refresh();
+                expect(first.statusCode).toBe(200);
+                expect(UsageModelPriceCatalogSchema.parse(first.json()).provenance.revision)
+                    .toBe(settlesLast === 'failure' ? 'new' : 'old');
+            } finally {
+                settle(settlesLast === 'failure' ? failure : success);
+            }
+            const settled = await delayed;
+            const read = await app.inject({ method: 'GET', url: '/v1/account/usage/prices', headers });
+            for (const result of [read, settled]) {
+                expect(result.statusCode).toBe(200);
+                expect(UsageModelPriceCatalogSchema.parse(result.json())).toMatchObject({
+                    models: { 'catalog-model': { inputUsdPerMillion: 5 } },
+                    provenance: { fetchStatus: 'ready', revision: 'new' },
+                });
+            }
         });
     });
 });

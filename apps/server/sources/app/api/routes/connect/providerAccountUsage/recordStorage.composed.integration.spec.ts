@@ -841,7 +841,7 @@ describe("provider account usage record storage (integration)", () => {
         });
         const first = createUsageSnapshot({ fetchedAt: Date.now() - 3000 });
         const key = { accountId: account.id, recordId: first.recordId };
-        const subscription = { status: 'subscribed' as const, renewal: 'on' as const,
+        const subscription = { status: 'subscribed' as const, renewal: 'on' as 'on' | 'off',
             observedAtMs: first.fetchedAtMs, staleAfterMs: 60_000 };
         const write = async (value: typeof subscription, ciphertext: string) => {
             const snapshot = { ...first, subscription: value };
@@ -866,6 +866,19 @@ describe("provider account usage record storage (integration)", () => {
         expect((current?.snapshot?.subscription ?? current?.sealedPayload?.subscription)?.observedAtMs)
             .toBe(refreshed.observedAtMs);
         expect((await history()).entries.map(entry => entry.id)).toEqual([witness.id]);
+
+        // History IDs are opaque and can sort before their predecessors at the same clock.
+        await db.providerAccountUsageHistory.update({ where: { id: witness.id }, data: { id: 'zzzz-first' } });
+        const changed = { ...refreshed, renewal: 'off' as const, observedAtMs: refreshed.observedAtMs + 500 };
+        await expect(write(changed, 'changed-subscription-seal')).resolves.toBe('written');
+        const changedHistory = await history();
+        expect(changedHistory.entries).toHaveLength(2);
+        const resealed = { ...changed, observedAtMs: changed.observedAtMs + 500 };
+        await expect(write(resealed, 'resealed-changed-subscription')).resolves.toBe('written');
+        const afterReseal = await readProviderAccountUsageRecord(key);
+        expect((afterReseal?.snapshot?.subscription ?? afterReseal?.sealedPayload?.subscription)?.observedAtMs)
+            .toBe(resealed.observedAtMs);
+        expect((await history()).entries.map(entry => entry.id)).toEqual(changedHistory.entries.map(entry => entry.id));
     });
 
     it('publishes changed sealed subscription material at the same quota clock for an inclusive reread', async () => {

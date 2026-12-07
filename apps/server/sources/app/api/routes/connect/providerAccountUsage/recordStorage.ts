@@ -138,6 +138,7 @@ function sameProviderAccountUsageHistoryMaterial(next: UsageHistoryMaterial, pre
 async function retainParsedProviderAccountUsageHistory(
     parsed: ParsedProviderAccountUsageRecordWrite,
     client: Pick<TransactionClient, "providerAccountUsageHistory" | '$executeRaw'>,
+    previous?: StoredProviderAccountUsageRecord,
 ): Promise<boolean> {
     if (!hasConnectedServiceQuotaObservationTime(parsed.fetchedAt) || (!parsed.snapshot && !parsed.sealedPayload)) return false;
     const observedAt = new Date(parsed.fetchedAt);
@@ -148,7 +149,12 @@ async function retainParsedProviderAccountUsageHistory(
         orderBy: { id: "desc" },
         select: { payload: true },
     });
-    if (sameClock && sameProviderAccountUsageHistoryMaterial(parsed, parseHistoryRecord(sameClock.payload))) return false;
+    if (sameClock) {
+        // Opaque history IDs order pagination, while the CAS predecessor owns
+        // accepted material at this quota clock.
+        const accepted = previous && previous.fetchedAt === parsed.fetchedAt ? previous : parseHistoryRecord(sameClock.payload);
+        if (sameProviderAccountUsageHistoryMaterial(parsed, accepted)) return false;
+    }
     // Derived history metadata belongs only to the current record.
     const { pageProjection: _derived, daySummaryPendingDays: _pending, ...metadata } = parsed.metadata ?? {};
     const retained = { ...parsed, ...(parsed.metadata ? { metadata } : {}) };
@@ -431,13 +437,14 @@ export async function persistProviderAccountUsageObservation(
     raw: UpsertProviderAccountUsageRecordParams,
     guard: ProviderAccountUsageRecordCurrentGuard | null,
     client: ProviderAccountUsageRecordClient & Pick<TransactionClient, "providerAccountUsageHistory" | '$executeRaw'>,
+    previous?: StoredProviderAccountUsageRecord,
 ): Promise<{ historyChanged: boolean } | null> {
     const parsed = parseProviderAccountUsageRecordWrite(raw);
     const written = guard
         ? await updateParsedProviderAccountUsageRecordIfCurrent(parsed, guard, client)
         : await createParsedProviderAccountUsageRecordIfAbsent(parsed, client);
     if (!written) return null;
-    return { historyChanged: await retainParsedProviderAccountUsageHistory(parsed, client) };
+    return { historyChanged: await retainParsedProviderAccountUsageHistory(parsed, client, previous) };
 }
 
 /** Derived metadata shares the observation owner's complete persisted-parent CAS. */
