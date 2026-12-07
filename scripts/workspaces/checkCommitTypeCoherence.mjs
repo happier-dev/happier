@@ -664,7 +664,7 @@ export async function finalizeCommitTypeCoherence({ repo, checked, message, ref 
   if (!git.sliceOf(original.base, original.tree).length) throw new Error('Cannot finalize an empty packet');
   const { finalizeGatedCommit } = await import('./commitGate.mjs');
   const result = await finalizeGatedCommit({
-    repo, ref, label: 'checkCommitTypeCoherence', packet: original,
+    repo, ref, label: 'checkCommitTypeCoherence', packet: original, message,
     createCommit: ({ base, tree }) => {
       const sign = git.gitText(['config', '--bool', '--default=false', '--get', 'commit.gpgsign']).trim() === 'true';
       return git.git(['commit-tree', ...(sign ? ['-S'] : []), tree, '-p', base], { input: message, encoding: 'utf8' }).trim();

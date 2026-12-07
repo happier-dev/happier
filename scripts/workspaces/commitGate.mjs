@@ -5,6 +5,7 @@ import { availableParallelism } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { clearsWorkingDependencyInputDrift, RELOAD_DEPENDENCY_INPUTS } from '../../apps/stack/scripts/runtime/launch/reloadDependencyInputs.mjs';
+import { commitLane, commitMessageLane } from '../board/postBoardEntry.mjs';
 import { commitSourceSyntax } from './commitSourceSyntax.mjs';
 import { commitPluginManifests } from './commitPluginManifests.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from './commitLockfile.mjs';
@@ -390,6 +391,13 @@ function reportHold(repo, { refUpdateMs, publicationApplyMs, publicationChecksMs
 export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, createCommit, replayScratchRoot, message,
   candidate, dry = false }) {
   const git = gitIn(repo);
+  if (git(['rev-parse', '--symbolic-full-name', ref]).trim() === 'refs/heads/v0.3') {
+    const lane = commitMessageLane(git, message ?? '');
+    if (!lane || (candidate && commitLane(git, candidate) !== lane)) {
+      return { gate: { verdict: 'refused', check: 'commit lane', notes: [],
+        findings: ['Add one Lane: <board name> trailer to the commit message and freeze the candidate with that message.'] } };
+    }
+  }
   const arrival = Number(process.env.HAPPIER_COMMIT_GATE_ARRIVED_AT) || Date.now();
   assertCommitGateDisk(process.env, repo, replayScratchRoot, process.env.P03_GATE_CACHE);
   const gateClass = 'gate-entry-loads';

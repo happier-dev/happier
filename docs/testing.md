@@ -838,6 +838,11 @@ admission to judge the new exact tree. Each publishing writer advances the ref
 with one compare-and-swap. A refused or unavailable check leaves its packet
 unpublished. Runtime entry loads continue in the post-commit report.
 
+A packet publishing to `v0.3` must end its commit message with one Git trailer
+of the form `Lane: <board name>`. Use the lane's board sender name. The gate
+checks the frozen commit's trailer before queue admission, and the rolling
+reports use it to address failures attributed to that commit.
+
 On the controller, ordinary writers start
 preparation inside an arrival-ordered window. Its size uses available cores
 and memory, budgets 7 GiB per preparation from 568 controller samples, and

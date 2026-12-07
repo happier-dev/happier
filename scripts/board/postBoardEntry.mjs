@@ -451,10 +451,24 @@ async function replaceBoard(board, current, candidate, archived, mode, minimumBy
   }
 }
 
+function singleCommitLane(values) {
+  if (values.length !== 1) return undefined;
+  const lane = values[0].trim();
+  return lane && !/[,→—\p{Cc}\p{Zl}\p{Zp}]/u.test(lane) ? lane : undefined;
+}
+
+export function commitMessageLane(git, message) {
+  const values = [];
+  for (const trailer of git(['interpret-trailers', '--parse'], { input: message }).split('\n')) {
+    const match = /^Lane:(.*)$/iu.exec(trailer);
+    if (match) values.push(match[1]);
+  }
+  return singleCommitLane(values);
+}
+
 export function commitLane(git, commit) {
-  const lane = git(['show', '-s', '--format=%(trailers:key=Lane,valueonly,unfold,separator=%x00)', commit])
-    .split('\0').at(-1).trim();
-  return lane || undefined;
+  const values = git(['show', '-s', '--format=%(trailers:key=Lane,valueonly,unfold,separator=%x00)', commit]);
+  return singleCommitLane(values.split('\0'));
 }
 
 // Already-running report drainers spawn this writer for every publication.

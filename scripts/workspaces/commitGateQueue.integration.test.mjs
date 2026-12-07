@@ -232,6 +232,35 @@ test('an abandoned older ordinary ticket is reaped without blocking publication'
     await assert.rejects(access(abandoned), { code: 'ENOENT' });
   });
 
+test('v0.3 publication requires the exact candidate to carry its Lane trailer', async t => {
+  const { repo, git } = await writerFixture(t);
+  const base = git('rev-parse', 'HEAD');
+  const ref = 'refs/heads/v0.3';
+  git('update-ref', ref, base);
+  await writeFile(join(repo, 'notes.txt'), 'packet contents\n');
+  git('add', '--', 'notes.txt');
+  const tree = git('write-tree');
+  const patch = join(repo, 'packet.patch');
+  await writeFile(patch, git('diff', '--binary', base, tree) + '\n');
+  const messageFile = join(repo, 'message.txt');
+  const run = async (committedMessage, suppliedMessage = committedMessage) => {
+    const candidate = git('commit-tree', tree, '-p', base, '-m', committedMessage);
+    await writeFile(messageFile, suppliedMessage);
+    return spawnSync(process.execPath, [gate, `--candidate=${candidate}`, `--ref=${ref}`, `--packet=${patch}`,
+      `--message=${messageFile}`], { cwd: repo, encoding: 'utf8' });
+  };
+  const withoutLane = 'fix(tooling): publish fixture packet';
+  const withLane = withoutLane + '\n\nLane: Fixture Lane\n';
+  for (const result of [await run(withoutLane), await run(withoutLane, withLane)]) {
+    assert.equal(result.status, COMMIT_GATE_EXIT.refused, result.stderr);
+    assert.match(result.stderr, /Lane: <board name>/u);
+    assert.equal(git('rev-parse', ref), base);
+  }
+  const valid = await run(withLane);
+  assert.equal(valid.status, 0, valid.stderr);
+  assert.equal(git('show', '-s', '--format=%(trailers:key=Lane,valueonly)', ref), 'Fixture Lane');
+});
+
 for (const dependencySucceeds of [false, true]) {
   test(
     `a source packet waits to publish while an older dependency packet prepares (${dependencySucceeds ? 'reuses verdict for disjoint HEAD' : 'isolates failure'})`,
