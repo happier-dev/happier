@@ -64,6 +64,7 @@ function toWorkerAssignmentResponseFromV3(
       automationId: assignment.automationId,
       nextClaimAt: assignment.nextClaimAt,
       ...(assignment.executionRecipeVersion === undefined ? {} : { executionRecipeVersion: assignment.executionRecipeVersion }),
+      ...(assignment.hasBackupFreshnessTrigger === undefined ? {} : { hasBackupFreshnessTrigger: assignment.hasBackupFreshnessTrigger }),
     })),
     ...(response.directRunClaimDeadlines === undefined ? {} : { directRunClaimDeadlines: response.directRunClaimDeadlines }),
     settings: response.settings,

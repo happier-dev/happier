@@ -372,6 +372,41 @@ export function startAutomationWorker(params: {
     return countActiveStartRuns() < maxActiveRunsPerMachine;
   }
 
+  function countUnreleasedExecutions(): number {
+    let unreleased = 0;
+    for (const active of activeExecutions.values()) {
+      if (!active.materialWorkReleased) unreleased += 1;
+    }
+    return unreleased;
+  }
+
+  function countNonStartCapacityExecutions(): number {
+    let count = 0;
+    for (const active of activeExecutions.values()) {
+      if (!active.materialWorkReleased && !active.consumesStartCapacity) count += 1;
+    }
+    return count;
+  }
+
+  function hasClaimCapacity(): boolean {
+    if (hasExecutionCapacity()) {
+      return countUnreleasedExecutions() < maxActiveRunsPerMachine;
+    }
+    // At full start capacity, allow at most one non-start-capacity execution
+    // (an existing-Session write or one parked capacity waiter) so destination
+    // writes remain admissive without claiming unbounded queued backlogs.
+    return countNonStartCapacityExecutions() === 0;
+  }
+
+  function hasPendingQueuedWork(): boolean {
+    const nextClaimAt = getNextClaimAtMs();
+    return pendingQueuedWake
+      || pendingKnownQueuedRunIds.size > 0
+      || hasUnknownQueueDepth
+      || requesterWakes.size > 0
+      || (nextClaimAt !== null && nextClaimAt <= Date.now());
+  }
+
   async function acquireMachineStartCapacity(runId: string, controller: AbortController, signal: AbortSignal | undefined,
     onFull: (() => Promise<void>) | undefined): Promise<void> {
     const logPhase = (status: 'started' | 'completed') => logger.infoFile('[WORKFLOW] Run phase', {
@@ -389,6 +424,9 @@ export function startAutomationWorker(params: {
         if (hasExecutionCapacity()) {
           active.consumesStartCapacity = true;
           logPhase('completed');
+          if (!stopped && !claimInFlight && hasPendingQueuedWork() && hasClaimCapacity()) {
+            scheduleCapacityRefill('capacity-slot-acquired');
+          }
           return;
         }
         if (onFull) {
@@ -597,8 +635,12 @@ export function startAutomationWorker(params: {
                   knownFreshnessRecipeVersions.delete(id);
                   backupFreshnessAutomationIds.delete(id);
                 } else {
-                  if (definitionIds.has(id) || !knownFreshnessRecipeVersions.has(id)
-                    || knownFreshnessRecipeVersions.get(id) !== row.executionRecipeVersion) freshnessIds.push(id);
+                  if (row.hasBackupFreshnessTrigger === false) {
+                    backupFreshnessAutomationIds.delete(id);
+                  } else if (definitionIds.has(id) || !knownFreshnessRecipeVersions.has(id)
+                    || knownFreshnessRecipeVersions.get(id) !== row.executionRecipeVersion) {
+                    freshnessIds.push(id);
+                  }
                   knownFreshnessRecipeVersions.set(id, row.executionRecipeVersion);
                 }
               }
@@ -628,12 +670,16 @@ export function startAutomationWorker(params: {
             for (const assignment of response.assignments) {
               const isNewAssignment = !knownFreshnessRecipeVersions.has(assignment.automationId);
               const previousRecipeVersion = knownFreshnessRecipeVersions.get(assignment.automationId);
-              const changed = forceAllFreshness
-                || isNewAssignment
-                || previousRecipeVersion !== assignment.executionRecipeVersion
-                || definitionIds.has(assignment.automationId);
-              if (changed && !nextKnownRecipeVersions.has(assignment.automationId)) {
-                freshnessAutomationIds.push(assignment.automationId);
+              if (assignment.hasBackupFreshnessTrigger === false) {
+                backupFreshnessAutomationIds.delete(assignment.automationId);
+              } else {
+                const changed = forceAllFreshness
+                  || isNewAssignment
+                  || previousRecipeVersion !== assignment.executionRecipeVersion
+                  || definitionIds.has(assignment.automationId);
+                if (changed && !nextKnownRecipeVersions.has(assignment.automationId)) {
+                  freshnessAutomationIds.push(assignment.automationId);
+                }
               }
               nextKnownRecipeVersions.set(assignment.automationId, assignment.executionRecipeVersion);
             }
@@ -731,6 +777,9 @@ export function startAutomationWorker(params: {
 
       if (Date.now() < claimRetryAfter) {
         rescheduleClaim('retry-after');
+        return;
+      }
+      if (!hasClaimCapacity()) {
         return;
       }
       pendingQueuedWake = false;
@@ -883,7 +932,7 @@ export function startAutomationWorker(params: {
           // The map remains the claim/capacity authority.
           const active = activeExecutions.get(claimed.run.id);
           if (active?.controller === executionController) {
-            wasAtCapacity = wasAtCapacity || countActiveStartRuns() >= maxActiveRunsPerMachine;
+            wasAtCapacity = wasAtCapacity || !hasClaimCapacity();
             active.materialWorkReleased = true;
             active.consumesStartCapacity = false;
             wakeCapacityWaiters();
@@ -918,7 +967,7 @@ export function startAutomationWorker(params: {
           const active = activeExecutions.get(claimed.run.id);
           let releasedRequester = false;
           if (active?.controller === executionController) {
-            wasAtCapacity = wasAtCapacity || countActiveStartRuns() >= maxActiveRunsPerMachine;
+            wasAtCapacity = wasAtCapacity || !hasClaimCapacity();
             active.unsubscribeCoordinatorWork?.();
             activeExecutions.delete(claimed.run.id);
             publishActivity();
@@ -942,12 +991,13 @@ export function startAutomationWorker(params: {
           }
           if (!releasedRequester) await releaseClaimedScope?.();
           if (!stopped && !paused) {
-            if (wasAtCapacity || pendingQueuedWake || pendingKnownQueuedRunIds.size > 0 || hasUnknownQueueDepth) {
+            if ((wasAtCapacity || pendingQueuedWake || pendingKnownQueuedRunIds.size > 0 || hasUnknownQueueDepth || requesterWakes.size > 0)
+              && hasClaimCapacity()) {
               // This is the same bounded map's capacity continuation. The
               // server still chooses the next durable Run. A null claim backs
               // off only while an assignment remains due.
               scheduleCapacityRefill('run-settled-capacity-available');
-            } else {
+            } else if (hasClaimCapacity()) {
               rescheduleClaim('run-settled');
             }
           }
@@ -974,21 +1024,17 @@ export function startAutomationWorker(params: {
       releaseClaim();
 
       if (claimedRunStarted) {
-        const nextClaimAt = getNextClaimAtMs();
-        const hasMoreQueuedWork = pendingQueuedWake
-          || pendingKnownQueuedRunIds.size > 0
-          || hasUnknownQueueDepth
-          || requesterWakes.size > 0
-          || (nextClaimAt !== null && nextClaimAt <= Date.now());
-        if (hasMoreQueuedWork) {
+        if (hasPendingQueuedWork() && hasClaimCapacity()) {
           // Refill through the same map and claim timer after releasing request
-          // admission. At ordinary capacity the server filters this next claim
-          // to private Workflow recipes, whose accepted graph determines whether
-          // admission needs a start slot; no second scheduler or cap is introduced.
+          // admission, bounded by local claim capacity so parked runs never
+          // accumulate unbounded lease heartbeats.
           scheduleCapacityRefill('claimed-run-capacity-available');
-        } else {
+        } else if (hasClaimCapacity()) {
           rescheduleClaim('claimed-run-complete');
         }
+        return;
+      }
+      if (!hasClaimCapacity()) {
         return;
       }
       if (pendingQueuedWake) {

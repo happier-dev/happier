@@ -19,6 +19,7 @@ import {
 } from "./automationValidation";
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { admitAutomationDeploymentAssignmentsInTx } from './automationDeploymentEnvironment';
 import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
 import { readAutomationRunClaimEligibilityWhereInTx } from './automationRunClaimEligibility';
@@ -38,47 +39,66 @@ type AutomationAssignmentWakeRun = Readonly<{
     assignedToMachine?: boolean;
 }>;
 
-const automationAssignmentWakeRunSelect = {
-    originKind: true,
-    automationId: true,
-    triggerId: true,
-    causeKind: true,
-    causeTriggerKind: true,
-    state: true,
-    dueAt: true,
-    leaseExpiresAt: true,
-    executionDispatchState: true,
-} satisfies Prisma.AutomationRunSelect;
+const automationDaemonWakeAutomationScalarSelect = {
+    id: true,
+    name: true,
+    enabled: true,
+    targetType: true,
+    templateCiphertext: true,
+    templateVersion: true,
+    updatedAt: true,
+} satisfies Prisma.AutomationSelect;
 
 /**
- * The worker wake projection: exactly the scalar facts that decide a wake —
- * open-Run state and recipe version — with no unused trigger joins,
- * assignments, or trigger status state.
+ * Shallow discriminator for `executionRecipeVersion: 2 | null` on worker
+ * assignment projections. Preserves V2 plain/encrypted envelope and UTF-8
+ * byte-limit semantics without full Zod schema validation or canonical JSON
+ * re-serialization per daemon poll.
  */
-function automationDaemonWakeAutomationSelect(
-    machineId: string,
-    claimEligibility: Prisma.AutomationRunWhereInput | null,
-) {
-    return {
-        id: true, name: true, enabled: true,
-        targetType: true, templateCiphertext: true, templateVersion: true,
-        updatedAt: true,
-        runs: {
-            where: {
-                ...(claimEligibility ?? { id: { in: [] } }),
-                originKind: "automation",
-                automationId: { not: null },
-                causeKind: { not: null },
-            },
-            select: {
-                ...automationAssignmentWakeRunSelect,
-                assignments: {
-                    where: { machineId },
-                    select: { machineId: true },
-                },
-            },
-        },
-    } satisfies Prisma.AutomationSelect;
+export function readAutomationExecutionRecipeVersion(templateCiphertext: unknown): 2 | null {
+    if (typeof templateCiphertext !== "string" || templateCiphertext.length === 0) return null;
+    if (
+        templateCiphertext.length * 3 > MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES
+        && Buffer.byteLength(templateCiphertext, "utf8") > MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES
+    ) {
+        return null;
+    }
+    if (!templateCiphertext.includes('"v"') || !templateCiphertext.includes('"workflow"')) return null;
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(templateCiphertext);
+    } catch {
+        return null;
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const record = parsed as Record<string, unknown>;
+    if (
+        record.v !== 2
+        || typeof record.templateVersion !== "number"
+        || !Number.isInteger(record.templateVersion)
+        || record.templateVersion < 0
+        || record.triggerEvidence !== null
+    ) {
+        return null;
+    }
+    const workflow = record.workflow;
+    if (workflow === null || typeof workflow !== "object" || Array.isArray(workflow)) return null;
+    const envelope = workflow as Record<string, unknown>;
+    if (envelope.t === "plain") {
+        return envelope.v !== null && typeof envelope.v === "object" && !Array.isArray(envelope.v)
+            ? 2
+            : null;
+    }
+    if (envelope.t === "encrypted") {
+        return typeof envelope.c === "string" && envelope.c.length > 0 ? 2 : null;
+    }
+    return null;
+}
+
+function earlierDate(left: Date | null, right: Date | null): Date | null {
+    if (left === null) return right;
+    if (right === null) return left;
+    return left.getTime() < right.getTime() ? left : right;
 }
 
 /**
@@ -384,7 +404,18 @@ export async function listDaemonAssignments(params: {
 }) {
     const recipeFeaturePolicy = params.recipeFeaturePolicy ?? await resolveAutomationRecipeFeaturePolicy();
     const claimEligibility = await readAutomationRunClaimEligibilityWhereInTx(db, { ...params, recipeFeaturePolicy });
-    const [rows, admittedRunAssignments] = await Promise.all([
+    const baseEligibleRunWhere: Prisma.AutomationRunWhereInput | null = claimEligibility === null
+        ? null
+        : {
+            ...claimEligibility,
+            originKind: "automation",
+            automationId: params.automationId ?? { not: null },
+            causeKind: { not: null },
+            accountId: params.accountId,
+            assignments: { some: { machineId: params.machineId } },
+        };
+
+    const [rows, queuedRunAggregates, leasedRunAggregates] = await Promise.all([
         db.automationAssignment.findMany({
             where: {
                 machineId: params.machineId,
@@ -403,128 +434,121 @@ export async function listDaemonAssignments(params: {
                 priority: true,
                 updatedAt: true,
                 automation: {
-                    select: automationDaemonWakeAutomationSelect(params.machineId, claimEligibility),
+                    select: automationDaemonWakeAutomationScalarSelect,
                 },
             },
             orderBy: [{ priority: "desc" }, { updatedAt: "desc" }],
         }),
-        db.automationRunAssignment.findMany({
-            where: {
-                machineId: params.machineId,
-                run: {
-                    ...(claimEligibility ?? { id: { in: [] } }),
-                    originKind: "automation",
-                    automationId: params.automationId ?? { not: null },
-                    causeKind: { not: null },
-                    accountId: params.accountId,
+        baseEligibleRunWhere === null
+            ? Promise.resolve([])
+            : db.automationRun.groupBy({
+                by: ["automationId"],
+                where: {
+                    AND: [
+                        baseEligibleRunWhere,
+                        { state: "queued" },
+                    ],
                 },
-            },
-            select: {
-                machineId: true,
-                priority: true,
-                run: {
-                    select: {
-                        ...automationAssignmentWakeRunSelect,
-                        id: true,
-                        automationId: true,
-                        updatedAt: true,
-                    },
+                _min: { dueAt: true },
+            }),
+        baseEligibleRunWhere === null
+            ? Promise.resolve([])
+            : db.automationRun.groupBy({
+                by: ["automationId"],
+                where: {
+                    AND: [
+                        baseEligibleRunWhere,
+                        { state: { in: ["claimed", "running"] }, leaseExpiresAt: { not: null } },
+                    ],
                 },
-            },
-            orderBy: [{ priority: "desc" }, { runId: "asc" }],
-        }),
+                _min: { leaseExpiresAt: true },
+            }),
     ]);
 
-    const activeAssignments = rows
-        .map((row) => {
-            const runs: AutomationAssignmentWakeRun[] = row.automation.runs.map((run) => {
-                const state = projectAutomationRunState(run.state);
-                if (run.causeKind === null || state === null) {
-                    throw new Error("Stored Automation assignment Run has invalid origin correspondence");
-                }
-                return {
-                    ...run,
-                    state,
-                    causeKind: run.causeKind,
-                    assignedToMachine: run.assignments.length > 0,
-                };
-            });
-            return {
-                ...row,
-                automation: { ...row.automation, runs },
-                nextClaimAt: resolveAutomationAssignmentNextClaimAt({
-                    // Schedule cursors belong to server admission. Only its
-                    // admitted Run (and queued push) can wake a CLI claim.
-                    schedules: [],
-                    runs,
-                }),
-            };
-        });
-
-    const activeDefinitionIds = new Set(activeAssignments.map((row) => row.automation.id));
-    const frozenByAutomationId = new Map<string, typeof admittedRunAssignments>();
-    for (const assignment of admittedRunAssignments) {
-        if (
-            assignment.run.automationId === null
-            || assignment.run.causeKind === null
-            || projectAutomationRunState(assignment.run.state) === null
-        ) {
-            throw new Error("Stored Automation assignment Run has invalid origin correspondence");
-        }
-        if (activeDefinitionIds.has(assignment.run.automationId)) continue;
-        const group = frozenByAutomationId.get(assignment.run.automationId);
-        if (group) group.push(assignment);
-        else frozenByAutomationId.set(assignment.run.automationId, [assignment]);
+    const nextClaimAtByAutomationId = new Map<string, Date | null>();
+    const eligibleRunAutomationIds = new Set<string>();
+    for (const group of queuedRunAggregates) {
+        if (group.automationId === null) continue;
+        eligibleRunAutomationIds.add(group.automationId);
+        nextClaimAtByAutomationId.set(
+            group.automationId,
+            earlierDate(nextClaimAtByAutomationId.get(group.automationId) ?? null, group._min.dueAt ?? null),
+        );
+    }
+    for (const group of leasedRunAggregates) {
+        if (group.automationId === null) continue;
+        eligibleRunAutomationIds.add(group.automationId);
+        nextClaimAtByAutomationId.set(
+            group.automationId,
+            earlierDate(nextClaimAtByAutomationId.get(group.automationId) ?? null, group._min.leaseExpiresAt ?? null),
+        );
     }
 
+    const activeAssignments = rows.map((row) => ({
+        ...row,
+        nextClaimAt: nextClaimAtByAutomationId.get(row.automation.id) ?? null,
+    }));
+
+    const activeDefinitionIds = new Set(activeAssignments.map((row) => row.automation.id));
+    const frozenAutomationIds = [...eligibleRunAutomationIds].filter((id) => !activeDefinitionIds.has(id));
+
     // Frozen Run assignments survive definition disable/delete/reassignment.
-    // Fetch each remaining Automation wake projection exactly once; nesting
-    // that Automation's complete open-Run set under every assigned Run is
-    // O(N²).
-    const frozenAutomations = frozenByAutomationId.size === 0
+    // Fetch each remaining Automation scalar projection once plus a single
+    // representative run assignment per frozen Automation (never O(runs)).
+    const frozenAutomations = frozenAutomationIds.length === 0
         ? []
-        : await db.automation.findMany({
-            where: {
-                id: { in: [...frozenByAutomationId.keys()] },
-                accountId: params.accountId,
-            },
-            select: {
-                id: true, name: true, enabled: true,
-                targetType: true, templateCiphertext: true, templateVersion: true,
-                updatedAt: true,
-            },
-        });
+        : (await Promise.all(
+            portableQueryChunks({ values: frozenAutomationIds, bindingsPerValue: 1, fixedBindings: 1 }).map((ids) =>
+                db.automation.findMany({
+                    where: {
+                        id: { in: [...ids] },
+                        accountId: params.accountId,
+                    },
+                    select: automationDaemonWakeAutomationScalarSelect,
+                }),
+            ),
+        )).flat();
+
+    const frozenRepresentatives = frozenAutomations.length === 0 || baseEligibleRunWhere === null
+        ? []
+        : await Promise.all(frozenAutomations.map(async (automation) => ({
+            automation,
+            representative: await db.automationRunAssignment.findFirst({
+                where: {
+                    machineId: params.machineId,
+                    run: {
+                        AND: [
+                            baseEligibleRunWhere,
+                            { automationId: automation.id },
+                        ],
+                    },
+                },
+                select: {
+                    machineId: true,
+                    priority: true,
+                    run: {
+                        select: {
+                            id: true,
+                            automationId: true,
+                            updatedAt: true,
+                        },
+                    },
+                },
+                orderBy: [{ priority: "desc" }, { run: { updatedAt: "desc" } }, { runId: "asc" }],
+            }),
+        })));
+
     const admittedRunWakes: Array<(typeof activeAssignments)[number]> = [];
-    for (const automation of frozenAutomations) {
-        const assignments = frozenByAutomationId.get(automation.id) ?? [];
-        if (assignments.length === 0) continue;
-        const representative = assignments.reduce((best, candidate) => (
-            candidate.priority > best.priority
-            || (candidate.priority === best.priority
-                && candidate.run.updatedAt.getTime() > best.run.updatedAt.getTime())
-                ? candidate
-                : best
-        ));
-        const runs: AutomationAssignmentWakeRun[] = assignments.map((assignment) => {
-            const state = projectAutomationRunState(assignment.run.state);
-            if (assignment.run.causeKind === null || state === null) {
-                throw new Error("Stored Automation assignment Run has invalid origin correspondence");
-            }
-            return {
-                ...assignment.run,
-                state,
-                causeKind: assignment.run.causeKind,
-                assignedToMachine: true,
-            };
-        });
+    for (const { automation, representative } of frozenRepresentatives) {
+        if (!representative) continue;
         admittedRunWakes.push({
             id: representative.run.id,
             machineId: representative.machineId,
             enabled: true,
             priority: representative.priority,
             updatedAt: representative.run.updatedAt,
-            automation: { ...automation, runs },
-            nextClaimAt: resolveAutomationAssignmentNextClaimAt({ schedules: [], runs }),
+            automation,
+            nextClaimAt: nextClaimAtByAutomationId.get(automation.id) ?? null,
         });
     }
 
@@ -533,9 +557,49 @@ export async function listDaemonAssignments(params: {
         || right.updatedAt.getTime() - left.updatedAt.getTime()
         || left.id.localeCompare(right.id)
     ));
-    return assignments.map((assignment) => ({
-        ...assignment,
-        executionRecipeVersion: parseAutomationStoredWorkflowDefinitionRecipeV2(assignment.automation.templateCiphertext).kind === "available"
-            ? 2 as const : null,
-    }));
+
+    const recipeVersionByAutomationId = new Map<string, 2 | null>();
+    const scheduleCandidateAutomationIds: string[] = [];
+    for (const assignment of assignments) {
+        const automationId = assignment.automation.id;
+        if (!recipeVersionByAutomationId.has(automationId)) {
+            const version = readAutomationExecutionRecipeVersion(assignment.automation.templateCiphertext);
+            recipeVersionByAutomationId.set(automationId, version);
+            if (assignment.automation.enabled && version === 2) {
+                scheduleCandidateAutomationIds.push(automationId);
+            }
+        }
+    }
+
+    const scheduleTriggerAutomationIds = new Set<string>();
+    if (scheduleCandidateAutomationIds.length > 0) {
+        const triggerRows = (await Promise.all(
+            portableQueryChunks({ values: scheduleCandidateAutomationIds, bindingsPerValue: 1, fixedBindings: 3 }).map((ids) =>
+                db.automationTrigger.findMany({
+                    where: {
+                        automationId: { in: [...ids] },
+                        kind: "schedule",
+                        enabled: true,
+                        deletedAt: null,
+                    },
+                    select: { automationId: true },
+                    distinct: ["automationId"],
+                }),
+            ),
+        )).flat();
+        for (const trigger of triggerRows) {
+            scheduleTriggerAutomationIds.add(trigger.automationId);
+        }
+    }
+
+    return assignments.map((assignment) => {
+        const executionRecipeVersion = recipeVersionByAutomationId.get(assignment.automation.id) ?? null;
+        return {
+            ...assignment,
+            executionRecipeVersion,
+            hasBackupFreshnessTrigger: assignment.automation.enabled
+                && executionRecipeVersion === 2
+                && scheduleTriggerAutomationIds.has(assignment.automation.id),
+        };
+    });
 }

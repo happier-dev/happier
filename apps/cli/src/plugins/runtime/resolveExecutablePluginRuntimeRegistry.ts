@@ -7299,7 +7299,12 @@ export async function resolveExecutablePluginRuntimeRegistry(
             }
             if (deferredEagerStartupAutomationRefresh && consumerAssembly.isOccurrenceCurrent()) {
                 deferredEagerStartupAutomationRefresh = false;
-                void automationAssembly.refreshSourceDefinitions().catch((error: unknown) => {
+                void (async () => {
+                    await automationAssembly.refreshSourceDefinitions();
+                    if (consumerAssembly.isOccurrenceCurrent()) {
+                        await automationAssembly.replayMachinePresence();
+                    }
+                })().catch((error: unknown) => {
                     if (consumerAssembly.isOccurrenceCurrent()) {
                         logger.debug('[PLUGIN RUNTIME] Deferred eager automation source refresh failed', {
                             error: projectPluginFailureText(error),

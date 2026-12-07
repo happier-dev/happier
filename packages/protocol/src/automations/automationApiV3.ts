@@ -768,6 +768,8 @@ export const AutomationV3WorkerAssignmentSchema = lazyZodSchema(() => z.strictOb
   nextClaimAt: z.nullable(TIMESTAMP_SCHEMA),
   /** Current V3 projection; null or an older omitted field needs canonical reconciliation. */
   executionRecipeVersion: z.optional(z.nullable(z.literal(2))),
+  /** Server-owned signal whether this enabled workflow-v2 Automation has an enabled schedule trigger that may require backup-freshness observation. */
+  hasBackupFreshnessTrigger: z.optional(z.boolean()),
 }));
 export type AutomationV3WorkerAssignment = z.infer<typeof AutomationV3WorkerAssignmentSchema>;
 

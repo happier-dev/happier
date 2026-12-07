@@ -2391,7 +2391,7 @@ describe('automationWorker', () => {
       // before timing the capacity behavior. A shorter fixture polling deadline
       // must not race the actual settings/native startup boundary.
       await freshStartup;
-      await waitForCondition(() => (starts.length === budget && writes.length === 2 && ordinal > ids.length && stores[waiterIndex]!.rows().length > 0) || coordinationErrors.length > 0 || coordinationResults.length >= ids.length).catch(async error => {
+      await waitForCondition(() => (starts.length === budget && writes.length === 2 && ordinal >= ids.length && stores[waiterIndex]!.rows().length > 0) || coordinationErrors.length > 0 || coordinationResults.length >= ids.length).catch(async error => {
         const activity = await worker.liveWorkProducer.read();
         throw new Error(JSON.stringify({ claims, ordinal, starts: starts.length, writes, coordinationResults,
           httpObservations, activity: { coverage: activity.coverage,

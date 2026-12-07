@@ -792,6 +792,7 @@ export function registerAutomationV3Routes(
             automationId: assignment.automation.id,
             nextClaimAt: assignment.nextClaimAt?.getTime() ?? null,
             executionRecipeVersion: assignment.executionRecipeVersion,
+            hasBackupFreshnessTrigger: assignment.hasBackupFreshnessTrigger,
         })));
         if (automationId !== undefined) {
             return { assignments: await readAssignments() } satisfies z.infer<typeof AutomationV3WorkerExactAssignmentsResponseSchema>;

@@ -100,6 +100,8 @@ export type AutomationWorkerAssignmentsResponse = Readonly<{
     nextClaimAt: number | null;
     /** Null/omission is unclassified, not a claim that the stored recipe is legacy. */
     executionRecipeVersion?: 2 | null;
+    /** False skips startup/reconnect backup-freshness probes when no enabled schedule trigger exists. */
+    hasBackupFreshnessTrigger?: boolean;
   }>;
   /** Current server-owned execution capacity. */
   settings: Readonly<{

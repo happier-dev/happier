@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const dbMocks = vi.hoisted(() => ({
     definitionAssignments: vi.fn(),
     runAssignments: vi.fn(),
+    runAssignmentFirst: vi.fn(),
     automations: vi.fn(),
     triggers: vi.fn(),
     latestScheduledOccurrences: vi.fn(),
@@ -13,7 +14,7 @@ vi.mock("@/storage/db", () => ({
     db: {
         $queryRaw: vi.fn(async () => []),
         automationAssignment: { findMany: dbMocks.definitionAssignments },
-        automationRunAssignment: { findMany: dbMocks.runAssignments },
+        automationRunAssignment: { findMany: dbMocks.runAssignments, findFirst: dbMocks.runAssignmentFirst },
         automation: { findMany: dbMocks.automations },
         automationTrigger: { findMany: dbMocks.triggers },
         automationRun: { groupBy: dbMocks.latestScheduledOccurrences, findMany: dbMocks.scheduledRuns },
@@ -33,6 +34,7 @@ describe("resolveAutomationAssignmentNextClaimAt", () => {
         vi.clearAllMocks();
         dbMocks.definitionAssignments.mockResolvedValue([]);
         dbMocks.runAssignments.mockResolvedValue([]);
+        dbMocks.runAssignmentFirst.mockResolvedValue(null);
         dbMocks.automations.mockResolvedValue([]);
         dbMocks.triggers.mockResolvedValue([]);
         dbMocks.latestScheduledOccurrences.mockResolvedValue([]);
@@ -273,8 +275,10 @@ describe("resolveAutomationAssignmentNextClaimAt", () => {
             templateCiphertext: kind === "workflow" ? JSON.stringify(createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Work" })) : "{}",
             templateVersion: 1, lastRunAt: null, updatedAt: now, triggers: [], runs: [] };
         dbMocks.definitionAssignments.mockResolvedValue([{ id: "assignment-current", machineId: "machine-1", enabled: true, priority: 0, updatedAt: now, automation }]);
-        dbMocks.runAssignments.mockResolvedValue([{ machineId: "machine-1", priority: 0, run: { id: "run-frozen", automationId: "automation-frozen", updatedAt: now,
-            triggerId: null, causeKind: "manual", causeTriggerKind: null, state: "queued", dueAt: now, leaseExpiresAt: null, executionDispatchState: null } }]);
+        dbMocks.latestScheduledOccurrences.mockImplementation(async (args: { _min?: { dueAt?: boolean } }) => (
+            args._min?.dueAt ? [{ automationId: "automation-frozen", _min: { dueAt: now } }] : []
+        ));
+        dbMocks.runAssignmentFirst.mockResolvedValue({ machineId: "machine-1", priority: 0, run: { id: "run-frozen", automationId: "automation-frozen", updatedAt: now } });
         dbMocks.automations.mockResolvedValue([{ ...automation, id: "automation-frozen", enabled: false }]);
         const rows = await listDaemonAssignments({ accountId: "account-1", machineId: "machine-1",
             recipeFeaturePolicy: { workflowsEnabled: true } });
@@ -284,40 +288,18 @@ describe("resolveAutomationAssignmentNextClaimAt", () => {
 
     it("loads each frozen Run's Automation projection once without nesting its complete open-Run set", async () => {
         const dueAt = new Date("2026-08-10T12:01:00.000Z");
-        dbMocks.runAssignments.mockResolvedValue([
-            {
-                machineId: "machine-1",
-                priority: 2,
-                run: {
-                    id: "run-1",
-                    automationId: "automation-1",
-                    updatedAt: dueAt,
-                    triggerId: null,
-                    causeKind: "manual",
-                    causeTriggerKind: null,
-                    state: "queued",
-                    dueAt,
-                    leaseExpiresAt: null,
-                    executionDispatchState: null,
-                },
+        dbMocks.latestScheduledOccurrences.mockImplementation(async (args: { _min?: { dueAt?: boolean } }) => (
+            args._min?.dueAt ? [{ automationId: "automation-1", _min: { dueAt } }] : []
+        ));
+        dbMocks.runAssignmentFirst.mockResolvedValue({
+            machineId: "machine-1",
+            priority: 2,
+            run: {
+                id: "run-1",
+                automationId: "automation-1",
+                updatedAt: dueAt,
             },
-            {
-                machineId: "machine-1",
-                priority: 1,
-                run: {
-                    id: "run-2",
-                    automationId: "automation-1",
-                    updatedAt: new Date(dueAt.getTime() + 1),
-                    triggerId: null,
-                    causeKind: "manual",
-                    causeTriggerKind: null,
-                    state: "queued",
-                    dueAt: new Date(dueAt.getTime() + 1),
-                    leaseExpiresAt: null,
-                    executionDispatchState: null,
-                },
-            },
-        ]);
+        });
         dbMocks.automations.mockResolvedValue([{
             id: "automation-1",
             accountId: "account-1",
@@ -345,11 +327,12 @@ describe("resolveAutomationAssignmentNextClaimAt", () => {
             }),
         ]);
 
-        const runQuery = dbMocks.runAssignments.mock.calls[0]?.[0];
+        const runQuery = dbMocks.runAssignmentFirst.mock.calls[0]?.[0];
         expect(runQuery.select.run.select).toEqual(expect.objectContaining({
             automationId: true,
         }));
         expect(runQuery.select.run.select).not.toHaveProperty("automation");
+        expect(dbMocks.runAssignments).not.toHaveBeenCalled();
         expect(dbMocks.automations).toHaveBeenCalledTimes(1);
         expect(dbMocks.automations).toHaveBeenCalledWith(expect.objectContaining({
             where: { id: { in: ["automation-1"] }, accountId: "account-1" },
@@ -376,22 +359,18 @@ describe("resolveAutomationAssignmentNextClaimAt", () => {
                 runs: [],
             },
         }]);
-        dbMocks.runAssignments.mockResolvedValue([{
+        dbMocks.latestScheduledOccurrences.mockImplementation(async (args: { _min?: { dueAt?: boolean } }) => (
+            args._min?.dueAt ? [{ automationId: "automation-frozen", _min: { dueAt } }] : []
+        ));
+        dbMocks.runAssignmentFirst.mockResolvedValue({
             machineId: "machine-1",
             priority: 0,
             run: {
                 id: "run-frozen",
                 automationId: "automation-frozen",
                 updatedAt: dueAt,
-                triggerId: null,
-                causeKind: "manual",
-                causeTriggerKind: null,
-                state: "queued",
-                dueAt,
-                leaseExpiresAt: null,
-                executionDispatchState: null,
             },
-        }]);
+        });
         dbMocks.automations.mockResolvedValue([{
             id: "automation-frozen",
             name: "Frozen",
