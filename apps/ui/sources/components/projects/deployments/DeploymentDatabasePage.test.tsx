@@ -801,6 +801,47 @@ async function renderDatabase(
 }
 
 describe('Environment → Database → Private console', () => {
+  it('aborts the outstanding Restore inventory request when the picker closes', async () => {
+    let readCount = 0;
+    const firstStarted = createDeferred<void>();
+    const firstRead = createDeferred<InventoryRefusal>();
+    const retryStarted = createDeferred<AbortSignal | null | undefined>();
+    const retryRead = createDeferred<null>();
+    const view = await renderDatabase({
+      restore: async () => { throw new Error('Restore must not run during inventory'); },
+      answers: { inventoryBeforeRead: signal => {
+        readCount += 1;
+        if (readCount === 1) {
+          firstStarted.resolve();
+          return firstRead.promise;
+        }
+        retryStarted.resolve(signal);
+        return retryRead.promise;
+      } },
+    });
+    const picker = 'project-deployments.restore';
+    try {
+      expect(await view.settle(`${page}.restore`)).not.toBeNull();
+      await firstStarted.promise;
+      await view.screen.pressByTestIdAsync(`${page}.restore`);
+      expect(await view.settle(`${picker}.choices.loading`)).not.toBeNull();
+      await act(async () => firstRead.resolve('repository_password_incorrect'));
+      expect(await view.settle(`${picker}.choices.failed`)).not.toBeNull();
+      expect(readCount).toBe(1);
+      await view.screen.pressByTestIdAsync(`${picker}.choices.failed-action`);
+      const signal = await retryStarted.promise;
+      expect(view.screen.findByTestId(`${picker}.choices.loading`)).not.toBeNull();
+      expect(signal?.aborted).toBe(false);
+      await view.screen.pressByTestIdAsync(`${picker}.cancel`);
+      expect(view.screen.findByTestId(`${picker}.choices.loading`)).toBeNull();
+      expect(signal?.aborted).toBe(true);
+    } finally {
+      firstRead.resolve('repository_password_incorrect');
+      retryRead.resolve(null);
+      await view.dispose();
+    }
+  });
+
   it('shares the active inventory read between Database and Restore and retries only on request', async () => {
     let readCount = 0;
     let startRead!: () => void;
@@ -838,6 +879,35 @@ describe('Environment → Database → Private console', () => {
       expect(readCount).toBe(2);
     } finally {
       finishRead('repository_password_incorrect');
+      await view.dispose();
+    }
+  });
+
+  it('reuses settled Database backup inventory when opening Restore instead of reading inventory twice', async () => {
+    let readCount = 0;
+    const view = await renderDatabase({
+      restore: async () => { throw new Error('Restore must not run during inventory'); },
+      answers: {
+        inventoryBeforeRead: () => {
+          readCount += 1;
+          return null;
+        },
+      },
+    });
+    const picker = 'project-deployments.restore';
+    try {
+      expect(await view.settle(`${page}.restore`)).not.toBeNull();
+      await waitForHomeGovernance(() => {
+        const strip = view.screen.findAllByProps({ testID: `${page}.facts.strip` })[0];
+        const facts = (strip?.props.facts as readonly { key: string; value: string }[] | undefined) ?? [];
+        expect(facts.find(fact => fact.key === 'restorePoints')?.value).toBe('2');
+      });
+      expect(readCount).toBe(1);
+      await view.screen.pressByTestIdAsync(`${page}.restore`);
+      expect(await view.settle(`${picker}.choice.${snapshotId}`)).not.toBeNull();
+      expect(await view.settle(`${picker}.choice.${'f'.repeat(64)}`)).not.toBeNull();
+      expect(readCount).toBe(1);
+    } finally {
       await view.dispose();
     }
   });

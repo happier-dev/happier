@@ -427,15 +427,11 @@ export function DeploymentDatabasePage(
     snapshotId: retainedBackup.restoreBackupId, takenAtMs: retainedBackup.takenAtMs, kind: 'beforeMigration',
     restore: { backup: retainedBackup, operands: restoreOperands },
   } : null;
-  // The restore points are the destination's inventory, read when the sheet opens. A deploy's pre-migration capture
-  // restores through its receipt; any other retained run's snapshot names its run (`backupOperationId`, T2-DATA 16:06).
-  const loadChoices = actions && factsInput && target && activeId && database.kind === 'selfHosted' ? async (): Promise<readonly DeploymentRestoreChoice[]> => {
-    const inventory = await actions.backupInventory(factsInput);
-    const dump = backupConfiguration?.sources.find((source) => source.kind === 'dump' && source.service === database.data.service);
-    return deploymentBackupCaptureChoices({ inventory, target, deploymentId: activeId,
-      sourceId: dump?.sourceId ?? null, backupSources: backupConfiguration?.sources,
-      service: database.data.service, database: retainedBackup?.service === database.data.service ? retainedBackup.database : '', retainedChoice });
-  } : null;
+  // Reuse the Database page's settled inventory on initial open; fall back to a live cancellable read when
+  // unavailable, reloading, or retried. A deploy's pre-migration capture restores through its receipt; any
+  // other retained run's snapshot names its run (`backupOperationId`, T2-DATA 16:06).
+  const retainedInventory = backup.inventory;
+  const canLoadChoices = Boolean(actions && factsInput && target && activeId && database.kind === 'selfHosted');
   const uploadDatabase = database.kind === 'selfHosted'
     ? deploymentRestoreDatabaseUploadDestination(database.data.service, database.data.engine, retainedBackup)
     : null;
@@ -448,17 +444,29 @@ export function DeploymentDatabasePage(
   const uploadTarget: DeploymentRestoreSheetInput['uploadTarget'] = lifetime && target && activeId && uploadDestinations.length
     ? { scope: lifetime.scope, operands: { ...target, deploymentId: activeId }, destinations: uploadDestinations } : undefined;
   const restoreMachineId = restoreOperands?.machineId ?? target?.machineId ?? null;
-  const openRestore = restoreAction && loadChoices && restoreMachineId ? () => showDeploymentRestoreSheet({
-    serverId: detail.environment.serverId,
-    name: detail.content?.name ?? title,
-    machine: machineName(restoreMachineId),
-    loadChoices,
-    ...(retainedChoice ? { fallbackChoice: retainedChoice } : {}),
-    ...(uploadTarget ? { uploadTarget } : {}),
-    restore: restoreAction,
-    onApproval: props.review.request,
-    ...(props.review.openRecovery ? { onOpenRegistryCredentials: () => props.review.openRecovery?.('registryCredentials') } : {}),
-  }) : null;
+  const openRestore = restoreAction && canLoadChoices && actions && factsInput && target && activeId && database.kind === 'selfHosted' && restoreMachineId ? () => {
+    let canReuseRetained = true;
+    const loadChoices = async (signal: AbortSignal): Promise<readonly DeploymentRestoreChoice[]> => {
+      const inventory = canReuseRetained && retainedInventory
+        ? (canReuseRetained = false, retainedInventory)
+        : await actions.backupInventory(factsInput, { signal });
+      const dump = backupConfiguration?.sources.find((source) => source.kind === 'dump' && source.service === database.data.service);
+      return deploymentBackupCaptureChoices({ inventory, target, deploymentId: activeId,
+        sourceId: dump?.sourceId ?? null, backupSources: backupConfiguration?.sources,
+        service: database.data.service, database: retainedBackup?.service === database.data.service ? retainedBackup.database : '', retainedChoice });
+    };
+    showDeploymentRestoreSheet({
+      serverId: detail.environment.serverId,
+      name: detail.content?.name ?? title,
+      machine: machineName(restoreMachineId),
+      loadChoices,
+      ...(retainedChoice ? { fallbackChoice: retainedChoice } : {}),
+      ...(uploadTarget ? { uploadTarget } : {}),
+      restore: restoreAction,
+      onApproval: props.review.request,
+      ...(props.review.openRecovery ? { onOpenRegistryCredentials: () => props.review.openRecovery?.('registryCredentials') } : {}),
+    });
+  } : null;
 
   const lastGood = ready?.history?.lastSuccessfulBackup ?? null;
   // The data-service owner resolves identity; a failed or pending read keeps the shared section in place.

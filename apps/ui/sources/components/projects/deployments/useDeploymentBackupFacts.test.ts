@@ -33,7 +33,7 @@ it('counts only currently kept database snapshots, including captures whose rece
   let snapshots = [snapshot('a', 'database'), snapshot('b', 'database'), snapshot('c', 'other-database')];
   let unavailable = false;
   let reads = 0;
-  const held = createDeferred<void>();
+  let held = createDeferred<void>();
   await answerExternalActionAccountForHome(homes, serverId, { machineId: input.machineId,
     installationId: input.installationId, actionId: 'deployments.backups.inventory', tokenEpoch: 0,
     execute: async () => {
@@ -55,20 +55,28 @@ it('counts only currently kept database snapshots, including captures whose rece
     expect(hook.getCurrent().facts).toMatchObject({ status: 'loading' });
     await act(async () => held.resolve());
     await vi.waitFor(() => expect(hook.getCurrent().facts).toMatchObject({ status: 'ready', restorePoints: { status: 'ready', count: 2 } }));
+    expect(hook.getCurrent().inventory?.snapshots).toHaveLength(3);
     expect(reads).toBe(1);
     await hook.rerender(true);
     expect(reads).toBe(1);
     // Native prune/deletion changes inventory; retained receipt history remains unchanged.
+    // While reload is in-flight, retained inventory is invalidated so Restore never reuses stale snapshots.
     snapshots = [snapshot('b', 'database'), snapshot('c', 'other-database')];
+    held = createDeferred<void>();
     await act(async () => hook.getCurrent().reload());
+    expect(hook.getCurrent().inventory).toBeNull();
+    await act(async () => held.resolve());
     await vi.waitFor(() => expect(hook.getCurrent().facts).toMatchObject({ restorePoints: { status: 'ready', count: 1 } }));
+    expect(hook.getCurrent().inventory?.snapshots).toHaveLength(2);
     unavailable = true;
     await act(async () => hook.getCurrent().reload());
     await vi.waitFor(() => expect(hook.getCurrent().facts).toMatchObject({ restorePoints: { status: 'unavailable' } }));
+    expect(hook.getCurrent().inventory).toBeNull();
     unavailable = false;
     snapshots = [];
     await act(async () => hook.getCurrent().reload());
     await vi.waitFor(() => expect(hook.getCurrent().facts).toMatchObject({ restorePoints: { status: 'ready', count: 0 } }));
+    expect(hook.getCurrent().inventory?.snapshots).toHaveLength(0);
     expect(reads).toBe(4);
   } finally { await hook.unmount(); account.dispose(); }
 });

@@ -862,11 +862,22 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     if (scopedController && scopedController.controller.machineId !== params.machineId) return failure('target_not_local');
     // Stream I/O on an admitted PTY carries no review; Home re-admits each own-Machine RPC.
     // Open/restart/close/list keep their requester invocation's Home custody.
+    // Settled own-Machine targets reuse `readCurrentOwnActionMachine` (one owner for that read)
+    // when complete ready custody is already present; live `/execution-authorization` remains
+    // Home's authority and foreign/unknown/incomplete targets still read fresh from Home.
     const ownTargetIncumbent = params.foreignTargetOnly === true
         && isMachineTerminalStreamActionIdV1(params.actionId);
     const reviewedInvocation = params.invocation !== undefined && !ownTargetIncumbent;
-    const currentOwnRow = !telemetryRead && !buildLogInstallationId && !scopedController && !finite && !runtimeDemand && !reviewedInvocation && !retainedResource
+    const settledOwnRow = !telemetryRead && !buildLogInstallationId && !scopedController && !finite && !runtimeDemand && !retainedResource
         ? readCurrentOwnActionMachine(account, params.machineId) : null;
+    const currentOwnRow = settledOwnRow && (!reviewedInvocation || (
+        settledOwnRow.kind === 'persistent'
+        && settledOwnRow.revokedAt === null
+        && settledOwnRow.replacedByMachineId === null
+        && settledOwnRow.access?.accessState === 'ready'
+        && Boolean(settledOwnRow.installationId)
+        && settledOwnRow.installationPublicKey !== null
+    )) ? settledOwnRow : null;
     const homeRead = telemetryRead || buildLogInstallationId || scopedController || currentOwnRow ? null
         : await readActionMachineAtHome(account, params.machineId, params.signal);
     const row = currentOwnRow ?? homeRead?.row ?? null;

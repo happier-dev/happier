@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { DeploymentBackupHistoryResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
+import type { DeploymentBackupInventoryResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import type { createDeploymentActions } from './deploymentActions';
 
 type MissedSchedule = Readonly<{ triggerId: string; dueAt: number; lastRunAt: number | null }>;
@@ -25,8 +26,14 @@ export function useDeploymentBackupFacts(
   { includeMissedSchedules = true }: Readonly<{ includeMissedSchedules?: boolean }> = {},
 ) {
   const key = input ? JSON.stringify([input, restorePointSourceIds, includeMissedSchedules]) : null;
-  const [settled, setSettled] = React.useState<{ key: string | null; actions: typeof actions; facts: DeploymentBackupFacts }>({
-    key: null, actions: null, facts: LOADING_FACTS,
+  const [settled, setSettled] = React.useState<{
+    key: string | null;
+    actions: typeof actions;
+    generation: number;
+    facts: DeploymentBackupFacts;
+    inventory: DeploymentBackupInventoryResultV1 | null;
+  }>({
+    key: null, actions: null, generation: -1, facts: LOADING_FACTS, inventory: null,
   });
   const [generation, setGeneration] = React.useState(0);
   React.useEffect(() => {
@@ -39,26 +46,45 @@ export function useDeploymentBackupFacts(
       if (!live) return;
       if (history.status === 'rejected' && (missed.status === 'rejected' || missed.value === null)
         && (inventory.status === 'rejected' || inventory.value === null)) {
-        setSettled({ key, actions, facts: { status: 'unavailable' } });
+        setSettled({ key, actions, generation, facts: { status: 'unavailable' }, inventory: null });
         return;
       }
+      const retainedInventory = restorePointSourceIds !== null && inventory.status === 'fulfilled'
+        ? inventory.value
+        : null;
       let restorePoints: DeploymentBackupRestorePointCount | null = null;
       if (restorePointSourceIds !== null) {
         const sources = new Set(restorePointSourceIds);
-        restorePoints = inventory.status === 'fulfilled' && inventory.value !== null
-          ? { status: 'ready', count: inventory.value.snapshots.reduce((count, row) =>
+        restorePoints = retainedInventory !== null
+          ? { status: 'ready', count: retainedInventory.snapshots.reduce((count, row) =>
             count + (row.source && sources.has(row.source.sourceId) ? 1 : 0), 0) }
           : { status: 'unavailable' };
       }
-      setSettled({ key, actions, facts: { status: 'ready', history: history.status === 'fulfilled' ? history.value : null,
-        missed: missed.status === 'fulfilled' ? missed.value ?? NO_MISSED : NO_MISSED, restorePoints } });
+      setSettled({
+        key,
+        actions,
+        generation,
+        facts: {
+          status: 'ready',
+          history: history.status === 'fulfilled' ? history.value : null,
+          missed: missed.status === 'fulfilled' ? missed.value ?? NO_MISSED : NO_MISSED,
+          restorePoints,
+        },
+        inventory: retainedInventory,
+      });
     });
     return () => { live = false; };
     // Parsed operands and source IDs may be rebuilt by callers; their serialized values own this read's identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [actions, key, presented, generation]);
   const reload = React.useCallback(() => setGeneration(value => value + 1), []);
-  return { facts: input ? settled.key === key && settled.actions === actions ? settled.facts : LOADING_FACTS : null, reload };
+  const current = input !== null && settled.key === key && settled.actions === actions;
+  return {
+    facts: input ? (current ? settled.facts : LOADING_FACTS) : null,
+    // Invalidate retained inventory while a reload is in-flight so Restore never reuses pre-refresh snapshots.
+    inventory: current && settled.generation === generation ? settled.inventory : null,
+    reload,
+  };
 }
 
 /** What the facts say needs the person: an overdue unstarted run first, then a latest backup that failed. */
