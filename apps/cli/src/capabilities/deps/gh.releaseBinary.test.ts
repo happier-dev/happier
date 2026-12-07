@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -149,5 +149,33 @@ describe('gh release-binary installer', () => {
 
     await expect(installGh()).resolves.toEqual(expect.objectContaining({ ok: true }));
     await expect(readFile(ghBinPath(), 'utf8')).resolves.toContain('gh');
+  });
+
+  it('refuses a GitHub CLI release asset without a published digest', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-gh-install-digest-home-'));
+    tempDirs.add(home);
+    envScope.patch({ HAPPIER_HOME_DIR: home });
+
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url !== 'https://api.github.com/repos/cli/cli/releases/latest') {
+        throw new Error(`Unexpected fetch URL: ${url}`);
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          tag_name: 'v2.90.0',
+          assets: [{ name: currentGhAssetName(), browser_download_url: 'https://example.test/gh.zip' }],
+        }),
+      } as Response;
+    }));
+
+    const { ghBinPath, installGh } = await import('./gh');
+
+    await expect(installGh()).resolves.toEqual(expect.objectContaining({
+      ok: false,
+      errorMessage: expect.stringMatching(/missing a required digest/i),
+    }));
+    await expect(stat(ghBinPath())).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });

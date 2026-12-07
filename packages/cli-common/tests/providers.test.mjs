@@ -1064,8 +1064,9 @@ test('installProviderCli installs managed github-release CLIs into the managed p
     assert.equal(result.plan.installMode, 'github_release_binary');
     assert.equal(downloadedArchivePath?.startsWith(expectedScratchRoot), true);
     assert.deepEqual(receivedArchiveExtractionLimits, {
-      maxFileBytes: 384 * 1024 * 1024,
-      maxExpandedBytes: 384 * 1024 * 1024,
+      maxArchiveBytes: null,
+      maxFileBytes: null,
+      maxExpandedBytes: null,
     });
     assert.equal(receivedArchiveEntries.some((entry) => entry.archivePath.includes('codex-code-mode-host')), true);
 

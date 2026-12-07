@@ -12,7 +12,7 @@ type GitHubReleasePayload = Readonly<{
 export type GhReleaseAsset = Readonly<{
   name: string;
   url: string;
-  digest: string | null;
+  digest: string;
   tag: string | null;
   version: string | null;
 }>;
@@ -78,11 +78,12 @@ export function resolveGhReleaseAsset(release: unknown): GhReleaseAsset {
   if (!selected) {
     throw new Error(`No gh release asset found for ${target.platform}/${target.arch}`);
   }
+  if (!selected.digest) throw new Error(`${selected.name} release asset is missing a required digest`);
 
   return {
     name: selected.name,
     url: selected.browser_download_url,
-    digest: selected.digest ?? null,
+    digest: selected.digest,
     tag,
     version,
   };

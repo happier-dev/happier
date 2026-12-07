@@ -126,6 +126,49 @@ describe('codexAcp release-binary installer', () => {
     );
   });
 
+  it('refuses a release asset without a published digest', async () => {
+    if (!ORIGINAL_PLATFORM_DESCRIPTOR || !ORIGINAL_ARCH_DESCRIPTOR) {
+      throw new Error('Expected process.platform/process.arch to be configurable for this test');
+    }
+    Object.defineProperty(process, 'platform', { ...ORIGINAL_PLATFORM_DESCRIPTOR, value: 'darwin' });
+    Object.defineProperty(process, 'arch', { ...ORIGINAL_ARCH_DESCRIPTOR, value: 'arm64' });
+
+    const home = await mkdtemp(join(tmpdir(), 'happier-codex-acp-home-digest-'));
+    tempDirs.add(home);
+    process.env.HAPPIER_HOME_DIR = home;
+
+    let digest: string | undefined;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url !== 'https://api.github.com/repos/zed-industries/codex-acp/releases/latest') {
+        throw new Error(`Unexpected fetch URL: ${url}`);
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          tag_name: 'v0.9.5',
+          assets: [{
+            name: 'codex-acp-0.9.5-aarch64-apple-darwin.tar.gz',
+            browser_download_url: 'https://github.com/zed-industries/codex-acp/releases/download/v0.9.5/codex-acp-0.9.5-aarch64-apple-darwin.tar.gz',
+            ...(digest ? { digest } : {}),
+          }],
+        }),
+      } as Response;
+    }));
+
+    const { codexAcpBinPath, installCodexAcp } = await import('./codexAcp');
+
+    await expect(installCodexAcp()).resolves.toEqual(expect.objectContaining({
+      ok: false,
+      errorMessage: expect.stringMatching(/missing a required digest/i),
+    }));
+    await expect(stat(codexAcpBinPath())).rejects.toMatchObject({ code: 'ENOENT' });
+
+    digest = 'sha256:mock';
+    await expect(installCodexAcp()).resolves.toEqual(expect.objectContaining({ ok: true }));
+    await expect(readFile(codexAcpBinPath(), 'utf8')).resolves.toContain('codex-acp');
+  });
+
   it('uses the managed windows executable path and latest release lookup', async () => {
     if (!ORIGINAL_PLATFORM_DESCRIPTOR || !ORIGINAL_ARCH_DESCRIPTOR) {
       throw new Error('Expected process.platform/process.arch to be configurable for this test');

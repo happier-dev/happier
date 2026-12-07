@@ -11,7 +11,10 @@ import type {
 } from '@happier-dev/agents';
 import { getProviderCliRuntimeSpec } from '@happier-dev/agents';
 import { fetchGitHubLatestRelease } from '@happier-dev/release-runtime';
-import { ArchiveExpandedByteLimitError } from '@happier-dev/release-runtime/archiveExtraction';
+import {
+  ArchiveExpandedByteLimitError,
+  DIGEST_VERIFIED_ARCHIVE_EXTRACTION_LIMITS,
+} from '@happier-dev/release-runtime/archiveExtraction';
 
 import { withWorkspaceBundleLock } from '../../workspaceBundleLock.mjs';
 
@@ -865,7 +868,9 @@ async function installManagedBinaryProviderCli(params: Readonly<{
       outputPath: candidateBinPath,
       outputDir: candidateDir,
       archiveEntries,
-      archiveExtractionLimits: params.managedInstall.archiveExtractionLimits,
+      // resolveManagedBinaryAsset requires the publisher's digest and the download
+      // verifies it, so the payload's size is the publisher's decision (#660).
+      archiveExtractionLimits: DIGEST_VERIFIED_ARCHIVE_EXTRACTION_LIMITS,
       signal: params.signal,
     });
 

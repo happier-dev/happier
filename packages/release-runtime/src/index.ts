@@ -3,6 +3,7 @@ export { lookupSha256 } from './checksums.js';
 export { resolveReleaseAssetBundle } from './assets.js';
 export {
   DEFAULT_ARCHIVE_EXTRACTION_LIMITS,
+  DIGEST_VERIFIED_ARCHIVE_EXTRACTION_LIMITS,
   FIRST_PARTY_RELEASE_ARCHIVE_EXTRACTION_LIMITS,
   extractArchivePayloadToDirectory,
   extractFirstPartyReleaseArchiveToDirectory,

@@ -26,11 +26,12 @@ export class ArchiveExpandedByteLimitError extends Error {
 }
 
 export type ArchiveExtractionLimits = Readonly<{
-  maxArchiveBytes: number;
+  /** `null`: no absolute ceiling; see DIGEST_VERIFIED_ARCHIVE_EXTRACTION_LIMITS. */
+  maxArchiveBytes: number | null;
   maxEntries: number;
   maxFiles: number;
-  maxFileBytes: number;
-  maxExpandedBytes: number;
+  maxFileBytes: number | null;
+  maxExpandedBytes: number | null;
   maxCompressionRatio: number;
   timeoutMs: number;
 }>;
@@ -57,15 +58,35 @@ export const FIRST_PARTY_RELEASE_ARCHIVE_EXTRACTION_LIMITS: ArchiveExtractionLim
   timeoutMs: 10 * 60_000,
 });
 
+// For archives whose bytes the caller has already authenticated against the
+// publisher's digest. Absolute byte ceilings there only guess at how large the
+// publisher's next release will be (#660): an authenticated payload is trusted
+// exactly as much as the binaries it contains, and disk exhaustion fails the
+// staged extraction with ENOSPC and removes partial output. The compression
+// ratio, entry/file counts, path containment and link policy still apply, so a
+// decompression bomb is rejected without a size guess.
+export const DIGEST_VERIFIED_ARCHIVE_EXTRACTION_LIMITS: Partial<ArchiveExtractionLimits> = Object.freeze({
+  maxArchiveBytes: null,
+  maxFileBytes: null,
+  maxExpandedBytes: null,
+});
+
 type ArchiveEntryKind = 'directory' | 'file';
 type ArchiveBudgetEntryKind = ArchiveEntryKind | 'metadata';
+
+const UNBOUNDABLE_ARCHIVE_LIMITS: ReadonlySet<string> = new Set([
+  'maxArchiveBytes',
+  'maxFileBytes',
+  'maxExpandedBytes',
+] satisfies ReadonlyArray<keyof ArchiveExtractionLimits>);
 
 function mergeArchiveExtractionLimits(
   overrides: Partial<ArchiveExtractionLimits> | undefined,
 ): ArchiveExtractionLimits {
   const limits = { ...DEFAULT_ARCHIVE_EXTRACTION_LIMITS, ...overrides };
   for (const [name, value] of Object.entries(limits)) {
-    if (!Number.isFinite(value) || value < 0) {
+    if (value === null && UNBOUNDABLE_ARCHIVE_LIMITS.has(name)) continue;
+    if (value === null || !Number.isFinite(value) || value < 0) {
       throw new Error(`[release-runtime] archive limit ${name} must be a non-negative finite number`);
     }
   }
@@ -120,11 +141,11 @@ function createArchiveBudget(params: Readonly<{
       if (!Number.isSafeInteger(byteLength) || byteLength < 0) {
         throw new Error('[release-runtime] archive file has an invalid byte length');
       }
-      if (byteLength > params.limits.maxFileBytes) {
+      if (params.limits.maxFileBytes !== null && byteLength > params.limits.maxFileBytes) {
         throw new Error('[release-runtime] archive file exceeds its byte limit');
       }
       expandedBytes += byteLength;
-      if (expandedBytes > params.limits.maxExpandedBytes) {
+      if (params.limits.maxExpandedBytes !== null && expandedBytes > params.limits.maxExpandedBytes) {
         throw new ArchiveExpandedByteLimitError();
       }
       if (expandedBytes / Math.max(1, params.archiveBytes) > params.limits.maxCompressionRatio) {
@@ -726,7 +747,7 @@ async function openArchiveSource(archivePath: string, limits: ArchiveExtractionL
     ) {
       throw new Error('[release-runtime] archive source changed before it could be opened safely');
     }
-    if (openedStats.size > limits.maxArchiveBytes) {
+    if (limits.maxArchiveBytes !== null && openedStats.size > limits.maxArchiveBytes) {
       throw new Error('[release-runtime] archive exceeds compressed-byte limit');
     }
     return { archiveFile, archiveBytes: openedStats.size };

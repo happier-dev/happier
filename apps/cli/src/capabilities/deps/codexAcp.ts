@@ -7,6 +7,7 @@ import { configuration } from '@/configuration';
 import { resolveExistingManagedJavaScriptRuntimeCommand } from '@/runtime/js/managedJavaScriptRuntime';
 import { readRuntimeInstallableLastCheckAtMs } from '@/installables/runtime/runtimeInstallableUpdateState';
 import { downloadGitHubReleaseAsset, extractGitHubReleaseAsset } from '@happier-dev/cli-common/providers';
+import { DIGEST_VERIFIED_ARCHIVE_EXTRACTION_LIMITS } from '@happier-dev/release-runtime/archiveExtraction';
 import { fetchGitHubLatestRelease } from '@happier-dev/release-runtime/github';
 
 import { resolveCodexAcpReleaseAsset, CODEX_ACP_GITHUB_REPO } from '@/runtime/managedTools/providers/codexAcpRelease';
@@ -153,6 +154,8 @@ async function installLatestCodexAcpRelease(logPath: string): Promise<Readonly<{
       archiveName: asset.name,
       extractDir,
       outputPath: nextBinPath,
+      // resolveCodexAcpReleaseAsset requires the publisher's digest and the download verifies it.
+      archiveExtractionLimits: DIGEST_VERIFIED_ARCHIVE_EXTRACTION_LIMITS,
     });
 
     await writeInstallLog({

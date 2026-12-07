@@ -12,7 +12,7 @@ type GitHubReleasePayload = Readonly<{
 export type CodexAcpReleaseAsset = Readonly<{
   name: string;
   url: string;
-  digest: string | null;
+  digest: string;
   tag: string | null;
   version: string | null;
 }>;
@@ -97,11 +97,12 @@ export function resolveCodexAcpReleaseAsset(release: unknown): CodexAcpReleaseAs
   if (!selected) {
     throw new Error(`No codex-acp release asset found for ${targetTriple}`);
   }
+  if (!selected.digest) throw new Error(`${selected.name} release asset is missing a required digest`);
 
   return {
     name: selected.name,
     url: selected.browser_download_url,
-    digest: selected.digest ?? null,
+    digest: selected.digest,
     tag,
     version,
   };

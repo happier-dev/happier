@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { extractReleasePayloadRootFromArchive } from '@happier-dev/cli-common/firstPartyRuntime';
 import { downloadGitHubReleaseAsset } from '@happier-dev/cli-common/providers';
 import { resolveWindowsCommandOnPath } from '@happier-dev/cli-common/process';
+import { DIGEST_VERIFIED_ARCHIVE_EXTRACTION_LIMITS } from '@happier-dev/release-runtime/archiveExtraction';
 import { fetchGitHubLatestRelease } from '@happier-dev/release-runtime/github';
 
 import { configuration } from '@/configuration';
@@ -157,6 +158,8 @@ async function extractArchiveIntoDirectory(params: Readonly<{
     archiveName: params.archiveName,
     archivePath: params.archivePath,
     extractDir: params.extractDir,
+    // resolveGhReleaseAsset requires the publisher's digest and the download verifies it.
+    limits: DIGEST_VERIFIED_ARCHIVE_EXTRACTION_LIMITS,
   });
 }
 
