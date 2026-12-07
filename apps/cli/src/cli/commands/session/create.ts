@@ -27,6 +27,9 @@ async function resolveSessionCreateConnectedServices(params: Readonly<{
   executor: ReturnType<typeof createCliActionExecutorFromCredentials>;
   parsedOptions: ReturnType<typeof parseSessionCreateSpawnOptions>;
 }>): Promise<Record<string, unknown>> {
+  // Resume-only settles a submitted nonce. Current auth inventory cannot change that launch.
+  if (params.parsedOptions.resumeSpawnAttempt) return params.parsedOptions.actionInput;
+
   const intent = params.parsedOptions.connectedServicesAuthIntent;
   if (!intent || intent.kind === 'default') return params.parsedOptions.actionInput;
 
