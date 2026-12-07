@@ -18,6 +18,7 @@ import { AutomationsSection, useHappierCollectionLayout } from '@happier-dev/plu
 import { useHostDatabaseWorkbench } from '@happier-dev/plugin-ui/hostApi';
 import {
   WorkbenchProvider,
+  useDatabaseMachineDisplayName,
   useDatabaseTargets,
   useWorkbenchInstance,
   useWorkbenchLocation,
@@ -57,9 +58,10 @@ function OverviewPane(props: Readonly<{ targetKey: string; scope: WorkbenchLaunc
   // The rail beside says the engine and where the database came from; the page says where it is and what it holds,
   // from the target facts the workbench projects (DBW-UILOGIC), never worked out here (lab dbBrowse overview).
   const facts = useDatabaseTargets(props.scope).targets.find((candidate) => candidate.targetKey === props.targetKey);
+  const machineLabel = useDatabaseMachineDisplayName(props.targetKey);
   const meta = [
     ...(facts?.endpointLabel ? [{ key: 'endpoint', text: facts.endpointLabel }] : []),
-    ...(facts?.machineLabel ? [{ key: 'machine', text: translate('plugins.database.overview.machine', 'on {machine}', { machine: facts.machineLabel }) }] : []),
+    ...(machineLabel ? [{ key: 'machine', text: translate('plugins.database.overview.machine', 'on {machine}', { machine: machineLabel }) }] : []),
     ...(facts?.relationCount ? [{ key: 'tables', text: translate('plugins.database.target.tables', '{count} tables', { count: facts.relationCount }) }] : []),
   ];
   return (
@@ -102,7 +104,7 @@ export function WorkbenchMain(props: Readonly<{
   if (props.root && layout?.mode !== 'split') return <PageHeader title={label} />;
   const relation = location.relation;
   if (location.mode === 'console')
-    return <DatabaseConsole targetKey={props.targetKey} scope={props.scope} />;
+    return <DatabaseConsole targetKey={props.targetKey} />;
   if (location.mode === 'insights')
     return <InsightsPane targetKey={props.targetKey} />;
   if (!relation || location.mode === 'overview')

@@ -49,7 +49,7 @@ export type WorkbenchTarget = Readonly<{
     /** The one facts line under the name (engines.ts `databaseFacts`): the rail tab's picker says what the page header says. */
     facts: string;
     connectedBy: string | null;
-    endpointLabel: string | null; relationCount: string | null; machineLabel: string | null;
+    endpointLabel: string | null; relationCount: string | null;
 }>;
 export type DatabaseTargets = Readonly<{
     targets: readonly WorkbenchTarget[];

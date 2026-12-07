@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { DatabaseDescriptorV1, DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
+import type { DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
 import type { DatabaseTargets, WorkbenchTarget } from './models.js';
 
 const canonicalSigningSpy = vi.hoisted(() => ({ fn: null as ReturnType<typeof vi.fn> | null }));
@@ -19,7 +19,7 @@ vi.mock('@happier-dev/plugin-sdk/protocol', async (importOriginal) => {
     return { ...actual, projectNativeJsonValueForTransport: wrapped };
 });
 
-import { equivalentTargetCatalogue, readTargetCatalogue } from './targetCatalogue.js';
+import { equivalentTargetCatalogue } from './targetCatalogue.js';
 
 function makeWorktreeTarget(overrides: Readonly<{
     serviceId?: string;
@@ -73,7 +73,6 @@ function makeWorkbenchTarget(overrides: Partial<WorkbenchTarget> = {}): Workbenc
         connectedBy: null,
         endpointLabel: '127.0.0.1:5432',
         relationCount: null,
-        machineLabel: 'MacBook Pro',
         ...overrides,
     };
 }
@@ -114,7 +113,6 @@ describe('targetCatalogue', () => {
         expect(equivalentTargetCatalogue(base, makeCatalogue({ targets: [makeWorkbenchTarget({ connectedBy: '.env' })] }))).toBe(false);
         expect(equivalentTargetCatalogue(base, makeCatalogue({ targets: [makeWorkbenchTarget({ endpointLabel: 'localhost:5433' })] }))).toBe(false);
         expect(equivalentTargetCatalogue(base, makeCatalogue({ targets: [makeWorkbenchTarget({ relationCount: '12' })] }))).toBe(false);
-        expect(equivalentTargetCatalogue(base, makeCatalogue({ targets: [makeWorkbenchTarget({ machineLabel: 'Linux Box' })] }))).toBe(false);
         expect(equivalentTargetCatalogue(base, makeCatalogue({
             targets: [makeWorkbenchTarget({ target: makeWorktreeTarget({ variable: 'REPLICA_URL' }) })],
         }))).toBe(false);
@@ -138,43 +136,5 @@ describe('targetCatalogue', () => {
         expect(equivalentTargetCatalogue(incompleteA, incompleteB)).toBe(true);
         expect(equivalentTargetCatalogue(incompleteA, incompleteC)).toBe(false);
         expect(equivalentTargetCatalogue(incompleteA, incompleteD)).toBe(false);
-    });
-
-    it('coalesces machineDisplayName lookups per unique machine within one catalogue read', async () => {
-        const makeDescriptor = (serviceId: string, machineId: string): DatabaseDescriptorV1 => ({
-            target: makeWorktreeTarget({ serviceId }),
-            label: serviceId,
-            engine: 'postgres',
-            endpointLabel: '127.0.0.1:5432',
-            origin: { kind: 'service', label: serviceId },
-            placement: { serverId: 'server-1', machineId },
-        } as unknown as DatabaseDescriptorV1);
-
-        const machineDisplayName = vi.fn(async ({ machineId }: Readonly<{ serverId: string; machineId: string }>) => ({
-            status: 'ready' as const,
-            displayName: `Host ${machineId}`,
-        }));
-        const descriptors = new Map<string, DatabaseDescriptorV1>();
-        const catalogue = await readTargetCatalogue(
-            {
-                targets: async () => ({
-                    targets: [
-                        makeDescriptor('pg-main', 'm1'),
-                        makeDescriptor('pg-analytics', 'm1'),
-                        makeDescriptor('pg-staging', 'm2'),
-                    ],
-                    dotenvFilesRead: ['.env'],
-                    completeness: { complete: true },
-                }),
-                machineDisplayName,
-            },
-            { kind: 'worktree' } as never,
-            new AbortController().signal,
-            descriptors,
-        );
-
-        expect(machineDisplayName).toHaveBeenCalledTimes(2);
-        expect(catalogue.targets.map(t => t.machineLabel)).toEqual(['Host m1', 'Host m1', 'Host m2']);
-        expect(descriptors.size).toBe(3);
     });
 });

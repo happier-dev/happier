@@ -26,9 +26,8 @@ import {
   type CodeEditorHandle,
 } from '@happier-dev/plugin-ui/components';
 import { isPluginActionConfirmationDeclined, projectPluginActionControlExecutionV1, useHostDatabaseWorkbench, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
-import { useDatabaseAccess, useDatabaseConsole, useDatabaseConsoleEditor, useDatabaseConsoleParameters, useDatabaseTargets, useWorkbenchInstance } from '../hooks.js';
+import { useDatabaseAccess, useDatabaseConsole, useDatabaseConsoleEditor, useDatabaseConsoleParameters, useDatabaseMachineDisplayName, useWorkbenchInstance } from '../hooks.js';
 import type { ConsoleExecution } from '../console.js';
-import type { WorkbenchLaunchInput } from './mount.js';
 import { projectColumn } from '../projections.js';
 import { CellText } from './cells.js';
 import { ConsoleParameters } from './ConsoleParameters.js';
@@ -280,7 +279,7 @@ function DatabaseConsoleParameterFields(props: Readonly<{ targetKey: string; mod
 }
 
 /** SQL against this database: read by default, write only by choice, Explain beside Run. */
-export function DatabaseConsole(props: Readonly<{ targetKey: string; scope: WorkbenchLaunchInput['scope'] }>) {
+export function DatabaseConsole(props: Readonly<{ targetKey: string }>) {
   const translate = usePluginTranslation();
   const instance = useWorkbenchInstance();
   const sql = useDatabaseConsole(props.targetKey);
@@ -292,7 +291,7 @@ export function DatabaseConsole(props: Readonly<{ targetKey: string; scope: Work
     if (error) sql.dismissError(error);
   });
   const access = useDatabaseAccess(props.targetKey, false);
-  const machineLabel = useDatabaseTargets(props.scope).targets.find((candidate) => candidate.targetKey === props.targetKey)?.machineLabel ?? null;
+  const machineLabel = useDatabaseMachineDisplayName(props.targetKey);
   const writeUnavailableReason = access.canWrite ? undefined
     : databaseWriteAccessReason(translate, access.summary?.reason, access.environmentTarget !== null)
       ?? translate('plugins.database.access.readOnly', 'Read only');

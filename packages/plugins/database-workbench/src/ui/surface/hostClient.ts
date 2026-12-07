@@ -30,12 +30,10 @@ type HostOptions = Readonly<{
   pageLocation: boolean;
   pageTarget?: DatabaseTargetV1;
   pageDisplay?: WorkbenchTargetDisplay;
-  /** Environment destinations read through the Home carrier. */
 }>;
 
-export function createHostTargetCatalogueClient(hostApi: PluginUiHostApi): Pick<WorkbenchClient, 'targets' | 'machineDisplayName'> {
+export function createHostTargetCatalogueClient(hostApi: PluginUiHostApi): Pick<WorkbenchClient, 'targets'> {
   return {
-    machineDisplayName: (request, options) => hostApi.readMachineDisplayName(request, options),
     async targets(input, signal) {
       const result = await hostApi.executeAction(
         databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1),
@@ -199,6 +197,7 @@ export function createHostWorkbenchClient(
       return { descriptor: result.descriptor, connection: 'standalone' };
     },
     ...createHostTargetCatalogueClient(hostApi),
+    machineDisplayName: (request, options) => hostApi.readMachineDisplayName(request, options),
     async operation(input, signal) {
       return executeOperation(input, signal, await readDemandSubscriptionId(input.target, signal));
     },

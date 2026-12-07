@@ -107,6 +107,9 @@ const emptyRows = Object.freeze([]);
 export function useDatabaseTargets(scope: DatabaseTargetsListInputV1['scope']) {
     return useTargetCatalogue(useWorkbenchInstance().targets(scope), scope);
 }
+export function useDatabaseMachineDisplayName(targetKey: string) {
+    return useResource(useWorkbenchInstance().machineDisplayName(targetKey)).data ?? null;
+}
 export function useDatabaseRelations(targetKey: string, after?: string) {
     const instance = useWorkbenchInstance();
     const cursor = usePageCursor(instance.relations(targetKey, after), after);

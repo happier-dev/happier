@@ -235,6 +235,13 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
                 return readTargetCatalogue(client, scope, reads.signal, targets, options.selectedTarget);
             }, undefined, undefined, equivalentTargetCatalogue);
         },
+        machineDisplayName(targetKey: string) {
+            const { serverId, machineId } = target(targetKey).placement;
+            return resource(key(['machineDisplayName', serverId, machineId]), async () => {
+                const machine = await client.machineDisplayName?.({ serverId, machineId }, { signal: reads.signal });
+                return machine?.status === 'ready' ? machine.displayName : null;
+            });
+        },
         /** Schema page only. Expanded groups demand their own relation page. */
         relations(targetKey: string, after?: string) {
             return resource<DatabaseRelations>(key(['schemas', targetKey, after]), async () => {

@@ -4,7 +4,7 @@ import type { DatabaseTargets, WorkbenchClient, WorkbenchTarget } from './models
 import { databaseEngineName, databaseFacts } from './surface/engines.js';
 
 export async function readTargetCatalogue(
-    client: Pick<WorkbenchClient, 'targets' | 'machineDisplayName'>,
+    client: Pick<WorkbenchClient, 'targets'>,
     scope: DatabaseTargetsListInputV1['scope'],
     signal: AbortSignal,
     descriptors: Map<string, DatabaseDescriptorV1>,
@@ -14,31 +14,14 @@ export async function readTargetCatalogue(
     const result: Awaited<ReturnType<WorkbenchClient['targets']>> = selectedTarget
         ? { targets: [selectedTarget], completeness: { complete: true } }
         : await client.targets({ scope }, signal);
-    const readMachineDisplayName = client.machineDisplayName;
-    const machineReads = readMachineDisplayName
-        ? new Map<string, ReturnType<NonNullable<WorkbenchClient['machineDisplayName']>>>()
-        : undefined;
-    const targets = await Promise.all(result.targets.map(async descriptor => {
+    const targets = result.targets.map(descriptor => {
         const targetKey = workbenchTargetKey(descriptor.target);
         descriptors.set(targetKey, descriptor);
         const source = descriptor.target.kind === 'worktree' ? descriptor.target.source : undefined;
-        let machineLabel: string | null = null;
-        if (readMachineDisplayName && machineReads) {
-            const { serverId, machineId } = descriptor.placement;
-            const machineKey = JSON.stringify([serverId, machineId]);
-            let pending = machineReads.get(machineKey);
-            if (!pending) {
-                pending = readMachineDisplayName({ serverId, machineId }, { signal });
-                machineReads.set(machineKey, pending);
-            }
-            const machine = await pending;
-            machineLabel = machine?.status === 'ready' ? machine.displayName : null;
-        }
         return { targetKey, target: descriptor.target, name: descriptor.label, engineLabel: databaseEngineName(descriptor.engine),
             facts: databaseFacts(descriptor), connectedBy: source?.kind === 'service' ? null : descriptor.origin.label,
-            endpointLabel: descriptor.endpointLabel ?? null, relationCount: null,
-            machineLabel };
-    }));
+            endpointLabel: descriptor.endpointLabel ?? null, relationCount: null };
+    });
     return { targets, looked: result.dotenvFilesRead ?? [], completeness: result.completeness };
 }
 
@@ -83,7 +66,6 @@ function equalWorkbenchTarget(previous: WorkbenchTarget, next: WorkbenchTarget):
         && previous.connectedBy === next.connectedBy
         && previous.endpointLabel === next.endpointLabel
         && previous.relationCount === next.relationCount
-        && previous.machineLabel === next.machineLabel
         && equalJsonStructure(previous.target, next.target);
 }
 

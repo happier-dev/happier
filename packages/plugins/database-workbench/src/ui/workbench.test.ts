@@ -376,7 +376,7 @@ it('says a Worktree and an Environment database by the one facts line the page h
     } finally { instance.close(); }
 });
 
-it('projects target facts from the connection and Machine owners without inventing a catalogue count', async () => {
+it('projects target facts without looking up Machine names until a selected header needs one', async () => {
     let known = true;
     const machineReads: { serverId: string; machineId: string }[] = [];
     const selected = { ...descriptor, ...describeDatabaseConnection('postgresql://alice:private@localhost:5432/billing?token=private') ,
@@ -403,8 +403,16 @@ it('projects target facts from the connection and Machine owners without inventi
         const resource = instance.targets(scope);
         await resource.demand();
         expect(resource.get().data?.targets[0]).toMatchObject({ engineLabel: 'PostgreSQL', endpointLabel: 'localhost:5432',
-            machineLabel: 'MacBook Pro', relationCount: null });
-        expect(resource.get().data?.targets.map(target => target.machineLabel)).toEqual([...sameMachine.map(() => 'MacBook Pro'), 'Other Mac']);
+            relationCount: null });
+        expect(machineReads).toHaveLength(0);
+        const firstHeader = instance.machineDisplayName(workbenchTargetKey(sameMachine[0]!.target));
+        await firstHeader.demand();
+        expect(firstHeader.get().data).toBe('MacBook Pro');
+        await instance.machineDisplayName(workbenchTargetKey(sameMachine[1]!.target)).demand();
+        expect(machineReads).toEqual([{ serverId: 'home', machineId: 'machine' }]);
+        const otherHeader = instance.machineDisplayName(workbenchTargetKey(otherHome.target));
+        await otherHeader.demand();
+        expect(otherHeader.get().data).toBe('Other Mac');
         expect(machineReads).toHaveLength(2);
         expect(JSON.stringify(resource.get().data)).not.toContain('private');
         const initial = resource.get();
@@ -412,15 +420,15 @@ it('projects target facts from the connection and Machine owners without inventi
         resource.subscribe(() => publications.push(resource.get()));
         resource.invalidate();
         await resource.demand();
-        expect(machineReads).toHaveLength(4);
+        expect(machineReads).toHaveLength(2);
         expect(publications).toHaveLength(0);
         expect(resource.get()).toBe(initial);
         known = false;
         resource.invalidate();
         await resource.demand();
         expect(resource.get().data?.targets[0]).toMatchObject({ engineLabel: 'PostgreSQL', endpointLabel: null,
-            machineLabel: null, relationCount: null });
-        expect(machineReads).toHaveLength(5);
+            relationCount: null });
+        expect(machineReads).toHaveLength(2);
         expect(publications).toEqual([resource.get()]);
     } finally { instance.close(); }
 });

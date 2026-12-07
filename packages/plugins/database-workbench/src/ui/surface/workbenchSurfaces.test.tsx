@@ -3102,7 +3102,7 @@ describe('Database workbench surfaces', () => {
       } };
       return instance && <WorkbenchProvider instance={instance}>
         <HappierUiEnvironmentProvider environment={measuredEnvironment}>
-          <DatabaseConsole targetKey={targetKey} scope={scope} />
+          <DatabaseConsole targetKey={targetKey} />
         </HappierUiEnvironmentProvider>
       </WorkbenchProvider>;
     }
@@ -3120,6 +3120,7 @@ describe('Database workbench surfaces', () => {
           ? { setBy: 'machine', agentAccess: 'read', access: { canRead: true, canWrite: false } }
           : daemon(request),
         replacePageLocation: async ({ subPath }) => subPath,
+        readMachineDisplayName: async () => ({ status: 'ready', displayName: 'Dev Machine' }),
         deviceState,
         notify: () => {},
         async actionControl(control) {
@@ -3174,6 +3175,7 @@ describe('Database workbench surfaces', () => {
     try {
       await settle(20);
       if (!run) throw new Error('Console did not offer Run');
+      expect(await fixture.getByText('runs on Dev Machine')).toBeTruthy();
       expect(run.request).toMatchObject({ action: databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1) });
       expect(explain?.request).toMatchObject({ action: databaseActionLocalIdV1(DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1) });
       await act(async () => { run?.publish({ kind: 'prepare', requestId: 'run-console' }); });
@@ -3313,6 +3315,7 @@ describe('Database workbench surfaces', () => {
     } satisfies DatabaseDescriptorV1;
     const executeAction = daemonAnswers([descriptor, captured]);
     const openSurface = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSurface']>>(async () => {});
+    const readMachineDisplayName = vi.fn(async () => ({ status: 'ready' as const, displayName: 'Dev Machine' }));
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'panel', mountNonce: 'panel' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
@@ -3330,13 +3333,14 @@ describe('Database workbench surfaces', () => {
         target: { kind: 'services' },
       }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      handlers: { executeAction, openSurface },
+      handlers: { executeAction, openSurface, readMachineDisplayName },
     });
     try {
       await settle();
       // Capture has one control owner, the Dev servers capture view: the panel draws no second control set.
       await expect(fixture.queryByText('Local capture')).resolves.toBeUndefined();
       expect(await fixture.getByText('capture · DATABASE_URL')).toBeTruthy();
+      expect(readMachineDisplayName).not.toHaveBeenCalled();
       expect(document.body.textContent).not.toContain(serviceId);
       await act(async () => {
         const row = (await fixture.getAllByRole('button')).find(button => button.name?.includes('billing_dev'));
