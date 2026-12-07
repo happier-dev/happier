@@ -33,17 +33,16 @@ describe('Team credential create label intent through captured Account Actions',
     app = fastify();
     restore = installAxiosFastifyAdapter({ app, origin: 'https://account.test' });
   });
-  afterEach(async () => { vi.unstubAllGlobals(); vi.restoreAllMocks(); process.exitCode = undefined; restore(); await app.close(); });
+  afterEach(async () => { vi.restoreAllMocks(); process.exitCode = undefined; restore(); await app.close(); });
 
   it('creates from CLI text through the plain label owner and only its Team census', async () => {
     let routeError: Error | undefined;
     app.setErrorHandler((error, _request, reply) => { routeError = error; return reply.code(500).send({ error: 'fixture_failed' }); });
     app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain',
       contentKeyFingerprint: null }));
-    // Account HTTP and census transport are boundaries; Action parsing and encryption stay real.
-    vi.stubGlobal('fetch', async (_url: string | URL | Request, init?: RequestInit) => {
-      expect(JSON.parse(String(init?.body))).toEqual({ owner: { kind: 'team', teamId: draft.teamId } });
-      return Response.json({ contentEncryptionMode: 'plain', recipients: [] });
+    app.post('/v1/account/private-labels/recipient-census', async request => {
+      expect(request.body).toEqual({ owner: { kind: 'team', teamId: draft.teamId } });
+      return { contentEncryptionMode: 'plain', recipients: [] };
     });
     let writes = 0;
     app.post('/v1/teams/credential-resources/create', async request => {

@@ -1,6 +1,6 @@
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { projectUsagePoolRoster } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
-import { createCliPrivateLabelActionOpener, deriveCliPrivateLabelAccountKey, openCliMachinePoolPrivateView, prepareCliPrivateLabels } from '@/api/privateLabels';
+import { CliPrivateLabelError, createCliPrivateLabelActionOpener, deriveCliPrivateLabelAccountKey, openCliMachinePoolPrivateView, prepareCliPrivateLabels } from '@/api/privateLabels';
 import { USAGE_HISTORY_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { readRequesterAccountActionTransportContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { TEAM_CREDENTIAL_GET_ACTION_ID_V1, isTeamCredentialRetainedLabelActionIdV1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
@@ -684,9 +684,15 @@ export function createAccountServerActionDeps(input: Readonly<{
       const body = { owner: request.owner };
       const authorizationHeaders = requireExternalActionHeaders(resolveRequestHeaders({ context, effectActionId,
         method: 'POST', path, body }));
-      return await prepareCliPrivateLabels({ endpoint, token: custody.credentials.token, accountMode: storage.mode,
-        recipientCensusPath: path, authorizationHeaders, owner: request.owner, labels: request.labels,
-        ...(request.signal ? { signal: request.signal } : {}) });
+      try {
+        return await prepareCliPrivateLabels({ endpoint, token: custody.credentials.token, accountMode: storage.mode,
+          recipientCensusPath: path, authorizationHeaders, owner: request.owner, labels: request.labels,
+          ...(request.signal ? { signal: request.signal } : {}) });
+      } catch (error) {
+        if (error instanceof SignedHomeAuthorizationHttpError) throw createActionExecuteFailureError(error.failure);
+        if (!(error instanceof CliPrivateLabelError)) throw error;
+        throw createActionExecuteFailureError({ ok: false, errorCode: error.code, error: error.message, effectAttempted: false });
+      }
     },
     privateLabelOpen: async (request, context) => {
       if (await accountServerTargetMismatch(context)) return null;

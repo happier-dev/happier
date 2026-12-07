@@ -9,7 +9,7 @@ import * as privacyKit from 'privacy-kit';
 
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import {
-    readRequiredResourceRecipientEnvelopeRejectionV1,
+    readRequiredPrivateLabelRecipientEnvelopeRejectionV1,
     readSavedSecretAudienceRecipientAccountsInTx,
     type ResourceRecipientEnvelopeRow,
 } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
@@ -82,7 +82,7 @@ export async function prepareMachinePoolPrivateLabelsForWriteInTx(params: Readon
             });
         for (const label of labels) {
             const envelopes = toEnvelopeRows(label);
-            if (envelopes === null || readRequiredResourceRecipientEnvelopeRejectionV1({
+            if (envelopes === null || readRequiredPrivateLabelRecipientEnvelopeRejectionV1({
                 expectedRecipientAccountIds,
                 envelopes,
                 recipientsById,

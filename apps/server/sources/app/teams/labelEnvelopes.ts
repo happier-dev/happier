@@ -12,8 +12,9 @@ import {
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { markAccountsChanged } from '@/app/changes/markAccountChanged';
 import {
+  isPrivateLabelEnvelopeRecipient,
   projectStoredResourceRecipientEnvelopeCensusV1,
-  readRequiredResourceRecipientEnvelopeRejectionV1,
+  readRequiredPrivateLabelRecipientEnvelopeRejectionV1,
   readTeamResourceRecipientAccountsInTx,
 } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { readMachinePoolPublicationAudienceInTx } from '@/app/machines/pools/machinePoolAccess';
@@ -268,7 +269,7 @@ export async function readTeamLabelEnvelopeWorkInTx(
     const existing = projected.get(id);
     if (existing) return existing;
     const account = accountsById.get(id);
-    if (!account) return undefined;
+    if (!account || !isPrivateLabelEnvelopeRecipient(account)) return undefined;
     const recipient = projectStoredResourceRecipientEnvelopeCensusV1(account, null);
     projected.set(id, recipient);
     return recipient;
@@ -413,7 +414,7 @@ export async function repairTeamLabelEnvelopesInTx(
     const envelopes = toEnvelopeRows(item.label);
     if (
       !envelopes ||
-      readRequiredResourceRecipientEnvelopeRejectionV1({
+      readRequiredPrivateLabelRecipientEnvelopeRejectionV1({
         expectedRecipientAccountIds,
         envelopes,
         recipientsById,

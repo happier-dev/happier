@@ -9,7 +9,7 @@ import {
 
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
-import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
+import { readPrivateLabelRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import {
     qualifyTeamOperationAuthenticationInTx,
     readTeamOperationAuthenticationFromRequest,
@@ -90,14 +90,14 @@ function registerRecipientCensusRoute(app: Fastify, input: Readonly<{
             });
             const mode = author && resolveEffectiveAccountEncryptionModeFromAccountRow(author);
             if (!mode || mode.status !== 'ready') return { kind: 'encryption_unavailable' } as const;
-            const census = await readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
+            const recipients = await readPrivateLabelRecipientEnvelopeCensusInTx(tx, {
                 ownerAccountId: request.userId,
                 teamIds: parsed.data.owner.kind === 'team' ? [parsed.data.owner.teamId] : [],
             });
             return {
                 kind: 'ready' as const,
                 contentEncryptionMode: mode.mode,
-                recipients: census.recipients,
+                recipients,
             };
         });
         if (result.kind === 'forbidden') return reply.code(403).send({ error: 'forbidden' });

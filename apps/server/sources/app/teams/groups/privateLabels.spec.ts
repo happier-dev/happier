@@ -123,7 +123,7 @@ describe('Team Group private labels', () => {
         })).toMatchObject({ kind: 'available', label: { recipientEnvelope: null } });
     });
 
-    it('never downgrades an automated E2EE directory rename when a current Team recipient cannot receive a key', async () => {
+    it.each(['e2ee', 'plain'] as const)('refuses an encrypted directory rename when the only Team member is keyless (%s)', async encryptionMode => {
         const author = recipient('author');
         const readyMember = recipient('ready-member');
         const initial = await prepareTeamGroupNameForDirectoryInitialWriteInTx({
@@ -138,6 +138,7 @@ describe('Team Group private labels', () => {
 
         const memberAwaitingKey: ResourceRecipientAccountRow = {
             ...readyMember,
+            encryptionMode,
             contentPublicKey: null,
             contentPublicKeySig: null,
         };

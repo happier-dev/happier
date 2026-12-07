@@ -199,6 +199,16 @@ export async function readSavedSecretAudienceRecipientEnvelopeCensusInTx(
     };
 }
 
+/** Plain Accounts participate in the audience without receiving a private-label data key. */
+export function isPrivateLabelEnvelopeRecipient(account: ResourceRecipientAccountRow | undefined): boolean {
+    return account?.encryptionMode !== "plain";
+}
+
+export async function readPrivateLabelRecipientEnvelopeCensusInTx(tx: Tx, input: SavedSecretAudience) {
+    const { accountsById, recipients } = await readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, input);
+    return recipients.filter(recipient => isPrivateLabelEnvelopeRecipient(accountsById.get(recipient.account.accountId)));
+}
+
 /** One owner-level answer to whether one submitted envelope is current and structurally valid. */
 export function readResourceRecipientEnvelopeRejectionV1(
     input: Readonly<{
@@ -258,6 +268,16 @@ export function readRequiredResourceRecipientEnvelopeRejectionV1(
     return submitted.length === expected.size && submitted.every((accountId) => expected.has(accountId))
         ? null
         : "recipient_set_mismatch";
+}
+
+export function readRequiredPrivateLabelRecipientEnvelopeRejectionV1(
+    input: Parameters<typeof readRequiredResourceRecipientEnvelopeRejectionV1>[0],
+): RequiredResourceRecipientEnvelopeRejectionV1 | null {
+    return readRequiredResourceRecipientEnvelopeRejectionV1({
+        ...input,
+        expectedRecipientAccountIds: input.expectedRecipientAccountIds.filter(accountId =>
+            isPrivateLabelEnvelopeRecipient(input.recipientsById.get(accountId))),
+    });
 }
 
 /** Project one captured Account binding, before expanding it across any resource audience. */

@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { FastifyRequest } from "fastify";
 import tweetnacl from "tweetnacl";
+import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
+import { teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
 import { deriveAccountMachineKeyFromRecoverySecret } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { createConnectedAccountEstablishedRuntimeOwner, type QualifiedConnectedAccountMaterialSnapshot,
@@ -38,6 +40,11 @@ import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import { auth } from '@/app/auth/auth';
+import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
+import { registerPrivateLabelRecipientCensusRoute } from '@/app/api/routes/account/registerPrivateLabelRecipientCensusRoute';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { prepareE2eePrivateLabelForAccount } from '@/testkit/privateLabelFixture';
 
 import { registerTeamCredentialResourceRoutes } from "./registerTeamCredentialResourceRoutes";
 import { upsertTeamCredentialRecipientMaterialInTx } from "./recipientMaterial";
@@ -65,15 +72,131 @@ describe("Team credential direct material consumed boundary (SQLite integration)
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "team-credential-direct-consumer-",
+            initAuth: true,
             initEncrypt: true,
             env: {
                 HAPPIER_FEATURE_TEAMS__ENABLED: "1",
                 HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: "1",
+                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
             },
         });
     }, 180_000);
 
     afterAll(async () => harness.close());
+
+    it('creates a Direct Provider apiKey offer for Plain and E2EE members from authored and pre-sealed labels', async () => {
+        const machineKey = tweetnacl.randomBytes(32);
+        const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+        const author = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(publicKey) } });
+        const plain = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const encrypted = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+        const team = await db.team.create({ data: { name: 'Mixed-mode Direct offer' } });
+        const [, plainMember, encryptedMember] = await Promise.all([author, plain, encrypted].map((account, index) =>
+            db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: index === 0 ? 'owner' : 'member' } })));
+        const token = await auth.createToken(author.id, undefined, { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } });
+        const signingKey = tweetnacl.sign.keyPair();
+        const installationId = crypto.randomUUID();
+        const machine = await db.machine.create({ data: {
+            id: crypto.randomUUID(), accountId: author.id, metadata: 'encrypted-test-metadata', active: true,
+            installationId, installationPublicKey: new Uint8Array(signingKey.publicKey),
+        } });
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        const requests: string[] = [];
+        const signedRequests: string[] = [];
+        app.addHook('onResponse', async (request, reply) => {
+            const route = `${request.routeOptions.url}:${reply.statusCode}`;
+            requests.push(route);
+            if (request.externalActionExecutionAuthorized) signedRequests.push(route);
+        });
+        registerAccountEncryptionRoutes(app);
+        registerPrivateLabelRecipientCensusRoute(app);
+        registerTeamCredentialResourceRoutes(app);
+        const serverHttpBaseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
+        try {
+            const { createAccountServerActionDeps } = await importTestModule<{
+                createAccountServerActionDeps(input: Readonly<{
+                    token: string;
+                    credentials: { token: string; encryption: { type: 'dataKey'; machineKey: Uint8Array; publicKey: Uint8Array } };
+                    serverId: string;
+                    serverHttpBaseUrl: string;
+                    serverIdentityId: string;
+                    externalActionMachineRequestPrivateKey: Uint8Array;
+                    externalActionMachineInstallationId: string;
+                }>): ActionExecutorDeps;
+            }>('../../../../../cli/src/api/accountServerActionDeps');
+            const { requesterActionContext } = await importTestModule<{ requesterActionContext: symbol }>(
+                '../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionContext');
+            const serverIdentityId = await getOrCreateServerIdentityId(process.env);
+            const credentials = { token, encryption: { type: 'dataKey' as const, machineKey, publicKey } };
+            const executor = createActionExecutor(createAccountServerActionDeps({
+                token, credentials, serverId: serverIdentityId, serverIdentityId, serverHttpBaseUrl,
+                externalActionMachineRequestPrivateKey: signingKey.secretKey,
+                externalActionMachineInstallationId: installationId,
+            }));
+            const authoredId = crypto.randomUUID();
+            const sealedId = crypto.randomUUID();
+            const label = 'Direct Provider credential';
+            const draft = {
+                teamId: team.id, source: { v: 1, kind: 'provider_connection', connectionId: 'connection',
+                    connectionSecurityFingerprint: 'connection-security:v1:test', credentialSlotId: 'apiKey' },
+                deliveryPolicy: { preferredAllowedModes: ['direct'] }, sessionUsePolicy: 'team_context_required',
+                brokerPlacement: null, requestPolicy: null, allMembersAllowedRoutes: null,
+                groupGrants: [], usageLimits: [], memberGrants: [plainMember!, encryptedMember!]
+                    .map(member => ({ teamMembershipId: member.id, allowedRoutes: ['direct'] })),
+            };
+            const create = async (resourceId: string, displayName: unknown) => {
+                const actionId = 'teams.credentials.create';
+                const input = { ...draft, resourceId, displayName };
+                const target = { kind: 'machine' as const, machineId: machine.id };
+                const requestId = crypto.randomUUID();
+                const root = await auth.mintExternalActionExecutionAuthorization({
+                    serverIdentityId, accountId: author.id, authentication: { kind: 'account', tokenEpoch: author.tokenEpoch },
+                    actionId, machineId: machine.id, target, requestId, requestEnvelopeDigest: 'a'.repeat(43),
+                }, { input });
+                // Supply the admitted requester's in-process custody at the daemon ingress boundary.
+                const requesterAccountProjection = {
+                    accountId: author.id, serverId: serverIdentityId, accountEncryptionMode: 'e2ee' as const, isCurrent: async () => true,
+                };
+                Object.defineProperty(requesterAccountProjection, requesterActionContext, {
+                    value: { savedSecretOperationContext: { credentials, serverHttpBaseUrl } },
+                });
+                return await executor.execute(actionId, input, { surface: 'agent', bypassApprovals: true,
+                    actionRequestId: requestId, externalActionTarget: target, externalActionContinuation: true,
+                    externalActionExecutionAuthorization: { ...root, requesterAccountProjection },
+                });
+            };
+            const authored = await create(authoredId, label);
+            const sealed = await create(sealedId, await prepareE2eePrivateLabelForAccount(author.id,
+                teamCredentialDisplayNamePrivateLabelBindingV1(sealedId), label, { teamIds: [team.id] }));
+            expect({ authored, sealed, requests }).toMatchObject({
+                authored: { ok: true, result: { id: authoredId, memberGrants: expect.arrayContaining(draft.memberGrants) } },
+                sealed: { ok: true, result: { id: sealedId, memberGrants: expect.arrayContaining(draft.memberGrants) } },
+                requests: [
+                    '/v1/account/encryption/currentness:200', '/v1/account/private-labels/recipient-census:200',
+                    '/v1/teams/credential-resources/create:200', '/v1/teams/credential-resources/create:200',
+                ],
+            });
+            const unready = await db.account.create({ data: { encryptionMode: 'e2ee' } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: unready.id, role: 'member' } });
+            const refusedAuthoredId = crypto.randomUUID();
+            const refusedSealedId = crypto.randomUUID();
+            const refusedAuthored = await create(refusedAuthoredId, label);
+            const refusedSealed = await create(refusedSealedId, await prepareE2eePrivateLabelForAccount(author.id,
+                teamCredentialDisplayNamePrivateLabelBindingV1(refusedSealedId), label, { teamIds: [team.id] }));
+            expect({ refusedAuthored, refusedSealed, requests: requests.slice(4) }).toMatchObject({
+                refusedAuthored: { ok: false, errorCode: 'private_label_unavailable', effectAttempted: false },
+                refusedSealed: { ok: false, errorCode: 'invalid_resource_input' },
+                requests: [
+                    '/v1/account/encryption/currentness:200', '/v1/account/private-labels/recipient-census:200',
+                    '/v1/teams/credential-resources/create:400',
+                ],
+            });
+            expect(signedRequests).toEqual(requests);
+            expect(await db.teamCredentialResource.count({ where: { id: { in: [refusedAuthoredId, refusedSealedId] } } })).toBe(0);
+        } finally {
+            await app.close();
+        }
+    });
 
     it.each(["legacy", "dataKey"] as const)("keeps two %s E2EE recipients ready across runtime occurrences and opens rotated Connected Account material", async credentialKind => {
         const identities = [7, 9].map(value => {

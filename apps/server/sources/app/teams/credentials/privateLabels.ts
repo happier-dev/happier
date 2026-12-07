@@ -12,7 +12,7 @@ import * as privacyKit from 'privacy-kit';
 
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import {
-    readRequiredResourceRecipientEnvelopeRejectionV1,
+    readRequiredPrivateLabelRecipientEnvelopeRejectionV1,
     readSavedSecretAudienceRecipientAccountsInTx,
     type ResourceRecipientEnvelopeRow,
 } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
@@ -101,7 +101,7 @@ export async function prepareTeamCredentialResourceDisplayNameForWriteInTx(param
                 ownerAccountId: params.ownerAccountId, teamIds: [params.teamId],
             });
         const envelopes = toEnvelopeRows(validated.stored);
-        if (envelopes === null || readRequiredResourceRecipientEnvelopeRejectionV1({
+        if (envelopes === null || readRequiredPrivateLabelRecipientEnvelopeRejectionV1({
             expectedRecipientAccountIds,
             envelopes,
             recipientsById,

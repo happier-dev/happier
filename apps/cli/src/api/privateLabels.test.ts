@@ -1,10 +1,12 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
 
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { projectPrivateLabelForRecipientV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createCliPrivateLabelActionOpener, openCliMachinePoolPrivateViews, openCliMachinePoolPrivateView, openCliPrivateLabel, prepareCliPrivateLabel } from './privateLabels';
 
 const binding = { entity: 'account_api_token', field: 'label', id: 'token-1' } as const;
@@ -13,14 +15,20 @@ const accountKey = new Uint8Array(32).fill(8);
 const publicKey = tweetnacl.box.keyPair.fromSecretKey(accountKey).publicKey;
 const accountRecipientCensusPath = '/v1/account/private-labels/recipient-census';
 
-afterEach(() => vi.unstubAllGlobals());
-
 describe('CLI private label Account boundary', () => {
+  let app: ReturnType<typeof fastify>;
+  let restore: () => void;
+  beforeEach(() => {
+    app = fastify();
+    restore = installAxiosFastifyAdapter({ app, origin: 'https://home.example' });
+  });
+  afterEach(async () => { restore(); await app.close(); });
+
   it('seals to the server-selected recipient and opens only the bound field', async () => {
-    const requests: Array<{ url: string; body: unknown }> = [];
-    vi.stubGlobal('fetch', async (url: string | URL | Request, init?: RequestInit) => {
-      requests.push({ url: String(url), body: JSON.parse(String(init?.body)) });
-      return Response.json({
+    const requests: unknown[] = [];
+    app.post(accountRecipientCensusPath, async request => {
+      requests.push(request.body);
+      return {
         contentEncryptionMode: 'e2ee',
         recipients: [{
           account: { kind: 'account', accountId, firstName: null, lastName: null, username: null, avatarUrl: null },
@@ -28,14 +36,13 @@ describe('CLI private label Account boundary', () => {
             contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) },
           envelopeStatus: 'missing',
         }],
-      });
+      };
     });
     const label = await prepareCliPrivateLabel({
       endpoint: 'https://home.example', token: 'signed-in-token', accountId, binding, value: 'Production deploy',
       accountMode: 'e2ee', recipientCensusPath: accountRecipientCensusPath,
     });
-    expect(requests).toEqual([{ url: 'https://home.example/v1/account/private-labels/recipient-census',
-      body: { owner: { kind: 'account', accountId } } }]);
+    expect(requests).toEqual([{ owner: { kind: 'account', accountId } }]);
     expect(JSON.stringify(label)).not.toContain('Production deploy');
     const read = projectPrivateLabelForRecipientV1({ stored: label, recipientAccountId: accountId });
     expect(openCliPrivateLabel({ label: read, binding, accountKey,
@@ -69,9 +76,8 @@ describe('CLI private label Account boundary', () => {
   });
 
   it('keeps Plain labels keyless and refuses unavailable E2EE recipient material', async () => {
-    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ contentEncryptionMode: 'plain', recipients: [] }))
-      .mockResolvedValueOnce(Response.json({ contentEncryptionMode: 'e2ee', recipients: [] }));
-    vi.stubGlobal('fetch', fetch);
+    let mode = 'plain';
+    app.post(accountRecipientCensusPath, async () => ({ contentEncryptionMode: mode, recipients: [] }));
     const plain = await prepareCliPrivateLabel({ endpoint: 'https://home.example', token: 'token', accountId,
       binding, value: 'Plain deployment', accountMode: 'plain', recipientCensusPath: accountRecipientCensusPath });
     expect(plain).toEqual({ content: { t: 'plain', v: 'Plain deployment' }, recipients: [] });
@@ -81,22 +87,19 @@ describe('CLI private label Account boundary', () => {
       readPolicy: { kind: 'account-owned', contentEncryptionMode: 'plain' },
     }))
       .toBe('Plain deployment');
+    mode = 'e2ee';
     await expect(prepareCliPrivateLabel({ endpoint: 'https://home.example', token: 'token', accountId,
       binding, value: 'Refuse plaintext fallback', accountMode: 'e2ee', recipientCensusPath: accountRecipientCensusPath }))
       .rejects.toMatchObject({ code: 'private_label_unavailable' });
   });
 
   it('refuses a Plain census for a caller-admitted E2EE author before it can emit plaintext', async () => {
-    const fetch = vi.fn().mockResolvedValue(Response.json({ contentEncryptionMode: 'plain', recipients: [] }));
-    vi.stubGlobal('fetch', fetch);
+    app.post(accountRecipientCensusPath, async () => ({ contentEncryptionMode: 'plain', recipients: [] }));
 
     await expect(prepareCliPrivateLabel({
       endpoint: 'https://home.example', token: 'token', accountId, binding,
       value: 'Never emit this plaintext', accountMode: 'e2ee', recipientCensusPath: accountRecipientCensusPath,
     })).rejects.toMatchObject({ code: 'private_label_unavailable' });
-
-    expect(fetch).toHaveBeenCalledOnce();
-    expect(String(fetch.mock.calls[0]?.[0])).toBe(`https://home.example${accountRecipientCensusPath}`);
   });
 
   it('opens Pool labels into a display view only when every visible label is available', () => {

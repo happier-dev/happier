@@ -1,10 +1,12 @@
 import { createServer } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
 
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { linkCliHomeToAccountService, unlinkCliHomeFromAccountService } from './linkCliHomeToAccountService';
 
 const controller = vi.hoisted(() => ({ current: null as AbortController | null }));
@@ -67,6 +69,14 @@ vi.mock('./cliAccountServiceSession', () => ({
 }));
 
 describe('linkCliHomeToAccountService production adapter', () => {
+  let census: ReturnType<typeof fastify>;
+  let restoreCensus: () => void;
+  beforeEach(() => {
+    census = fastify();
+    restoreCensus = installAxiosFastifyAdapter({ app: census, origin: 'https://accounts.example.test' });
+  });
+  afterEach(async () => { restoreCensus(); await census.close(); });
+
   beforeEach(() => {
     vi.clearAllMocks();
     controller.current = new AbortController();
@@ -150,6 +160,11 @@ describe('linkCliHomeToAccountService production adapter', () => {
       authorization: string | null;
       body: unknown;
     }> = [];
+    census.post('/v1/account-directory/private-labels/recipient-census', async request => {
+      requests.push({ url: `https://accounts.example.test${request.url}`, signal: undefined,
+        authorization: request.headers.authorization ?? null, body: request.body });
+      return { contentEncryptionMode: 'plain', recipients: [] };
+    });
     vi.stubGlobal('fetch', vi.fn(async (urlInput: string | URL | Request, init?: RequestInit) => {
       const url = String(urlInput);
       requests.push({
@@ -178,9 +193,6 @@ describe('linkCliHomeToAccountService production adapter', () => {
           issuerSigningKeyId: 'a'.repeat(64),
           issuerSigningPublicKeyBase64Url: 'A'.repeat(43),
         });
-      }
-      if (url.endsWith('/v1/account-directory/private-labels/recipient-census')) {
-        return Response.json({ contentEncryptionMode: 'plain', recipients: [] });
       }
       return Response.json({
         v: 1,
@@ -227,6 +239,18 @@ describe('linkCliHomeToAccountService production adapter', () => {
     const recipientPublicKey = tweetnacl.box.keyPair.fromSecretKey(accountContentPrivateKey).publicKey;
     let published: unknown = null;
     readCredentialMock.mockResolvedValueOnce({ token: 'account-service-token', accountContentPrivateKey });
+    census.post('/v1/account-directory/private-labels/recipient-census', async () => ({
+      contentEncryptionMode: 'e2ee',
+      recipients: [{
+        account: { kind: 'account', accountId: 'account-1', firstName: null, lastName: null, username: null, avatarUrl: null },
+        readiness: {
+          status: 'available',
+          contentPublicKey: encodeBase64(recipientPublicKey),
+          contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientPublicKey),
+        },
+        envelopeStatus: 'missing',
+      }],
+    }));
     vi.stubGlobal('fetch', vi.fn(async (urlInput: string | URL | Request, init?: RequestInit) => {
       const url = String(urlInput);
       if (url.endsWith('/v1/account-directory/me')) {
@@ -246,20 +270,6 @@ describe('linkCliHomeToAccountService production adapter', () => {
           issuerSubjectId: 'account-1',
           issuerSigningKeyId: 'a'.repeat(64),
           issuerSigningPublicKeyBase64Url: 'A'.repeat(43),
-        });
-      }
-      if (url.endsWith('/v1/account-directory/private-labels/recipient-census')) {
-        return Response.json({
-          contentEncryptionMode: 'e2ee',
-          recipients: [{
-            account: { kind: 'account', accountId: 'account-1', firstName: null, lastName: null, username: null, avatarUrl: null },
-            readiness: {
-              status: 'available',
-              contentPublicKey: encodeBase64(recipientPublicKey),
-              contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientPublicKey),
-            },
-            envelopeStatus: 'missing',
-          }],
         });
       }
       published = JSON.parse(String(init?.body));

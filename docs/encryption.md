@@ -1951,7 +1951,10 @@ Account API-token and Account Home-directory labels, Team Group names/descriptio
 credential display names and audit subjects, and Pool names/descriptions use the
 shared private-label content owner and Saved Secret Account recipient envelopes.
 Existing String/JSON carriers contain tagged Plain content or ciphertext.
-Encrypted labels include one wrapped data key per eligible Account. Account-owned reads and writes use
+Encrypted labels include one wrapped data key per eligible E2EE Account. Plain
+Team members keep their Team and credential grants and receive no private-label
+key. An E2EE member with unavailable key material still blocks a new encrypted
+label revision. Account-owned reads and writes use
 the captured persisted Account mode; Team resource reads retain the resource's
 privacy arm rather than comparing it with the viewing Account's mode. Plain
 Accounts do not fabricate Account encryption material.

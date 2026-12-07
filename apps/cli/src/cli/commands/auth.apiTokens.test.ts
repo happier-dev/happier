@@ -113,11 +113,9 @@ describe('trusted auth api-tokens commands', () => {
       contentKeyFingerprint: null,
       recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
     }));
+    app.post('/v1/account/private-labels/recipient-census', async () => ({ contentEncryptionMode: 'plain', recipients: [] }));
     vi.stubGlobal('fetch', async (url: string | URL | Request) => {
       const href = url instanceof Request ? url.url : String(url);
-      if (href.endsWith('/v1/account/private-labels/recipient-census')) {
-        return Response.json({ contentEncryptionMode: 'plain', recipients: [] });
-      }
       if (href.endsWith('/v1/features')) {
         return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_cli_token_home' } } });
       }
@@ -175,24 +173,19 @@ describe('trusted auth api-tokens commands', () => {
       content: { t: 'encrypted', c: 'corrupt-e2ee-settings' }, version: 15,
     }));
     app.post('/v1/auth/api-tokens/create', async () => ({}));
+    app.post('/v1/account/private-labels/recipient-census', async () => ({
+      contentEncryptionMode: 'e2ee',
+      recipients: [{
+        account: { kind: 'account', accountId: 'account-one', firstName: null, lastName: null, username: null, avatarUrl: null },
+        readiness: {
+          status: 'available',
+          contentPublicKey: encodeBase64(key.publicKey),
+          contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(key.publicKey),
+        },
+        envelopeStatus: 'missing',
+      }],
+    }));
     const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
-    vi.stubGlobal('fetch', async (url: string | URL | Request) => {
-      if (String(url).endsWith('/v1/account/private-labels/recipient-census')) {
-        return Response.json({
-          contentEncryptionMode: 'e2ee',
-          recipients: [{
-            account: { kind: 'account', accountId: 'account-one', firstName: null, lastName: null, username: null, avatarUrl: null },
-            readiness: {
-              status: 'available',
-              contentPublicKey: encodeBase64(key.publicKey),
-              contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(key.publicKey),
-            },
-            envelopeStatus: 'missing',
-          }],
-        });
-      }
-      throw new Error(`Unexpected fetch ${String(url)}`);
-    });
     const output = captureConsoleText();
     try {
       await writeCredentialsDataKey({ token: 'interactive', machineKey: key.secretKey, publicKey: key.publicKey });
@@ -375,7 +368,7 @@ describe('trusted auth api-tokens commands', () => {
         expectedPasswordRevision: null, passwordEnvelopeDigest: null,
       };
       const possessionSignature = encodeBase64(await signAccountMlDsa65(
-        createAccountRecoveryRotationPossessionSigningInputV1(binding), seed,
+        createAccountRecoveryRotationPossessionSigningInputV1(binding), seed, tweetnacl.randomBytes,
       ), 'base64url');
       rotatedContentKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(
         kind === 'reissueStaleRotation' ? new Uint8Array(recipient.length).fill(17) : recipient,
@@ -478,6 +471,18 @@ describe('trusted auth api-tokens commands', () => {
         },
       };
     });
+    app.post('/v1/account/private-labels/recipient-census', async () => ({
+      contentEncryptionMode: kind === 'plain' || kind === 'censusModeMismatch' ? 'plain' : 'e2ee',
+      recipients: kind === 'plain' || kind === 'censusModeMismatch' ? [] : [{
+        account: { kind: 'account', accountId: 'account-one', firstName: null, lastName: null, username: null, avatarUrl: null },
+        readiness: {
+          status: 'available',
+          contentPublicKey: encodeBase64(publicKey),
+          contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey),
+        },
+        envelopeStatus: 'missing',
+      }],
+    }));
     // Features fetch is a network boundary; retain its actual response parser
     // without intercepting unrelated runtime fetches such as Yoga's WASM load.
     const nativeFetch = globalThis.fetch;
@@ -486,20 +491,6 @@ describe('trusted auth api-tokens commands', () => {
       const url = input instanceof Request ? input.url : String(input);
       if (url.endsWith('/v1/features')) {
         return new Response(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_cli_token_home' } } }), { status: 200 });
-      }
-      if (url.endsWith('/v1/account/private-labels/recipient-census')) {
-        return Response.json({
-          contentEncryptionMode: kind === 'plain' || kind === 'censusModeMismatch' ? 'plain' : 'e2ee',
-          recipients: kind === 'plain' || kind === 'censusModeMismatch' ? [] : [{
-            account: { kind: 'account', accountId: 'account-one', firstName: null, lastName: null, username: null, avatarUrl: null },
-            readiness: {
-              status: 'available',
-              contentPublicKey: encodeBase64(publicKey),
-              contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey),
-            },
-            envelopeStatus: 'missing',
-          }],
-        });
       }
       return await nativeFetch(...args);
     });

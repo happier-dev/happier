@@ -15,8 +15,8 @@ import tweetnacl from 'tweetnacl';
 
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import {
-    readRequiredResourceRecipientEnvelopeRejectionV1,
-    readSavedSecretAudienceRecipientEnvelopeCensusInTx,
+    readRequiredPrivateLabelRecipientEnvelopeRejectionV1,
+    readPrivateLabelRecipientEnvelopeCensusInTx,
     readSavedSecretAudienceRecipientAccountsInTx,
     type ResourceRecipientEnvelopeRow,
 } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
@@ -101,7 +101,7 @@ export async function prepareTeamGroupLabelsForHumanWriteInTx(params: Readonly<{
             });
         for (const label of supplied) {
             const envelopes = toEnvelopeRows(label);
-            if (envelopes === null || readRequiredResourceRecipientEnvelopeRejectionV1({
+            if (envelopes === null || readRequiredPrivateLabelRecipientEnvelopeRejectionV1({
                 expectedRecipientAccountIds, envelopes, recipientsById,
             }) !== null) return { kind: 'invalid_recipients' };
         }
@@ -128,20 +128,20 @@ async function sealTeamGroupNameToCurrentAudienceInTx(params: Readonly<{
             })),
         };
     }
-    const census = await readSavedSecretAudienceRecipientEnvelopeCensusInTx(params.tx, {
+    const recipients = await readPrivateLabelRecipientEnvelopeCensusInTx(params.tx, {
         ...(params.ownerAccountId === undefined ? {} : { ownerAccountId: params.ownerAccountId }),
         teamIds: [params.teamId],
     });
-    if (census.recipients.some((recipient) => recipient.readiness.status !== 'available')) {
+    if (recipients.length === 0 || recipients.some((recipient) => recipient.readiness.status !== 'available')) {
         return { kind: 'recipient_unavailable' };
     }
     const dataKey = tweetnacl.randomBytes(tweetnacl.secretbox.keyLength);
     const prepared = prepareSavedSecretResourceRecipientEnvelopesV1({
-        recipients: census.recipients,
+        recipients,
         resourceDataKey: dataKey,
         randomBytes: tweetnacl.randomBytes,
     });
-    if (prepared.length !== census.recipients.length) return { kind: 'recipient_unavailable' };
+    if (prepared.length !== recipients.length) return { kind: 'recipient_unavailable' };
     return {
         kind: 'ready',
         serialized: serializePrivateLabelStoredV1(sealPrivateLabelV1({

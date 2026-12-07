@@ -24,9 +24,10 @@ import {
   type MachinePoolPrivateViewV1,
   type MachinePoolViewV1,
 } from '@happier-dev/protocol/machines/pools/v1';
-import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
+import axios from '@/api/client/credentialAxios';
+import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import type { AccountEncryptionCredentials } from '@/persistence';
 
 export class CliPrivateLabelError extends Error {
@@ -87,24 +88,22 @@ async function requestRecipientCensus(params: Readonly<{
   const request = PrivateLabelRecipientCensusRequestV1Schema.safeParse({ owner: params.owner });
   if (!request.success) throw new CliPrivateLabelError();
 
-  let response: Response;
+  let response;
   try {
-    response = await fetchWithCredentialRedirectRefusal(censusUrl(params.endpoint, params.recipientCensusPath), {
-      method: 'POST',
+    response = await axios.post<unknown>(censusUrl(params.endpoint, params.recipientCensusPath), request.data, {
       headers: {
-        Authorization: `Bearer ${params.token}`,
+        ...(params.authorizationHeaders ?? { Authorization: `Bearer ${params.token}` }),
         'Content-Type': 'application/json',
-        ...params.authorizationHeaders,
       },
-      body: JSON.stringify(request.data),
+      validateStatus: () => true,
       ...(params.signal ? { signal: params.signal } : {}),
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof SignedHomeAuthorizationHttpError) throw error;
     throw new CliPrivateLabelError();
   }
-  const body = await response.json().catch(() => null);
-  const census = PrivateLabelRecipientCensusResponseV1Schema.safeParse(body);
-  if (!response.ok || !census.success) throw new CliPrivateLabelError();
+  const census = PrivateLabelRecipientCensusResponseV1Schema.safeParse(response.data);
+  if (response.status < 200 || response.status >= 300 || !census.success) throw new CliPrivateLabelError();
   return census.data;
 }
 
