@@ -17,9 +17,11 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import {
     admitHostedPresetSandbox,
     bindHostedPresetSandboxToAutomationRunInTx,
+    bindHostedPresetSandboxToWebhookDeliveryInTx,
     enrollHostedPresetSandboxInTx,
     issueHostedPresetControllerJobCapabilityInTx,
     readHostedPresetAutomationRunJobsInTx,
+    readHostedPresetWebhookDeliveryJobsInTx,
     type HostedPresetControllerJobCapability,
 } from '@/app/machines/managed/hostedPresetController';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
@@ -32,7 +34,7 @@ import { reportManagedStoppedObservationInTx } from '@/app/machines/managed/mana
 import { warn } from '@/utils/logging/log';
 import { failAutomationRunWithoutContentInTx } from '@/app/automations/automationRunSucceeded';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { subscribeHostedPresetWake } from '@/app/automations/automationScheduleWake';
+import { subscribeHostedPresetWake, type HostedPresetWakeHint } from '@/app/automations/automationScheduleWake';
 
 export type HostedPresetSandboxProvisioner = (input: Readonly<{
     job: HostedPresetControllerJobCapability;
@@ -68,11 +70,11 @@ async function openHostedProvider(input: Readonly<{
 
 const hostedLifecyclePageSize = 32;
 
-function readHostedLifecyclePage(homeId: string, after?: string) {
+function readHostedLifecyclePage(homeId: string, after?: string, machineId?: string) {
     return db.managedMachine.findMany({
         where: { homeId, presetId: { not: null }, controllerMachineId: null,
             creationState: 'active', archivedAt: null, allocation: 'bound', desired: 'start',
-            enrolledMachineId: { not: null }, ...(after ? { id: { gt: after } } : {}) },
+            enrolledMachineId: machineId ?? { not: null }, ...(after ? { id: { gt: after } } : {}) },
         orderBy: { id: 'asc' }, take: hostedLifecyclePageSize,
         select: { id: true, homeId: true, custodianAccountId: true, admittedActionRequestId: true,
             launch: true, bootstrapCredentialRef: true, retention: true, createdAt: true,
@@ -126,6 +128,7 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
 
 async function runHostedLifecycleSweep(input: Readonly<{
     homeId: string; signal: AbortSignal; fetch: typeof fetch;
+    machineId?: string;
     nextRenewAt: Map<string, number>; retryDelayMs: number;
     onError(error: unknown): void;
 }>): Promise<number | undefined> {
@@ -137,7 +140,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
     const seen = new Set<string>();
     let after: string | undefined;
     do {
-        const page = await readHostedLifecyclePage(input.homeId, after);
+        const page = await readHostedLifecyclePage(input.homeId, after, input.machineId);
         await Promise.all(page.map(async row => {
             seen.add(row.id);
             if (!row.enrolledMachine || input.signal.aborted) return;
@@ -179,7 +182,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
         }));
         after = page.length === hostedLifecyclePageSize ? page.at(-1)?.id : undefined;
     } while (after && !input.signal.aborted);
-    for (const id of input.nextRenewAt.keys()) if (!seen.has(id)) input.nextRenewAt.delete(id);
+    if (!input.machineId) for (const id of input.nextRenewAt.keys()) if (!seen.has(id)) input.nextRenewAt.delete(id);
     return earliest;
 }
 
@@ -295,6 +298,9 @@ export function startHostedPresetWorker(options: Readonly<{
     let dirty = false;
     let redisAvailable = false;
     let retryPending = false;
+    let fullLifecyclePending = true;
+    let jobWakePending = true;
+    const changedMachineIds = new Set<string>();
     let lifecycleNextAt: number | undefined;
     const nextRenewAt = new Map<string, number>();
     let deadline: ReturnType<typeof setTimeout> | undefined;
@@ -317,6 +323,7 @@ export function startHostedPresetWorker(options: Readonly<{
             deadline = setTimeout(() => {
                 deadline = undefined;
                 retryPending = false;
+                fullLifecyclePending = true;
                 wake();
             }, Math.max(0, Math.min(
                 !redisAvailable || retryPending ? recoveryDelayMs : Number.POSITIVE_INFINITY,
@@ -384,9 +391,50 @@ export function startHostedPresetWorker(options: Readonly<{
         }
     }
 
+    async function processWebhookJob(homeId: string, candidate: Awaited<ReturnType<typeof readHostedPresetWebhookDeliveryJobsInTx>>['jobs'][number]): Promise<void> {
+        try {
+            const job = await inReadSnapshot(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+                homeId, requesterAccountId: candidate.requesterAccountId,
+                requestId: candidate.deliveryId, presetId: candidate.presetId,
+            }));
+            if (controller.signal.aborted) return;
+            const admitted = await admitHostedPresetSandbox({ job });
+            if (controller.signal.aborted) return;
+            const enrolledMachineId = admitted.machine.enrolledMachineId;
+            if (enrolledMachineId) {
+                await inTx(tx => bindHostedPresetSandboxToWebhookDeliveryInTx(tx, {
+                    job, managedId: admitted.machine.id, enrolledMachineId,
+                }));
+                return;
+            }
+            const provisioned = await provisionSandbox({ job, managed: admitted.machine,
+                ...('presetContent' in admitted ? { presetContent: admitted.presetContent } : {}),
+                signal: controller.signal });
+            if (controller.signal.aborted) return;
+            const enrolled = await inTx(tx => enrollHostedPresetSandboxInTx(tx, {
+                job, managedId: admitted.machine.id, ...provisioned,
+            }));
+            wake({ kind: 'machine', machineId: enrolled.enrolledMachineId });
+            await inTx(tx => bindHostedPresetSandboxToWebhookDeliveryInTx(tx, {
+                job, managedId: admitted.machine.id, enrolledMachineId: enrolled.enrolledMachineId,
+            }));
+        } catch (error) {
+            onError(error);
+            retryPending = true;
+            scheduleRecovery();
+        }
+    }
+
     async function drain(): Promise<void> {
         const homeId = await readCurrentServerIdentityId(process.env);
         if (!homeId || controller.signal.aborted) return;
+        const scanJobs = jobWakePending;
+        jobWakePending = false;
+        const machineIds = [...changedMachineIds];
+        changedMachineIds.clear();
+        const scanLifecycle = fullLifecyclePending || (lifecycleNextAt !== undefined && lifecycleNextAt <= Date.now());
+        fullLifecyclePending = false;
+        if (scanJobs) {
         for (const legacy of [false, true]) {
             let after: Awaited<ReturnType<typeof readHostedPresetAutomationRunJobsInTx>>['next'];
             do {
@@ -400,12 +448,51 @@ export function startHostedPresetWorker(options: Readonly<{
                 after = page.next;
             } while (after && !controller.signal.aborted);
         }
-        lifecycleNextAt = await runHostedLifecycleSweep({ homeId, signal: controller.signal,
-            fetch: options.fetch ?? fetch, nextRenewAt, retryDelayMs: recoveryDelayMs, onError });
+        let webhookAfter: string | undefined;
+        do {
+            const page = await inReadSnapshot(tx => readHostedPresetWebhookDeliveryJobsInTx(tx, { homeId, after: webhookAfter }));
+            for (const candidate of page.jobs) {
+                if (controller.signal.aborted) return;
+                if (jobs.has(candidate.deliveryId)) continue;
+                const job = processWebhookJob(homeId, candidate).finally(() => { jobs.delete(candidate.deliveryId); });
+                jobs.set(candidate.deliveryId, job);
+            }
+            webhookAfter = page.next;
+        } while (webhookAfter && !controller.signal.aborted);
+        }
+        for (const machineId of machineIds) {
+            const managed = await db.managedMachine.findFirst({
+                where: { homeId, enrolledMachineId: machineId, controllerMachineId: null,
+                    presetId: { not: null }, archivedAt: null },
+                select: { admittedActionRequestId: true, custodianAccountId: true, presetId: true },
+            });
+            if (!managed?.presetId) continue;
+            const delivery = await db.pluginWebhookDelivery.findUnique({
+                where: { id: managed.admittedActionRequestId },
+                select: { id: true, state: true, targetMachineId: true, metadataDeleteAt: true },
+            });
+            if (delivery?.state === 'queued' && delivery.targetMachineId === null
+                && delivery.metadataDeleteAt > new Date() && !jobs.has(delivery.id)) {
+                const candidate = { deliveryId: delivery.id,
+                    requesterAccountId: managed.custodianAccountId, presetId: managed.presetId };
+                const job = processWebhookJob(homeId, candidate).finally(() => { jobs.delete(candidate.deliveryId); });
+                jobs.set(candidate.deliveryId, job);
+            }
+        }
+        if (scanLifecycle) {
+            lifecycleNextAt = await runHostedLifecycleSweep({ homeId, signal: controller.signal,
+                fetch: options.fetch ?? fetch, nextRenewAt, retryDelayMs: recoveryDelayMs, onError });
+        } else for (const machineId of machineIds) {
+            const nextAt = await runHostedLifecycleSweep({ homeId, machineId, signal: controller.signal,
+                fetch: options.fetch ?? fetch, nextRenewAt, retryDelayMs: recoveryDelayMs, onError });
+            if (nextAt !== undefined && (lifecycleNextAt === undefined || nextAt < lifecycleNextAt)) lifecycleNextAt = nextAt;
+        }
     }
 
-    function wake(): void {
+    function wake(hint?: HostedPresetWakeHint): void {
         if (controller.signal.aborted) return;
+        if (hint?.kind === 'machine') changedMachineIds.add(hint.machineId);
+        else jobWakePending = true;
         dirty = true;
         if (active) return;
         active = (async () => {
@@ -418,6 +505,8 @@ export function startHostedPresetWorker(options: Readonly<{
             } while (dirty && !controller.signal.aborted);
         })().finally(() => {
             active = null;
+            clearTimeout(deadline);
+            deadline = undefined;
             scheduleRecovery();
             if (dirty) wake();
         });
@@ -436,7 +525,7 @@ export function startHostedPresetWorker(options: Readonly<{
         } });
     wake();
     return {
-        wake,
+        wake: () => { fullLifecyclePending = true; wake(); },
         settled,
         stop: async () => {
             controller.abort();

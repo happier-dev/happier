@@ -1,4 +1,4 @@
-import { createPublicKey, randomUUID } from 'node:crypto';
+import { createPublicKey, randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { EventEmitter } from 'node:events';
 import { execFile } from 'node:child_process';
@@ -10,6 +10,7 @@ import { promisify } from 'node:util';
 import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { formatPluginWebhookEndpointIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { signMachineInstallationProof, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
@@ -20,7 +21,7 @@ import { inTx } from '@/storage/inTx';
 import * as transactions from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { createHostedPresetSandboxProvisioner, startHostedPresetWorker } from './hostedPresetWorker';
+import { createHostedPresetSandboxProvisioner, startHostedPresetWorker, type HostedPresetSandboxProvisioner } from './hostedPresetWorker';
 import { resolvePresenceTimeoutConfig } from '@/app/presence/timeout';
 import { ManagedMachineError, readStoredOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
@@ -29,6 +30,9 @@ import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 import { admitHostedPresetSandbox, issueHostedPresetControllerJobCapabilityInTx } from '@/app/machines/managed/hostedPresetController';
 import { submitManagedAcquire } from '@/app/machines/managed/managedMutations';
+import { createPluginWebhookDeliveryIdentityDigestV1 } from '@/app/plugins/webhooks/deliveryIdentity';
+import { createPluginAvailabilityOperations } from '@/app/plugins/availability/operations';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 
 const homeId = `srv_${'b'.repeat(32)}`;
 const initialEnv = snapshotEnv();
@@ -768,6 +772,86 @@ it.each(['complete', 'missing-project', 'silent'] as const)('provisions Vercel f
     } finally { await worker.stop(); }
 });
 
+it('enrolls a controllerless hosted webhook once and leaves delivery queued for daemon materialization', async () => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const presetId = randomUUID();
+    const app = createAuthenticatedTestApp();
+    machinesRoutes(app);
+    await app.ready();
+    try {
+        const saved = await app.inject({ method: 'POST', url: '/v1/machines/presets/create',
+            headers: { 'x-test-user-id': account.id }, payload: {
+                homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
+                contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' },
+                wakeOnAcceptedMessage: true, content: { t: 'plain', v: { v: 1, name: 'Webhook sandbox',
+                    launch: { provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
+                        schemaVersion: 1, name: 'Webhook sandbox', choices: {} },
+                } }, recipients: [],
+            } });
+        expect(saved.statusCode, saved.body).toBe(200);
+    } finally { await app.close(); }
+    const route = await db.pluginWebhookRoute.create({ data: {
+        opaqueRouteId: randomUUID(), verifierKind: 'telegram_secret_token_v1', routingKind: 'accountEndpoint',
+    } });
+    const endpoint = await db.pluginWebhookEndpoint.create({ data: {
+        id: formatPluginWebhookEndpointIdV1(randomBytes(16)), accountId: account.id,
+        pluginId: 'happier.channel.telegram', routeId: route.id, routingKind: route.routingKind,
+    } });
+    const now = new Date();
+    const payload = { t: 'plain' as const, v: { v: 1, receivedAtMs: now.getTime(), contentType: null,
+        headers: [], rawBodyBytes: 0, rawBodyBase64: '', verified: { verifier: route.verifierKind,
+            providerDeliveryId: 'signed-once', credentialVersionId: 'version' } } };
+    const delivery = await db.pluginWebhookDelivery.create({ data: {
+        endpointId: endpoint.id, accountId: account.id, routeId: route.id,
+        deliveryIdentityDigest: createPluginWebhookDeliveryIdentityDigestV1({ verifierKind: route.verifierKind,
+            routeId: route.id, providerDeliveryId: payload.v.verified.providerDeliveryId }),
+        verifierKind: route.verifierKind, executionTarget: { kind: 'managedPreset', homeId, presetId },
+        targetPluginId: endpoint.pluginId, targetPluginVersion: '1.0.0', endpointRevision: endpoint.revision,
+        endpointWebhookContributionId: 'telegram-updates', endpointHandlerActionId: 'receive',
+        endpointSourceInstanceId: randomUUID(), payloadKind: payload.t, payload,
+        payloadBytes: BigInt(Buffer.byteLength(JSON.stringify(payload))), wireVersion: 1, payloadVersion: 1,
+        state: 'queued', nextAttemptAt: now, receivedAt: now, metadataDeleteAt: new Date(now.getTime() + 60_000),
+    } });
+    const provisionSandbox = vi.fn(async (_input: Parameters<HostedPresetSandboxProvisioner>[0]) => ({
+        installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+        nativeResource: { contributionRef: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
+            schemaVersion: 1, value: { vmId: 'webhook-guest' } } }));
+    const worker = startHostedPresetWorker({ redisEnabled: false, provisionSandbox });
+    try {
+        await worker.settled();
+        worker.wake();
+        await worker.settled();
+        expect(provisionSandbox.mock.calls.filter(([input]) => input.job.requestId === delivery.id)).toHaveLength(1);
+        const managed = await db.managedMachine.findFirstOrThrow({ where: { admittedActionRequestId: delivery.id } });
+        expect(managed.enrolledMachineId).toBeTruthy();
+        expect(await db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: delivery.id } }))
+            .toMatchObject({ state: 'queued', targetMachineId: null });
+        const digest = `sha256:${'a'.repeat(64)}`;
+        await db.accountPluginRelease.create({ data: {
+            accountId: account.id, pluginId: endpoint.pluginId, version: '1.0.0',
+            archiveDigestSha256: digest, normalizedManifest: {}, collectionContracts: [], uiSlots: [],
+            packageAssetArchive: {},
+        } });
+        await db.machine.update({ where: { id: managed.enrolledMachineId! }, data: {
+            operationProtocolCapabilities: { pluginWebhookClaim: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
+        const reported = await createPluginAvailabilityOperations({ resolveServerIdentityId: async () => homeId })
+            .reportMaterializations({ accountId: account.id, publisherMachineId: managed.enrolledMachineId!,
+                input: { expectedRevision: null, snapshot: { serverIdentityId: homeId,
+                    machineId: managed.enrolledMachineId!, materializations: [{ serverIdentityId: homeId,
+                        machineId: managed.enrolledMachineId!, materializationId: 'webhook-materialization',
+                        pluginId: endpoint.pluginId, version: '1.0.0', sourceClass: 'registryPackage',
+                        portableRelease: true, archiveDigestSha256: digest, uiArtifacts: [], enabled: true,
+                        trustState: 'trusted', observedAt: Date.now() }] } } });
+        expect(reported.outcome).toBe('replaced');
+        await worker.settled();
+        expect(await db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: delivery.id } }))
+            .toMatchObject({ state: 'queued', targetMachineId: managed.enrolledMachineId });
+        expect(provisionSandbox.mock.calls.filter(([input]) => input.job.requestId === delivery.id)).toHaveLength(1);
+    } finally { await worker.stop(); }
+});
+
 it.each([
     ...[undefined, '', 'not a key!', encodeBase64(new Uint8Array(31), 'base64')].map(installationPublicKey => ({
         reason: 'installation key',
@@ -808,6 +892,38 @@ it('delivers remote Redis wakes once and ignores this process publisher', async 
         expect(wake).toHaveBeenCalledTimes(1);
         connection.emit('message', 'happier:hosted-preset:wake', randomUUID());
         expect(wake).toHaveBeenCalledTimes(2);
+        const machineHint = { kind: 'machine' as const, machineId: randomUUID() };
+        emitHostedPresetWake(machineHint);
+        expect(wake).toHaveBeenLastCalledWith(machineHint);
+        const hintedOrigin = publish.mock.calls.at(-1)?.[1];
+        if (!hintedOrigin) throw new Error('Expected hinted publication');
+        connection.emit('message', 'happier:hosted-preset:wake', hintedOrigin);
+        expect(wake).toHaveBeenCalledTimes(3);
+        connection.emit('message', 'happier:hosted-preset:wake', JSON.stringify({ publisherId: randomUUID(), hint: machineHint }));
+        expect(wake).toHaveBeenCalledTimes(4);
+        expect(wake).toHaveBeenLastCalledWith(machineHint);
     } finally { unsubscribe(); }
     expect(connection.disconnect).toHaveBeenCalledTimes(1);
+});
+
+it('does not page the Home-wide lifecycle inventory for a changed Machine or unrelated Run wake', async () => {
+    const scans: string[] = [];
+    const errors: unknown[] = [];
+    const worker = startHostedPresetWorker({ redisEnabled: false, onError: error => { errors.push(error); } });
+    const stopObserving = observeSqliteRequests({ before: ({ model, action, args }) => {
+        if (model === 'ManagedMachine' && action === 'findMany') scans.push(JSON.stringify(args));
+    } });
+    try {
+        await worker.settled();
+        scans.length = 0;
+        const changedMachineId = randomUUID();
+        emitHostedPresetWake({ kind: 'machine', machineId: changedMachineId });
+        await worker.settled();
+        expect(scans).toHaveLength(1);
+        expect(errors.filter(error => error instanceof TypeError)).toEqual([]);
+        expect(scans[0]).toContain(changedMachineId);
+        emitHostedPresetWake();
+        await worker.settled();
+        expect(scans).toHaveLength(1);
+    } finally { stopObserving(); await worker.stop(); }
 });

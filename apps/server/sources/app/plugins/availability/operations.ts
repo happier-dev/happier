@@ -67,6 +67,7 @@ import { hasWebLatencyDriverStatements, recordWebLatencyPhase, timeWebLatencyPha
 import { storageSql } from "@/storage/storageSql";
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { warn } from "@/utils/logging/log";
+import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 
 import {
     createBrowserArtifactCapabilityUrl,
@@ -1657,7 +1658,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             );
         }
 
-        return await inTx(async (tx) => {
+        const result = await inTx(async (tx) => {
             const readRevision = async () => {
                 const machine = await tx.machine.findFirst({
                     where: {
@@ -1813,6 +1814,8 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             }
             return { revision: nextRevision, outcome: "replaced" };
         });
+        if (result.outcome === 'replaced') emitHostedPresetWake({ kind: 'machine', machineId: params.publisherMachineId });
+        return result;
     }
 
     async function readMaterializations(params: Readonly<{

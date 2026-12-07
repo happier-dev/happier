@@ -622,6 +622,7 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
             await alive({ machineId: machine.id, time: base, managedActivityChanged: true,
                 managedActivity: { kind: 'busy' } });
             expect(hostedWakes).toHaveBeenCalledOnce();
+            expect(hostedWakes).toHaveBeenCalledWith({ kind: 'machine', machineId: machine.id });
             expect.soft(await db.machine.findUniqueOrThrow({ where: { id: machine.id },
                 select: { active: true, lastActiveAt: true, updatedAt: true,
                     managedActivityKind: true, managedActivityIdleSince: true } }))

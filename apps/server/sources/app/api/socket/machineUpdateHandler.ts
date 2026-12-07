@@ -145,7 +145,7 @@ export async function observeMachineAliveFromSocket(input: Readonly<{
             publishManagedGuestActivityAvailable({ accountId: userId, machineId, installationId: activityInstallation }),
         ]);
         for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason;
-        emitHostedPresetWake();
+        emitHostedPresetWake({ kind: 'machine', machineId });
     } else {
         await publication;
     }

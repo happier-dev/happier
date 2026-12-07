@@ -28,8 +28,10 @@ export function subscribeAutomationReplyHandoffWake(listener: AutomationSchedule
     return () => replyHandoffListeners.delete(listener);
 }
 
-const hostedPresetListeners = new Set<AutomationScheduleWakeListener>();
-const hostedPresetRedisListeners = new Map<AutomationScheduleWakeListener, ((available: boolean) => void) | undefined>();
+export type HostedPresetWakeHint = Readonly<{ kind: 'machine'; machineId: string }>;
+type HostedPresetWakeListener = (hint?: HostedPresetWakeHint) => void;
+const hostedPresetListeners = new Set<HostedPresetWakeListener>();
+const hostedPresetRedisListeners = new Map<HostedPresetWakeListener, ((available: boolean) => void) | undefined>();
 const hostedPresetChannel = 'happier:hosted-preset:wake';
 const publisherId = randomUUID();
 type HostedPresetRedisClient = Pick<ReturnType<typeof getRedisClient>, 'publish' | 'duplicate'>;
@@ -37,8 +39,8 @@ let hostedPresetPublisher: HostedPresetRedisClient | undefined;
 let hostedPresetSubscriber: ReturnType<HostedPresetRedisClient['duplicate']> | null = null;
 let hostedPresetSubscribed = false;
 
-function wakeHostedPresetRedisListeners(): void {
-    for (const listener of hostedPresetRedisListeners.keys()) listener();
+function wakeHostedPresetRedisListeners(hint?: HostedPresetWakeHint): void {
+    for (const listener of hostedPresetRedisListeners.keys()) listener(hint);
 }
 
 function setHostedPresetSubscribed(available: boolean): void {
@@ -58,16 +60,17 @@ function subscribeHostedPresetChannel(connection: NonNullable<typeof hostedPrese
 }
 
 /** Committed Home-owned preset Runs wake the hosted preset worker in this process. */
-export function emitHostedPresetWake(): void {
-    for (const listener of hostedPresetListeners) listener();
+export function emitHostedPresetWake(hint?: HostedPresetWakeHint): void {
+    for (const listener of hostedPresetListeners) listener(hint);
     if (process.env.REDIS_URL?.trim() || hostedPresetPublisher) {
-        void (hostedPresetPublisher ?? getRedisClient()).publish(hostedPresetChannel, publisherId).catch(() => warn(
+        const message = hint ? JSON.stringify({ publisherId, hint }) : publisherId;
+        void (hostedPresetPublisher ?? getRedisClient()).publish(hostedPresetChannel, message).catch(() => warn(
             { module: 'hosted-preset-wake' }, 'Could not publish hosted preset wake',
         ));
     }
 }
 
-export function subscribeHostedPresetWake(listener: AutomationScheduleWakeListener, options: Readonly<{
+export function subscribeHostedPresetWake(listener: HostedPresetWakeListener, options: Readonly<{
     redisEnabled?: boolean;
     redisClient?: HostedPresetRedisClient;
     onRedisAvailabilityChange?: (available: boolean) => void;
@@ -84,8 +87,22 @@ export function subscribeHostedPresetWake(listener: AutomationScheduleWakeListen
             connection.on('close', () => {
                 if (connection === hostedPresetSubscriber) setHostedPresetSubscribed(false);
             });
-            connection.on('message', (channel, origin) => {
-                if (channel === hostedPresetChannel && origin !== publisherId) wakeHostedPresetRedisListeners();
+            connection.on('message', (channel, message) => {
+                if (channel !== hostedPresetChannel) return;
+                if (message === publisherId) return;
+                try {
+                    const parsed: unknown = JSON.parse(message);
+                    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+                        && 'publisherId' in parsed && parsed.publisherId === publisherId) return;
+                    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && 'hint' in parsed
+                        && parsed.hint && typeof parsed.hint === 'object' && !Array.isArray(parsed.hint)
+                        && 'kind' in parsed.hint && parsed.hint.kind === 'machine'
+                        && 'machineId' in parsed.hint && typeof parsed.hint.machineId === 'string') {
+                        wakeHostedPresetRedisListeners({ kind: 'machine', machineId: parsed.hint.machineId });
+                        return;
+                    }
+                } catch { /* Older publishers send only their UUID. */ }
+                wakeHostedPresetRedisListeners();
             });
             if (connection.status === 'ready') subscribeHostedPresetChannel(connection);
         }
