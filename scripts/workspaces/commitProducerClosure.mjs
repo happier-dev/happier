@@ -103,11 +103,12 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
     for (let dir = posix.dirname(name); !directories.has(dir); dir = posix.dirname(dir)) directories.add(dir);
   // Resolver probes are normalized absolute paths: strip the repository prefix without path.resolve.
   const prefix = `${resolve(repo)}/`;
+  const nodeModulesPackage = /(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)(?:\/(.*))?$/u;
   const repoPath = value => {
     let name = value.startsWith(prefix) && !/\/\.\.?(?:\/|$)/u.test(value) ? value.slice(prefix.length)
       : relative(repo, resolve(value)).split(sep).join('/') || '.';
     // TypeScript's package resolver sees workspace packages as installed links.
-    const match = /(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)(?:\/(.*))?$/u.exec(name);
+    const match = nodeModulesPackage.exec(name);
     if (match && workspaces.has(match[1])) name = posix.join(workspaces.get(match[1]), match[2] ?? '');
     return name;
   };
@@ -140,6 +141,15 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
     }
     return configs.get(config);
   };
+  const mapsToExternalPackage = (specifier, alias, options) => {
+    if (!alias) return false;
+    const pattern = typeof alias === 'string' ? alias : ts.patternText(alias);
+    const middle = typeof alias === 'string' ? '' : ts.matchedText(alias, specifier);
+    const targets = options.paths[pattern];
+    const base = ts.getPathsBasePath(options, host);
+    return targets.length > 0 && targets.every(target =>
+      nodeModulesPackage.test(repoPath(resolve(base, target.replace('*', middle)))));
+  };
   const resolutions = new Map();
   // external: not a repository module; missing: a local specifier with no tracked target.
   const resolveImport = (file, specifier) => {
@@ -152,23 +162,29 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
     const key = `${posix.dirname(file)}\0${specifier}`;
     if (resolutions.has(key)) return resolutions.get(key);
     const options = optionsFor(file);
-    const workspace = packageName(specifier);
-    const alias = Object.keys(options.paths ?? {}).some(pattern => pattern.includes('*')
-      ? specifier.startsWith(pattern.split('*')[0]) && specifier.endsWith(pattern.split('*')[1]) : pattern === specifier);
+    const workspace = workspaces.has(packageName(specifier));
+    const alias = options.paths && ts.matchPatternOrExact(ts.tryParsePatterns(options.paths), specifier);
+    const relativeImport = specifier.startsWith('.');
     let result = { kind: 'external' };
     // A path alias is ours only when the file's own tsconfig maps it; an alias that only a bundler
     // or test-runner config defines (e.g. a host-source `@/` alias in plugin tests) is outside the scan.
-    if (specifier.startsWith('.') || alias || workspaces.has(workspace)) {
+    if (relativeImport || alias || workspace) {
       const resolved = ts.resolveModuleName(specifier, resolve(repo, file), options, host,
         resolutionCaches.get(options)).resolvedModule;
-      const target = resolved && repoPath(resolved.resolvedFileName);
-      if (!resolved) {
+      if (resolved) {
+        const target = repoPath(resolved.resolvedFileName);
+        if (!nodeModulesPackage.test(target)) {
+          if (blobs.has(target)) result = { kind: 'file', path: target, extension: resolved.extension };
+          else if (trackedOnly) result = { kind: 'missing' };
+        }
+      } else {
         const asset = trackedAsset(file, specifier, options);
-        result = asset ? { kind: 'asset', path: asset } : !trackedOnly && ignoredOnDisk(file, specifier, options)
-          ? { kind: 'external' } : { kind: 'missing' };
+        // The exact tree has no installed dependency blobs. Workspace links are
+        // projected to their actual tracked directories by repoPath.
+        const externalPackage = !asset && !relativeImport && !workspace && mapsToExternalPackage(specifier, alias, options);
+        if (asset) result = { kind: 'asset', path: asset };
+        else if (!externalPackage && (trackedOnly || !ignoredOnDisk(file, specifier, options))) result = { kind: 'missing' };
       }
-      else if (blobs.has(target)) result = { kind: 'file', path: target, extension: resolved.extension };
-      else if (trackedOnly) result = { kind: 'missing' };
     }
     resolutions.set(key, result);
     return result;

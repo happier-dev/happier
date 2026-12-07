@@ -38,6 +38,51 @@ test('a tracked asset imported by path or path alias is present, an untracked on
   assert.deepEqual(findings, ['missing module: src/fonts.ts -> @/assets/fonts/Absent.ttf']);
 });
 
+test('publication accepts package aliases into node_modules and still refuses missing local producers', async t => {
+  const repo = await mkdtemp(join(tmpdir(), 'happier-closure-package-alias-'));
+  t.after(() => rm(repo, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const write = async (path, content) => {
+    await mkdir(dirname(join(repo, path)), { recursive: true });
+    await writeFile(join(repo, path), content);
+  };
+  git('init', '--quiet');
+  git('config', 'user.name', 'Closure Test');
+  git('config', 'user.email', 'closure@example.invalid');
+  await write('apps/ui/tsconfig.json', JSON.stringify({ compilerOptions: { jsx: 'react-jsx', paths: {
+    react: ['./node_modules/@types/react'],
+    'react/jsx-runtime': ['./node_modules/@types/react/jsx-runtime'],
+    'zod/*': ['../../node_modules/zod/*'],
+    '@/*': ['./src/*'],
+    'workspace-alias': ['../../node_modules/@fixture/widget/missing'],
+  } } }));
+  await write('packages/widget/package.json', JSON.stringify({ name: '@fixture/widget', exports: { '.': './index.ts' } }));
+  await write('packages/widget/index.ts', 'export const present = true;\n');
+  git('add', '-A');
+  git('commit', '-qm', 'base');
+  const base = git('rev-parse', 'HEAD');
+  const consumer = 'apps/ui/src/panel.tsx';
+  await write(consumer, [
+    'import * as React from "react";',
+    'import { jsx } from "react/jsx-runtime";',
+    'import { z } from "zod/v4";',
+    'import "./missing";',
+    'import "@/missing";',
+    'import "@fixture/widget/missing";',
+    'import "workspace-alias";',
+    'export const Panel = () => <div>{String(React && jsx && z)}</div>;',
+    '',
+  ].join('\n'));
+  git('add', '--', consumer);
+  const tree = git('write-tree');
+  const expected = ['./missing', '@/missing', '@fixture/widget/missing', 'workspace-alias']
+    .map(specifier => `missing module: ${consumer} -> ${specifier}`).sort();
+  for (const trackedOnly of [true, false]) {
+    const readView = createRevisionViewReader(repo, { trackedOnly });
+    assert.deepEqual(commitProducerClosure({ repo, base, tree, readView }).findings, expected);
+  }
+});
+
 test('the commit fast path names a dirty producer when the packet uses its new field or bare export', async t => {
   const repo = await mkdtemp(join(tmpdir(), 'happier-closure-stranded-'));
   t.after(() => rm(repo, { recursive: true, force: true }));
