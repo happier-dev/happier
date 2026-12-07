@@ -904,10 +904,11 @@ function pluginUiProjectionWithAppTab(input: Readonly<{
     origin?: PluginMachineExecutionOriginV1;
     container?: 'rightSidebarTab' | 'appPage';
     title?: string;
+    contributes?: ReturnType<typeof PluginContributesV2Schema.parse>;
 }>): PluginProjectionV2 {
     const manifest = PluginPortableReleaseManifestV1Schema.parse({
         schemaVersion: 2, id: input.pluginId, version: '1.0.0', displayName: input.pluginId,
-        runtime: { apiVersion: 1 }, contributes: appTabContributes(input),
+        runtime: { apiVersion: 1 }, contributes: input.contributes ?? appTabContributes(input),
     });
     const declarations = projectPluginPortableUiDeclarationsV1(manifest);
     const occurrenceId = (input.origin && 'materializationRef' in input.origin ? input.origin.materializationRef.materializationId : undefined)
@@ -1770,6 +1771,79 @@ describe('AppShellPluginUiProjectionProvider', () => {
             await expect(retainedBinding!.openSurface({ destination: { pluginId, localId: 'triage' } })).resolves.toEqual({ ok: true });
         });
         expect(push).toHaveBeenCalledWith(`/plugins/${pluginId}/triage`);
+        await screen.unmount();
+    });
+
+    it('opens an unmounted localized page from a Session without reading its visible copy', async () => {
+        const machineId = 'machine-1';
+        storageState.machines = [createLiveMachine(machineId)];
+        const pluginId = 'acme.localized-browse';
+        const previousLanguage = getPreferredLanguage();
+        onTestFinished(() => commitPreferredLanguage(previousLanguage));
+        commitPreferredLanguage('en');
+        const resource = { id: 'copy-en', kind: 'asset' as const, path: 'assets/i18n/en.json', contentType: 'application/json' };
+        const page = appTabContributes({ localId: 'triage', container: 'appPage' });
+        const contributes = PluginContributesV2Schema.parse({ resources: [resource], ui: {
+            ...page.ui,
+            views: page.ui?.views?.map(view => ({ ...view, title: { key: 'page.title', fallback: 'Browse' } })),
+            translations: [{ locale: 'en', resourceId: resource.id }],
+        } });
+        const sourceCustody = { kind: 'development' as const, registeredRootId: 'localized-browse' };
+        const origin = PluginMachineExecutionOriginV1Schema.parse({ serverIdentityId: APP_SCOPE_FIXTURE.serverIdentityId,
+            sourceRef: { machineId, pluginId, sourceCustody } });
+        const occurrenceId = `${pluginId}:triage:occurrence`;
+        const copy = '{"page.title":"Browse translated"}';
+        const digest = computePluginUiArtifactSha256DigestV1(new TextEncoder().encode(copy));
+        uiResourceRead.mockResolvedValue({ ok: true, resource: { pluginId, localId: resource.id }, kind: 'asset',
+            contentType: resource.contentType, digest, bytesBase64: Buffer.from(copy).toString('base64') });
+        const raw = pluginUiProjectionWithAppTab({ generation: 3, pluginId, localId: 'triage', origin, contributes });
+        projectionDescribeSpy.mockResolvedValue({ supported: true, projection: PluginProjectionV2Schema.parse({ ...raw,
+            installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Browse', version: '1.0.0', enabled: true,
+                source: { kind: 'localPath', locator: sourceCustody.registeredRootId }, sourceCustody, occurrenceId, executionOrigin: origin } },
+            resourcesById: { [`${pluginId}/${resource.id}`]: { id: resource.id, pluginId, resourceKind: resource.kind,
+                path: resource.path, contentType: resource.contentType, digest, occurrenceId, executionOrigin: origin } },
+        }) });
+        const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { usePluginSurfaceDestinationNavigationBinding, usePluginSurfaceDestinationNavigationBindingForScope } = await import(
+            '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation'
+        );
+        const { router } = await import('expo-router');
+        const push = vi.spyOn(router, 'push').mockImplementation(() => {});
+        const session: { binding: ReturnType<typeof usePluginSurfaceDestinationNavigationBinding> } = { binding: null };
+        function SessionResolver() {
+            const enclosing = usePluginSurfaceDestinationNavigationBinding();
+            const projection = useAppShellPluginUiProjection(value => value);
+            session.binding = usePluginSurfaceDestinationNavigationBindingForScope({
+                targetKind: 'session', placements: selectPluginPagePlacements(projection.pluginUiProjection, { container: 'appPage', targetKind: 'app' }),
+                accountLifetime: captureActiveServerAccountScopeLifetime(),
+                scopedLaunchFacts: { serverId: storageState.activeServer.serverId, machineId: 'machine-1', interactionEnabled: true },
+                enclosingOpenSurface: enclosing?.openSurface,
+            });
+            return null;
+        }
+        let visibleTitle = '';
+        function VisibleTitle() {
+            visibleTitle = useProjectedPluginLocalizedTextResolver()(pluginId, { key: 'page.title', fallback: 'Browse' });
+            return null;
+        }
+        const render = (showTitle: boolean) => <AppPaneProvider><AppShellPluginUiProjectionProvider><PresentedFixtureMachineTargets />
+            <PresentedFixturePluginOrigin pluginId={pluginId} />
+            <SessionResolver />{showTitle && <VisibleTitle />}
+        </AppShellPluginUiProjectionProvider></AppPaneProvider>;
+        const screen = await renderScreen(render(false));
+        await flushHookEffects({ cycles: 10 });
+        expect(session.binding).not.toBeNull();
+        expect(uiResourceRead).not.toHaveBeenCalled();
+        await act(async () => {
+            await expect(session.binding!.openSurface({ destination: { pluginId, localId: 'triage' } })).resolves.toEqual({ ok: true });
+        });
+        expect(push).toHaveBeenCalledWith(`/plugins/${pluginId}/triage`);
+        expect(uiResourceRead).not.toHaveBeenCalled();
+        await screen.update(render(true));
+        await flushHookEffects();
+        expect(uiResourceRead).toHaveBeenCalledTimes(1);
+        expect(visibleTitle).toBe('Browse translated');
         await screen.unmount();
     });
 

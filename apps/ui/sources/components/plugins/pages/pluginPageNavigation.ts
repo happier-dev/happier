@@ -45,8 +45,6 @@ import type {
     PluginUiSurfacePlacementProjection,
 } from '@/sync/domains/plugins/ui/projection';
 import type { PluginUiPolicyEvaluationContext } from '@/sync/domains/plugins/ui/policy';
-import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
-import { getPreferredLanguage } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { usePluginSurfaceWindowPresentation } from '@/components/plugins/surfaces/pluginSurfaceWindowPresentation';
@@ -291,11 +289,6 @@ export function PluginPageLaunchInputScope(props: Readonly<{
     // same authority the destination mount will receive.
     const accountLifetime = useActiveServerAccountScopeLifetime();
     const [, refreshAfterAccountRetirement] = React.useReducer((revision: number) => revision + 1, 0);
-    const pluginLocale = getPreferredLanguage();
-    const localizePluginText = usePluginLocalizedTextResolver({
-            projection: props.pluginUiProjection,
-            locale: pluginLocale,
-    });
     // A caller may build its target inline on every render; equal targets keep one identity so the context
     // value below is not republished to every shell consumer.
     const targetKey = pluginPageTargetKey(props.target);
@@ -306,7 +299,6 @@ export function PluginPageLaunchInputScope(props: Readonly<{
         { container: 'appPage', targetKind: target.kind }), [props.pages, props.pluginUiProjection, target.kind]);
     const ownPages = usePluginPages({ target,
         placements: ownPlacements,
-        localize: localizePluginText,
     });
     const pages = props.pages ?? ownPages;
     React.useEffect(() => () => store.retire(), [store, targetKey]);

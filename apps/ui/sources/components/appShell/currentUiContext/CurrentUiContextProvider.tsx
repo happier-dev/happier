@@ -20,6 +20,7 @@ import {
     usePluginPages,
     selectPluginPagePlacements,
 } from '@/components/plugins/pages/pluginPages';
+import { resolvePluginSurfaceDestinationLabel } from '@/components/plugins/surfaces/pluginSurfaceDestinations';
 import { useResolvedSettingsPageIdentity } from '@/components/settings/catalog/runtime/useResolvedSettingsPageIdentity';
 import { useMainAppTabState } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { usePluginSurfaceCurrentUiContextEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -352,17 +353,18 @@ function CurrentUiContextProviderContent(props: Readonly<{ children: React.React
     const pluginUiProjection = useAppShellPluginUiProjectionModel();
     const localizePluginText = useProjectedPluginLocalizedTextResolver();
     const pluginRouteIdentity = useCurrentRouteParamsSelector(readPluginPageRouteIdentity);
-    const pluginPagePlacements = React.useMemo(() => selectPluginPagePlacements(pluginUiProjection,
-        { container: 'appPage', targetKind: 'app' }), [pluginUiProjection]);
-    const pluginPages = usePluginPages({ target: { kind: 'app' }, placements: pluginPagePlacements, localize: localizePluginText });
+    const isPluginPageRoute = route.segments[0] === 'plugins';
+    const pluginPagePlacements = React.useMemo(() => selectPluginPagePlacements(isPluginPageRoute ? pluginUiProjection : null,
+        { container: 'appPage', targetKind: 'app' }), [isPluginPageRoute, pluginUiProjection]);
+    const pluginPages = usePluginPages({ target: isPluginPageRoute ? { kind: 'app' } : null, placements: pluginPagePlacements });
     const pluginPageLabel = React.useMemo(() => {
-        if (route.segments[0] !== 'plugins') return null;
-        return resolvePluginPageForRoute({
+        const page = resolvePluginPageForRoute({
             pages: pluginPages,
             pluginId: pluginRouteIdentity.pluginId,
             localId: pluginRouteIdentity.localId,
-        })?.label ?? null;
-    }, [pluginPages, pluginRouteIdentity.localId, pluginRouteIdentity.pluginId, route.segments]);
+        });
+        return page ? resolvePluginSurfaceDestinationLabel(page.placement, localizePluginText) : null;
+    }, [localizePluginText, pluginPages, pluginRouteIdentity.localId, pluginRouteIdentity.pluginId]);
 
     const currentMountRecordRef = React.useRef<CurrentUiContextMountRecord | null>(null);
     const committedSnapshotRef = React.useRef<(CurrentUiContextLocation & Readonly<{

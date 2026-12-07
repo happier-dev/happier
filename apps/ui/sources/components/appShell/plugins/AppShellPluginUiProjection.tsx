@@ -1048,11 +1048,9 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
  */
 function AppShellPluginSurfaceNavigationOwners(): null {
     const projection = useAppShellPluginUiProjectionModel();
-    const localize = useProjectedPluginLocalizedTextResolver();
     const binding = usePluginSurfaceDestinationNavigationBinding();
     const pages = usePluginPages({ target: { kind: 'app' },
         placements: selectPluginPagePlacements(projection, { container: 'appPage', targetKind: 'app' }),
-        localize,
     });
     const openPage = usePluginPageDestinationHandler({ pages });
     const openSettingsPage = usePluginSettingsPageDestinationHandler({ projection });

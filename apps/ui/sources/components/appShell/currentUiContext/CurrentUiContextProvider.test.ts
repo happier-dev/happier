@@ -1,9 +1,9 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { createDeferred, createMachineFixture, createMachineMetadataFixture, createSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, createMachineMetadataFixture, createSessionFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { collectUnexpectedRawTextNodes } from '@/dev/testkit/render/renderScreen';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
@@ -14,7 +14,13 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { AppShellPluginUiProjectionValueProvider, type AppShellPluginUiProjectionValue } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { createPluginUiTranslationRuntime, PluginUiTranslationRuntimeProvider } from '@/sync/domains/plugins/ui/i18n';
+import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiProjectionModel, type PluginUiSurfacePlacementProjection,
+    type PluginUiTranslationsProjection } from '@/sync/domains/plugins/ui/projection';
+import { commitPreferredLanguage, getPreferredLanguage } from '@/text/preferredLanguage';
 
 const nativeAppState = vi.hoisted(() => ({
     currentState: 'active' as string,
@@ -748,6 +754,53 @@ describe('CurrentUiContextProvider', () => {
         });
 
         expect(hook.getCurrent()?.readCurrentSessionId?.()).toBe('session-b');
+    });
+
+    it('reads copy only for the Plugin page that names the current route', async () => {
+        const previousLanguage = getPreferredLanguage();
+        onTestFinished(() => commitPreferredLanguage(previousLanguage));
+        commitPreferredLanguage('en');
+        const plugins = ['acme.review', 'acme.deploy'];
+        const projection: PluginUiProjectionModel = {
+            ...EMPTY_PLUGIN_UI_PROJECTION,
+            surfacePlacementsById: Object.fromEntries(plugins.map(pluginId => {
+                const binding = normalizePluginUiDestinationBindingV1({ pluginId, destinationId: 'inspect',
+                    rendererId: 'main', container: 'appPage', target: { kind: 'app' } });
+                if (!binding) throw new Error('Invalid Plugin page fixture');
+                return [pluginId, { id: pluginId, pluginId, contributionKind: 'surfacePlacement', descriptorId: 'inspect',
+                    target: binding.target, binding, renderer: { kind: 'reactNative', contributionId: 'main' }, headerActions: [],
+                    display: { titleKey: 'inspect.title', developerFallback: 'Inspect' },
+                    availability: { state: 'available', reason: 'available', diagnostics: [] } } satisfies PluginUiSurfacePlacementProjection];
+            })),
+            translationsByPluginId: Object.fromEntries(plugins.map(pluginId => [pluginId, {
+                id: `translations:${pluginId}`, pluginId, contributionKind: 'translations',
+                locales: ['en'], resourceIdsByLocale: { en: 'copy-en' },
+            } satisfies PluginUiTranslationsProjection])),
+        };
+        const readResourceBytes = vi.fn(async (_projection: PluginUiProjectionModel, pluginId: string) =>
+            new TextEncoder().encode(JSON.stringify({ 'inspect.title': `Inspect ${pluginId}` })));
+        const runtime = createPluginUiTranslationRuntime({ projection, readResourceBytes });
+        onTestFinished(() => runtime.dispose());
+        const value: AppShellPluginUiProjectionValue = { pluginUiProjection: projection, pluginBrowserProjection: null,
+            phase: 'current', interactionEnabled: true, machineId: null, serverId: null, platform: 'web',
+            accountLifetime: captureActiveServerAccountScopeLifetime(), connectedAccountProjectionRevision: 1,
+            reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {},
+        };
+        let reader: CurrentUiContextReader | null = null;
+        const render = (pathname: string, params: Record<string, string>) =>
+            React.createElement(CurrentRouteLocationProvider, { value: { pathname, params } },
+                React.createElement(AppShellPluginUiProjectionValueProvider, { value,
+                    children: React.createElement(PluginUiTranslationRuntimeProvider, { runtime },
+                        React.createElement(CurrentUiContextTestProvider, null,
+                            React.createElement(CurrentUiContextReaderProbe, { onReader: next => { reader = next; } }))) }));
+        const screen = await renderScreen(render('/inbox', {}));
+        await flushHookEffects();
+        expect(readResourceBytes).not.toHaveBeenCalled();
+        await screen.update(render('/plugins/acme.review/inspect', { pluginId: 'acme.review', localId: 'inspect' }));
+        await flushHookEffects();
+        expect(readResourceBytes.mock.calls.map(([, pluginId]) => pluginId)).toEqual(['acme.review']);
+        expect(requireCurrentUiContextReader(reader).readCurrentUiContext()?.navigation.title).toBe('Inspect acme.review');
+        await screen.unmount();
     });
 
     it('does not notify current-context readers for a foreground Session activity update that preserves display metadata', async () => {
