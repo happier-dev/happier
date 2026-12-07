@@ -23,6 +23,7 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { assertNonEscalatingPermissionMode, resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { getActionSpec, resolveActionExecutionPlacementForInput, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { bindPluginPermissionGrantCallerToApprovalInputV1 } from '@happier-dev/protocol/plugins/permissions/actions';
 import { ApprovalExecutionOriginV1Schema, isHistoricalPublishApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -234,7 +235,8 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
             authorizationToken: externalAuthorization.token,
             actionId: origin.actionId,
             target: origin.target,
-            input: request ? request.actionArgs : actionInput,
+            input: bindPluginPermissionGrantCallerToApprovalInputV1(request ? request.actionArgs : actionInput,
+              origin.pluginPermissionGrantCallerMaterializationV1),
             ...(request?.v === 2 && request.requesterConfirmation ? { requesterConfirmation: request.requesterConfirmation } : {}),
             ...(origin.sessionTargetsV1 ? { sessionTargetsV1: origin.sessionTargetsV1 } : {}),
             publicKey: input.externalActionMachinePublicKey,

@@ -7,6 +7,7 @@ import { normalizeId } from './inputReading.js';
 import { readAdmittedAgentStartV1 } from './agentStartAdmission.js';
 import { AgentStartSessionCallerV1Schema } from '../../account/settings/admitAgentStartV1.js';
 import { PluginSourceCustodyV1Schema } from '../../plugins/runtime/sourceCustody.js';
+import { bindPluginPermissionGrantCallerToApprovalInputV1, isPluginPermissionGrantRequestActionV1 } from '../../plugins/permissions/actions.js';
 import { resolveWorkflowRunStartedByForActionCallerV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { parseActionSurfaceKey, isAgentCaller } from './callerContext.js';
 import { readRecord } from '../../inputs/inputRecords.js';
@@ -210,6 +211,9 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
   );
   if (!caller) return refuse('caller');
 
+  const grantCallerMaterialization = isPluginPermissionGrantRequestActionV1(params.actionId)
+    && params.context.actionCaller?.kind === 'plugin' ? params.context.actionCaller.materialization : undefined;
+
   const recipient = readRecord(inputRecord.recipient);
   const runId = normalizeId(params.context.runtimeRunId)
     || (recipient.kind === 'execution_run' ? normalizeId(recipient.runId) : '')
@@ -244,7 +248,8 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     if (!params.context.signExternalActionApprovalInput) return refuse('approval_input_signer');
     try {
       externalActionInputSignature = params.context.signExternalActionApprovalInput({
-        actionId: params.actionId, input: projectNativeJsonValueForTransport(params.input), authorization: externalAuthorization,
+        actionId: params.actionId, authorization: externalAuthorization,
+        input: projectNativeJsonValueForTransport(bindPluginPermissionGrantCallerToApprovalInputV1(params.input, grantCallerMaterialization)),
         target: params.context.externalActionTarget ?? externalAuthorization.binding.target,
         ...(params.requesterConfirmation ? { requesterConfirmation: params.requesterConfirmation } : {}),
         ...(params.context.sessionTargetsV1 ? { sessionTargetsV1: params.context.sessionTargetsV1 } : {}),
@@ -325,7 +330,8 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     : settingsTarget?.kind === 'account' && !externalAuthorization && caller.kind === 'host'
       && externalTarget?.kind !== 'machine'
       ? ''
-    : normalizeId(publicationMachineId)
+    : normalizeId(grantCallerMaterialization?.machineId)
+    || normalizeId(publicationMachineId)
     || normalizeId(params.context.executionRunTargetMachineId)
     || externalAuthorization?.binding.machineId
     // Placement parses the admitted payload; durable approval input may omit live-only values.
@@ -355,6 +361,7 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     ...(params.context.approvalProfileId === undefined ? {} : { approvalProfileId: params.context.approvalProfileId }),
     ...(admittedWorkflowLeafDepth === undefined ? {} : { agentStartWorkDepth: admittedWorkflowLeafDepth }),
     caller,
+    ...(grantCallerMaterialization ? { pluginPermissionGrantCallerMaterializationV1: grantCallerMaterialization } : {}),
     ...(params.hostChild && caller.kind === 'host' ? { hostChild: true as const } : {}),
     ...(caller.kind === 'session' && params.context.reviewCommentPrincipal?.actor
       ? { reviewCommentActor: params.context.reviewCommentPrincipal.actor } : {}),

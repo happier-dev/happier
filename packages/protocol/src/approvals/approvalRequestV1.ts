@@ -21,6 +21,8 @@ import { readNonEmptyString, readRecord } from '../inputs/inputRecords.js';
 import { bindActionSessionTargetOperands, readActionSessionTargetOperands } from '../actions/executor/sessionTargets.js';
 import { PluginContributionLocalIdSchema } from '../plugins/contributionIdentity.js';
 import { PluginIdSchema } from '../plugins/pluginId.js';
+import { isPluginPermissionGrantRequestActionV1 } from '../plugins/permissions/actions.js';
+import { PluginMachineMaterializationRefV1Schema } from '../plugins/availability/materializationRefV1.js';
 import {
   SessionCreationDirectoryApprovalV1Schema,
 } from '../sessions/creation/sessionCreationTargetPreparationV1.js';
@@ -260,6 +262,8 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
   /** Host-admitted native Workflow leaf depth, retained through its approval. */
   agentStartWorkDepth: z.optional(SessionWorkDepthV1Schema),
   caller: ApprovalExecutionOriginCallerV1Schema,
+  /** Exact publisher custody stamped by the plugin host on the admitted grant Action. */
+  pluginPermissionGrantCallerMaterializationV1: zMini.optional(PluginMachineMaterializationRefV1Schema),
   /**
    * Opened inside the executor's private host-child dispatch of an admitted
    * parent (Guard Undo's way back). Replay admits the child exactly as that
@@ -301,6 +305,14 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
   actionId: ActionIdSchema,
   requestId: z.string().check(z.trim(), z.minLength(1)),
 }).check(z.superRefine((value, ctx) => {
+  const grantCaller = value.pluginPermissionGrantCallerMaterializationV1;
+  if (grantCaller && (!isPluginPermissionGrantRequestActionV1(value.actionId) || value.caller.kind !== 'plugin'
+    || grantCaller.pluginId !== value.caller.pluginId || grantCaller.machineId !== value.machineId
+    || !value.accountId || !value.serverIdentityId
+    || value.target?.kind === 'machine' && value.target.machineId !== grantCaller.machineId)) {
+    ctx.addIssue({ code: 'custom', path: ['pluginPermissionGrantCallerMaterializationV1'],
+      message: 'Grant publisher custody must match its admitted plugin, Machine, Account and Home' });
+  }
   if (value.requesterSessionMachineId !== undefined && value.caller.kind !== 'session') {
     ctx.addIssue({ code: 'custom', path: ['requesterSessionMachineId'], message: 'Result placement requires a Session caller' });
   }

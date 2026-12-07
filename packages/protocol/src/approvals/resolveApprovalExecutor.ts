@@ -15,6 +15,7 @@ import type { ActionExecutionPlacement } from '../actions/metadata.js';
 import { isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipControlActionId } from '../actions/actionIds.js';
 import { isDaemonIndependentSessionRead } from '../actions/originalExecution.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
+import { isPluginPermissionGrantRequestActionV1 } from '../plugins/permissions/actions.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
 
 export type ApprovalExecutor =
@@ -78,6 +79,12 @@ export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionA
   }
   const input = parseRetainedApprovalActionInput(spec, request.actionArgs);
   if (!input.success) return { kind: 'unavailable', reason: 'invalid_input' };
+  if (origin.caller.kind === 'plugin' && isPluginPermissionGrantRequestActionV1(actionId)) {
+    // The effect needs the original installed publisher's proof, even for an
+    // Account-only Action or an older approval that omitted the materialization.
+    return origin.machineId ? { kind: 'daemon', machineId: origin.machineId }
+      : { kind: 'unavailable', reason: 'missing_machine' };
+  }
   // Stop consumes its exact native handle. The original Account keeps its Ask;
   // the deciding app delivers a new signed Stop instead of moving the Artifact
   // or disclosing Account credentials to the Service's Machine.

@@ -2542,6 +2542,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             machineApproval: { actionId, scope: request.approvalScope },
           } : {}),
           ...(approvedPluginInstallReview ? { pluginInstallReview: approvedPluginInstallReview } : {}),
+          ...(origin.data.pluginPermissionGrantCallerMaterializationV1 ? {
+            pluginPermissionGrantCallerMaterializationV1: origin.data.pluginPermissionGrantCallerMaterializationV1,
+          } : {}),
           ...(repositoryWorkflowReview !== undefined
             ? { repositoryWorkflowReview: projectNativeJsonValueForTransport(repositoryWorkflowReview) }
             : {}), origin: {
@@ -5650,6 +5653,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         }
         const caller = ctx.actionCaller ?? { kind: 'host' as const };
+        const approvedCaller = ctx.approvedActionReplay?.pluginPermissionGrantCallerMaterializationV1;
         const common = {
           caller,
           ...(ctx.signal ? { signal: ctx.signal } : {}),
@@ -5665,6 +5669,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
                 actionId: permissionGrantActionId,
                 input: (parsed.data as z.infer<(typeof PluginPermissionGrantActionInputSchemasV1)[typeof permissionGrantActionId]>),
                 ...common,
+                ...(approvedCaller ? { approvedCallerMaterialization: approvedCaller } : {}),
               })
             : permissionGrantActionId === 'plugins.permissions.grants.grant'
               ? await deps.pluginPermissionGrantAction({

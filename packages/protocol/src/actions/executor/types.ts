@@ -496,11 +496,7 @@ export type ActionPluginCaller = Readonly<{
   sourceCustody?: PluginSourceCustodyV1;
   /** Live Account declaration correspondence; durable approvals project their own closed caller shape. */
   pluginVersion?: DaemonPluginStructuredMessageActionMountedBinding['pluginVersion'];
-  /**
-   * Exact host-stamped materialization for a live plugin Action edge. Durable
-   * approval replay carries only the persisted plugin/contribution identity;
-   * it never persists or substitutes a materialization reference.
-   */
+  /** Exact materialization stamped at the live plugin Action edge. Grant approvals retain it separately. */
   materialization?: PluginMachineMaterializationRefV1;
   /** Descriptive host-stamped initiating provenance; never plugin authorization or Action input. */
   initiatingCaller?: ActionCaller;
@@ -1261,6 +1257,8 @@ export type ActionExecutorContext = Readonly<{
       scope: Extract<import('../actionSettings.js').ActionApprovalScopeV1, { kind: 'machine' }> }>;
     /** Exact demanded children recovered from this parent's approved preview. */
     hostReviewedChildren?: HostReviewedChildrenPlanV1;
+    /** The validated grant approval retains its original publisher custody. */
+    pluginPermissionGrantCallerMaterializationV1?: PluginMachineMaterializationRefV1;
     origin?: Pick<ApprovalExecutionOriginV1, 'surface' | 'caller' | 'sessionId' | 'runId' | 'accountId'> }>;
 
   /** Invocation-local executor port; never decoded from Action input or transport. */
@@ -3590,7 +3588,8 @@ export type ActionExecutorDeps = Readonly<{
     }
     & (
       | { actionId: 'plugins.permissions.grants.list'; input: PluginPermissionGrantListActionInputV1 }
-      | { actionId: 'plugins.permissions.grants.request'; input: PluginPermissionGrantRequestActionInputV1 }
+      | { actionId: 'plugins.permissions.grants.request'; input: PluginPermissionGrantRequestActionInputV1;
+          approvedCallerMaterialization?: PluginMachineMaterializationRefV1 }
       | { actionId: 'plugins.permissions.grants.grant'; input: PluginPermissionGrantGrantActionInputV1 }
       | { actionId: 'plugins.permissions.grants.revoke'; input: PluginPermissionGrantRevokeActionInputV1 }
       | { actionId: 'plugins.permissions.grants.dismissRequest'; input: PluginPermissionGrantDismissRequestActionInputV1 }

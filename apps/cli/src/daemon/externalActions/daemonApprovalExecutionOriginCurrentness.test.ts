@@ -48,6 +48,42 @@ const origin: ApprovalExecutionOriginV1 = {
 };
 
 describe('daemon approval execution-origin currentness', () => {
+  it('authenticates the retained publisher identity with the original signed plugin permission request', async () => {
+    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(47));
+    const actionId = 'plugins.permissions.grants.request';
+    const target = { kind: 'machine' as const, machineId: 'machine-1' };
+    const actionArgs = { pluginId: 'acme.voice', capability: 'reviews.comments.write.direct',
+      targetScope: { kind: 'account' }, subject: { kind: 'general' },
+      requester: { kind: 'plugin', pluginId: 'acme.voice' }, reason: 'Reach the declared service' };
+    const materialization = { pluginId: 'acme.voice', machineId: target.machineId, materializationId: 'admitted-install' };
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-plugin-invocation-proof', binding: {
+      serverIdentityId: 'home-1', accountId: 'account-1', custodianAccountId: 'account-1', machineId: target.machineId,
+      installationId: 'installation-1', authentication: { kind: 'account', tokenEpoch: 1 }, actionId: 'action.invoke',
+      requestId: 'plugin-invocation', requestEnvelopeDigest: 'a'.repeat(43), target,
+    } });
+    const executionOrigin = buildApprovalExecutionOriginV1({ actionId, input: actionArgs, targetSessionId: null, context: {
+      surface: 'plugin', authority: 'account_automation', serverId: 'profile', serverIdentityId: 'home-1',
+      runtimeAccountId: 'account-1', actionRequestId: authorization.binding.requestId, externalActionTarget: target,
+      externalActionExecutionAuthorization: authorization,
+      actionCaller: { kind: 'plugin', pluginId: materialization.pluginId, contributionLocalId: 'voice',
+        sourceCustody: { kind: 'development', registeredRootId: 'voice-root' }, materialization },
+      signExternalActionApprovalInput: ({ input, target: signedTarget }) => signExternalActionApprovalInputV1({
+        authorizationToken: authorization.token, actionId, input, target: signedTarget, privateKey: keys.secretKey }),
+    } });
+    if (!executionOrigin) throw new Error('Expected the signed plugin approval origin');
+    const currentness = createDaemonApprovalExecutionOriginCurrentness({
+      accountId: 'account-1', machineId: target.machineId, serverId: 'profile',
+      resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: target.machineId, serverIdentityId: 'home-1' }),
+      resolveTarget: async () => target, isAccountCurrent: async () => true, listAccountApiTokens: async () => ({ tokens: [] }),
+      externalActionMachinePublicKey: keys.publicKey, isPluginInstalled: async () => true,
+      verifyExternalExecutionAuthorization: async () => true,
+    });
+    await expect(currentness({ origin: executionOrigin, actionInput: actionArgs })).resolves.toBe(true);
+    await expect(currentness({ origin: { ...executionOrigin, pluginPermissionGrantCallerMaterializationV1: {
+      ...materialization, materializationId: 'replacement-install',
+    } }, actionInput: actionArgs })).resolves.toBe(false);
+  });
+
   it.each([
     ['account_changed', { accountId: 'other-account' }],
     ['home_changed', { serverIdentityId: 'other-home' }],
