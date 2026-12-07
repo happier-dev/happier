@@ -231,7 +231,7 @@ describe('DeployFlowSceneSpecimen', () => {
       dataEncryptionKey: string | null;
       active: boolean;
       activeAt: number;
-      presenceProtocolVersion?: number;
+      presenceProtocolVersion?: 1;
       access?: { resourceMode?: string };
     }>;
     expect(rows.map((row) => row.id)).toEqual(['machine-vps-1', 'machine-maya-mbp']);

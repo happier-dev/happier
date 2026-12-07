@@ -1116,7 +1116,7 @@ function retainSetupSceneBoundary(serverId: string, serverUrl: string | null | u
     ],
   };
   let setupPlanBoundary: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null = null;
-  let resolveRowsReady: (() => void) | null = null;
+  let resolveRowsReady: () => void = () => {};
   const rowsReady = new Promise<void>((resolve) => {
     resolveRowsReady = resolve;
   });
@@ -1199,7 +1199,7 @@ function retainSetupSceneBoundary(serverId: string, serverUrl: string | null | u
       // Unauthenticated specimen mount: keep plaintext boundary.
     }
     if (!active) {
-      resolveRowsReady?.();
+      resolveRowsReady();
       return nextAccountId;
     }
 
@@ -1241,7 +1241,7 @@ function retainSetupSceneBoundary(serverId: string, serverUrl: string | null | u
     setupPlanBoundary.machine.access = currentMachines.rows[0]!.access;
     setupPlanBoundary.machine.managedMachineRef = currentMachines.rows[0]!.managedMachineRef;
     setupPlanBoundary.machine.presenceProtocolVersion = 1;
-    resolveRowsReady?.();
+    resolveRowsReady();
     if (!active) return nextAccountId;
 
     await publishMachineInventoryForTest(
