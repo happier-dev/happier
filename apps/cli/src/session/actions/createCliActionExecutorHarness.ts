@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { logger } from '@/ui/logger';
 import { StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, isUnansweredSessionSecretTargetFailureV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildActionExecuteResultFromRecordedApprovalExecution, createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -19,7 +20,7 @@ import { ProjectWorkerStatusInputV1Schema } from '@happier-dev/protocol/actions/
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps, ActionId } from '@happier-dev/protocol';
 import { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, isDeploymentBackupActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentTemplateInstantiateInputV1Schema, projectDeploymentTemplateInstantiationResultV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -457,7 +458,10 @@ export function createCliActionExecutorHarness(
     const dispatch = readControllerDeploymentDispatch({ ...params,
       deploymentAction: overrides?.deploymentAction ?? params.deploymentAction,
       deploymentMoveToRepository: overrides?.deploymentMoveToRepository ?? params.deploymentMoveToRepository,
-      deploymentTemplateInstantiate: overrides?.deploymentTemplateInstantiate ?? params.deploymentTemplateInstantiate }, actionId, input, context);
+      deploymentTemplateInstantiate: overrides?.deploymentTemplateInstantiate ?? params.deploymentTemplateInstantiate,
+      deploymentTelemetrySet: overrides?.deploymentTelemetrySet ?? params.deploymentTelemetrySet,
+      deploymentBackupAction: overrides?.deploymentBackupAction ?? params.deploymentBackupAction,
+      deploymentRestore: overrides?.deploymentRestore ?? params.deploymentRestore }, actionId, input, context);
     if (!dispatch) return null;
     let result: Promise<ActionExecuteResult> | undefined;
     return { run: () => result ??= Promise.resolve().then(async (): Promise<ActionExecuteResult> => {
@@ -465,29 +469,49 @@ export function createCliActionExecutorHarness(
         ? { actionId: 'deployments.templates.instantiate' as const, result: DeploymentTemplateInstantiateInputV1Schema.safeParse(input) }
         : dispatch.actionId === DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1
         ? { actionId: dispatch.actionId, result: DeploymentActionInputSchemasV1[dispatch.actionId].safeParse(input) }
+        : dispatch.actionId === DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1
+        ? { actionId: dispatch.actionId, result: DeploymentActionInputSchemasV1[dispatch.actionId].safeParse(input) }
+        : dispatch.actionId === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1
+        ? { actionId: dispatch.actionId, result: DeploymentActionInputSchemasV1[dispatch.actionId].safeParse(input) }
+        : isDeploymentBackupActionIdV1(dispatch.actionId)
+        ? { actionId: dispatch.actionId, result: DeploymentActionInputSchemasV1[dispatch.actionId].safeParse(input) }
         : { actionId: dispatch.actionId, result: DeploymentActionInputSchemasV1[dispatch.actionId].safeParse(input) };
       if (!parsed.result.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
       if (dispatch.caller === 'host') {
         // This path bypasses the executor, so it asks the executor's availability owner directly:
         // a saved Off refuses before the Ask check or any controller read.
-        if (!resolveActionSurfaceAvailability({ actionId: dispatch.actionId, surface: 'cli',
+        const surface = context.surface ?? 'cli';
+        if (!resolveActionSurfaceAvailability({ actionId: dispatch.actionId, surface,
           settings: readHostActionsSettings(context), placement: context.placement ?? null,
           sessionMemoryEnabled: params.sessionMemoryEnabled }).available)
           return { ok: false, errorCode: 'action_disabled', error: 'action_disabled' };
-        if (isUnpreservableOriginalCliApproval(dispatch.actionId, parsed.result.data, context,
+        if (surface === 'cli' && isUnpreservableOriginalCliApproval(dispatch.actionId, parsed.result.data, context,
           readHostActionsSettings(context), originationSettingsProvider))
           return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
       }
+      const dispatchContext = context.actionRequestId ? context : { ...context, actionRequestId: randomUUID() };
       if (parsed.actionId === DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1) {
         return projectDeploymentTemplateInstantiationResultV1(
-          await baseDepsForRuntime.deploymentTemplateInstantiate!(parsed.result.data, context));
+          await baseDepsForRuntime.deploymentTemplateInstantiate!(parsed.result.data, dispatchContext));
       }
       if (parsed.actionId === DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1) {
-        const result = await baseDepsForRuntime.deploymentMoveToRepository!(parsed.result.data, context,
+        const result = await baseDepsForRuntime.deploymentMoveToRepository!(parsed.result.data, dispatchContext,
           async () => ({ ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' }));
         return 'ok' in result ? result : { ok: true, result };
       }
-      const dispatched = await baseDepsForRuntime.deploymentAction!(parsed.actionId, parsed.result.data, context);
+      if (parsed.actionId === DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1) {
+        const result = await baseDepsForRuntime.deploymentTelemetrySet!(parsed.result.data, dispatchContext);
+        return 'errorCode' in result ? result : { ok: true, result };
+      }
+      if (parsed.actionId === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1) {
+        const result = await baseDepsForRuntime.deploymentRestore!(parsed.result.data, dispatchContext);
+        return 'errorCode' in result ? result : { ok: true, result };
+      }
+      if (isDeploymentBackupActionIdV1(parsed.actionId)) {
+        const result = await baseDepsForRuntime.deploymentBackupAction!(parsed.actionId, parsed.result.data, dispatchContext);
+        return 'errorCode' in result ? result : { ok: true, result };
+      }
+      const dispatched = await baseDepsForRuntime.deploymentAction!(parsed.actionId, parsed.result.data, dispatchContext);
       if ('ok' in dispatched && !dispatched.ok) return 'errorCode' in dispatched
         ? dispatched : { ok: false, errorCode: dispatched.error, error: dispatched.error };
       return { ok: true, result: dispatched };

@@ -702,30 +702,148 @@ describe('Deployment Actions through the default CLI Account front door', () => 
         body: encodePlainArtifactStoredContent({ body: JSON.stringify(content) }), headerVersion: 1, bodyVersion: 1,
         seq: 1, createdAt: 1, updatedAt: 1 } };
     });
-    const request = vi.spyOn(axios, 'request')
-      .mockResolvedValueOnce({ status: 201, data: { ok: true, environmentId: 'staging', revision: 1 } })
-      .mockResolvedValueOnce({ status: 200, data: { ok: true, items: [], nextCursor: null } })
-      .mockResolvedValueOnce({ status: 409, data: { ok: false, error: 'deployment_conflict' } });
+    const storageResponses = [
+      { status: 201, data: { ok: true, environmentId: 'staging', revision: 1 } },
+      { status: 200, data: { ok: true, items: [], nextCursor: null } },
+      { status: 409, data: { ok: false, error: 'deployment_conflict' } },
+    ];
+    const request = vi.spyOn(axios, 'request').mockImplementation(async config => {
+      if (new URL(config.url!).pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) {
+        return { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
+      }
+      const response = storageResponses.shift();
+      if (!response) throw new Error(`Unexpected storage HTTP request: ${config.method} ${config.url}`);
+      return response;
+    });
     const actions = executor();
     const input = { serverId: 'deployment-home', projectSourceId: 'source', requestKey: 'create-staging',
       protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: 'guest', ...artifact };
-    const context = { surface: 'ui' as const, authority: 'present_user' as const };
+    const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: 'deployment-home' };
     expect(await actions.execute('deployments.environments.create', input, context))
       .toEqual({ ok: true, result: { ok: true, environmentId: 'staging', revision: 1 } });
     expect(await actions.execute('deployments.environments.list', { serverId: 'deployment-home', projectSourceId: 'source', limit: 7 }, context))
       .toEqual({ ok: true, result: { ok: true, items: [], nextCursor: null } });
     expect(await actions.execute('deployments.environments.create', { ...input, requestKey: 'conflict' }, context))
       .toMatchObject({ ok: false, errorCode: 'deployment_conflict', details: { ok: false, error: 'deployment_conflict' } });
-    expect(request.mock.calls.map(([config]) => [config.method, config.url])).toEqual([
+    const storageRequests = request.mock.calls.filter(([config]) => new URL(config.url!).pathname !== AUTOMATION_ACTION_INDEX_HTTP_PATH_V1);
+    expect(storageRequests.map(([config]) => [config.method, config.url])).toEqual([
       ['POST', 'https://deployment-home.test/v1/deployments/environments'],
       ['GET', 'https://deployment-home.test/v1/deployments/environments?serverId=deployment-home&projectSourceId=source&limit=7'],
       ['POST', 'https://deployment-home.test/v1/deployments/environments'],
     ]);
-    expect(request.mock.calls[0]?.[0]).toMatchObject({ data: input, headers: { Authorization: `Bearer ${token}` } });
+    expect(storageRequests[0]?.[0]).toMatchObject({ data: input, headers: { Authorization: `Bearer ${token}` } });
     expect(artifactReads.mock.calls.filter(([url]) => url.endsWith(`/v1/artifacts/${artifact.contentArtifactId}`))).toHaveLength(2);
     request.mockClear();
     expect(await actions.execute('deployments.environments.list', { serverId: 'other-home', projectSourceId: 'source' }, context))
       .toMatchObject({ ok: false, errorCode: 'server_scope_mismatch' });
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it('relays deployments.environments.telemetry.set to the Environment controller through dispatchOriginalDeploymentRoot by default', async () => {
+    const accountToken = `header.${Buffer.from(JSON.stringify({ sub: 'deployment-account', tokenEpoch: 7,
+      provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+    const controllerKey = ed25519.getPublicKey(new Uint8Array(32).fill(41));
+    const controller = {
+      id: 'telemetry-controller',
+      kind: 'persistent',
+      active: true,
+      installationId: 'telemetry-installation',
+      installationPublicKey: Buffer.from(controllerKey).toString('base64'),
+      revokedAt: null,
+      replacedByMachineId: null,
+      storageMode: 'plain',
+      access: { custodian: { accountId: 'deployment-account', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+    };
+    const environment = createDeploymentEnvironmentHeaderV1({
+      id: 'staging',
+      serverId: 'deployment-home',
+      controllerMachineId: controller.id,
+    });
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+      if (url.endsWith(`/v1/machines/${controller.id}`)) return { status: 200, data: { machine: controller } };
+      if (url.endsWith('/v1/machines')) return { status: 200, data: [controller] };
+      throw new Error(`Unexpected GET ${url}`);
+    });
+    vi.spyOn(axios, 'request').mockImplementation(async config => {
+      if (new URL(config.url!).pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) {
+        return { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
+      }
+      if (config.method === 'GET' && new URL(config.url!).pathname === `/v1/deployments/environments/${environment.id}`) {
+        return { status: 200, data: { ok: true, environment, targetLinks: [] } };
+      }
+      throw new Error(`Unexpected request ${config.method} ${config.url}`);
+    });
+    const deliveries: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>[] = [];
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      const path = new URL(url).pathname;
+      const carrier = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+      const requestId = carrier.envelope.requestId!;
+      if (path === '/v1/actions/deployments.environments.telemetry.set/execution-authorization') {
+        const deploymentNativeAdmission = projectDeploymentNativeAdmissionV1('deployments.environments.telemetry.set', carrier.envelope.input);
+        return {
+          status: 200,
+          data: ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1,
+            token: 'telemetry-home-proof',
+            binding: {
+              accountId: 'deployment-account',
+              authentication: { kind: 'account', tokenEpoch: 7 },
+              accountEncryptionMode: 'plain',
+              serverIdentityId: 'srv_deployment_home',
+              custodianAccountId: 'deployment-account',
+              machineId: controller.id,
+              installationId: controller.installationId,
+              actionId: 'deployments.environments.telemetry.set',
+              requestId,
+              environmentId: environment.id,
+              deploymentNativeAdmission,
+              target: carrier.envelope.target,
+              requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(carrier.envelope),
+            },
+          }),
+        };
+      }
+      if (path === '/v1/actions/deployments.environments.telemetry.set') {
+        deliveries.push(carrier);
+        return {
+          status: 200,
+          data: {
+            v: 1,
+            actionId: 'deployments.environments.telemetry.set',
+            requestId,
+            execution: {
+              ok: true,
+              result: { ok: true, environmentId: environment.id, revision: 2, state: 'redeploy_required' },
+            },
+          },
+        };
+      }
+      throw new Error(`Unexpected POST ${url}`);
+    });
+
+    const actions = createActionExecutor(createCliActionDeps({
+      token: accountToken,
+      credentials: { token: accountToken, encryption: null },
+      sessionId: 'deployment-session',
+      mode: 'plain',
+      ctx: null,
+      serverId: 'deployment-home',
+      serverIdentityId: 'srv_deployment_home',
+      serverHttpBaseUrl: 'https://deployment-home.test',
+    }));
+    const result = await actions.execute(
+      'deployments.environments.telemetry.set',
+      { serverId: 'deployment-home', environmentId: environment.id, expectedRevision: 1, collector: { machineId: controller.id } },
+      { surface: 'cli', authority: 'present_user', serverId: 'deployment-home', runtimeAccountId: 'deployment-account', actionRequestId: 'telemetry-req-1', bypassApprovals: true },
+    );
+    expect(result).toEqual({
+      ok: true,
+      result: { ok: true, environmentId: environment.id, revision: 2, state: 'redeploy_required' },
+    });
+    expect(deliveries).toHaveLength(1);
+    expect(deliveries[0]!.machineId).toBe(controller.id);
+    expect(deliveries[0]!.envelope.target).toEqual({ kind: 'machine', machineId: controller.id });
   });
 });

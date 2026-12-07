@@ -1,5 +1,5 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, isDeploymentBackupActionIdV1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, isDeploymentReadActionIdV1, isDeploymentTransportActionIdV1, type DeploymentTransportActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, isDeploymentBackupActionIdV1, isDeploymentBackupReadActionIdV1, isDeploymentReadActionIdV1, isDeploymentTransportActionIdV1, type DeploymentBackupActionIdV1, type DeploymentTransportActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentEnvironmentCreateIntentInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { isDeploymentDataRoleBindingWriteV1, isDeploymentEnvironmentPlacementActionV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -39,19 +39,28 @@ export function relaysWorkflowDeploymentBackup(actionId: string, context: Action
 
 /** Selects the installed deployment dispatch path for original Actions. */
 export function readControllerDeploymentDispatch(
-  params: Pick<Parameters<typeof createCliActionDeps>[0], 'credentials' | 'deploymentAction' | 'deploymentTemplateInstantiate' | 'deploymentMoveToRepository'>
+  params: Pick<Parameters<typeof createCliActionDeps>[0],
+    'credentials' | 'deploymentAction' | 'deploymentTemplateInstantiate' | 'deploymentMoveToRepository'
+    | 'deploymentTelemetrySet' | 'deploymentBackupAction' | 'deploymentRestore'>
     & Readonly<{ machineId?: string }>,
   actionId: string, input: unknown, context: ActionExecutorContext,
-): Readonly<{ actionId: DeploymentTransportActionIdV1 | typeof DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 | typeof DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1; caller: 'host' | 'workflow' }> | null {
+): Readonly<{ actionId: DeploymentTransportActionIdV1 | DeploymentBackupActionIdV1
+  | typeof DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1
+  | typeof DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1
+  | typeof DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1; caller: 'host' | 'workflow' }> | null {
   const authored = actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1
     ? DeploymentEnvironmentCreateIntentInputV1Schema.safeParse(input) : null;
   const previewCreate = authored?.success === true && authored.data.preview !== undefined;
+  const controllerCreate = previewCreate || (context.surface === 'mcp' && authored?.success === true && authored.data.controllerMachineId !== undefined);
+  const backupDispatch = (isDeploymentBackupActionIdV1(actionId) && !isDeploymentBackupReadActionIdV1(actionId))
+    || actionId === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1;
   const semanticRoot = actionId === DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 || actionId === DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1
-    || actionId === DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 || previewCreate;
+    || actionId === DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 || controllerCreate;
   const dispatchActionId = actionId === DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1
     || actionId === DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1
     || actionId === DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1
-    || (actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 && previewCreate)
+    || (actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 && controllerCreate)
+    || backupDispatch
     || isDeploymentTransportActionIdV1(actionId) && !isDeploymentReadActionIdV1(actionId)
       && isDeploymentEnvironmentPlacementActionV1(actionId, input,
         resolveActionExecutionPlacementForInput(getActionSpec(actionId), input, context.actionCaller, context.surface ?? 'cli'),
@@ -59,13 +68,18 @@ export function readControllerDeploymentDispatch(
     ? actionId : null;
   if (!dispatchActionId) return null;
   if ((actionId === DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 ? params.deploymentTemplateInstantiate
-    : actionId === DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1 ? params.deploymentMoveToRepository : params.deploymentAction)) return null;
-  if (readControllerDeploymentWorkflowCaller(actionId, context)) return { actionId: dispatchActionId, caller: 'workflow' };
+    : actionId === DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1 ? params.deploymentMoveToRepository
+    : actionId === DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1 ? params.deploymentTelemetrySet
+    : actionId === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 ? params.deploymentRestore
+    : isDeploymentBackupActionIdV1(actionId) ? params.deploymentBackupAction
+    : params.deploymentAction)) return null;
+  if (!backupDispatch && readControllerDeploymentWorkflowCaller(actionId, context)) return { actionId: dispatchActionId, caller: 'workflow' };
   if (context.externalActionExecutionAuthorization || context.externalActionCredential || context.rpcSessionAuthorization) return null;
-  if (params.credentials && (context.surface === undefined || context.surface === 'cli')
+  if (params.credentials && params.credentials.credentialProvenance !== 'api_token'
+    && (context.surface === undefined || context.surface === 'cli' || context.surface === 'mcp')
     && (!context.actionCaller || context.actionCaller.kind === 'host')
     && (semanticRoot || !params.machineId)
-    && (!context.externalActionTarget || previewCreate) && !context.causalPermissionAuthority
+    && (!context.externalActionTarget || controllerCreate) && !context.causalPermissionAuthority
     && !context.approvedActionReplay && !context.presentUserApproval
     && typeof input === 'object' && input !== null
     && (actionId === DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 || !('contentArtifactId' in input))) return { actionId: dispatchActionId, caller: 'host' };

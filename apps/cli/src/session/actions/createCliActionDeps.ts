@@ -137,7 +137,8 @@ import { createCliProjectSourceActionDeps } from './projectSourceActionDeps';
 import { createCliDeploymentActionDeps } from '@/deployments/createCliDeploymentActionDeps';
 import { readDeploymentHealthCurrentPlacementFailure } from '@/deployments/healthChecks/currentHealthPlacement';
 import { canRecordDeploymentStopWithoutControllerV1, DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema, isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, isDeploymentObservationReadActionIdV1, isDeploymentTargetLinkActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, isDeploymentObservationReadActionIdV1, isDeploymentTargetLinkActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentEnvironmentTelemetrySetSuccessV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { DeploymentBackupActionResultSchemasV1, type DeploymentBackupActionResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { DeploymentBackupRestoreResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -1143,7 +1144,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         authority: context.authority ?? 'account_automation' },
       account: { accountId: homeAccountId, serverId: actionHomeId,
         ...(params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}) }, target,
-      authentication: { kind: readAuthTokenProvenance(decodeJwtPayload(params.credentials.token))?.provenance.kind === 'terminal'
+      authentication: { kind: readAuthTokenProvenance(decodeJwtPayload(params.credentials.token), { allowLegacyHome: true })?.provenance.kind === 'terminal'
         ? 'terminal' : 'account' },
     }) : null;
     if (!installedWorkflow && !invocation) return executionRunActionFailure('admission_unavailable');
@@ -1420,7 +1421,27 @@ export function createCliActionDeps(params: CliActionDepsParams,
       return await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, read) : read());
     },
     resolveEnvironmentApprovalScope: params.resolveEnvironmentApprovalScope ?? deploymentStorageDeps.resolveEnvironmentApprovalScope,
-    ...(params.deploymentTelemetrySet ? { deploymentTelemetrySet: params.deploymentTelemetrySet } : {}),
+    deploymentTelemetrySet: params.deploymentTelemetrySet ?? (async (input, context) => {
+      const actionId = DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1;
+      const execution = await dispatchOriginalDeploymentRoot(actionId, input, context, () =>
+        resolveDeploymentEnvironmentExecutionMachineIdV1(actionId, input, {
+          ...(context.actionCaller?.kind !== 'workflowRun' && context.externalActionTarget?.kind === 'machine'
+            ? { explicitMachineId: context.externalActionTarget.machineId } : {}),
+          readEnvironmentController: async request => {
+            const loaded = await deploymentStorage('deployments.environments.get', request, context);
+            if ('errorCode' in loaded) return loaded;
+            const opened = DeploymentEnvironmentGetResultV1Schema.parse(loaded);
+            return opened.ok
+              ? { ok: true, machineId: opened.environment.controllerMachineId }
+              : executionRunActionFailure(opened.error);
+          },
+        }));
+      if (!execution.ok) return execution;
+      const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+      if (approval.success && approval.data.actionId === actionId) return approval.data;
+      const output = DeploymentEnvironmentTelemetrySetSuccessV1Schema.safeParse(execution.result);
+      return output.success ? output.data : executionRunActionFailure('invalid_action_output');
+    }),
     ...(params.prepareDeploymentAction ? { prepareDeploymentAction: params.prepareDeploymentAction } : {}),
     ...(params.prepareDeploymentTeardown ? { prepareDeploymentTeardown: params.prepareDeploymentTeardown } : {}),
     ...(params.prepareDeploymentEnvironmentCreate ? { prepareDeploymentEnvironmentCreate: params.prepareDeploymentEnvironmentCreate } : {}),
@@ -1646,6 +1667,19 @@ export function createCliActionDeps(params: CliActionDepsParams,
             const target = resolveExternalActionMachineTarget({ actionId, rawInput: input,
               target: context.externalActionTarget, ownerMachineId: selected.machineId, context });
             return target.kind === 'rejected' ? target.execution : selected;
+          });
+          if (!execution.ok) return execution;
+          const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
+          if (approval.success && approval.data.actionId === actionId) return approval.data;
+          const output = DeploymentActionOutputSchemasV1[actionId].safeParse(execution.result);
+          return output.success ? output.data : executionRunActionFailure('invalid_action_output');
+        }
+        if (authored.success && authored.data.controllerMachineId) {
+          const controllerMachineId = authored.data.controllerMachineId;
+          const execution = await dispatchOriginalDeploymentRoot(actionId, input, context, async () => {
+            const target = resolveExternalActionMachineTarget({ actionId, rawInput: input,
+              target: context.externalActionTarget, ownerMachineId: controllerMachineId, context });
+            return target.kind === 'rejected' ? target.execution : { ok: true, machineId: controllerMachineId };
           });
           if (!execution.ok) return execution;
           const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);

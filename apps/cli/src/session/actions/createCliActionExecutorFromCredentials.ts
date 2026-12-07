@@ -2107,6 +2107,9 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       if (!requireDaemonIngress && readControllerDeploymentDispatch({ credentials,
         deploymentAction: params.deploymentAction, deploymentTemplateInstantiate: params.deploymentTemplateInstantiate,
         deploymentMoveToRepository: params.deploymentMoveToRepository,
+        deploymentTelemetrySet: params.deploymentTelemetrySet,
+        deploymentBackupAction: params.deploymentBackupAction,
+        deploymentRestore: params.deploymentRestore,
         machineId: params.machineId }, actionId, input, context)?.caller === 'host') return {
           context: { ...context, actionRequestId: context.actionRequestId ?? randomUUID() },
         };

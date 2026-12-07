@@ -1,15 +1,14 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { randomUUID } from 'node:crypto';
 
-import { getActionSpec, hasDeclaredActionDaemonIngress, resolveActionExecutionPlacementForInput, PublicActionIdSchema, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, hasDeclaredActionDaemonIngress, PublicActionIdSchema, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema, WorkflowActionIdV1Schema } from '@happier-dev/protocol/actions/actionIds';
 import { isActionExecutableFromStandaloneMcp } from '@happier-dev/protocol/actions/actionToolExposure';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { REGISTRY_ACTION_IDS_V1 } from '@happier-dev/protocol/registries';
-import { DeploymentActionInputSchemasV1, type ActionId } from '@happier-dev/protocol';
+import type { ActionId } from '@happier-dev/protocol';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import { executeDeploymentAction } from '@happier-dev/protocol/actions/executor/deploymentAction';
 
 import type { StoredCredentials } from '@/persistence';
 import { listHappierMcpToolNames, registerHappierMcpResources } from '@/mcp/resources/registerHappierMcpResources';
@@ -23,8 +22,7 @@ import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpB
 import { cacheMcpToolList } from '@/mcp/server/cacheMcpToolList';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { createHostApprovalOriginCurrentness } from '@/session/actions/approvals/hostOriginCurrentness';
-import { DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, isDeploymentReadActionIdV1, isDeploymentTransportActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { isDeploymentEnvironmentPlacementActionV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { readControllerDeploymentDispatch } from '@/session/actions/controllerDeploymentDispatch';
 import { createCliActionExecutorFromCredentials, readSourceWorkspaceWrite, resolveAccountWorkspaceMachine } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { dispatchOriginalAccountAction, prepareOriginalAccountPresetAcquire, readExternalActionRequesterInvocation, resolveOriginalAccountActionPlacement } from '@/api/externalActionExecutionAuthorization';
 import { resolveSessionMetadataCryptoFromCredentials } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -242,22 +240,20 @@ export function createExternalMcpServer(params: Readonly<{
                 invocation, authority: invocation.authority, ...(context?.signal ? { signal: context.signal } : {}) });
               if (selected) return await selected();
             }
-            if (isDeploymentTransportActionIdV1(actionId) && isDeploymentEnvironmentPlacementActionV1(actionId, input,
-              resolveActionExecutionPlacementForInput(getActionSpec(actionId), input, context?.actionCaller, 'mcp'),
-              { canPrepareAccountBindings: true }) && !isDeploymentReadActionIdV1(actionId)
-              && (actionId !== DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 || getActionSpec(actionId).safetyForInput?.(input) !== 'safe')) {
-              const parsed = DeploymentActionInputSchemasV1[actionId].safeParse(input);
-              if (!parsed.success) return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-              if (!deps.deploymentAction) return { ok: false as const, errorCode: 'deployment_executor_unavailable', error: 'deployment_executor_unavailable' };
-              // The Environment controller prepares and admits the original
-              // intent; local admission would create an unprepared Ask first.
-              // The shared deployment owner projects the domain result.
-              return await executeDeploymentAction(actionId, parsed.data, {
+            const controllerDeployment = readControllerDeploymentDispatch({ credentials: params.credentials }, actionId, input, {
+              ...context,
+              surface: toolSurface,
+            });
+            if (controllerDeployment?.caller === 'host') {
+              // The canonical controller-dispatch owner prepares and admits the
+              // original intent through the Environment/workspace controller
+              // before any local Ask or ambient daemon ingress.
+              return await pluginExecutor.execute(actionId, input, {
                 ...context,
-                surface: 'mcp',
-                authority: 'account_automation',
+                surface: toolSurface,
+                authority: context?.authority ?? 'account_automation',
                 actionRequestId: context?.actionRequestId ?? randomUUID(),
-              }, deps);
+              });
             }
             if (isWorkspaceSyncStopAction(actionId)) {
               const placement = await prepareWorkspaceSyncStopPlacement({ rawInput: input,
