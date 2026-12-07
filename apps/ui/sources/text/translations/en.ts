@@ -11781,6 +11781,7 @@ const enServer = {
       `${domain} after ${count} ${plural({ count, singular: 'day', plural: 'days' })}`,
     relayCleanupInactiveSessionsAfterDays: ({ count }: { count: number }) =>
       `inactive sessions after ${count} ${plural({ count, singular: 'day', plural: 'days' })}`,
+    inactiveSessionCloudCopies: 'cloud copies of inactive sessions',
     deleteInactiveSessionsDays: ({ count }: { count: number }) =>
       `Deletes inactive sessions after ${count} ${plural({ count, singular: 'day', plural: 'days' })}.`,
     deleteOlderThanDays: ({ count }: { count: number }) =>

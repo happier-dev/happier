@@ -8963,6 +8963,8 @@ const ca: typeof en = {
         stopStalled: 'aturada: sense progrés',
         keep: 'Conserva',
         deleteAfter: 'Elimina després de',
+        removeCloudCopy: 'Treu la còpia al núvol',
+        deleteSessions: 'Suprimeix les sessions',
         days: 'dies',
         daysFor: ({ domain }: { domain: string }) => `Dies de conservació de ${domain}`,
         daysRequired: 'Indica quants dies.',

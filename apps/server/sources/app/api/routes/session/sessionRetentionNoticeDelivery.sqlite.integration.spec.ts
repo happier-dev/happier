@@ -34,11 +34,21 @@ describe('Session retention notice delivery', () => {
             expect(await db.simpleCache.findUnique({ where: { key } })).toBeNull();
 
             vi.stubEnv('HAPPIER_SERVER_RETENTION__STARTS_AT', new Date(now - 86_400_000).toISOString());
-            expect((await leaving()).statusCode).toBe(200);
+            const firstResponse = await leaving();
+            expect(firstResponse.statusCode).toBe(200);
             await expect.poll(() => db.simpleCache.findUnique({ where: { key }, select: { value: true } })).not.toBeNull();
             const first = (await db.simpleCache.findUniqueOrThrow({ where: { key } })).value;
-            expect(JSON.parse(first)).toMatchObject({ firstServedAt: expect.any(Number) });
-            expect((await leaving()).statusCode).toBe(200);
+            const { firstServedAt } = JSON.parse(first);
+            const deadline = firstServedAt + firstResponse.json().rule.noticeDays * 86_400_000;
+            const expected = {
+                rule: { floorAt: deadline },
+                newestLeavesAt: deadline,
+                sessions: [{ id: 'notice-session', leavesAt: deadline }],
+            };
+            expect(firstResponse.json()).toMatchObject(expected);
+            const nextResponse = await leaving();
+            expect(nextResponse.statusCode).toBe(200);
+            expect(nextResponse.json()).toMatchObject(expected);
             await expect.poll(async () => (await db.simpleCache.findUniqueOrThrow({ where: { key } })).value).toBe(first);
         } finally { await app.close(); }
     });

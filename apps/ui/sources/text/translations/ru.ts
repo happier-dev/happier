@@ -8923,6 +8923,7 @@ export const ru: TranslationStructure = {
         relayCleanupSummary: ({ policies }: { policies: string }) => `Этот Home очищает ${policies}.`,
         relayCleanupAfterDays: ({ domain, count }: { domain: string; count: number }) => `${domain} через ${count} ${plural({ count, one: 'день', few: 'дня', many: 'дней' })}`,
         relayCleanupInactiveSessionsAfterDays: ({ count }: { count: number }) => `неактивные сессии через ${count} ${plural({ count, one: 'день', few: 'дня', many: 'дней' })}`,
+        inactiveSessionCloudCopies: 'облачные копии неактивных сессий',
         deleteInactiveSessionsDays: ({ count }: { count: number }) => `Удаляет неактивные сессии через ${count} ${plural({ count, one: 'день', few: 'дня', many: 'дней' })}.`,
         deleteOlderThanDays: ({ count }: { count: number }) => `Удаляет данные через ${count} ${plural({ count, one: 'день', few: 'дня', many: 'дней' })}.`,
         sessionNotice: ({ count }: { count: number }) => `Этот Home удаляет неактивные сессии после ${count} ${plural({ count, one: 'дня', few: 'дней', many: 'дней' })} бездействия.`,

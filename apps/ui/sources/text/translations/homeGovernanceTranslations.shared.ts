@@ -1241,6 +1241,8 @@ export const en = {
         stopStalled: 'stopped: no progress',
         keep: 'Keep',
         deleteAfter: 'Delete after',
+        removeCloudCopy: 'Remove cloud copy',
+        deleteSessions: 'Delete sessions',
         days: 'days',
         daysFor: ({ domain }: { domain: string }) => `Days to keep ${domain}`,
         daysRequired: 'Enter how many days.',

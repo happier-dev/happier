@@ -8859,6 +8859,8 @@ const zhHant: typeof en = {
         stopStalled: '已停止：沒有進展',
         keep: '保留',
         deleteAfter: '到期刪除',
+        removeCloudCopy: '移除雲端副本',
+        deleteSessions: '刪除工作階段',
         days: '天',
         daysFor: ({ domain }: { domain: string }) => `${domain}的保留天數`,
         daysRequired: '請輸入天數。',

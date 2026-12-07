@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { createRouteTestBuilder } from '@/app/api/testkit/routeTestBuilder';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { recordDeliveredSessionRetentionNotice } from '@/app/retention/sessionRetentionNoticeDelivery';
 
 import { registerSessionLeavingRoutes } from './registerSessionLeavingRoutes';
 
@@ -22,8 +23,12 @@ describe('session retention routes', () => {
         vi.stubEnv('HAPPIER_SERVER_RETENTION__STARTS_AT', new Date(startsAt).toISOString());
         vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__MODE', 'remove_cloud_copy');
         vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS', '60');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__NOTICE_DAYS', '30');
 
         await db.account.createMany({ data: [{ id: 'viewer' }, { id: 'other' }] });
+        await recordDeliveredSessionRetentionNotice({
+            mode: 'remove_cloud_copy', startsAt, noticeDays: 30, retentionDays: 60,
+        }, 'viewer', new Date(now - 30 * dayMs));
         for (const id of ['due-a', 'due-b', 'kept', 'moved', 'shared']) {
             await db.session.create({ data: {
                 id, tag: id, seq: 2, metadata: '{}', accountId: id === 'shared' ? 'other' : 'viewer',
@@ -80,6 +85,7 @@ describe('session retention routes', () => {
         vi.stubEnv('HAPPIER_SERVER_RETENTION__STARTS_AT', new Date(now - 60 * day).toISOString());
         vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__MODE', 'delete_inactive');
         vi.stubEnv('HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS', '60');
+        vi.stubEnv('HAPPIER_SERVER_RETENTION__NOTICE_DAYS', '30');
         vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify({
             v: 1, graceDays: 14, teams: null, supporter: null,
             plans: [{
@@ -90,6 +96,9 @@ describe('session retention routes', () => {
             }],
         }));
         await db.account.create({ data: { id: 'paid', plan: 'plus', planEndsAt: expiresAt } });
+        await recordDeliveredSessionRetentionNotice({
+            mode: 'delete_inactive', startsAt: now - 60 * day, noticeDays: 30, retentionDays: 60,
+        }, 'paid', new Date(now - 31 * day));
         await db.session.create({ data: {
             id: 'paid-history', tag: 'paid-history', seq: 1, metadata: '{}', accountId: 'paid',
             updatedAt: activity, lastActiveAt: activity,

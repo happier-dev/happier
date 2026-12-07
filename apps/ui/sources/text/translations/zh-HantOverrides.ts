@@ -8799,6 +8799,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             relayCleanupSummary: ({ policies }: { policies: string }) => `此 Home 會清理${policies}。`,
             relayCleanupAfterDays: ({ domain, count }: { domain: string; count: number }) => `${domain}（${count} 天後）`,
             relayCleanupInactiveSessionsAfterDays: ({ count }: { count: number }) => `非活躍工作階段（${count} 天後）`,
+            inactiveSessionCloudCopies: '非活躍工作階段的雲端副本',
             deleteInactiveSessionsDays: ({ count }: { count: number }) => `在 ${count} ${plural({ count, singular: '天', plural: '天' })}後刪除非活躍工作階段。`,
             deleteOlderThanDays: ({ count }: { count: number }) => `在 ${count} ${plural({ count, singular: '天', plural: '天' })}後刪除資料。`,
             sessionNotice: ({ count }: { count: number }) => `此 Home 會在工作階段非活躍 ${count} ${plural({ count, singular: '天', plural: '天' })}後自動刪除。`,

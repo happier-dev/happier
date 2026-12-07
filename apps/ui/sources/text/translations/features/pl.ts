@@ -8990,6 +8990,8 @@ const pl: typeof en = {
         stopStalled: 'zatrzymano: brak postępu',
         keep: 'Zachowaj',
         deleteAfter: 'Usuń po',
+        removeCloudCopy: 'Usuń kopię w chmurze',
+        deleteSessions: 'Usuń sesje',
         days: 'dniach',
         daysFor: ({ domain }: { domain: string }) => `Liczba dni przechowywania: ${domain}`,
         daysRequired: 'Podaj liczbę dni.',

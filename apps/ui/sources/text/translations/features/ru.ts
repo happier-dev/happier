@@ -8992,6 +8992,8 @@ const ru: typeof en = {
         stopStalled: 'остановлено: нет прогресса',
         keep: 'Хранить',
         deleteAfter: 'Удалять через',
+        removeCloudCopy: 'Удалить облачную копию',
+        deleteSessions: 'Удалить сессии',
         days: 'дн.',
         daysFor: ({ domain }: { domain: string }) => `Сколько дней хранить: ${domain}`,
         daysRequired: 'Укажите число дней.',

@@ -11021,6 +11021,7 @@ localTailscale: {
       relayCleanupSummary: ({ policies }: { policies: string }) => `この Home は${policies}をクリーンアップします。`,
       relayCleanupAfterDays: ({ domain, count }: { domain: string; count: number }) => `${domain}（${count}日後）`,
       relayCleanupInactiveSessionsAfterDays: ({ count }: { count: number }) => `非アクティブなセッション（${count}日後）`,
+      inactiveSessionCloudCopies: '非アクティブなセッションのクラウドコピー',
       deleteInactiveSessionsDays: ({ count }: { count: number }) => `${count}日後に非アクティブなセッションを削除します。`,
       deleteOlderThanDays: ({ count }: { count: number }) => `${count}日後にデータを削除します。`,
       sessionNotice: ({ count }: { count: number }) => `この Home は、${count}日間非アクティブなセッションを削除します。`,

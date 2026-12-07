@@ -8919,6 +8919,8 @@ const ja: typeof en = {
         stopStalled: '停止: 進行なし',
         keep: '保持',
         deleteAfter: '経過後に削除',
+        removeCloudCopy: 'クラウドコピーを削除',
+        deleteSessions: 'セッションを削除',
         days: '日',
         daysFor: ({ domain }: { domain: string }) => `${domain} を保持する日数`,
         daysRequired: '日数を入力してください。',

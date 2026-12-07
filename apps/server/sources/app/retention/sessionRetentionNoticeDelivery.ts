@@ -1,6 +1,7 @@
 import { db } from '@/storage/db';
 import type { Tx } from '@/storage/inTx';
 import type { InactiveSessionRetentionPolicy } from './config/retentionPolicyTypes';
+import { RETENTION_DAY_MS } from './retentionNotice';
 
 export type SessionRetentionNoticeIdentity = Readonly<{
     mode: InactiveSessionRetentionPolicy['mode'];
@@ -9,7 +10,6 @@ export type SessionRetentionNoticeIdentity = Readonly<{
     retentionDays: number;
 }>;
 
-const DAY_MS = 86_400_000;
 const KEY_PREFIX = 'retention.session-notice.v1:';
 
 function noticeKey(accountId: string): string {
@@ -33,6 +33,26 @@ function parseNotice(value: string): StoredNotice | null {
     } catch {
         return null;
     }
+}
+
+function noticeDeadline(
+    identity: SessionRetentionNoticeIdentity,
+    version: string,
+    value: string | undefined,
+): number | null {
+    const stored = value === undefined ? null : parseNotice(value);
+    return stored?.policyVersion === version ? stored.firstServedAt + identity.noticeDays * RETENTION_DAY_MS : null;
+}
+
+/** Project the stored Account window, or the window that serving this notice would start. */
+export async function readSessionRetentionNoticeDeadline(
+    identity: SessionRetentionNoticeIdentity,
+    accountId: string,
+    servedAt: Date,
+): Promise<number> {
+    const row = await db.simpleCache.findUnique({ where: { key: noticeKey(accountId) }, select: { value: true } });
+    return noticeDeadline(identity, policyVersion(identity), row?.value)
+        ?? servedAt.getTime() + identity.noticeDays * RETENTION_DAY_MS;
 }
 
 /** A successful notice response starts the Account's window once for this policy version. */
@@ -60,9 +80,8 @@ export async function readElapsedSessionRetentionNoticeAccounts(
     const version = policyVersion(identity);
     const elapsed = new Set<string>();
     for (const row of rows) {
-        const stored = parseNotice(row.value);
-        if (stored?.policyVersion === version
-            && now.getTime() >= stored.firstServedAt + identity.noticeDays * DAY_MS) {
+        const deadline = noticeDeadline(identity, version, row.value);
+        if (deadline !== null && now.getTime() >= deadline) {
             elapsed.add(keys.get(row.key)!);
         }
     }

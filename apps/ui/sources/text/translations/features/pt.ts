@@ -8957,6 +8957,8 @@ const pt: typeof en = {
         stopStalled: 'parada: sem progresso',
         keep: 'Manter',
         deleteAfter: 'Eliminar após',
+        removeCloudCopy: 'Remover cópia na nuvem',
+        deleteSessions: 'Excluir sessões',
         days: 'dias',
         daysFor: ({ domain }: { domain: string }) => `Dias de conservação de ${domain}`,
         daysRequired: 'Indique quantos dias.',

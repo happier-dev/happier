@@ -158,7 +158,7 @@ describe('HomeAdministrationDataScreen', () => {
         const usageDays = 'home-retention:usageEvents.days';
         expect(screen.findByTestId(usageDays)?.props.value).toBe('365');
         expect(Object.values(rowRenders.read()).every(count => count > 0)).toBe(true);
-        await act(async () => { screen.pressByTestId('home-retention:sessions.mode:delete'); });
+        await act(async () => { screen.pressByTestId('home-retention:sessions.mode:delete_inactive'); });
         await act(async () => { screen.changeTextByTestId(sessionsDays, '90'); });
         rowRenders.reset();
 
@@ -201,6 +201,41 @@ describe('HomeAdministrationDataScreen', () => {
         expect(harness.requestsFor(SETTINGS_GET)).toHaveLength(2);
     });
 
+    it('preserves cloud-copy removal when the owner edits its duration', async () => {
+        const home = await addHome();
+        const entries = dataProjection().entries.map(entry => {
+            if (entry.key === SESSIONS_MODE && entry.declaration) return {
+                ...entry,
+                value: 'remove_cloud_copy',
+                declaration: { ...entry.declaration, bounds: { values: ['keep_forever', 'delete_inactive', 'remove_cloud_copy'] } },
+            };
+            if (entry.key === SESSIONS_DAYS) return { ...entry, value: 30 };
+            return entry;
+        });
+        harness.answer(home, SETTINGS_GET, { body: dataProjection({ entries }) });
+        harness.answer(home, SETTINGS_SET, { body: dataProjection({
+            revision: 6, entries: entries.map(entry => entry.key === SESSIONS_DAYS ? { ...entry, value: 60 } : entry),
+        }) });
+
+        const screen = await renderData(home);
+        const days = 'home-retention:sessions.days';
+        await act(async () => { screen.changeTextByTestId(days, '60'); });
+        await act(async () => { screen.findByTestId(days)?.props.onSubmitEditing(); });
+        await waitForHomeGovernance(() => {
+            expect(harness.requestsFor(SETTINGS_SET).map(request => request.input)).toEqual([{
+                expectedRevision: 5,
+                values: { [SESSIONS_MODE]: 'remove_cloud_copy', [SESSIONS_DAYS]: 60 },
+            }]);
+        });
+        await screen.pressByTestIdAsync('home-retention:sessions.mode:delete_inactive');
+        await waitForHomeGovernance(() => {
+            expect(harness.requestsFor(SETTINGS_SET).at(-1)?.input).toEqual({
+                expectedRevision: 6,
+                values: { [SESSIONS_MODE]: 'delete_inactive', [SESSIONS_DAYS]: 60 },
+            });
+        });
+    });
+
     it('waits for the days before deleting, then writes the mode and the days together', async () => {
         const home = await addHome();
         harness.answer(home, SETTINGS_GET, { body: dataProjection() });
@@ -210,7 +245,7 @@ describe('HomeAdministrationDataScreen', () => {
         expect(screen.findByTestId('home-retention:sessions.days')).toBeNull();
 
         await act(async () => {
-            screen.pressByTestId('home-retention:sessions.mode:delete');
+            screen.pressByTestId('home-retention:sessions.mode:delete_inactive');
         });
         // Choosing "Delete after" alone writes nothing: the Home refuses a deleting mode without days.
         expect(screen.findByTestId('home-retention:sessions.days')).not.toBeNull();

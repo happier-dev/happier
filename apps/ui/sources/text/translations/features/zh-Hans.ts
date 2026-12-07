@@ -8859,6 +8859,8 @@ const zhHans: typeof en = {
         stopStalled: '已停止：没有进展',
         keep: '保留',
         deleteAfter: '到期删除',
+        removeCloudCopy: '移除云端副本',
+        deleteSessions: '删除会话',
         days: '天',
         daysFor: ({ domain }: { domain: string }) => `${domain}的保留天数`,
         daysRequired: '请输入天数。',

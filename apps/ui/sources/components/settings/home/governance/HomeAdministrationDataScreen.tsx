@@ -24,6 +24,7 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { useHomeSettings } from '@/hooks/home/useHomeSettings';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
+import { formatRetentionDomainPolicy } from '@/sync/domains/server/retention/formatServerRetentionPolicy';
 import type { HomeActionFailure as HomeDomainFailure } from '@/sync/ops/home/homeActionOutcome';
 import {
     runHomeRetentionDryRun,
@@ -41,8 +42,8 @@ import { homeGovernanceFailureNotice, homeSettingsFieldFailure } from './homeGov
 import {
     buildHomeRetentionWrite,
     homeRetentionDomainDays,
-    homeRetentionDomainDeletes,
     isHomeRetentionDomainWritable,
+    readHomeRetentionDeleteModes,
     selectHomeRetentionSettings,
     type HomeRetentionChoice,
     type HomeRetentionDomain,
@@ -81,11 +82,11 @@ function domainTitle(domain: HomeRetentionDomain): string {
 /** What the domain's current rule does, in words; a rule no one changed says it is the default. */
 function domainEffect(domain: HomeRetentionDomain): string {
     const days = homeRetentionDomainDays(domain);
-    const effect = !homeRetentionDomainDeletes(domain) || days === null
+    const effect = domain.deleteMode === null || days === null
         ? t('server.retention.keepForever')
-        : domain.deleteMode === 'delete_inactive'
-            ? t('server.retention.deleteInactiveSessionsDays', { count: days })
-            : t('server.retention.deleteOlderThanDays', { count: days });
+        : domain.deleteMode === 'delete_inactive' || domain.deleteMode === 'remove_cloud_copy'
+            ? formatRetentionDomainPolicy({ mode: domain.deleteMode, inactivityDays: days })
+            : formatRetentionDomainPolicy({ mode: 'delete_older_than', days });
     return domain.mode.source === 'default' && (domain.days === null || domain.days.source === 'default')
         ? t('homeGovernance.data.defaultEffect', { effect })
         : effect;
@@ -160,8 +161,8 @@ const RetentionSwitchRow = React.memo(function RetentionSwitchRow(props: Readonl
 });
 
 /**
- * One retention domain: Keep | Delete after, with the days inline and the rule in words. Choosing
- * "Delete after" writes once the days are known, mode and days together.
+ * One retention domain, with the days inline and the current rule in words.
+ * A finite mode writes once the days are known, mode and days together.
  */
 const RetentionDomainRow = React.memo(function RetentionDomainRow(domain: HomeRetentionDomain & Readonly<{
     result: HomeRetentionDryRunDomainResultV1 | undefined;
@@ -172,9 +173,8 @@ const RetentionDomainRow = React.memo(function RetentionDomainRow(domain: HomeRe
     showDivider?: boolean;
 }>) {
     const { onWrite, result, readOnly, disabled, serverError, showDivider } = domain;
-    const deletes = homeRetentionDomainDeletes(domain);
     const storedDays = homeRetentionDomainDays(domain);
-    const [mode, setMode] = React.useState<'keep' | 'delete' | undefined>(undefined);
+    const [mode, setMode] = React.useState<HomeRetentionChoice['mode']>();
     const [daysText, setDaysText] = React.useState<string | undefined>(undefined);
     const [error, setError] = React.useState<DomainError | null>(null);
     React.useEffect(() => {
@@ -193,7 +193,7 @@ const RetentionDomainRow = React.memo(function RetentionDomainRow(domain: HomeRe
         dryRunLine(result),
     ].filter(Boolean).join('\n');
     const testID = `home-retention:${domain.id}`;
-    const selected = mode ?? (deletes ? 'delete' : 'keep');
+    const selected = mode ?? domain.deleteMode ?? 'keep';
     const shownError = error ?? serverError;
 
     const submit = useEventCallback((choice: HomeRetentionChoice) => {
@@ -211,7 +211,8 @@ const RetentionDomainRow = React.memo(function RetentionDomainRow(domain: HomeRe
         void onWrite(write.values);
     });
 
-    const selectMode = React.useCallback((next: 'keep' | 'delete') => {
+    const selectMode = React.useCallback((next: HomeRetentionChoice['mode']) => {
+        if (next === selected) return;
         setMode(next);
         setError(null);
         if (next === 'keep') {
@@ -220,15 +221,16 @@ const RetentionDomainRow = React.memo(function RetentionDomainRow(domain: HomeRe
         }
         // With days already known the rule is complete; otherwise it waits for them.
         const text = daysText ?? (storedDays === null ? '' : String(storedDays));
-        if (text.trim()) submit({ mode: 'delete', daysText: text });
-    }, [daysText, storedDays, submit]);
+        if (text.trim()) submit({ mode: next, daysText: text });
+    }, [daysText, selected, storedDays, submit]);
 
     const commitDays = React.useCallback(() => {
-        if (selected !== 'delete' || daysText === undefined) return;
-        submit({ mode: 'delete', daysText });
+        if (selected === 'keep' || daysText === undefined) return;
+        submit({ mode: selected, daysText });
     }, [daysText, selected, submit]);
 
-    const writable = !readOnly && !expires && domain.deleteMode !== null && isHomeRetentionDomainWritable(domain);
+    const deleteModes = readHomeRetentionDeleteModes(domain);
+    const writable = !readOnly && !expires && deleteModes.length > 0 && isHomeRetentionDomainWritable(domain);
     const item = (
         <Item
             testID={testID}
@@ -242,11 +244,16 @@ const RetentionDomainRow = React.memo(function RetentionDomainRow(domain: HomeRe
             accessoryLayout="adaptive"
             rightElement={writable ? (
                 <View style={styles.inlineControls}>
-                    <SegmentedTabBar<'keep' | 'delete'>
+                    <SegmentedTabBar<HomeRetentionChoice['mode']>
                         role="radiogroup"
                         tabs={[
                             { id: 'keep', label: t('homeGovernance.data.keep') },
-                            { id: 'delete', label: t('homeGovernance.data.deleteAfter') },
+                            ...deleteModes.map(id => ({
+                                id,
+                                label: t(id === 'remove_cloud_copy' ? 'homeGovernance.data.removeCloudCopy'
+                                    : id === 'delete_inactive' ? 'homeGovernance.data.deleteSessions'
+                                        : 'homeGovernance.data.deleteAfter'),
+                            })),
                         ]}
                         activeTabId={selected}
                         onSelectTab={selectMode}
@@ -255,7 +262,7 @@ const RetentionDomainRow = React.memo(function RetentionDomainRow(domain: HomeRe
                         accessibilityLabel={title}
                         testIDPrefix={`${testID}.mode`}
                     />
-                    {selected === 'delete' ? (
+                    {selected !== 'keep' ? (
                         // The days are a number in its unit: the shared schema-field value slot.
                         <SchemaFieldValueSlot kind="number" unit={t('homeGovernance.data.days')}>
                             <FieldTextInput
@@ -264,7 +271,7 @@ const RetentionDomainRow = React.memo(function RetentionDomainRow(domain: HomeRe
                                 value={daysText ?? (storedDays === null ? '' : String(storedDays))}
                                 editable={!disabled}
                                 keyboardType="number-pad"
-                                autoFocus={mode === 'delete' && storedDays === null}
+                                autoFocus={mode !== undefined && storedDays === null}
                                 error={shownError ? t(`homeGovernance.data.${shownError}`) : null}
                                 onChangeText={setDaysText}
                                 onBlur={commitDays}

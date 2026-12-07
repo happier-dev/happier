@@ -8979,6 +8979,8 @@ const fr: typeof en = {
         stopStalled: 'arrêté : aucun progrès',
         keep: 'Conserver',
         deleteAfter: 'Supprimer après',
+        removeCloudCopy: 'Retirer la copie cloud',
+        deleteSessions: 'Supprimer les sessions',
         days: 'jours',
         daysFor: ({ domain }: { domain: string }) => `Jours de conservation de ${domain}`,
         daysRequired: 'Indique le nombre de jours.',
