@@ -309,10 +309,10 @@ it.each(['unchanged', 'catalog-edited-before-approval', 'connection-edited', 'ca
             return { artifactId: 'gateway-hub-approval' };
           },
           approvalsGet: async () => approval && structuredClone(approval),
-          approvalsUpdate: async ({ request }) => {
+          approvalsUpdate: async ({ request, expectedStatus }) => {
             if (!approval) throw new Error('Missing Gateway approval');
             const next = ApprovalRequestV2Schema.parse(request);
-            const transition = decideApprovalRequestTransition(approval, next);
+            const transition = decideApprovalRequestTransition(approval, next, { expectedStatus });
             if (!transition.ok) return transition;
             approval = structuredClone(next);
             return { ok: true };
@@ -559,49 +559,76 @@ it.each(['readCatalogForMutation', 'readCatalog', 'prepare', 'refresh'] as const
   expect(profileReads).toBe(0);
 });
 
+async function createRequesterWithRetainedProviderSource() {
+  let raw: Readonly<Record<string, unknown>> = {
+    providerSettingsV1: { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, defaultsByAgentTargetKey: {} },
+  };
+  let version = 7;
+  const currentness = () => ({
+    mode: 'plain', version: 1, settingsVersion: version,
+    signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+  });
+  const readSettings = (path: string) => {
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: currentness() };
+    if (path === '/v2/account/settings') return { status: 200, data: { version, content: { t: 'plain', v: raw } } };
+    return undefined;
+  };
+  const fixture = await createProjectSessionRuntimeFixture({
+    readAdditionalHttpResponse: async url => readSettings(new URL(url).pathname),
+  });
+  return {
+    fixture,
+    read(path: string) {
+      if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
+        status: 'present', revision: 1, content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 },
+      } };
+      return readSettings(path);
+    },
+    async replace(body: unknown) {
+      const mutation = AccountSettingsV2UpdateRequestSchema.parse(body);
+      expect(mutation.expectedVersion).toBe(version);
+      if (mutation.content?.t !== 'plain') throw new Error('Expected a Plain settings update');
+      raw = mutation.content.v;
+      version++;
+      await fixture.channel.push('requester', currentness());
+      return { status: 200, data: { success: true, version } };
+    },
+  };
+}
+
 it.each([false, true])('requires a live requester before history cleanup within a catalog read (revoked=%s)', async revoked => {
-  const f = await createProjectSessionRuntimeFixture();
-  await f.bootstrap.savedSecretOperationContext.commitProviderConnectionsCatalog({ expectedSettingsVersion: 0, catalog: {
-    status: 'ready', revision: 1, catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
-    cleanup: { status: 'cleanup-pending', reason: 'history-incomplete' },
-  } });
+  const retained = await createRequesterWithRetainedProviderSource();
+  const { bootstrap } = retained.fixture;
   const get = vi.mocked(axios.get).getMockImplementation()!;
   let writes = 0;
   vi.mocked(axios.get).mockImplementation(async (url, options) => {
     const path = new URL(String(url)).pathname;
-    if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
-      mode: 'plain', version: 1, settingsVersion: 0,
-      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
-    if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
-      status: 'present', revision: 1, content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } } };
     if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [{
       version: 6, contentKind: 'plain', byteLength: 100, createdAt: '2026-01-01T00:00:00.000Z' }] } };
     if (path === '/v2/account/settings/history/6') {
-      if (revoked) await f.bootstrap.dispose();
+      if (revoked) await bootstrap.dispose();
       return { status: 200, data: { version: 6, content: { t: 'plain', v: {
         providerSettingsV1: { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, defaultsByAgentTargetKey: {} },
       } }, createdAt: '2026-01-01T00:00:00.000Z' } };
     }
-    const history = emptyAccountSettingsHistoryCaptureResponse(path);
-    return history ?? get(url, options);
+    return retained.read(path) ?? emptyAccountSettingsHistoryCaptureResponse(path) ?? get(url, options);
   });
-  vi.spyOn(axios, 'post').mockImplementation(async url => {
-    expect(new URL(String(url)).pathname).toBe('/v2/account/settings/history/6/mutate');
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v2/account/settings') return retained.replace(body);
+    expect(path).toBe('/v2/account/settings/history/6/mutate');
     writes++;
     return { status: 200, data: { status: 'applied' } };
   });
-  const store = createCliProviderConnectionsStoreForOperation({ operationContext: f.bootstrap.savedSecretOperationContext });
+  const store = createCliProviderConnectionsStoreForOperation({ operationContext: bootstrap.savedSecretOperationContext });
   if (revoked) await expect(store.readCatalog()).rejects.toMatchObject({ code: 'scope-retired' });
   else expect(await store.readCatalog()).toMatchObject({ status: 'ready', cleanup: { status: 'complete' } });
   expect(writes).toBe(revoked ? 0 : 1);
 });
 
 it('keeps one history read checkpoint after public catalog readiness has returned', async () => {
-  const f = await createProjectSessionRuntimeFixture();
-  await f.bootstrap.savedSecretOperationContext.commitProviderConnectionsCatalog({ expectedSettingsVersion: 0, catalog: {
-    status: 'ready', revision: 1, catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
-    cleanup: { status: 'cleanup-pending', reason: 'history-incomplete' },
-  } });
+  const retained = await createRequesterWithRetainedProviderSource();
+  const { savedSecretOperationContext: operationContext } = retained.fixture.bootstrap;
   const get = vi.mocked(axios.get).getMockImplementation()!;
   let profileReads = 0;
   let historyReads = 0;
@@ -616,23 +643,21 @@ it('keeps one history read checkpoint after public catalog readiness has returne
   vi.mocked(axios.get).mockImplementation(async (url, options) => {
     const path = new URL(String(url)).pathname;
     if (path === '/v1/account/profile') profileReads++;
-    if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
-      mode: 'plain', version: 1, settingsVersion: 0,
-      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
-    if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
-      status: 'present', revision: 1, content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } } };
     if (path === '/v2/account/settings/history') {
       historyReads++;
       if (historyReads === 1) await heldHistory;
       return { status: 200, data: { snapshots: [] } };
     }
-    const history = emptyAccountSettingsHistoryCaptureResponse(path);
-    return history ?? get(url, options);
+    return retained.read(path) ?? emptyAccountSettingsHistoryCaptureResponse(path) ?? get(url, options);
+  });
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    expect(new URL(String(url)).pathname).toBe('/v2/account/settings');
+    return retained.replace(body);
   });
   try {
     expect(await refreshProviderConnectionsCatalogForCli({
-      expectedScopeKey: f.bootstrap.savedSecretOperationContext.readSnapshot()!.scopeKey!,
-      operationContext: f.bootstrap.savedSecretOperationContext,
+      expectedScopeKey: operationContext.readSnapshot()!.scopeKey!,
+      operationContext,
     })).toMatchObject({ status: 'ready' });
     const beforeRemainingHistory = profileReads;
     releaseHistory();
