@@ -194,6 +194,7 @@ export type RuntimeProviderAccountModelProjectionContext = Readonly<{
   getAccountSettingsSnapshot(): ActiveAccountSettingsSnapshot | null;
   resolveManagedPurposeBindingIntent: ResolveManagedProviderPurposeBindingIntent;
   resolveManagedPurposeBindingIntentSelection?: ResolveManagedProviderPurposeBindingIntentSelection;
+  listProviderConnectedAccountProfiles?: import('@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime').DaemonConnectedAccountPurposeBindingRuntime['listCoordinatorAccounts'];
   invokeConnectedAccountNativeModels?: InvokeConnectedAccountNativeModels;
   observeConnectedAccountSourceModels?: ObserveConnectedAccountSourceModels;
   signal: AbortSignal;
@@ -336,7 +337,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
   invokeConnectedAccountNativeModels?: InvokeConnectedAccountNativeModels;
   observeConnectedAccountSourceModels?: ObserveConnectedAccountSourceModels;
   readConnectedPoolBrokerSelection?: import('./connectedAccountCatalog').ReadConnectedPoolBrokerSelection;
-  listProviderConnectedAccountProfiles?: import('@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime').DaemonConnectedAccountPurposeBindingRuntime['listCoordinatorAccounts'];
+  listProviderConnectedAccountProfiles?: RuntimeProviderAccountModelProjectionContext['listProviderConnectedAccountProfiles'];
   observeConnectedAccountTargetAvailability?: import('@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime').DaemonConnectedAccountPurposeBindingRuntime['observeTargetAvailability'];
   readConnectedAccountCatalogCustodianMachineId?: (signal: AbortSignal) => string | undefined | Promise<string | undefined>;
   readModelProjection?: ProviderRuntimeModelProjectionReader;
@@ -724,8 +725,10 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
               sources.push({ target: binding.target, provider, sessionPurpose: binding.purpose });
             }
           }
-          const listProfiles = input.listProviderConnectedAccountProfiles;
-          if (!purpose && !accountContext && adapter && listProfiles) {
+          const listProfiles = accountContext
+            ? accountContext.listProviderConnectedAccountProfiles
+            : input.listProviderConnectedAccountProfiles;
+          if (!purpose && adapter && listProfiles) {
             const inventories = new Map<string, ReturnType<typeof listProfiles>>();
             const discoveries: Array<Promise<(typeof sources)[number] | null>> = [];
             for (const provider of registry.providersByContributionKey.values()) {

@@ -877,6 +877,7 @@ resolveServerFeaturesSnapshot?: () =>
             getAccountSettingsSnapshot: account.operationContext.readSnapshot,
             resolveManagedPurposeBindingIntent: purposes.resolveBindingIntent,
             resolveManagedPurposeBindingIntentSelection: purposes.resolveBindingIntentSelection,
+            listProviderConnectedAccountProfiles: purposes.listCoordinatorAccounts,
             invokeConnectedAccountNativeModels: runtime.invokeConnectedAccountNativeModels,
             savedSecretOperationContext: account.operationContext,
             managedRuntimeAccount: {
