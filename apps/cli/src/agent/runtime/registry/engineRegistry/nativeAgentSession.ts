@@ -264,7 +264,6 @@ import {
     createNativeAgentInputFilesService,
     type NativeAgentSessionHostServiceOwners,
 } from './nativeAgentSessionHostServiceOwners';
-import { createPluginExecSystemToolGrantStore } from '@/plugins/runtime/exec/system/tools/grants';
 import { createTerminalRuntimeHostOrchestration } from '@/agent/runtime/session/terminal/orchestration';
 import { createAgentRuntimeSwitchState } from '@/agent/runtime/mode/switching/createSwitchState';
 import { createTerminalRuntimeProjectionHostService } from '@/agent/runtime/session/terminal/projection';
@@ -6833,7 +6832,6 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                             providerAttachModeBinding.terminalRemoteModeLoop,
                     };
                 }
-                const executableGrants = createPluginExecSystemToolGrantStore();
                 // Runtime recreation replaces the scoped importer. Local and remote terminal
                 // paths delegate to that same owner rather than retaining the first scope.
                 const terminalTranscriptFollowService: HostTerminalTranscriptFollowService = {
@@ -6854,8 +6852,6 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     session: runtimeParams.session,
                     projection: terminalProjection,
                     readNativeLaunchAuthority: () => runtime.readNativeLaunchAuthority?.('terminal') ?? null,
-                    verifyExecutableGrant: executableGrants.verifyGrant,
-                    registerExecutableGrant: executableGrants.register,
                     ...(currentTerminalTranscriptFollowService
                         ? { transcriptFollow: terminalTranscriptFollowService }
                         : {}),

@@ -46,7 +46,7 @@ export function resolvePluginStorePathLayout(happyHomeDir: string, env: NodeJS.P
     rootDir,
     stateDir,
     registryCurrentFilePath: join(stateDir, 'plugin-registry-current.v1.json'),
-    registryCommitLockFilePath: join(stateDir, 'plugin-registry-commit.v1.lock'),
+    registryCommitLockFilePath: join(stateDir, 'plugin-registry-commit.v2.lock'),
     stateRevisionsDir: join(rootDir, 'state-revisions'),
     generationsDir,
     npmRegistryProfilesFilePath: join(stateDir, 'npm-registry-profiles.v1.json'),

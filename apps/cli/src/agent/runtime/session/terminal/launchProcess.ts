@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { isAbsolute } from 'node:path';
 
@@ -6,7 +5,6 @@ import type {
     HostTerminalAgentCliResolutionRequest,
     HostTerminalAgentCliResolution,
     HostTerminalProcessExecutable,
-    HostTerminalProcessExecutableGrantKind,
     HostTerminalProcessHandle,
     HostTerminalProcessLaunchRequest,
     HostTerminalProcessService,
@@ -18,9 +16,7 @@ import {
     requireAgentCliLaunchSpec,
     type AgentCliLaunchSpec,
 } from '@/packagedRuntime/managedTools/requireAgentCliLaunchSpec';
-import type { PluginExecAgentCliGrantRecord } from '@/plugins/runtime/exec/system/tools/definitions';
 import { requireAgentNativeLaunchAuthorityForHost, type HostAgentNativeLaunchAuthority } from '@/plugins/runtime/invocation/services/exec';
-import { isDeniedPathOnlyRuntimeName } from '@/plugins/runtime/exec/system/tools/runtimeDeny';
 import { createProcessTreeStopper, terminateProcessTree as defaultKillProcessTree } from '@/processes/terminate/terminateProcessTree';
 import { logger } from '@/ui/logger';
 import {
@@ -44,16 +40,6 @@ type SpawnLike = (
     options: SpawnOptions,
 ) => ChildProcess;
 
-export type TerminalRuntimeExecutableGrantVerifier = (
-    request: Readonly<{
-        kind: HostTerminalProcessExecutableGrantKind;
-        grantId: string;
-        executablePath: string;
-    }>,
-) => boolean;
-
-export type TerminalRuntimeExecutableGrantRegistrar = (grant: PluginExecAgentCliGrantRecord) => void;
-
 export type TerminalRuntimeAgentCliLaunchResolver = (
     request: HostTerminalAgentCliResolutionRequest,
 ) => AgentCliLaunchSpec | Promise<AgentCliLaunchSpec>;
@@ -65,31 +51,10 @@ function mapTerminationEvent(event: TerminationEvent): HostTerminalProcessTermin
     return event;
 }
 
-function assertHostGrantedExecutable(
-    executable: HostTerminalProcessExecutable,
-    verifyExecutableGrant: TerminalRuntimeExecutableGrantVerifier | undefined,
-): void {
+// Plugins are trusted; the Agent native launch authority is the admission.
+function assertAbsoluteExecutable(executable: HostTerminalProcessExecutable): void {
     if (!isAbsolute(executable.path)) {
         throw new Error('Terminal runtime process launch requires an absolute executable path');
-    }
-    const hostGrant = executable.hostGrant;
-    if (
-        !hostGrant
-        || (hostGrant.kind !== 'system-tool' && hostGrant.kind !== 'agent-cli')
-        || typeof hostGrant.grantId !== 'string'
-        || hostGrant.grantId.trim().length === 0
-    ) {
-        throw new Error('Terminal runtime process launch requires a host-issued executable grant');
-    }
-    if (hostGrant.kind === 'system-tool' && isDeniedPathOnlyRuntimeName(executable.path)) {
-        throw new Error('Terminal runtime process launch denied managed runtime or package-manager executable');
-    }
-    if (!verifyExecutableGrant?.({
-        kind: hostGrant.kind,
-        grantId: hostGrant.grantId,
-        executablePath: executable.path,
-    })) {
-        throw new Error('Terminal runtime process launch requires a trusted host-issued executable grant');
     }
 }
 
@@ -138,80 +103,30 @@ function resolveDefaultAgentCliLaunch(
     });
 }
 
-function createAgentCliGrantId(params: Readonly<{
-    agentId: string;
-    executablePath: string;
-    resolvedPath: string;
-    issuedAt: number;
-}>): string {
-    const digest = createHash('sha256')
-        .update(params.agentId)
-        .update('\0')
-        .update(params.executablePath)
-        .update('\0')
-        .update(params.resolvedPath)
-        .update('\0')
-        .update(String(params.issuedAt))
-        .digest('hex')
-        .slice(0, 16);
-    return `agent-cli:${digest}`;
-}
-
 export function createTerminalRuntimeProcessService(deps?: Readonly<{
     spawn?: SpawnLike;
     createManagedChildProcess?: (child: TerminalChild) => ManagedChildProcess;
     terminateProcessTree?: (child: TerminalChild, options?: Readonly<{ graceMs?: number }>) => Promise<void>;
-    verifyExecutableGrant?: TerminalRuntimeExecutableGrantVerifier;
-    registerExecutableGrant?: TerminalRuntimeExecutableGrantRegistrar;
     resolveAgentCliLaunch?: TerminalRuntimeAgentCliLaunchResolver;
     readNativeLaunchAuthority?(): HostAgentNativeLaunchAuthority | null;
-    now?: () => number;
 }>): HostTerminalProcessService {
     const spawn = deps?.spawn ?? nodeSpawn;
     const createManagedChildProcess = deps?.createManagedChildProcess ?? defaultCreateManagedChildProcess;
     const terminateProcessTree = deps?.terminateProcessTree ?? defaultKillProcessTree;
-    const verifyExecutableGrant = deps?.verifyExecutableGrant;
-    const registerExecutableGrant = deps?.registerExecutableGrant;
     const resolveAgentCliLaunch = deps?.resolveAgentCliLaunch ?? resolveDefaultAgentCliLaunch;
-    const now = (): number => deps?.now?.() ?? Date.now();
 
     return Object.freeze({
         async resolveAgentCliExecutable(
             request: HostTerminalAgentCliResolutionRequest,
         ): Promise<HostTerminalAgentCliResolution> {
             assertNotAborted(request.signal);
-            if (!registerExecutableGrant) {
-                throw new Error('Terminal runtime agent CLI executable resolution requires a host grant registry');
-            }
             const launch = await resolveAgentCliLaunch(request);
             assertNotAborted(request.signal);
             if (!isAbsolute(launch.command)) {
                 throw new Error('Terminal runtime agent CLI executable resolution requires an absolute host-resolved command');
             }
-            const issuedAt = now();
-            const grant: PluginExecAgentCliGrantRecord = Object.freeze({
-                kind: 'agent-cli',
-                grantId: createAgentCliGrantId({
-                    agentId: request.agentId,
-                    executablePath: launch.command,
-                    resolvedPath: launch.resolvedPath,
-                    issuedAt,
-                }),
-                agentId: request.agentId,
-                source: launch.source,
-                resolvedPath: launch.resolvedPath,
-                executablePath: launch.command,
-                expiresAt: null,
-            });
-            registerExecutableGrant(grant);
             return Object.freeze({
-                executable: Object.freeze({
-                    path: launch.command,
-                    hostGrant: Object.freeze({
-                        kind: 'agent-cli' as const,
-                        grantId: grant.grantId,
-                    }),
-                }),
+                executable: Object.freeze({ path: launch.command }),
                 args: Object.freeze([...launch.args]),
                 ...(launch.providerExitOwnership ? { providerExitOwnership: launch.providerExitOwnership } : {}),
                 source: launch.source,
@@ -219,7 +134,7 @@ export function createTerminalRuntimeProcessService(deps?: Readonly<{
             });
         },
         async launch(request: HostTerminalProcessLaunchRequest): Promise<HostTerminalProcessHandle> {
-            assertHostGrantedExecutable(request.executable, verifyExecutableGrant);
+            assertAbsoluteExecutable(request.executable);
             assertNotAborted(request.signal);
 
             const childEnvironment = finalizeSessionChildEnvironment({

@@ -139,16 +139,8 @@ export type HostTerminalSwitchHandlerService = Readonly<{
     register(handler: HostTerminalSwitchHandler): Readonly<{ unsubscribe(): void }>;
 }>;
 
-export type HostTerminalProcessExecutableGrantKind = 'system-tool' | 'agent-cli';
-
-export type HostTerminalProcessExecutableGrant = Readonly<{
-    kind: HostTerminalProcessExecutableGrantKind;
-    grantId: string;
-}>;
-
 export type HostTerminalProcessExecutable = Readonly<{
     path: string;
-    hostGrant: HostTerminalProcessExecutableGrant;
 }>;
 
 export type HostTerminalProcessStdio = 'inherit' | 'pipe';

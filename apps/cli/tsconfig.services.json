@@ -2346,7 +2346,6 @@
     "src/plugins/runtime/exec/privateContract.ts",
     "src/plugins/runtime/exec/system/tools/definitions.ts",
     "src/plugins/runtime/exec/system/tools/diagnostics.ts",
-    "src/plugins/runtime/exec/system/tools/grants.ts",
     "src/plugins/runtime/exec/system/tools/lookupCandidates.ts",
     "src/plugins/runtime/exec/system/tools/runtimeDeny.ts",
     "src/plugins/runtime/exec/webSocketFraming.ts",

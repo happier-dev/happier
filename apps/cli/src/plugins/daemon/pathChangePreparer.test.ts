@@ -1308,7 +1308,7 @@ await runPluginAuthorMaterializationChild();
       {
         cause: 'disable',
         mutationKind: 'state',
-        runningSessionDisposition: 'revokeRunningSessions',
+        runningSessionDisposition: 'retainRunningSessions',
       },
       {
         cause: 're-enable',
@@ -1334,10 +1334,8 @@ await runPluginAuthorMaterializationChild();
     const hardRevocationRevisions = observed.map(
       (entry) => entry.hardRevocationRevision,
     );
-    expect(hardRevocationRevisions.slice(0, 4)).toEqual([0, 0, 0, 0]);
-    expect(hardRevocationRevisions[4]).toEqual(expect.any(Number));
-    expect(hardRevocationRevisions[4]).toBeGreaterThan(0);
-    expect(hardRevocationRevisions[5]).toBe(hardRevocationRevisions[4]);
+    // Disable and re-enable keep running Sessions: no hard-revocation fence.
+    expect(hardRevocationRevisions.slice(0, 6)).toEqual([0, 0, 0, 0, 0, 0]);
     expect(hardRevocationRevisions[6]).toEqual(expect.any(Number));
     expect(hardRevocationRevisions[6]).toBeGreaterThan(
       hardRevocationRevisions[5] as number,
@@ -3752,6 +3750,7 @@ await runPluginAuthorMaterializationChild();
       kind: 'outcomeUnknown',
       pluginId: 'acme.descriptor',
       expectedCandidate: expect.any(String),
+      failureCause: expect.objectContaining({ phase: 'plugins.change.adoption', errorClass: 'Error' }),
     });
   });
 

@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 
 import { configuration } from '@/configuration';
 import {
@@ -42,11 +41,6 @@ export type PluginGenerationCustodyRetirementRemoteDependencies = Readonly<{
   readRunnerRetainedGenerationIds?: () => Promise<ReadonlySet<string>>;
 }>;
 
-const generationCustodyFenceOwner = Object.freeze({
-  pid: process.pid,
-  instanceId: `generation-custody-${randomUUID()}`,
-});
-
 export async function attachExactRunnerRetainedPluginGenerations(
   params: Readonly<{
     paths: PluginStorePaths;
@@ -65,7 +59,6 @@ export async function attachExactRunnerRetainedPluginGenerations(
     ?? (async <T>(operation: () => Promise<T>) =>
       await withPluginRegistryCommitFence({
         paths: params.paths,
-        owner: generationCustodyFenceOwner,
         operation,
       }));
   return await withCommitFence(async () => {
@@ -191,7 +184,6 @@ export async function reconcilePluginGenerationCustodyRetirement(params: Readonl
     ...(params.flushDirectory ? { flushDirectory: params.flushDirectory } : {}),
     withCommitFence: params.withCommitFence ?? (async (operation) => await withPluginRegistryCommitFence({
       paths: params.paths,
-      owner: generationCustodyFenceOwner,
       operation,
     })),
     retireGeneration: async ({

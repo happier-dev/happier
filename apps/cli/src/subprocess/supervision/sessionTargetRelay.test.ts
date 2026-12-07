@@ -503,11 +503,10 @@ createInterface({ input: process.stdin }).once('line', () => {
             const exec = createStablePluginExecService({ signal: session.signal, isOccurrenceCurrent: () => true,
                 resolveExecutable: async () => { throw new Error('Executable already resolved'); },
                 resolvePath: async () => directory, prepareAgentNativeLaunch: async () => undefined });
-            const terminal = createTerminalRuntimeProcessService({ verifyExecutableGrant: () => true,
+            const terminal = createTerminalRuntimeProcessService({
                 readNativeLaunchAuthority: () => captureAgentNativeLaunchAuthorityForHost(exec, 'terminal') });
             if (!terminal.launch) throw new Error('Expected the terminal launch capability');
-            const handle = await terminal.launch({ executable: { path: process.execPath,
-                hostGrant: { kind: 'agent-cli', grantId: 'fixture' } }, cwd: directory,
+            const handle = await terminal.launch({ executable: { path: process.execPath }, cwd: directory,
                 args: ['-e', 'process.stderr.write(JSON.stringify({cwd:process.cwd(),home:process.env.HAPPIER_TEST_AGENT_HOME??null}))'] });
             expect(await handle.waitForTermination()).toMatchObject({ type: 'exited', code: 0 });
             expect(JSON.parse(handle.readBufferedStderr())).toEqual({ cwd: targetRoot, home: '/target/terminal-home' });

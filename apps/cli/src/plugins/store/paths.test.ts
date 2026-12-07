@@ -16,7 +16,7 @@ describe('plugin registry store paths', () => {
     const paths = resolvePluginStorePaths({ happyHomeDir: join('/tmp', 'happier-registry-paths') });
 
     expect(paths.registryCurrentFilePath).toBe(join(paths.stateDir, 'plugin-registry-current.v1.json'));
-    expect(paths.registryCommitLockFilePath).toBe(join(paths.stateDir, 'plugin-registry-commit.v1.lock'));
+    expect(paths.registryCommitLockFilePath).toBe(join(paths.stateDir, 'plugin-registry-commit.v2.lock'));
     expect(paths.stateRevisionsDir).toBe(join(paths.rootDir, 'state-revisions'));
     expect(paths.generationsDir).toBe(resolveLegacyPluginGenerationRoot(paths.happyHomeDir));
     vi.unstubAllEnvs();

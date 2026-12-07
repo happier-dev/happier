@@ -453,7 +453,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
   const onApplied = params?.onApplied;
   const onReconciliationPending = params?.onReconciliationPending;
   const runHardRevocationCurrentnessChange = params?.runHardRevocationCurrentnessChange;
-  const coordinator = createPluginRegistryCommitCoordinator({ paths, owner, nowMs });
+  const coordinator = createPluginRegistryCommitCoordinator({ paths });
   const pluginRecovery = params?.pluginRecovery === true;
   const onCommitRecordQuarantined = params?.onCommitRecordQuarantined;
   /**
@@ -1749,9 +1749,9 @@ export function createPluginRegistryStateStore(params?: Readonly<{
         transactionId: `state-${randomUUID()}`,
         createdAtMs,
         mutationKind: 'state',
-        runningSessionDisposition: enabled || BUNDLED_FIRST_PARTY_PLUGIN_METADATA.some(entry => entry.pluginId === pluginId)
-          ? 'retainRunningSessions'
-          : 'revokeRunningSessions',
+        // Owner ruling 2026-12-07: disabling your own plugin lets running
+        // Sessions finish; new Sessions are admitted from the disabled catalog.
+        runningSessionDisposition: 'retainRunningSessions',
         changedPluginIds: Object.freeze([pluginId]),
       });
       if (committed.status === 'conflict') continue;

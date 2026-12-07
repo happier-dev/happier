@@ -104,23 +104,7 @@ describe('createTerminalRuntimeHostOrchestration', () => {
         })).toBeNull();
     });
 
-    it('does not create default process orchestration without a host executable grant verifier', () => {
-        const messageQueue = new MessageQueue2<{ permissionMode: string }, { text: string }>(
-            (mode) => mode.permissionMode,
-        );
-        const session = {
-            rpcHandlerManager: {
-                registerHandler: vi.fn(),
-            },
-        };
-
-        expect(createTerminalRuntimeHostOrchestration({
-            messageQueue,
-            session,
-        })).toBeNull();
-    });
-
-    it('creates default process orchestration with a host executable grant verifier', () => {
+    it('creates default process orchestration from the native launch authority owner', () => {
         const messageQueue = new MessageQueue2<{ permissionMode: string }, { text: string }>(
             (mode) => mode.permissionMode,
         );
@@ -140,7 +124,6 @@ describe('createTerminalRuntimeHostOrchestration', () => {
             messageQueue,
             session,
             projection,
-            verifyExecutableGrant: vi.fn(() => true),
         });
 
         expect(host?.process).toEqual(expect.objectContaining({ launch: expect.any(Function) }));

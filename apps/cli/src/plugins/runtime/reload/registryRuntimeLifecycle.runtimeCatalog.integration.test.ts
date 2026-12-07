@@ -2241,7 +2241,6 @@ describe('daemon plugin registry runtime lifecycle owner', () => {
     });
     const coordinator = createPluginRegistryCommitCoordinator({
       paths: store.paths,
-      owner: { pid: process.pid, instanceId: 'durability-pending-fence' },
       flushCommit: async () => {
         throw new Error('fsync failed after replace');
       },

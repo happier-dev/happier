@@ -454,46 +454,6 @@ describe('public managed Provider runtime start coordinator', () => {
     expect(result).toEqual({ ok: false, code: 'managed_provider_start_aborted' });
   });
 
-  it('reports cancellation before classifying a settled runtime mismatch', async () => {
-    const controller = new AbortController();
-    const service = managedServiceHandle();
-    const runtime = resolvedRuntime(Object.freeze({
-      start: async () => Object.freeze({
-        service,
-        endpoints: Object.freeze([Object.freeze({
-          endpointTemplateId: 'responses',
-          endpoint: Object.freeze({ kind: 'servicePath' as const, path: '/v1' }),
-        })]),
-      }),
-    }));
-    let acquisitions = 0;
-
-    const result = await startPublicManagedProviderRuntime({
-      identity: Object.freeze({ pluginId: 'cliproxyapi', localId: 'cliproxyapi' }),
-      request: Object.freeze({
-        reason: 'explicitStartLocal' as const,
-        endpointTemplateIds: Object.freeze(['responses']),
-      }),
-      acquireRuntime: async () => {
-        acquisitions += 1;
-        if (acquisitions === 1) return runtime;
-        controller.abort('cancelled while reacquiring runtime');
-        return null;
-      },
-      connectedAccounts: connectedAccounts(),
-      custody: Object.freeze({
-        managedServices: managedServices(),
-        projectEndpointAccess: vi.fn(),
-      }),
-      isAuthorizationCurrent: () => true,
-      revalidateAuthorization: async () => true,
-      signal: controller.signal,
-      launchResourceScope: createProviderLaunchResourceScope(),
-    });
-
-    expect(result).toEqual({ ok: false, code: 'managed_provider_start_aborted' });
-  });
-
   it('reports cancellation during endpoint-access projection and retires the admitted service', async () => {
     const controller = new AbortController();
     const dispose = vi.fn(async () => undefined);
@@ -590,7 +550,8 @@ describe('public managed Provider runtime start coordinator', () => {
         managedServices: services,
       }),
     );
-    expect(acquireRuntime).toHaveBeenCalledTimes(2);
+    // Admitted once: the runtime is acquired once and never re-acquired to re-compare it.
+    expect(acquireRuntime).toHaveBeenCalledTimes(1);
     expect(revalidateAuthorization).toHaveBeenCalledOnce();
     expect(projectEndpointAccess).toHaveBeenCalledWith(expect.objectContaining({
       service,
@@ -687,60 +648,6 @@ describe('public managed Provider runtime start coordinator', () => {
 
     await launchResourceScope.release();
     expect(dispose).toHaveBeenCalledOnce();
-  });
-
-  it('rejects a settled runtime whose direct registration or generation changed', async () => {
-    const service = managedServiceHandle();
-    const runtime = Object.freeze({
-      start: async () => Object.freeze({
-        service,
-        endpoints: Object.freeze([Object.freeze({
-          endpointTemplateId: 'responses',
-          endpoint: Object.freeze({ kind: 'servicePath' as const, path: '/v1' }),
-        })]),
-      }),
-    });
-    const acquired = resolvedRuntime(runtime);
-    const replacementRuntime = Object.freeze({ start: runtime.start });
-    const settledRuntimes = [
-      Object.freeze({ ...acquired, runtime: replacementRuntime }),
-      Object.freeze({ ...acquired, activationOccurrenceId: 'activation-8' }),
-      Object.freeze({
-        ...acquired,
-        sourceCustody: createManagedPluginSourceCustody('immutable-8'),
-      }),
-    ] satisfies readonly ResolvedManagedProviderRuntime[];
-
-    for (const settled of settledRuntimes) {
-      let acquisitions = 0;
-      const projectEndpointAccess = vi.fn();
-      const result = await startPublicManagedProviderRuntime({
-        identity: Object.freeze({ pluginId: 'cliproxyapi', localId: 'cliproxyapi' }),
-        request: Object.freeze({
-          reason: 'explicitStartLocal' as const,
-          endpointTemplateIds: Object.freeze(['responses']),
-        }),
-        acquireRuntime: async () => {
-          acquisitions += 1;
-          return acquisitions === 1 ? acquired : settled;
-        },
-        connectedAccounts: connectedAccounts(),
-        custody: Object.freeze({
-          managedServices: managedServices(),
-          projectEndpointAccess,
-        }),
-        isAuthorizationCurrent: () => true,
-        revalidateAuthorization: async () => true,
-        signal: new AbortController().signal,
-        launchResourceScope: createProviderLaunchResourceScope(),
-      });
-
-      expect(result).toEqual({
-        ok: false,
-        code: 'managed_provider_authorization_changed',
-      });
-      expect(projectEndpointAccess).not.toHaveBeenCalled();
-    }
   });
 
   it('rejects a reordered runtime result and disposes the returned handle exactly once', async () => {
@@ -1092,6 +999,46 @@ describe('public managed Provider runtime start coordinator', () => {
     expect(dispose).toHaveBeenCalledTimes(1);
   });
 
+  it('accepts a long service path that stays on the loopback service origin, and still refuses one that leaves it', async () => {
+    const start = async (path: string) => {
+      const dispose = vi.fn(async () => undefined);
+      const service = managedServiceHandle(dispose);
+      const runtime = resolvedRuntime(Object.freeze({
+        start: async () => Object.freeze({
+          service,
+          endpoints: Object.freeze([Object.freeze({
+            endpointTemplateId: 'responses',
+            endpoint: Object.freeze({ kind: 'servicePath' as const, path }),
+          })]),
+        }),
+      }));
+      const projectEndpointAccess = vi.fn(async () => Object.freeze({
+        access: Object.freeze({ kind: 'opaque-endpoint-access' as const }),
+        isCurrent: () => true,
+        cleanup: async () => undefined,
+      }));
+      const result = await startPublicManagedProviderRuntime({
+        identity: Object.freeze({ pluginId: 'cliproxyapi', localId: 'cliproxyapi' }),
+        request: Object.freeze({ reason: 'explicitStartLocal' as const, endpointTemplateIds: Object.freeze(['responses']) }),
+        acquireRuntime: async () => runtime,
+        connectedAccounts: connectedAccounts(),
+        custody: Object.freeze({ managedServices: managedServices(), projectEndpointAccess }),
+        isAuthorizationCurrent: () => true,
+        revalidateAuthorization: async () => true,
+        signal: new AbortController().signal,
+        launchResourceScope: createProviderLaunchResourceScope(),
+      });
+      return { result, projectEndpointAccess };
+    };
+    const longPath = `/v1/${'a'.repeat(4_096)}`;
+    const accepted = await start(longPath);
+    expect(accepted.result).toMatchObject({ ok: true });
+    expect(accepted.projectEndpointAccess).toHaveBeenCalledWith(expect.objectContaining({
+      endpoints: [{ endpointTemplateId: 'responses', servicePath: longPath }],
+    }));
+    await expect(start('//attacker.example/v1')).resolves.toMatchObject({ result: { ok: false, code: 'managed_provider_result_invalid' } });
+  });
+
   it('rejects late settlement after authorization changes and publishes no endpoint access', async () => {
     const dispose = vi.fn(async () => undefined);
     const service = managedServiceHandle(dispose);
@@ -1280,7 +1227,6 @@ describe('public managed Provider runtime start coordinator', () => {
 
 it.each([
   ['acquire', 'managed_provider_runtime_unavailable'],
-  ['settle', 'managed_provider_authorization_changed'],
   ['authorization', 'managed_provider_authorization_changed'],
   ['projection', 'managed_provider_endpoint_access_unavailable'],
   ['adoption', 'managed_provider_custody_adoption_failed'],
@@ -1290,13 +1236,11 @@ it.each([
   const service = managedServiceHandle();
   const runtime = resolvedRuntime({ start: async () => ({ service,
     endpoints: [{ endpointTemplateId: 'responses', endpoint: { kind: 'servicePath', path: '/v1' } }] }) });
-  let acquisitions = 0;
   const result = await startPublicManagedProviderRuntime({
     identity: { pluginId: 'cliproxyapi', localId: 'cliproxyapi' },
     request: { reason: 'sessionDemand', connectionId: ProviderConnectionIdSchema.parse('connection-1'),
       connectionRevision: 1, endpointTemplateIds: ['responses'] },
-    acquireRuntime: async () => { acquisitions++; if (phase === 'acquire' || phase === 'settle' && acquisitions === 2) throw failure;
-      return runtime; },
+    acquireRuntime: async () => { if (phase === 'acquire') throw failure; return runtime; },
     connectedAccounts: connectedAccounts(),
     custody: { managedServices: managedServices(),
       projectEndpointAccess: async () => { if (phase === 'projection') throw failure;

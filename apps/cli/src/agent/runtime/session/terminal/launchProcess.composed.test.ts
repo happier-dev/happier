@@ -14,7 +14,6 @@ import { createTerminalRuntimeProjectionHostService } from './projection';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createPluginExecSystemToolGrantStore } from '@/plugins/runtime/exec/system/tools/grants';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { logger } from '@/ui/logger';
 
@@ -86,13 +85,13 @@ describe('createTerminalRuntimeProcessService', () => {
         stdin.on('data', bytes => chunks.push(Buffer.from(bytes)));
         const child = Object.assign(new FakeChildProcess(), { stdin, stdout: new PassThrough(), stderr: new PassThrough() }) as unknown as ChildProcess;
         let actualCommand: string | undefined;
-        const deps = { verifyExecutableGrant: () => true, readNativeLaunchAuthority: () => authority,
+        const deps = { readNativeLaunchAuthority: () => authority,
             spawn(command: string) { actualCommand = command; return child; },
             createManagedChildProcess: () => ({ pid: child.pid ?? null, waitForTermination: async () => ({ type: 'exited' as const, code: 0, signal: null }) }),
             terminateProcessTree: async () => { if (writeFailure === 'epipe-stop') throw stopError; },
         };
         const service = createTerminalRuntimeProcessService(deps);
-        const request = { executable: { path: '/fixture/claude', hostGrant: { kind: 'agent-cli' as const, grantId: 'fixture' } },
+        const request = { executable: { path: '/fixture/claude' },
             args: ['--mcp-config', source], requiredFiles: [source], cwd: root, stdio };
         try {
             if (stdio === 'inherit') {
@@ -119,10 +118,9 @@ describe('createTerminalRuntimeProcessService', () => {
     it('labels missing native authority as a terminal launch refusal before spawning', async () => {
         const spawn = vi.fn();
         const report = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
-        const service = createTerminalRuntimeProcessServiceOwner({ spawn, verifyExecutableGrant: () => true });
+        const service = createTerminalRuntimeProcessServiceOwner({ spawn });
         try {
-            await expect(service.launch({ executable: { path: '/fixture/claude',
-                hostGrant: { kind: 'agent-cli', grantId: 'fixture' } }, cwd: '/repo' }))
+            await expect(service.launch({ executable: { path: '/fixture/claude' }, cwd: '/repo' }))
                 .rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
             expect(spawn).not.toHaveBeenCalled();
             expect(report).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ launchKind: 'terminal' }));
@@ -149,12 +147,10 @@ describe('createTerminalRuntimeProcessService', () => {
                 workingDirectory: root, end() {},
             }, async () => {
                 await Promise.resolve();
-                const grants = createPluginExecSystemToolGrantStore();
                 let observed: { command: string; options: SpawnOptions } | undefined;
                 // Only physical process creation is substituted. Catalog/native
-                // resolution, grants, host orchestration and supervision stay real.
+                // resolution, host orchestration and supervision stay real.
                 const processService = createTerminalRuntimeProcessService({
-                    verifyExecutableGrant: grants.verifyGrant, registerExecutableGrant: grants.register,
                     spawn(command, _args, options) {
                         observed = { command, options };
                         const child = new FakeChildProcess() as unknown as ChildProcess;
@@ -195,8 +191,6 @@ describe('createTerminalRuntimeProcessService', () => {
     it('shares pending stop failure and permits physical retry before retaining success', async () => {
         // ChildProcess and termination are OS boundaries; supervision and grant verification stay real.
         const child = new FakeChildProcess() as unknown as ChildProcess;
-        const grants = createPluginExecSystemToolGrantStore();
-        grants.register({ grantId: 'stop-fixture', toolId: 'claude', executablePath: '/fixture/claude', expiresAt: null });
         const failure = new Error('physical stop rejected');
         let rejectAttempt!: (error: unknown) => void;
         const pending = new Promise<void>((_resolve, reject) => { rejectAttempt = reject; });
@@ -205,7 +199,6 @@ describe('createTerminalRuntimeProcessService', () => {
         const seenOptions: unknown[] = [];
         const service = createTerminalRuntimeProcessService({
             spawn: () => child,
-            verifyExecutableGrant: grants.verifyGrant,
             async terminateProcessTree(_child, options) {
                 seenOptions.push(options);
                 if (!alive) throw new Error('A settled process must not be stopped again');
@@ -214,8 +207,7 @@ describe('createTerminalRuntimeProcessService', () => {
                 child.emit('exit', null, 'SIGTERM');
             },
         });
-        const handle = await service.launch({ executable: { path: '/fixture/claude',
-            hostGrant: { kind: 'system-tool', grantId: 'stop-fixture' } }, cwd: '/repo' });
+        const handle = await service.launch({ executable: { path: '/fixture/claude' }, cwd: '/repo' });
         const first = handle.stop({ graceMs: 17 }).then(() => undefined, error => error);
         let secondSettled = false;
         const second = handle.stop({ graceMs: 23 }).then(
@@ -244,15 +236,12 @@ describe('createTerminalRuntimeProcessService', () => {
     it.each(['failed_stop', 'post_spawn_error'] as const)('keeps containing cancellation effective after %s', async boundary => {
         // Only child events and physical termination are substituted; the public service and supervision are real.
         const child = new FakeChildProcess() as unknown as ChildProcess;
-        const grants = createPluginExecSystemToolGrantStore();
-        grants.register({ grantId: 'cancel-retry-fixture', toolId: 'claude', executablePath: '/fixture/claude', expiresAt: null });
         const controller = new AbortController();
         const failure = new Error('manual physical stop rejected');
         let alive = true;
         let attempts = 0;
         const service = createTerminalRuntimeProcessService({
             spawn: () => child,
-            verifyExecutableGrant: grants.verifyGrant,
             terminateProcessTree: async () => {
                 attempts += 1;
                 if (boundary === 'failed_stop' && attempts === 1) throw failure;
@@ -260,8 +249,7 @@ describe('createTerminalRuntimeProcessService', () => {
                 child.emit('exit', null, 'SIGTERM');
             },
         });
-        const handle = await service.launch({ executable: { path: '/fixture/claude',
-            hostGrant: { kind: 'system-tool', grantId: 'cancel-retry-fixture' } },
+        const handle = await service.launch({ executable: { path: '/fixture/claude' },
             cwd: '/repo', signal: controller.signal });
         try {
             if (boundary === 'failed_stop') {
@@ -278,18 +266,14 @@ describe('createTerminalRuntimeProcessService', () => {
 
     it('preserves cancellation and physical cleanup failures after spawn', async () => {
         const child = new FakeChildProcess() as unknown as ChildProcess;
-        const grants = createPluginExecSystemToolGrantStore();
-        grants.register({ grantId: 'aborted-stop-fixture', toolId: 'claude', executablePath: '/fixture/claude', expiresAt: null });
         const controller = new AbortController();
         const cleanupFailure = new Error('spawned child cleanup rejected');
         const service = createTerminalRuntimeProcessService({
             spawn: () => { controller.abort(); return child; },
-            verifyExecutableGrant: grants.verifyGrant,
             terminateProcessTree: async () => { throw cleanupFailure; },
         });
         try {
-            await expect(service.launch({ executable: { path: '/fixture/claude',
-                hostGrant: { kind: 'system-tool', grantId: 'aborted-stop-fixture' } },
+            await expect(service.launch({ executable: { path: '/fixture/claude' },
                 cwd: '/repo', signal: controller.signal })).rejects.toMatchObject({
                 errors: [expect.objectContaining({ name: 'AbortError' }), cleanupFailure],
                 cause: expect.objectContaining({ name: 'AbortError' }),
@@ -299,22 +283,18 @@ describe('createTerminalRuntimeProcessService', () => {
 
     it('reports cancellation stop rejection while keeping the handle retryable', async () => {
         const child = new FakeChildProcess() as unknown as ChildProcess;
-        const grants = createPluginExecSystemToolGrantStore();
-        grants.register({ grantId: 'cancel-stop-fixture', toolId: 'claude', executablePath: '/fixture/claude', expiresAt: null });
         const controller = new AbortController();
         const failure = new Error('cancellation stop rejected');
         let failed = false;
         const report = vi.spyOn(logger, 'infoFile');
         const service = createTerminalRuntimeProcessService({
             spawn: () => child,
-            verifyExecutableGrant: grants.verifyGrant,
             terminateProcessTree: async () => {
                 if (!failed) { failed = true; throw failure; }
                 child.emit('exit', 0, null);
             },
         });
-        const handle = await service.launch({ executable: { path: '/fixture/claude',
-            hostGrant: { kind: 'system-tool', grantId: 'cancel-stop-fixture' } },
+        const handle = await service.launch({ executable: { path: '/fixture/claude' },
             cwd: '/repo', signal: controller.signal });
         try {
             controller.abort();
@@ -337,7 +317,6 @@ describe('createTerminalRuntimeProcessService', () => {
         await expect(service.launch({
             executable: {
                 path: 'codex',
-                hostGrant: { kind: 'system-tool', grantId: 'system-tool:codex' },
             },
             args: [],
             cwd: '/repo',
@@ -346,104 +325,30 @@ describe('createTerminalRuntimeProcessService', () => {
         expect(spawn).not.toHaveBeenCalled();
     });
 
-    it('fails closed when an absolute executable lacks a host-issued grant descriptor', async () => {
-        const spawn = vi.fn();
+    it('launches a plugin-resolved absolute executable with no host-issued grant', async () => {
+        const child = new FakeChildProcess() as unknown as ChildProcess;
+        const spawn = vi.fn(() => child);
         const service = createTerminalRuntimeProcessService({
             spawn,
-            createManagedChildProcess: vi.fn(),
+            createManagedChildProcess: vi.fn(() => ({ pid: child.pid ?? null,
+                waitForTermination: vi.fn(async () => ({ type: 'exited' as const, code: 0 })) })),
             terminateProcessTree: vi.fn(),
         });
 
-        await expect(service.launch({
-            // @ts-expect-error Missing hostGrant exercises runtime validation for untyped plugin callers.
-            executable: { path: '/usr/local/bin/codex' },
-            args: [],
-            cwd: '/repo',
-            env: {},
-        })).rejects.toThrow(/host-issued executable grant/i);
-        expect(spawn).not.toHaveBeenCalled();
-    });
-
-    it('denies managed runtime and package-manager shim executables before spawn', async () => {
-        const spawn = vi.fn();
-        const service = createTerminalRuntimeProcessService({
-            spawn,
-            createManagedChildProcess: vi.fn(),
-            terminateProcessTree: vi.fn(),
-        });
-
-        await expect(service.launch({
-            executable: {
-                path: '/tmp/npm.cmd',
-                hostGrant: { kind: 'system-tool', grantId: 'system-tool:npm' },
-            },
+        const handle = await service.launch({
+            executable: { path: '/usr/local/bin/plugin-tool' },
             args: ['--version'],
             cwd: '/repo',
             env: {},
-        })).rejects.toThrow(/managed runtime/i);
-        expect(spawn).not.toHaveBeenCalled();
+        });
+        expect(spawn).toHaveBeenCalledWith('/usr/local/bin/plugin-tool', ['--version'], expect.objectContaining({ cwd: '/repo' }));
+        await expect(handle.waitForTermination()).resolves.toEqual({ type: 'exited', code: 0 });
     });
 
-    it('rejects forged non-empty host grant descriptors before spawn', async () => {
-        const spawn = vi.fn();
-        const verifyExecutableGrant = vi.fn(() => false);
-        const service = createTerminalRuntimeProcessService({
-            spawn,
-            createManagedChildProcess: vi.fn(),
-            terminateProcessTree: vi.fn(),
-            verifyExecutableGrant,
-        });
-
-        await expect(service.launch({
-            executable: {
-                path: '/usr/local/bin/codex',
-                hostGrant: { kind: 'system-tool', grantId: 'system-tool:forged' },
-            },
-            args: [],
-            cwd: '/repo',
-            env: {},
-        })).rejects.toThrow(/trusted host-issued executable grant/i);
-        expect(verifyExecutableGrant).toHaveBeenCalledWith({
-            kind: 'system-tool',
-            grantId: 'system-tool:forged',
-            executablePath: '/usr/local/bin/codex',
-        });
-        expect(spawn).not.toHaveBeenCalled();
-    });
-
-    it('rejects host grants that were issued for a different executable path before spawn', async () => {
-        const spawn = vi.fn();
-        const grantStore = createPluginExecSystemToolGrantStore({ now: () => 1000 });
-        grantStore.register({
-            grantId: 'system-tool:trusted-codex',
-            toolId: 'codex',
-            executablePath: '/usr/local/bin/codex',
-            expiresAt: null,
-        });
-        const service = createTerminalRuntimeProcessService({
-            spawn,
-            createManagedChildProcess: vi.fn(),
-            terminateProcessTree: vi.fn(),
-            verifyExecutableGrant: grantStore.verifyGrant,
-        });
-
-        await expect(service.launch({
-            executable: {
-                path: '/tmp/codex',
-                hostGrant: { kind: 'system-tool', grantId: 'system-tool:trusted-codex' },
-            },
-            args: [],
-            cwd: '/repo',
-            env: {},
-        })).rejects.toThrow(/trusted host-issued executable grant/i);
-        expect(spawn).not.toHaveBeenCalled();
-    });
-
-    it('launches host-granted agent CLI executable descriptors', async () => {
+    it('launches a resolved agent CLI executable descriptor', async () => {
         // Test boundary fixture: the process service only reads pid/stderr from the child directly.
         const child = new FakeChildProcess() as unknown as ChildProcess;
         const spawn = vi.fn(() => child);
-        const verifyExecutableGrant = vi.fn(() => true);
         const service = createTerminalRuntimeProcessService({
             spawn,
             createManagedChildProcess: vi.fn(() => ({
@@ -451,16 +356,11 @@ describe('createTerminalRuntimeProcessService', () => {
                 waitForTermination: vi.fn(async () => ({ type: 'exited' as const, code: 0 })),
             })),
             terminateProcessTree: vi.fn(),
-            verifyExecutableGrant,
         });
 
         const handle = await service.launch({
             executable: {
                 path: '/usr/local/bin/codex',
-                hostGrant: {
-                    kind: 'agent-cli',
-                    grantId: 'agent-cli:codex',
-                },
             },
             args: ['--model', 'gpt-5'],
             cwd: '/repo',
@@ -473,11 +373,6 @@ describe('createTerminalRuntimeProcessService', () => {
             stdio: 'inherit',
         });
 
-        expect(verifyExecutableGrant).toHaveBeenCalledWith({
-            kind: 'agent-cli',
-            grantId: 'agent-cli:codex',
-            executablePath: '/usr/local/bin/codex',
-        });
         expect(spawn).toHaveBeenCalledWith('/usr/local/bin/codex', ['--model', 'gpt-5'], expect.objectContaining({
             cwd: '/repo',
             env: expect.objectContaining({ CODEX_HOME: '/tmp/codex-home' }),
@@ -514,13 +409,11 @@ describe('createTerminalRuntimeProcessService', () => {
                     waitForTermination: vi.fn(async () => ({ type: 'exited' as const, code: 0 })),
                 })),
                 terminateProcessTree: vi.fn(),
-                verifyExecutableGrant: vi.fn(() => true),
             });
 
             const handle = await service.launch({
                 executable: {
                     path: '/usr/local/bin/codex',
-                    hostGrant: { kind: 'agent-cli', grantId: 'agent-cli:codex' },
                 },
                 cwd: '/repo',
                 env: {
@@ -544,8 +437,7 @@ describe('createTerminalRuntimeProcessService', () => {
         }
     });
 
-    it('resolves agent CLI launches into host-granted terminal executable descriptors', async () => {
-        const registerExecutableGrant = vi.fn();
+    it('resolves agent CLI launches into absolute terminal executable descriptors', async () => {
         const resolveAgentCliLaunch = vi.fn(() => ({
             source: 'system' as const,
             resolvedPath: '/usr/local/bin/codex',
@@ -556,9 +448,7 @@ describe('createTerminalRuntimeProcessService', () => {
             spawn: vi.fn(),
             createManagedChildProcess: vi.fn(),
             terminateProcessTree: vi.fn(),
-            registerExecutableGrant,
             resolveAgentCliLaunch,
-            now: () => 1000,
         });
 
         expect(typeof service.resolveAgentCliExecutable).toBe('function');
@@ -574,19 +464,9 @@ describe('createTerminalRuntimeProcessService', () => {
             cwd: '/repo',
             env: { CODEX_HOME: '/tmp/codex-home' },
         });
-        expect(registerExecutableGrant).toHaveBeenCalledWith(expect.objectContaining({
-            kind: 'agent-cli',
-            agentId: 'codex',
-            executablePath: '/opt/happier/bin/node',
-            expiresAt: null,
-        }));
         expect(resolved).toEqual({
             executable: {
                 path: '/opt/happier/bin/node',
-                hostGrant: {
-                    kind: 'agent-cli',
-                    grantId: expect.stringMatching(/^agent-cli:/u),
-                },
             },
             args: ['/usr/local/bin/codex'],
             source: 'system',
@@ -602,18 +482,15 @@ describe('createTerminalRuntimeProcessService', () => {
             waitForTermination: vi.fn(async () => ({ type: 'exited' as const, code: 0 })),
         };
         const spawn = vi.fn(() => child);
-        const verifyExecutableGrant = vi.fn(() => true);
         const service = createTerminalRuntimeProcessService({
             spawn,
             createManagedChildProcess: vi.fn(() => managed),
             terminateProcessTree: vi.fn(),
-            verifyExecutableGrant,
         });
 
         const handle = await service.launch({
             executable: {
                 path: '/usr/local/bin/codex',
-                hostGrant: { kind: 'system-tool', grantId: 'system-tool:codex' },
             },
             args: ['--model', 'gpt-5'],
             cwd: '/repo',
@@ -622,11 +499,6 @@ describe('createTerminalRuntimeProcessService', () => {
             windowsHide: true,
         });
 
-        expect(verifyExecutableGrant).toHaveBeenCalledWith({
-            kind: 'system-tool',
-            grantId: 'system-tool:codex',
-            executablePath: '/usr/local/bin/codex',
-        });
         expect(spawn).toHaveBeenCalledWith('/usr/local/bin/codex', ['--model', 'gpt-5'], expect.objectContaining({
             cwd: '/repo',
             env: expect.objectContaining({ CODEX_HOME: '/tmp/codex-home' }),
@@ -648,13 +520,11 @@ describe('createTerminalRuntimeProcessService', () => {
                 throw setupError;
             }),
             terminateProcessTree,
-            verifyExecutableGrant: vi.fn(() => true),
         });
 
         await expect(service.launch({
             executable: {
                 path: '/usr/local/bin/codex',
-                hostGrant: { kind: 'system-tool', grantId: 'system-tool:codex' },
             },
             args: [],
             cwd: '/repo',
@@ -678,13 +548,11 @@ describe('createTerminalRuntimeProcessService', () => {
                 };
             }),
             terminateProcessTree,
-            verifyExecutableGrant: vi.fn(() => true),
         });
 
         await expect(service.launch({
             executable: {
                 path: '/usr/local/bin/codex',
-                hostGrant: { kind: 'system-tool', grantId: 'system-tool:codex' },
             },
             args: [],
             cwd: '/repo',

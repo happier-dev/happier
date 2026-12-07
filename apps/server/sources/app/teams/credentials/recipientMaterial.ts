@@ -1058,7 +1058,8 @@ export async function upsertTeamCredentialRecipientMaterialsBatchInTx(
  * The source custodian is the only writer. The recipient grant is checked in
  * the same transaction, so a final revoke cannot race an upload into a usable
  * row. This is a projection upsert; it never creates source-owned credential,
- * Pool, Provider Connection, or Saved Secret records.
+ * Pool, Provider Connection, or Saved Secret records. One tuple goes through
+ * the batch owner, so both paths share every admission and refusal.
  */
 export async function upsertTeamCredentialRecipientMaterialInTx(
     tx: Tx,
@@ -1082,180 +1083,16 @@ export async function upsertTeamCredentialRecipientMaterialInTx(
         select: { teamId: true },
     });
     if (!identity) return { ok: false, reason: "resource_not_found" };
-    const recheckAdmission = await acquireTeamMutationAccountAdmissionInTx(tx, { teamId: identity.teamId, accountIds: [input.actorAccountId, input.recipientAccountId] });
-    await acquireTeamMutationLockInTx(tx, identity.teamId);
-    await recheckAdmission();
-    const resource = await tx.teamCredentialResource.findUnique({
-        where: { id: input.resourceId },
-        select: { id: true, teamId: true, custodianAccountId: true, enabled: true, revision: true, sourceBindingJson: true, directSourceVersionsJson: true },
+    const { actorAccountId, resourceId, authentication, ...item } = input;
+    const batch = await upsertTeamCredentialRecipientMaterialsBatchInTx(tx, {
+        actorAccountId,
+        teamId: identity.teamId,
+        resourceId,
+        items: [item],
+        ...(authentication ? { authentication } : {}),
     });
-    if (!resource) return { ok: false, reason: "resource_not_found" };
-    if (resource.teamId !== identity.teamId) throw new TransactionReplayRequiredError("transaction-account-audience-changed");
-    if (resource.custodianAccountId !== input.actorAccountId) return { ok: false, reason: "source_owner_required" };
-    const qualification = await qualifyCurrentTeamCredentialSourceCustodianInTx(tx, {
-        teamId: resource.teamId,
-        actorAccountId: input.actorAccountId,
-        authentication: input.authentication,
-    });
-    if (!qualification.ok) return qualification;
-    if (!resource.enabled) return { ok: false, reason: "disabled" };
-    if (resource.revision !== input.expectedResourceRevision) return { ok: false, reason: "resource_changed" };
-    const entitlement = await resolveTeamCredentialEntitlementInTx(tx, {
-        resourceId: input.resourceId,
-        accountId: input.recipientAccountId,
-    });
-    if (!entitlement.ok || !entitlement.mayReceiveDirect) return { ok: false,
-        reason: !entitlement.ok && entitlement.reason === 'team_seat_required' ? entitlement.reason : 'access_removed' };
-    const recipient = await tx.account.findUnique({
-        where: { id: input.recipientAccountId },
-        select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
-    });
-    if (!recipient) return { ok: false, reason: "resource_corrupt" };
-    const recipientCurrentness = deriveAccountEncryptionCurrentnessFromRow(recipient);
-    if (recipientCurrentness.status !== "ready") return { ok: false, reason: "recipient_binding_changed" };
-    if (recipientCurrentness.currentness.encryptionMode !== input.recipientMode) {
-        return { ok: false, reason: "recipient_binding_changed" };
-    }
-    let stored: TeamCredentialDirectMaterialStoredV1;
-    try {
-        parseTeamCredentialSourceVersionV1(input.sourceVersion);
-        stored = parseTeamCredentialDirectMaterialStoredV1(input.stored);
-    } catch {
-        return { ok: false, reason: "invalid_material" };
-    }
-    if (!isModeCompatible(input.recipientMode, stored)) return { ok: false, reason: "invalid_material" };
-    const source = parseResourceSource(resource.sourceBindingJson);
-    if (!source) return { ok: false, reason: "resource_corrupt" };
-    const sourceCurrentness = await resolveTeamCredentialSourceMemberCurrentnessInTx(tx, {
-        deliveryMode: 'direct',
-        custodianAccountId: resource.custodianAccountId,
-        source,
-        sourceMemberKey: input.sourceMemberKey,
-    });
-    if (sourceCurrentness.status !== "current"
-        || (stored.t === "plain"
-        && computeTeamCredentialSourceMemberKeyV1(stored.v.sourceMember) !== input.sourceMemberKey)) {
-        return { ok: false, reason: "source_changed" };
-    }
-    if (sourceCurrentness.sourceVersion !== null
-        && !matchesTeamCredentialSourceVersionBasisV1(input.sourceVersion, sourceCurrentness.sourceVersion)) {
-        return { ok: false, reason: "source_changed" };
-    }
-    const publishedSourceVersions = parsePublishedTeamCredentialSourceVersions(resource.directSourceVersionsJson);
-    if (!publishedSourceVersions) return { ok: false, reason: "resource_corrupt" };
-    const publishedSourceVersion = publishedSourceVersions[input.sourceMemberKey] ?? null;
-    const advancesPublication = publishedSourceVersion !== input.sourceVersion;
-    if (advancesPublication && publishedSourceVersion !== input.expectedPublishedSourceVersion) {
-        return { ok: false, reason: "source_changed" };
-    }
-    if (input.recipientMode === "plain" && input.recipientContentPublicKeyFingerprint !== null) {
-        return { ok: false, reason: "invalid_material" };
-    }
-    if (input.recipientMode === "e2ee" && (
-        !input.recipientContentPublicKeyFingerprint
-        || input.recipientContentPublicKeyFingerprint !== recipientCurrentness.currentness.contentPublicKeyFingerprint
-    )) {
-        return { ok: false, reason: "recipient_binding_changed" };
-    }
-    // Plain bytes are inspectable by the Home, so reject a tuple whose inner
-    // binding disagrees with the authenticated resource/recipient/upload key.
-    // E2EE bytes remain opaque to the Home and are checked again by the
-    // recipient opener before disclosure.
-    if (stored.t === "plain" && (
-        stored.v.homeServerIdentityId.length === 0
-        || stored.v.teamId !== resource.teamId
-        || stored.v.resourceId !== input.resourceId
-        || stored.v.resourceRevision !== resource.revision
-        || stored.v.recipientAccountId !== input.recipientAccountId
-        || stored.v.sourceVersion !== input.sourceVersion
-        || computeTeamCredentialSourceMemberKeyV1(stored.v.sourceMember) !== input.sourceMemberKey
-    )) {
-        return { ok: false, reason: "invalid_material" };
-    }
-    const existing = await tx.teamCredentialRecipientMaterial.findUnique({
-        where: { resourceId_recipientAccountId_sourceMemberKey: {
-            resourceId: input.resourceId,
-            recipientAccountId: input.recipientAccountId,
-            sourceMemberKey: input.sourceMemberKey,
-        } },
-        select: { sourceVersion: true, recipientMode: true, recipientContentPublicKeyFingerprint: true },
-    });
-    if ((existing?.sourceVersion ?? null) !== input.expectedStoredSourceVersion) {
-        return { ok: false, reason: "source_changed" };
-    }
-    // Child 06 row invariant (:372): an upsert of the same logical tuple is
-    // idempotent. E2EE sealing makes fresh bytes for an unchanged tuple, so
-    // the tuple — source member, source version and recipient binding — is
-    // what is compared, and an unchanged one is neither rewritten nor
-    // reported as a change the Team must be woken for.
-    if (existing
-        && !advancesPublication
-        && existing.sourceVersion === input.sourceVersion
-        && existing.recipientMode === input.recipientMode
-        && existing.recipientContentPublicKeyFingerprint === input.recipientContentPublicKeyFingerprint) {
-        return {
-            ok: true,
-            resourceId: input.resourceId,
-            recipientAccountId: input.recipientAccountId,
-            sourceMemberKey: input.sourceMemberKey,
-            sourceVersion: input.sourceVersion,
-            changed: false,
-        };
-    }
-    // The published version is the resource-level half of this one accepted
-    // tuple, so it is written only once every precondition of that tuple has
-    // passed. A rejected upload that had already advanced publication would
-    // strand every recipient still holding the previous version: their rows
-    // stop matching the published one and the census reports them unavailable.
-    if (advancesPublication) {
-        const nextPublishedSourceVersions = JSON.stringify({
-            ...publishedSourceVersions,
-            [input.sourceMemberKey]: input.sourceVersion,
-        });
-        const published = await tx.teamCredentialResource.updateMany({
-            where: {
-                id: resource.id,
-                revision: resource.revision,
-                directSourceVersionsJson: resource.directSourceVersionsJson,
-            },
-            data: { directSourceVersionsJson: nextPublishedSourceVersions },
-        });
-        if (published.count !== 1) return { ok: false, reason: "source_changed" };
-    }
-    const storedMaterial = encodeTeamCredentialRecipientMaterial(input, stored);
-    if (existing) {
-        const updated = await tx.teamCredentialRecipientMaterial.updateMany({
-            where: {
-                resourceId: input.resourceId,
-                recipientAccountId: input.recipientAccountId,
-                sourceMemberKey: input.sourceMemberKey,
-                sourceVersion: input.expectedStoredSourceVersion!,
-            },
-            data: {
-                sourceVersion: input.sourceVersion,
-                recipientMode: input.recipientMode,
-                recipientContentPublicKeyFingerprint: input.recipientContentPublicKeyFingerprint,
-                storedMaterial,
-            },
-        });
-        if (updated.count !== 1) return { ok: false, reason: "source_changed" };
-    } else {
-        await tx.teamCredentialRecipientMaterial.create({ data: {
-            resourceId: input.resourceId,
-            recipientAccountId: input.recipientAccountId,
-            sourceMemberKey: input.sourceMemberKey,
-            sourceVersion: input.sourceVersion,
-            recipientMode: input.recipientMode,
-            recipientContentPublicKeyFingerprint: input.recipientContentPublicKeyFingerprint,
-            storedMaterial,
-        } });
-    }
-    return {
-        ok: true,
-        resourceId: input.resourceId,
-        recipientAccountId: input.recipientAccountId,
-        sourceMemberKey: input.sourceMemberKey,
-        sourceVersion: input.sourceVersion,
-        changed: true,
-    };
+    if (!batch.ok) return { ok: false, reason: batch.error };
+    const [result] = batch.results;
+    if (!result) throw new Error("Recipient material batch returned no result for its single tuple");
+    return result;
 }

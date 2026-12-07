@@ -612,7 +612,7 @@ describe('PluginRegistryStateStore', () => {
     events.length = 0;
     onApplied.mockClear();
 
-    await expect(store.setEnabledWithResult(pluginId, false)).resolves.toMatchObject({
+    await expect(store.uninstallWithResult(pluginId)).resolves.toMatchObject({
       transaction: {
         status: 'outcomeUnknown',
         phase: 'adoption',
@@ -624,6 +624,101 @@ describe('PluginRegistryStateStore', () => {
     ]);
     expect(onApplied).not.toHaveBeenCalled();
     await expect(readPluginRegistryCommitRecord(store.paths)).resolves.toMatchObject({ revision: 2 });
+  });
+
+  it('lets running Sessions finish when the user disables their own plugin, and new Sessions see it disabled', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-registry-disable-retains-'));
+    const pluginId = 'acme.disable-retains';
+    const pluginRoot = join(happyHomeDir, pluginId);
+    const manifestPath = join(pluginRoot, '.happier-plugin', 'plugin.json');
+    await mkdir(join(pluginRoot, '.happier-plugin'), { recursive: true });
+    await writeFile(join(pluginRoot, 'daemon.mjs'), 'export function activate() {}\n', 'utf8');
+    await writeFile(manifestPath, JSON.stringify(createPluginManifestV2Fixture({
+      id: pluginId,
+      entrypoints: { daemon: './daemon.mjs' },
+    })), 'utf8');
+    const distribution = await createLocalPathPluginDistributionIdentity(pluginRoot);
+    const trust = createPluginTrustRecord({ pluginId, distribution, approvedAtMs: 1 });
+    const catalogRecord = PluginStateFileV1Schema.parse({
+      t: 'happier_plugin_state_v1',
+      schemaVersion: 1,
+      plugins: {
+        [pluginId]: {
+          source: {
+            kind: 'path',
+            locator: pluginRoot,
+            trustPolicy: 'local_trusted',
+            installPolicy: 'link',
+            resolvedPath: pluginRoot,
+            manifestPath,
+          },
+          compatibility: { status: 'compatible', diagnostics: [] },
+          install: { mode: 'link', manifestVersion: '1.0.0', trust, updatePolicy: 'allowed' },
+          state: { enabled: true },
+        },
+      },
+    }).plugins[pluginId]!;
+    const events: string[] = [];
+    const runtimeLifecycle: PluginRegistryRuntimeLifecycle = {
+      async prepare(candidate): Promise<PreparedPluginRegistryRuntime> {
+        const prepared: PreparedPluginRegistryRuntime & Readonly<{
+          notifyDurableRunningSessionDisposition(record: Readonly<{ revision: number }>): void;
+        }> = Object.freeze({
+          abort: async () => undefined,
+          notifyDurableRunningSessionDisposition(record) {
+            events.push(`notify:${record.revision}:${candidate.runningSessionDisposition}`);
+          },
+          async adopt(record) {
+            events.push(`adopt:${record.revision}:${candidate.runningSessionDisposition}`);
+            if (candidate.runningSessionDisposition === 'revokeRunningSessions') {
+              throw new Error('fixture adoption unavailable');
+            }
+          },
+        });
+        return prepared;
+      },
+    };
+    const onApplied = vi.fn();
+    const store = createPluginRegistryStateStore({
+      happyHomeDir,
+      runtimeLifecycle,
+      onApplied,
+    });
+    await installPreparedCandidate(store, {
+      pluginId,
+      sourceRootPath: pluginRoot,
+      manifestRelativePath: '.happier-plugin/plugin.json',
+      catalogRecord,
+      trust,
+      updatePolicy: 'allowed',
+      optionalAccess: [],
+    });
+    events.length = 0;
+    onApplied.mockClear();
+    const before = await readPluginRegistryCommitRecord(store.paths);
+    if (!before) throw new Error('Expected installed commit');
+    const fenceBefore = (await readInstallationStateRevision({
+      paths: store.paths, reference: before.installationState, commit: before,
+    })).hardRevocationRevisions?.[pluginId];
+
+    await expect(store.setEnabledWithResult(pluginId, false)).resolves.toMatchObject({
+      transaction: { status: 'committed' },
+    });
+    // Running Sessions keep their admitted plugin generation: no revoke, no fence advance.
+    expect(events).toEqual([
+      'notify:2:retainRunningSessions',
+      'adopt:2:retainRunningSessions',
+    ]);
+    const after = await readPluginRegistryCommitRecord(store.paths);
+    if (!after) throw new Error('Expected disable commit');
+    const afterState = await readInstallationStateRevision({
+      paths: store.paths, reference: after.installationState, commit: after,
+    });
+    expect(afterState.hardRevocationRevisions?.[pluginId]).toBe(fenceBefore);
+    // New Sessions are admitted from this catalog, where the plugin is now disabled.
+    await expect(store.read()).resolves.toMatchObject({
+      plugins: { [pluginId]: { state: { enabled: false } } },
+    });
   });
 
   it('advances the hard-revocation fence across repeated integrity failures without resetting it on replacement', async () => {
