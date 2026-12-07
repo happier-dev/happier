@@ -1,6 +1,7 @@
 import { statSync, utimesSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { ExecService, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
+import '@happier-dev/plugin-sdk/machine-provisioners/ssh';
 import { withLumeSshGuest, type LumeSshHost } from './machine/sshGuest.js';
 import { createLumePreparationBuildExecutor } from './machine/preparationGuest.js';
 

@@ -100,7 +100,11 @@ describe('machine-vercel Pass 2 perf cost contracts', () => {
     const result = await prep.build({
       operationId: 'op1',
       input: {
-        launch: { choices: launch },
+        launch: {
+          provider: { pluginId: 'happier.machine.vercel', localId: 'vercel' },
+          schemaVersion: 1,
+          choices: launch,
+        },
         cli: {
           identity: 'public:test', versionId: 'v1', binaryPath: '/opt/happier/bin/happier',
           installScript: 'mkdir -p /opt/happier/bin && cp bin/file-0.js /opt/happier/bin/happier',
