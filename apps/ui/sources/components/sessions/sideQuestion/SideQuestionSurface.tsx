@@ -45,7 +45,7 @@ import type { SideQuestionStatus } from '@/sync/domains/session/subagents/sideQu
 import { useSessionSidechainMessages } from '@/sync/domains/state/storage';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { setClipboardStringSafe } from '@/utils/ui/clipboard';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 
@@ -304,6 +304,7 @@ function SideQuestionBody(
   // The surface's words stand on the composer field's own text inset (optical alignment with the typed line).
   const insetX = resolveComposerCardContentInsetX(theme, windowWidth);
   const source = useSessionTranscriptSource();
+  const writeClipboard = useClipboardWrite(serverId ?? source.serverId);
   const interaction = source.useInteraction();
   const machineId = source.useMetadata()?.machineId ?? null;
   const sidechainIds = React.useMemo(
@@ -543,7 +544,7 @@ function SideQuestionBody(
               tooltip={t('sideQuestion.copy')}
               disabled={!answer}
               onPress={() => {
-                fireAndForget(setClipboardStringSafe(answer), {
+                fireAndForget(writeClipboard(answer), {
                   tag: 'sideQuestion.copy',
                 });
               }}

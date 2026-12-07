@@ -13,9 +13,20 @@ import type { SessionSideQuestionAdmissionRefusal, SessionSideQuestionRun } from
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
+const platform = vi.hoisted(() => ({ os: 'web' as 'web' | 'ios' }));
+const clipboard = vi.hoisted(() => ({ write: vi.fn(async () => true) }));
+// The Expo clipboard module owns the native write boundary.
+vi.mock('expo-clipboard', () => ({ setStringAsync: clipboard.write }));
 installPopoverCommonModuleMocks({
-  reactNative: async () => await vi.importActual('react-native-web'),
+  reactNative: async () => {
+    const native = await vi.importActual<typeof import('react-native')>('react-native-web');
+    return { ...native, Platform: { ...native.Platform, get OS() { return platform.os; } } };
+  },
 });
+const { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } =
+  await import('@/dev/testkit/harness/homeGovernanceHarness');
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
 
 vi.mock('@legendapp/list/react-native', async () => {
   // jsdom has no measured viewport. Exercise the real list owner with rendered recycler cells.
@@ -207,6 +218,69 @@ it('shows the offline line and keeps the question and retry after an offline adm
     expect(retry).toHaveBeenCalledOnce();
   } finally {
     await act(async () => storage.setState({ machines, machineListByServerId, machineListStatusByServerId }));
+  }
+});
+
+it('copies a Side Question answer only after the person confirms the clipboard Action', async () => {
+  const previous = storage.getState();
+  platform.os = 'ios';
+  try {
+    await homes.reset();
+    clipboard.write.mockClear();
+    const accountId = 'side-question-copy-owner';
+    const serverId = await homes.addHome({ name: 'Clipboard Home', serverUrl: 'https://side-question-copy.test', accountId });
+    await homes.selectHomes([serverId]);
+    await homes.requireUiApproval(serverId, 'clipboard.write');
+    const { ModalProvider } = await import('@/modal');
+    const session = createSessionFixture({ id: 'side-question-copy-session', serverId });
+    const run = { runId: 'run_copy', sidechainId: 'subagent_run_copy', question: 'Where is the draft?' };
+    const answer = 'The draft is in the shared checkout.';
+    const sideQuestion: SessionSideQuestionRun = {
+      kind: 'run', run, runState: null, open: true, openOrigin: 'chip', controlFailure: null,
+      status: { phase: 'answered', mark: 'question', dismissStops: false, failure: null },
+      setOpen() {}, async dismiss() {}, registerCollapseMotion: () => () => {},
+      stop() {}, async askAgain() {}, addToMessage() {}, async promote() { return null; },
+    };
+    function Harness() {
+      const anchorRef = React.useRef<React.ComponentRef<typeof View>>(null);
+      return <><View ref={anchorRef} /><SideQuestionSurface sideQuestion={sideQuestion} sessionId={session.id}
+        serverId={serverId} refusalMachineId={null} anchorRef={anchorRef} onRequestClose={() => {}} /></>;
+    }
+    await act(async () => {
+      storage.getState().applySessions([session]);
+      storage.getState().applyMessagesLoaded(session.id);
+      storage.getState().applyMessages(session.id, [{
+        id: 'side-question-copy-answer', seq: 1, createdAt: 1, localId: null, role: 'agent',
+        isSidechain: true, sidechainId: run.sidechainId,
+        content: [{ type: 'text', text: answer, uuid: 'side-question-copy-text', parentUUID: null }],
+      }]);
+      root.render(<ModalProvider><Harness /></ModalProvider>);
+    });
+    const copy = () => document.querySelector<HTMLButtonElement>('[data-testid="session-side-question-copy"]');
+    const dismissReview = () => document.querySelector<HTMLButtonElement>('[data-testid="modal-card-close"]');
+    const confirmCopy = () => document.querySelector<HTMLButtonElement>('[data-testid="actions.confirmation-review.decision-approve"]');
+    await waitForHomeGovernance(() => expect(copy()?.disabled).toBe(false));
+    await act(async () => copy()?.click());
+    expect(clipboard.write).not.toHaveBeenCalled();
+    await waitForHomeGovernance(() => {
+      expect(confirmCopy()).not.toBeNull();
+      expect(dismissReview()).not.toBeNull();
+    });
+    await act(async () => dismissReview()?.click());
+    await waitForHomeGovernance(() => expect(confirmCopy()).toBeNull());
+    expect(clipboard.write).not.toHaveBeenCalled();
+
+    await act(async () => copy()?.click());
+    await waitForHomeGovernance(() => expect(confirmCopy()).not.toBeNull());
+    expect(clipboard.write).not.toHaveBeenCalled();
+    await act(async () => confirmCopy()?.click());
+    await waitForHomeGovernance(() => expect(clipboard.write.mock.calls).toEqual([[answer]]));
+  } finally {
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await homes.reset();
+    platform.os = 'web';
+    storage.setState(previous);
   }
 });
 
