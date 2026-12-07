@@ -198,9 +198,7 @@ export type StartDaemonRuntimeBootstrapParams = Readonly<{
   resolveConnectedAccountUsageIdentity?: ProviderAccountUsageUsageIdentityResolver;
   /** The service's declared account-status consent gate, read from the plugin registry. */
   resolveConnectedAccountStatusConsent?: NonNullable<QualifiedConnectedAccountQuotaRuntime['resolveAccountStatusConsent']>;
-  listScheduledQualifiedConnectedAccounts?: (service?: QualifiedConnectedAccountRef['service'], signal?: AbortSignal) => Promise<
-    readonly QualifiedConnectedAccountProfileV4[]
-  >;
+  listScheduledQualifiedConnectedAccounts?: QualifiedConnectedAccountQuotaRuntime['listScheduledAccounts'];
   subscribeConnectedAccountInvalidations?: (listener: (event?: RequesterConnectedAccountObservation) => void) => () => void;
   listQualifiedConnectedAccountGroupQuotaTargets?: NonNullable<
     ConstructorParameters<typeof ConnectedServiceQuotasCoordinator>[0]['qualifiedConnectedAccountRuntime']

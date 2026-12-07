@@ -159,7 +159,7 @@ export type QualifiedConnectedAccountRefreshRuntime = Readonly<{
     credentialRevision: string;
     configurationRevision: string | null;
   }>>;
-  listScheduledAccounts?(service?: QualifiedConnectedAccountRef['service'], signal?: AbortSignal): Promise<
+  listScheduledAccounts?(service?: QualifiedConnectedAccountRef['service'] | readonly QualifiedConnectedAccountRef['service'][], signal?: AbortSignal): Promise<
     readonly QualifiedConnectedAccountProfileV4[]
   >;
   onCredentialUpdated?(

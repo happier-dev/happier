@@ -1086,6 +1086,32 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
     expect(inventoryBatchReads.mock.calls.map(([services]) => services)).toEqual([[openAiService], [openAiService]]);
   });
 
+  it('reads several addressed services in one inventory batch and preserves scoped membership invalidation', async () => {
+    let accounts = [testQualifiedProfile()];
+    const reads = vi.spyOn(axios, 'get').mockImplementation(async value => {
+      const url = new URL(String(value));
+      if (url.pathname !== '/v4/connect/qualified/accounts') throw new Error('Unexpected inventory HTTP request');
+      const services = url.searchParams.has('services')
+        ? JSON.parse(url.searchParams.get('services')!)
+        : [JSON.parse(url.searchParams.get('service')!)];
+      return { status: 200, data: url.searchParams.has('services') ? { services, accounts } : { service: services[0], accounts } };
+    });
+    const { runtime } = await coordinatorFixture(true, openAiService, ['happier.agent.codex'], emptyStore(), true);
+    await runtime.listCoordinatorAccounts();
+    const services = JSON.parse(new URL(String(reads.mock.calls[0][0])).searchParams.get('services')!);
+    expect(services.length).toBeGreaterThan(1);
+    runtime.invalidate();
+    reads.mockClear();
+    expect(await runtime.listCoordinatorAccounts(undefined, services)).toEqual([testQualifiedProfile()]);
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(new URL(String(reads.mock.calls[0][0])).searchParams.get('services')!)).toEqual(services);
+    runtime.invalidate({ services: [openAiService] });
+    accounts = [];
+    expect(await runtime.listCoordinatorAccounts(undefined, services)).toEqual([]);
+    expect(reads).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(new URL(String(reads.mock.calls[1][0])).searchParams.get('service')!)).toEqual(openAiService);
+  });
+
   it('reuses an already observed complete inventory for a scoped refresh without another acquisition', async () => {
     const { runtime, inventoryReads, inventoryBatchReads } = await coordinatorFixture(true, openAiService, ['happier.agent.codex']);
     expect(await runtime.listCoordinatorAccounts()).toEqual([testQualifiedProfile()]);

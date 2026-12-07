@@ -893,6 +893,7 @@ it('polls actual group members through shared inventory without expanding every 
   const enteredRead = Promise.withResolvers<void>();
   const releaseReads = Promise.withResolvers<void>();
   let probes = 0;
+  let onQuotaRead: (() => void) | undefined;
   const quotas = new ConnectedServiceQuotasCoordinator({
     api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
       getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
@@ -905,6 +906,9 @@ it('polls actual group members through shared inventory without expanding every 
       listGroupQuotaTargets: input => { groupDemands.push(input.accountIds); return inventory.listGroupQuotaTargets(input); },
       readQuota: async () => {
         probes++;
+        const notify = onQuotaRead;
+        onQuotaRead = undefined;
+        notify?.();
         enteredRead.resolve();
         await releaseReads.promise;
         return null;
@@ -943,7 +947,50 @@ it('polls actual group members through shared inventory without expanding every 
   const writes = writeProviderAccountUsage.mock.calls.length;
   await quotas.tickOnce();
   expect(writeProviderAccountUsage).toHaveBeenCalledTimes(writes);
+  expect(readGroup).toHaveBeenCalledTimes(groups.length);
   expect(listAccountsForServices).toHaveBeenCalledTimes(1);
+  const changed = groups[0]!;
+  groups[0] = { ...changed, generation: changed.generation + 1,
+    members: [changed.members[0]!, { ...changed.members[1]!, connectedAccountId: 'account-39' }] };
+  inventory.invalidate({ services: [service] });
+  quotas.invalidateInventory({ services: [service] });
+  await quotas.tickOnce();
+  expect(readGroup).toHaveBeenCalledTimes(groups.length * 2);
+  expect(accountUsageStore.resolveBySource({ serviceId, profileId: 'account-39', bindingKind: 'group_member',
+    groupId: changed.ref.groupId, groupGeneration: groups[0]!.generation })).not.toBeNull();
+  readGroup.mockImplementationOnce(async ({ groupId }) => {
+    const response = groups.find(group => group.ref.groupId === groupId) ?? null;
+    groups[0] = { ...groups[0]!, generation: groups[0]!.generation + 1,
+      members: [groups[0]!.members[0]!, { ...groups[0]!.members[1]!, connectedAccountId: 'account-38' }] };
+    inventory.invalidate({ services: [service] });
+    quotas.invalidateInventory({ services: [service] });
+    return response;
+  });
+  inventory.invalidate({ services: [service] });
+  quotas.invalidateInventory({ services: [service] });
+  await quotas.tickOnce();
+  await quotas.tickOnce();
+  expect(readGroup).toHaveBeenCalledTimes(groups.length * 4);
+  expect(accountUsageStore.resolveBySource({ serviceId, profileId: 'account-38', bindingKind: 'group_member',
+    groupId: changed.ref.groupId, groupGeneration: groups[0]!.generation })).not.toBeNull();
+  onQuotaRead = () => {
+    inventory.invalidate({ services: [service] });
+    quotas.invalidateInventory({ services: [service] });
+  };
+  quotas.invalidateInventory({ services: [service], resetQuotaSchedule: true });
+  await quotas.tickOnce();
+  await quotas.tickOnce();
+  expect(readGroup).toHaveBeenCalledTimes(groups.length * 6);
+  // Withdrawing all local pool Sessions drops their target basis without a
+  // membership fetch. A further wake must retain that empty basis.
+  for (let index = 0; index < groups.length; index++) quotas.unregisterPid(index + 100);
+  await quotas.tickOnce();
+  const afterWithdrawal = readGroup.mock.calls.length;
+  const writesAfterWithdrawal = writeProviderAccountUsage.mock.calls.length;
+  await quotas.tickOnce();
+  expect(readGroup).toHaveBeenCalledTimes(afterWithdrawal);
+  expect(afterWithdrawal).toBe(groups.length * 6);
+  expect(writeProviderAccountUsage).toHaveBeenCalledTimes(writesAfterWithdrawal);
   expect(overlappingProbes).toBeGreaterThan(1);
   expect(overlappingProbes).toBeLessThanOrEqual(4);
 });

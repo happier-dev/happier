@@ -134,7 +134,7 @@ export type DaemonConnectedAccountPurposeBindingRuntime = Readonly<{
   }>): Promise<readonly DaemonConnectedAccountActionFormOption[]>;
   listCoordinatorAccounts(
     signal?: AbortSignal,
-    service?: QualifiedConnectedAccountRef['service'],
+    service?: QualifiedConnectedAccountRef['service'] | readonly QualifiedConnectedAccountRef['service'][],
   ): Promise<readonly QualifiedConnectedAccountProfileV4[]>;
   listGroupQuotaTargets(input: Readonly<{
     service: QualifiedConnectedAccountRef['service'];
@@ -944,7 +944,7 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
       return (await resolveTarget(target, signal, true)) !== null;
     },
     listActionFormConnectedAccountOptions,
-    async listCoordinatorAccounts(signal = new AbortController().signal, demandedService?: QualifiedConnectedAccountRef['service']) {
+    async listCoordinatorAccounts(signal = new AbortController().signal, demandedService?: QualifiedConnectedAccountRef['service'] | readonly QualifiedConnectedAccountRef['service'][]) {
       signal.throwIfAborted();
       if (
         await params.resolveQualifiedConnectedAccountV4Support() !== 'advertised'
@@ -952,7 +952,10 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
       ) {
         return Object.freeze([]);
       }
-      if (demandedService) return await listServiceAccounts(demandedService, signal, true);
+      if (demandedService) {
+        const services = 'pluginId' in demandedService ? [demandedService] : demandedService;
+        return Object.freeze((await listServiceInventories(services, signal, true)).flat());
+      }
       const lease = await runtimeRegistry.acquire();
       try {
         assertCurrentRegistry(lease, signal);

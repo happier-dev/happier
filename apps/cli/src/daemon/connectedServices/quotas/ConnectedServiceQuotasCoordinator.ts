@@ -14,6 +14,7 @@ import { ConnectedAccountConfigurationError, type AcquiredConnectedAccountComple
 import type { ConnectedServiceRefreshCoordinator } from '../refresh/ConnectedServiceRefreshCoordinator';
 import type { ScheduledQualifiedAccountHealth } from '../refresh/ConnectedServiceRefreshCoordinator';
 import { logger } from '@/ui/logger';
+import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { matchesCurrentQuotaObservationCredential } from './proof/quotaProbeFreshProof';
 import { invokeQuota } from './invokeQuota';
 import type { SingleFlightLoopSchedule } from '@/daemon/lifecycle/singleFlightIntervalLoop';
@@ -262,7 +263,7 @@ export type QualifiedConnectedAccountQuotaRuntime = Readonly<{
     QualifiedConnectedAccountEstablishedRuntimeOwner,
     'invokeWithReceipt' | 'invokeScheduledWithReceipts' | 'readQuotaSourceSnapshot'
   >;
-  listScheduledAccounts(service?: QualifiedConnectedAccountRef['service'], signal?: AbortSignal): Promise<
+  listScheduledAccounts(service?: QualifiedConnectedAccountRef['service'] | readonly QualifiedConnectedAccountRef['service'][], signal?: AbortSignal): Promise<
     readonly QualifiedConnectedAccountProfileV4[]
   >;
   listAccounts?(input: Readonly<{
@@ -929,7 +930,11 @@ export class ConnectedServiceQuotasCoordinator {
     credentialRevision: QualifiedConnectedAccountProfileV4['credentialRevision'];
     configurationRevision: QualifiedConnectedAccountProfileV4['configurationRevision'];
     providerAccountId: string | null; providerOrganizationId: string | null;
+    groupContexts: ConnectedServiceQuotaGroupContext[];
+    groupTargetsBasis: string;
+    groupContextsInvalidated?: true;
   }>>();
+  private qualifiedGroupContextInvalidationRevision = 0;
   private readonly groupSwitchCheckAtByKey = new Map<string, number>();
   private readonly sameAccountFanoutAtByKey = new Map<string, number>();
   private readonly quotaLifecycleStateByGroupKey = new Map<string, ConnectedServiceAuthGroupQuotaLifecycleState>();
@@ -940,6 +945,7 @@ export class ConnectedServiceQuotasCoordinator {
   private readonly recoveryCreditConsumeResultsByKey = new Map<string, RecoveryCreditConsumeRecord>();
   private readonly recoveryCreditConsumeInFlightByKey = new Map<string, RecoveryCreditConsumeInFlight>();
   public invalidateInventory(event?: RequesterConnectedAccountObservation): void {
+    if (!event?.quotaRefreshOnly) this.qualifiedGroupContextInvalidationRevision++;
     const changedServices = event?.services?.length
       ? new Set(event.services.map(buildQualifiedPluginContributionKey)) : undefined;
     const allServicesChanged = event?.resetQuotaSchedule || (!event?.quotaRefreshOnly && !changedServices);
@@ -950,9 +956,13 @@ export class ConnectedServiceQuotasCoordinator {
     const reopened = event?.quotaRefreshRecordIds?.filter(recordId => this.usageDaySummaryAdmission.refresh(recordId));
     for (const [key, schedule] of this.qualifiedQuotaScheduleByKey) {
       const reopenRefused = schedule.consentRefused && !event?.quotaRefreshOnly && changedServices?.has(schedule.serviceKey);
-      if (event?.resetQuotaSchedule || reopenRefused || (event?.quotaRefreshRecordIds?.length
-        && (schedule.recordId === null || event.quotaRefreshRecordIds.includes(schedule.recordId)))) {
-        this.qualifiedQuotaScheduleByKey.set(key, { ...schedule, at: -Infinity,
+      const reopen = event?.resetQuotaSchedule || reopenRefused || (event?.quotaRefreshRecordIds?.length
+        && (schedule.recordId === null || event.quotaRefreshRecordIds.includes(schedule.recordId)));
+      const groupsChanged = !event?.quotaRefreshOnly && (allServicesChanged || changedServices?.has(schedule.serviceKey));
+      if (reopen || groupsChanged) {
+        this.qualifiedQuotaScheduleByKey.set(key, { ...schedule,
+          ...(groupsChanged ? { groupContextsInvalidated: true as const } : {}),
+          ...(reopen ? { at: -Infinity } : {}),
           summaryBasis: schedule.recordId && reopened?.includes(schedule.recordId) ? undefined : schedule.summaryBasis });
       }
     }
@@ -4633,11 +4643,10 @@ export class ConnectedServiceQuotasCoordinator {
     try {
       input.signal?.throwIfAborted();
       if (addressedByService.size > 0) {
-        const scopedProfiles = await Promise.all([...addressedByService.values()].map(async ({ service, profileKeys }) => {
-          const listed = await runtime.listScheduledAccounts(service, input.signal);
-          return listed.filter(profile => profileKeys.has(`qualified:${qualifiedAccountQuotaKey(profile.ref)}`));
-        }));
-        profiles = scopedProfiles.flat();
+        const services = [...addressedByService.values()].map(({ service }) => service);
+        const listed = await runtime.listScheduledAccounts(services.length === 1 ? services[0] : services, input.signal);
+        profiles = listed.filter(profile => addressedByService.get(buildQualifiedPluginContributionKey(profile.ref.service))
+          ?.profileKeys.has(`qualified:${qualifiedAccountQuotaKey(profile.ref)}`));
         const expectedProfileCount = [...addressedByService.values()].reduce((count, item) => count + item.profileKeys.size, 0);
         if (profiles.length !== expectedProfileCount) addressedByService.clear();
       } else profiles = [];
@@ -4651,13 +4660,21 @@ export class ConnectedServiceQuotasCoordinator {
     const addressed = addressedByService.size > 0;
     if (!addressed) this.qualifiedHealth?.retainScheduledQualifiedHealthAccounts(profiles);
 
+    const poolSessionRunning = input.qualifiedGroupTargets.length > 0;
+    const notifications = this.readUsageQuotaNotifications?.();
+    const refreshAtResetForNotifications = notifications !== undefined && UsageQuotaNotificationKindV1Schema.options.some(
+      kind => isUsageQuotaNotificationEnabled(notifications, kind),
+    );
+
     // Canonical qualified target view: current session targets grouped deterministically by
     // qualified service + group. The legacy scalar projection is intentionally not consulted
     // here — source links and group facts stay canonical end to end.
+    const groupContextInvalidationRevision = this.qualifiedGroupContextInvalidationRevision;
     const groupViewsByKey = new Map<string, {
       service: QualifiedConnectedAccountServiceRef;
       groupId: string;
     }>();
+    const groupTargetTuplesByService = new Map<string, Set<string>>();
     for (const target of input.qualifiedGroupTargets) {
       if (addressed && !addressedByService.has(target.serviceId)) continue;
       const service = parseQualifiedPluginContributionKey(target.serviceId);
@@ -4665,15 +4682,50 @@ export class ConnectedServiceQuotasCoordinator {
       if (!service || !groupId) continue;
       const key = `${target.serviceId}\u0000${groupId}`;
       if (!groupViewsByKey.has(key)) groupViewsByKey.set(key, { service, groupId });
+      const tuples = groupTargetTuplesByService.get(target.serviceId) ?? new Set<string>();
+      tuples.add(JSON.stringify([groupId, target.groupGeneration, target.activeProfileId]));
+      groupTargetTuplesByService.set(target.serviceId, tuples);
     }
 
     // Resolve the canonical current (profile, groupGeneration) facts for each distinct current
     // group through the existing qualified runtime owner.
     const groupContextsByAccountKey = new Map<string, ConnectedServiceQuotaGroupContext[]>();
+    const groupTargetsBasisByService = new Map<string, string>();
+    for (const [serviceKey, tuples] of groupTargetTuplesByService) {
+      groupTargetsBasisByService.set(serviceKey, JSON.stringify([...tuples].sort()));
+    }
+    const groupTargetsBasis = (profile: QualifiedConnectedAccountProfileV4) =>
+      groupTargetsBasisByService.get(buildQualifiedPluginContributionKey(profile.ref.service)) ?? '';
+    for (const profile of profiles) {
+      const previous = this.qualifiedQuotaScheduleByKey.get(`qualified:${qualifiedAccountQuotaKey(profile.ref)}`);
+      if (!previous) continue;
+      const serviceKey = buildQualifiedPluginContributionKey(profile.ref.service);
+      groupContextsByAccountKey.set(qualifiedAccountQuotaKey(profile.ref), previous.groupContexts.filter(context =>
+        groupViewsByKey.has(`${serviceKey}\u0000${context.groupId}`)));
+    }
+    const quotaBasis = (profile: QualifiedConnectedAccountProfileV4) => JSON.stringify([
+      input.accountMode, profile.credentialRevision, profile.configurationRevision,
+      profile.authenticationModeId, profile.status, profile.kind, profile.expiresAt,
+      profile.providerIdentity?.accountId, profile.providerIdentity?.organizationId,
+      groupContextsByAccountKey.get(qualifiedAccountQuotaKey(profile.ref)) ?? [],
+      this.shouldRunQualifiedQuotaOperation(profile, 'quota_read'),
+      this.shouldRunQualifiedQuotaOperation(profile, 'quota_poll'), poolSessionRunning, refreshAtResetForNotifications,
+    ]);
     const listGroupQuotaTargets = runtime.listGroupQuotaTargets;
     if (listGroupQuotaTargets) {
-      for (const view of groupViewsByKey.values()) {
-        input.signal?.throwIfAborted();
+      const dueServices = new Set(profiles.filter(profile => {
+        const schedule = this.qualifiedQuotaScheduleByKey.get(`qualified:${qualifiedAccountQuotaKey(profile.ref)}`);
+        return !schedule || schedule.groupContextsInvalidated || schedule.groupTargetsBasis !== groupTargetsBasis(profile)
+          || schedule.basis !== quotaBasis(profile) || schedule.at !== null && schedule.at <= input.now;
+      }).map(profile => buildQualifiedPluginContributionKey(profile.ref.service)));
+      const views = [...groupViewsByKey.values()].filter(view => dueServices.has(buildQualifiedPluginContributionKey(view.service)));
+      // Only refreshed groups replace their retained membership projection. An
+      // unrelated wake keeps the established schedule basis unchanged.
+      for (const profile of profiles) {
+        if (!dueServices.has(buildQualifiedPluginContributionKey(profile.ref.service))) continue;
+        groupContextsByAccountKey.set(qualifiedAccountQuotaKey(profile.ref), []);
+      }
+      const targetsByGroup = await mapWithConcurrency(views, CONNECTED_SERVICE_GROUP_QUOTA_PROBE_MAX_CONCURRENCY, async view => {
         const controller = new AbortController();
         const timeoutHandle = this.fetchTimeoutMs === null ? undefined : setTimeout<[]>(
           () => controller.abort('qualified-quota-group-targets-deadline'),
@@ -4681,38 +4733,36 @@ export class ConnectedServiceQuotasCoordinator {
         );
         timeoutHandle?.unref?.();
         try {
-          const resolvedTargets = await listGroupQuotaTargets({
+          return await listGroupQuotaTargets({
             service: view.service,
             groupId: view.groupId,
             signal: input.signal ? AbortSignal.any([input.signal, controller.signal]) : controller.signal,
           });
-          input.signal?.throwIfAborted();
-          for (const resolvedTarget of resolvedTargets) {
-            const accountId = resolvedTarget.profile.ref.accountId.trim();
-            if (!accountId) continue;
-            const accountKey = qualifiedAccountQuotaKey(resolvedTarget.profile.ref);
-            const contexts = groupContextsByAccountKey.get(accountKey) ?? [];
-            if (!contexts.some((context) =>
-              context.groupId === view.groupId
-              && context.groupGeneration === resolvedTarget.groupGeneration
-            )) {
-              contexts.push({
-                groupId: view.groupId,
-                groupGeneration: resolvedTarget.groupGeneration,
-              });
-            }
-            groupContextsByAccountKey.set(accountKey, contexts);
-          }
         } catch {
           input.signal?.throwIfAborted();
           // Best-effort: those accounts keep polling without group source links.
-          continue;
+          return [];
         } finally {
           clearTimeout(timeoutHandle);
+        }
+      }, { signal: input.signal });
+      for (const [index, resolvedTargets] of targetsByGroup.entries()) {
+        const { groupId } = views[index]!;
+        for (const resolvedTarget of resolvedTargets) {
+          if (!resolvedTarget.profile.ref.accountId.trim()) continue;
+          const accountKey = qualifiedAccountQuotaKey(resolvedTarget.profile.ref);
+          const contexts = groupContextsByAccountKey.get(accountKey) ?? [];
+          if (!contexts.some(context => context.groupId === groupId && context.groupGeneration === resolvedTarget.groupGeneration)) {
+            contexts.push({ groupId, groupGeneration: resolvedTarget.groupGeneration });
+          }
+          groupContextsByAccountKey.set(accountKey, contexts);
         }
       }
     }
 
+    // A push received during group acquisition belongs to the next wake. The
+    // older HTTP response must not consume that invalidation, including cold reads.
+    const groupContextsInvalidated = groupContextInvalidationRevision !== this.qualifiedGroupContextInvalidationRevision;
     const traceByRecord = new Map<string, { profileIndex: number; trace: ScheduledQuotaRecordTrace }>();
     const captureRecordTrace = (recordId: string | null, trace: ScheduledQuotaRecordTrace, profileIndex: number) => {
       if (!recordId) return;
@@ -4724,11 +4774,6 @@ export class ConnectedServiceQuotasCoordinator {
         traceByRecord.set(recordId, { profileIndex: previous?.profileIndex ?? profileIndex, trace });
       }
     };
-    const poolSessionRunning = input.qualifiedGroupTargets.length > 0;
-    const notifications = this.readUsageQuotaNotifications?.();
-    const refreshAtResetForNotifications = notifications !== undefined && UsageQuotaNotificationKindV1Schema.options.some(
-      kind => isUsageQuotaNotificationEnabled(notifications, kind),
-    );
     if (!addressed) {
       const currentKeys = new Set(profiles.map(profile => `qualified:${qualifiedAccountQuotaKey(profile.ref)}`));
       for (const [key, schedule] of this.qualifiedQuotaScheduleByKey) {
@@ -4763,12 +4808,7 @@ export class ConnectedServiceQuotasCoordinator {
       // Ruling 2026-11-04 (5): staleness re-reads only while a pool Session runs on this Machine.
       // Opted-in notifications and exhausted windows still need reset evidence.
       const canRead = this.shouldRunQualifiedQuotaOperation(profile, 'quota_read');
-      const basis = JSON.stringify([input.accountMode, profile.credentialRevision, profile.configurationRevision,
-        profile.authenticationModeId, profile.status, profile.kind, profile.expiresAt,
-        profile.providerIdentity?.accountId, profile.providerIdentity?.organizationId,
-        groupContextsByAccountKey.get(qualifiedAccountQuotaKey(profile.ref)) ?? [],
-        canRead,
-        this.shouldRunQualifiedQuotaOperation(profile, 'quota_poll'), refreshWhenStale, refreshAtResetForNotifications]);
+      const basis = quotaBasis(profile);
       let schedule = this.qualifiedQuotaScheduleByKey.get(key);
       if (!schedule || schedule.basis !== basis) {
         const identity = { credentialRevision: profile.credentialRevision, configurationRevision: profile.configurationRevision,
@@ -4787,7 +4827,16 @@ export class ConnectedServiceQuotasCoordinator {
         }
         schedule = { basis, ...identity, at: -Infinity, recordId: null,
           serviceKey: buildQualifiedPluginContributionKey(profile.ref.service),
+          groupContexts: groupContextsByAccountKey.get(qualifiedAccountQuotaKey(profile.ref)) ?? [],
+          groupTargetsBasis: groupTargetsBasis(profile),
+          ...(groupContextsInvalidated ? { groupContextsInvalidated: true as const } : {}),
           summaryBasis: schedule?.summaryBasis };
+        this.qualifiedQuotaScheduleByKey.set(key, schedule);
+      } else if (schedule.groupContextsInvalidated || schedule.groupTargetsBasis !== groupTargetsBasis(profile) || groupContextsInvalidated) {
+        const { groupContextsInvalidated: _invalidated, ...current } = schedule;
+        schedule = { ...current, groupContexts: groupContextsByAccountKey.get(qualifiedAccountQuotaKey(profile.ref)) ?? [],
+          groupTargetsBasis: groupTargetsBasis(profile),
+          ...(groupContextsInvalidated ? { groupContextsInvalidated: true as const } : {}) };
         this.qualifiedQuotaScheduleByKey.set(key, schedule);
       }
       // Reconnect, addressed refresh and a new admission basis reopen a parked observation.
