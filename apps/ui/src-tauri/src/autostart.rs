@@ -14,7 +14,7 @@
 use std::sync::Mutex;
 
 #[cfg(desktop)]
-use tauri::{App, AppHandle, Manager};
+use tauri::{App, AppHandle, Manager, Runtime};
 
 #[cfg(desktop)]
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt as AutostartManagerExt};
@@ -30,7 +30,7 @@ use crate::tray::model::AutostartMode;
 pub struct AppAutostartState(Mutex<Option<bool>>);
 
 #[cfg(desktop)]
-pub fn register(app: &mut App) -> tauri::Result<()> {
+pub fn register<R: Runtime>(app: &mut App<R>) -> tauri::Result<()> {
     app.handle().plugin(tauri_plugin_autostart::init(
         MacosLauncher::LaunchAgent,
         Some(vec![MENU_BAR_ARG]),
