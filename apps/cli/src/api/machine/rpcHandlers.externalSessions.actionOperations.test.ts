@@ -386,8 +386,7 @@ describe('durable external operations in shared Action Operations', () => {
     const executor = createExternalSessionMaterializeActionExecutor({
       activeServerDir: environment.activeServerDir,
       operationExclusion: createExternalSessionOperationExclusion({ activeServerDir: environment.activeServerDir, ownerId: 'shared-stop-fixture' }),
-      staging: createExternalSessionOperationPrivateStagingStore({ activeServerDir: environment.activeServerDir,
-        limits: { perOperation: { maxItems: 20, maxBytes: 50_000 }, aggregate: { maxItems: 40, maxBytes: 100_000 } } }),
+      staging: createExternalSessionOperationPrivateStagingStore({ activeServerDir: environment.activeServerDir }),
       revalidateSource: async () => { throw new Error('Provider validation must not start during Stop'); },
       describeSource: async () => { throw new Error('Provider capture must not start during Stop'); },
       readNewestFirstPages: async function* () { throw new Error('Provider pages must not be read during Stop'); },

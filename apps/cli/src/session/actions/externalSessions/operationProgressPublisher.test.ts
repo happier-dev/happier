@@ -2119,10 +2119,6 @@ await expect(readExternalSessionOperationStoredEntry(
           operationExclusion: { acquire },
           staging: createExternalSessionOperationPrivateStagingStore({
             activeServerDir,
-            limits: {
-              perOperation: { maxItems: 20, maxBytes: 50_000 },
-              aggregate: { maxItems: 40, maxBytes: 100_000 },
-            },
           }),
           describeSource: describe,
           revalidateSource: async () => undefined,
@@ -2624,10 +2620,6 @@ await expect(readExternalSessionOperationStoredEntry(
       }),
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource,
       revalidateSource,

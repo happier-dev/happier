@@ -54,17 +54,6 @@ export type ExternalSessionStagingSourceReadState =
         eof: null;
     }>;
 
-export type ExternalSessionOperationPrivateStagingLimits = Readonly<{
-    perOperation: Readonly<{
-        maxItems: number;
-        maxBytes: number;
-    }>;
-    aggregate: Readonly<{
-        maxItems: number;
-        maxBytes: number;
-    }>;
-}>;
-
 type StagingLifecycle =
     | Readonly<{ state: 'active' }>
     | Readonly<{ state: 'paused'; expiresAtMs: number }>
@@ -87,15 +76,8 @@ type StagingPageReservation = Readonly<{
     acceptedThroughServerSeq?: number;
 }>;
 
-type StagingPreparedReplayCharge = Readonly<{
-    captureIndex: number;
-    groupId: string;
-    serializedBytes: number;
-    contentSha256: string;
-}>;
-
 /**
- * Every fact about the captured pages that a lifecycle or capacity decision
+ * Every fact about the captured pages that a lifecycle or recovery decision
  * needs without opening one file per page. It is derived state: every field is
  * a fold of the page reservation rows, maintained by the same locked mutation
  * that writes the row it describes.
@@ -103,7 +85,6 @@ type StagingPreparedReplayCharge = Readonly<{
 type StagingGroupSummary = Readonly<{
     groupCount: number;
     itemCount: number;
-    serializedBytes: number;
     acknowledgedGroupCount: number;
     acknowledgedItemCount: number;
     acceptedThroughServerSeq: number | null;
@@ -114,8 +95,7 @@ type StagingGroupSummary = Readonly<{
  * The operation-wide staging facts. A capture stores its page reservations one
  * file per page instead of one growing array here, because an accepted import
  * may capture thousands of pages: folding every prior page's metadata into the
- * file each new page rewrites made staging quadratic in the page count, and it
- * held the Account-wide capacity lock while doing it.
+ * file each new page rewrites made staging quadratic in the page count.
  */
 type StagingHeader = Readonly<{
     schemaVersion: 1;
@@ -124,7 +104,6 @@ type StagingHeader = Readonly<{
     captureState: 'capturing' | 'complete';
     lifecycle: StagingLifecycle;
     summary: StagingGroupSummary;
-    pendingPreparedReplay?: StagingPreparedReplayCharge;
     createdWorkspaceMedia: readonly ExternalSessionOperationOwnedWorkspaceMediaPath[];
 }>;
 
@@ -229,13 +208,7 @@ export type ExternalSessionOperationPrivateStagingStore = Readonly<{
         captureIndex: number;
         groupId: string;
         items: readonly unknown[];
-    }>): Promise<
-        | Readonly<{ status: 'stored' | 'already_stored' }>
-        | Readonly<{
-            status: 'refused';
-            reason: 'per_operation_byte_capacity' | 'aggregate_byte_capacity';
-        }>
-    >;
+    }>): Promise<Readonly<{ status: 'stored' | 'already_stored' }>>;
     /** Remove a definitely-unpublished prepared receipt so the next attempt can prepare afresh. */
     clearPreparedReplayGroup(input: Readonly<{
         operationId: string;
@@ -277,13 +250,8 @@ export type ExternalSessionOperationPrivateStagingStore = Readonly<{
         | Readonly<{ status: 'stored' | 'already_stored'; sourceState: ExternalSessionStagingSourceReadState }>
         | Readonly<{
             status: 'refused';
-            reason:
-                | 'per_operation_item_capacity'
-                | 'per_operation_byte_capacity'
-                | 'aggregate_item_capacity'
-                | 'aggregate_byte_capacity'
-                | 'source_state_not_storable';
-            sourceState?: ExternalSessionStagingSourceReadState;
+            reason: 'source_state_not_storable';
+            sourceState: ExternalSessionStagingSourceReadState;
         }>
     >;
     completeCapture(input: Readonly<{ operationId: string }>): Promise<void>;
@@ -349,7 +317,7 @@ type StagingPaths = Readonly<{
     rootDirectory: string;
     operationDirectory: string;
     manifestPath: string;
-    capacityLockPath: string;
+    stagingLockPath: string;
 }>;
 
 const OPERATION_DIRECTORY_PATTERN = /^[a-f0-9]{64}$/;
@@ -384,16 +352,6 @@ function readNonnegativeSafeInteger(value: number, fieldName: string): number {
         throw new ExternalSessionStagingError(
             'external_session_staging_invalid_input',
             `External session staging ${fieldName} must be a nonnegative safe integer`,
-        );
-    }
-    return value;
-}
-
-function readPositiveSafeInteger(value: number, fieldName: string): number {
-    if (!Number.isSafeInteger(value) || value <= 0) {
-        throw new ExternalSessionStagingError(
-            'external_session_staging_invalid_limits',
-            `External session staging ${fieldName} must be a positive safe integer`,
         );
     }
     return value;
@@ -541,21 +499,6 @@ function serializePreparedReplayGroup(group: StagingPreparedReplayGroup): string
     return JSON.stringify(group, null, 2);
 }
 
-export function measureExternalSessionStagingPageGroup(input: Readonly<{
-    captureIndex: number;
-    groupId: string;
-    items: readonly ExternalSessionStagingJsonValue[];
-}>): Readonly<{
-    itemCount: number;
-    serializedBytes: number;
-}> {
-    const group = createPageGroup(input);
-    return Object.freeze({
-        itemCount: group.items.length,
-        serializedBytes: new TextEncoder().encode(serializePageGroup(group)).byteLength,
-    });
-}
-
 function stagingPathsInRoot(rootDirectory: string, operationId: string): StagingPaths {
     const operationKey = createHash('sha256').update(operationId, 'utf8').digest('hex');
     const operationDirectory = join(rootDirectory, operationKey);
@@ -563,22 +506,22 @@ function stagingPathsInRoot(rootDirectory: string, operationId: string): Staging
         rootDirectory,
         operationDirectory,
         manifestPath: join(operationDirectory, 'manifest.json'),
-        capacityLockPath: join(rootDirectory, '.capacity.lock'),
+        // This existing Account lock serializes staging mutations and cross-operation media ownership.
+        stagingLockPath: join(rootDirectory, '.capacity.lock'),
     });
 }
 
 /**
- * Staging and its capacity budget are bound to the same Account partition that
- * owns the operation record, so retained work of one Account can never block or
- * be read by another Account on the same daemon.
+ * Staging uses the operation record's Account partition, so retained work
+ * stays private to its owning Account on the daemon.
  *
  * The partition is the operation's captured Account scope: it is resolved once
  * for an operation and reused for every later staging call on it, so staging
  * never re-derives the current Account per page (an import writes thousands of
  * pages). The captured root is released when the operation's staging is removed,
  * and a fresh process resolves every partition again, so the durable contract —
- * where staging lives, who may read it after a restart, and whose aggregate
- * budget it consumes — is Account-partitioned unconditionally. The capture is
+ * where staging lives and who may read it after a restart — is
+ * Account-partitioned unconditionally. The capture is
  * process-local and deliberately outlives an Account switch for an operation
  * already in flight; reaching staging at all requires the caller to have first
  * resolved that operation's Account-scoped record. A live caller may pin the
@@ -813,27 +756,6 @@ function parsePreparedReplayReservation(value: unknown): Readonly<{
     });
 }
 
-function parsePreparedReplayCharge(value: unknown): StagingPreparedReplayCharge | null {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-    const record = value as Record<string, unknown>;
-    if (
-        !isNonnegativeSafeInteger(record.captureIndex)
-        || typeof record.groupId !== 'string'
-        || !record.groupId.trim()
-        || !isNonnegativeSafeInteger(record.serializedBytes)
-        || typeof record.contentSha256 !== 'string'
-        || !/^[a-f0-9]{64}$/.test(record.contentSha256)
-    ) {
-        return null;
-    }
-    return Object.freeze({
-        captureIndex: record.captureIndex,
-        groupId: record.groupId,
-        serializedBytes: record.serializedBytes,
-        contentSha256: record.contentSha256,
-    });
-}
-
 function parseGroupSummary(value: unknown): StagingGroupSummary | null {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     const record = value as Record<string, unknown>;
@@ -841,7 +763,6 @@ function parseGroupSummary(value: unknown): StagingGroupSummary | null {
     if (
         !isNonnegativeSafeInteger(record.groupCount)
         || !isNonnegativeSafeInteger(record.itemCount)
-        || !isNonnegativeSafeInteger(record.serializedBytes)
         || !isNonnegativeSafeInteger(record.acknowledgedGroupCount)
         || !isNonnegativeSafeInteger(record.acknowledgedItemCount)
         || (
@@ -858,7 +779,6 @@ function parseGroupSummary(value: unknown): StagingGroupSummary | null {
     return Object.freeze({
         groupCount: record.groupCount as number,
         itemCount: record.itemCount as number,
-        serializedBytes: record.serializedBytes as number,
         acknowledgedGroupCount: record.acknowledgedGroupCount as number,
         acknowledgedItemCount: record.acknowledgedItemCount as number,
         acceptedThroughServerSeq: record.acceptedThroughServerSeq as number | null,
@@ -871,9 +791,6 @@ function parseHeader(value: unknown): StagingHeader | null {
     const record = value as Record<string, unknown>;
     const lifecycle = parseLifecycle(record.lifecycle);
     const summary = parseGroupSummary(record.summary);
-    const pendingPreparedReplay = record.pendingPreparedReplay === undefined
-        ? undefined
-        : parsePreparedReplayCharge(record.pendingPreparedReplay);
     if (
         record.schemaVersion !== 1
         || typeof record.operationId !== 'string'
@@ -881,7 +798,6 @@ function parseHeader(value: unknown): StagingHeader | null {
         || (record.captureState !== 'capturing' && record.captureState !== 'complete')
         || !summary
         || !lifecycle
-        || pendingPreparedReplay === null
     ) {
         return null;
     }
@@ -917,7 +833,6 @@ function parseHeader(value: unknown): StagingHeader | null {
         captureState: record.captureState,
         lifecycle,
         summary,
-        ...(pendingPreparedReplay === undefined ? {} : { pendingPreparedReplay }),
         createdWorkspaceMedia: Object.freeze(createdWorkspaceMedia),
     });
 }
@@ -1042,16 +957,11 @@ async function readAllGroupRows(
 const EMPTY_STAGING_GROUP_SUMMARY: StagingGroupSummary = Object.freeze({
     groupCount: 0,
     itemCount: 0,
-    serializedBytes: 0,
     acknowledgedGroupCount: 0,
     acknowledgedItemCount: 0,
     acceptedThroughServerSeq: null,
     pendingGroupIds: Object.freeze([]),
 });
-
-function reservationSerializedBytes(row: StagingPageReservation): number {
-    return row.serializedBytes + (row.preparedReplay?.serializedBytes ?? 0);
-}
 
 /**
  * The one place a summary is derived from rows. Incremental maintenance and
@@ -1079,9 +989,6 @@ function summaryWithRowTransition(
         itemCount: summary.itemCount
             - (previous?.itemCount ?? 0)
             + (next?.itemCount ?? 0),
-        serializedBytes: summary.serializedBytes
-            - (previous ? reservationSerializedBytes(previous) : 0)
-            + (next ? reservationSerializedBytes(next) : 0),
         acknowledgedGroupCount: summary.acknowledgedGroupCount
             - (previous?.state === 'acknowledged' ? 1 : 0)
             + (next?.state === 'acknowledged' ? 1 : 0),
@@ -1114,7 +1021,6 @@ function stagingSummariesMatch(
 ): boolean {
     return left.groupCount === right.groupCount
         && left.itemCount === right.itemCount
-        && left.serializedBytes === right.serializedBytes
         && left.acknowledgedGroupCount === right.acknowledgedGroupCount
         && left.acknowledgedItemCount === right.acknowledgedItemCount
         && left.acceptedThroughServerSeq === right.acceptedThroughServerSeq
@@ -1251,20 +1157,6 @@ async function readPreparedReplayGroup(path: string): Promise<StagingPreparedRep
     return prepared;
 }
 
-function sumReservations(headers: readonly StagingHeader[]): Readonly<{
-    itemCount: number;
-    serializedBytes: number;
-}> {
-    let itemCount = 0;
-    let serializedBytes = 0;
-    for (const header of headers) {
-        itemCount += header.summary.itemCount;
-        serializedBytes += header.summary.serializedBytes
-            + (header.pendingPreparedReplay?.serializedBytes ?? 0);
-    }
-    return Object.freeze({ itemCount, serializedBytes });
-}
-
 function projectReplayState(
     header: StagingHeader | null,
     operationId: string,
@@ -1309,11 +1201,7 @@ function projectReplayState(
     });
 }
 
-/**
- * Aggregate admission reads one bounded header per operation. It never opens a
- * page reservation row, so an Account holding many large captures still costs
- * one small read per operation.
- */
+/** Read the Account's workspace-media ownership from operation headers. */
 async function readAllHeaders(rootDirectory: string): Promise<readonly StagingHeader[]> {
     let entries;
     try {
@@ -1392,7 +1280,6 @@ function assertMatchingPreparedReplayGroup(
 
 export function createExternalSessionOperationPrivateStagingStore(input: Readonly<{
     activeServerDir: string;
-    limits: ExternalSessionOperationPrivateStagingLimits;
     /** Pinned authenticated Account scope from operation admission. */
     accountScope?: ExternalSessionOperationAccountScope;
     persistence?: Readonly<{
@@ -1400,16 +1287,6 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
     }>;
 }>): ExternalSessionOperationPrivateStagingStore {
     const activeServerDir = readNonemptyString(input.activeServerDir, 'activeServerDir');
-    const limits = Object.freeze({
-        perOperation: Object.freeze({
-            maxItems: readPositiveSafeInteger(input.limits.perOperation.maxItems, 'perOperation.maxItems'),
-            maxBytes: readPositiveSafeInteger(input.limits.perOperation.maxBytes, 'perOperation.maxBytes'),
-        }),
-        aggregate: Object.freeze({
-            maxItems: readPositiveSafeInteger(input.limits.aggregate.maxItems, 'aggregate.maxItems'),
-            maxBytes: readPositiveSafeInteger(input.limits.aggregate.maxBytes, 'aggregate.maxBytes'),
-        }),
-    });
     const atomicWrite = input.persistence?.writeJsonAtomic ?? writeJsonAtomicDefault;
     const stagingPaths = createStagingPathResolver(activeServerDir, input.accountScope);
     const resolveStagingPaths = async (
@@ -1417,7 +1294,7 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
         pinnedScope?: ExternalSessionOperationAccountScope,
     ): Promise<StagingPaths> => await stagingPaths.forOperation(operationId, pinnedScope);
 
-    const withCapacityLock = async <T>(
+    const withStagingLock = async <T>(
         operationId: string,
         effect: (paths: StagingPaths) => Promise<T>,
         pathsOverride?: Promise<StagingPaths>,
@@ -1425,11 +1302,11 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
         const paths = await (pathsOverride ?? resolveStagingPaths(operationId));
         await tightenPrivateDirectory(paths.rootDirectory);
         return await withJsonOwnerFileLock({
-            lockPath: paths.capacityLockPath,
+            lockPath: paths.stagingLockPath,
             timeoutMs: 5_000,
             staleAfterMs: 30_000,
             pollIntervalMs: 5,
-            errorCode: 'external_session_staging_capacity_lock_timeout',
+            errorCode: 'external_session_staging_lock_timeout',
         }, async () => await effect(paths));
     };
 
@@ -1443,7 +1320,7 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
                 });
             }
             const capturedSource = normalizeSourceCapture(beginInput.capturedSource);
-            return await withCapacityLock(
+            return await withStagingLock(
                 operationId,
                 async (paths) => {
                 const current = await readHeader(paths.manifestPath);
@@ -1539,7 +1416,7 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
                     'External session staging replayOrder must be a safe integer',
                 );
             }
-            return await withCapacityLock(operationId, async (paths) => {
+            return await withStagingLock(operationId, async (paths) => {
                 const manifest = await readHeader(paths.manifestPath);
                 if (!manifest || manifest.operationId !== operationId) {
                     throw new ExternalSessionStagingError(
@@ -1642,33 +1519,6 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
                     );
                 }
 
-                const operationTotals = sumReservations([manifest]);
-                if (operationTotals.itemCount + page.items.length > limits.perOperation.maxItems) {
-                    return Object.freeze({
-                        status: 'refused' as const,
-                        reason: 'per_operation_item_capacity' as const,
-                    });
-                }
-                if (operationTotals.serializedBytes + serializedBytes > limits.perOperation.maxBytes) {
-                    return Object.freeze({
-                        status: 'refused' as const,
-                        reason: 'per_operation_byte_capacity' as const,
-                    });
-                }
-                const aggregateTotals = sumReservations(await readAllHeaders(paths.rootDirectory));
-                if (aggregateTotals.itemCount + page.items.length > limits.aggregate.maxItems) {
-                    return Object.freeze({
-                        status: 'refused' as const,
-                        reason: 'aggregate_item_capacity' as const,
-                    });
-                }
-                if (aggregateTotals.serializedBytes + serializedBytes > limits.aggregate.maxBytes) {
-                    return Object.freeze({
-                        status: 'refused' as const,
-                        reason: 'aggregate_byte_capacity' as const,
-                    });
-                }
-
                 const reservation: StagingPageReservation = Object.freeze({
                     captureIndex: page.captureIndex,
                     replayOrder,
@@ -1704,7 +1554,7 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
 
         async readReplayState(operationIdInput, accountScope) {
             const operationId = readNonemptyString(operationIdInput, 'operationId');
-            return await withCapacityLock(operationId, async (paths) => {
+            return await withStagingLock(operationId, async (paths) => {
                 const header = await readHeader(paths.manifestPath);
                 if (!header || header.operationId !== operationId) {
                     return projectReplayState(header, operationId);
@@ -1793,7 +1643,7 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
         async persistPreparedReplayGroup(persistInput) {
             const operationId = readNonemptyString(persistInput.operationId, 'operationId');
             const groupId = readNonemptyString(persistInput.groupId, 'groupId');
-            return await withCapacityLock(operationId, async (paths) => {
+            return await withStagingLock(operationId, async (paths) => {
                 const manifest = await readHeader(paths.manifestPath);
                 if (!manifest || manifest.operationId !== operationId) {
                     throw new ExternalSessionStagingError(
@@ -1853,27 +1703,6 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
                 const contentSha256 = createHash('sha256')
                     .update(JSON.stringify(prepared), 'utf8')
                     .digest('hex');
-                const charge = Object.freeze({
-                    captureIndex: reservation.captureIndex,
-                    groupId,
-                    serializedBytes,
-                    contentSha256,
-                });
-                const pendingCharge = manifest.pendingPreparedReplay;
-                if (
-                    pendingCharge
-                    && (
-                        pendingCharge.captureIndex !== charge.captureIndex
-                        || pendingCharge.groupId !== charge.groupId
-                        || pendingCharge.serializedBytes !== charge.serializedBytes
-                        || pendingCharge.contentSha256 !== charge.contentSha256
-                    )
-                ) {
-                    throw new ExternalSessionStagingError(
-                        'external_session_staging_prepared_replay_conflict',
-                        'External session staging has a different prepared replay charge pending repair',
-                    );
-                }
                 if (reservation.preparedReplay) {
                     const existing = await readPreparedReplayGroup(
                         resolvePreparedReplayGroupPath(
@@ -1902,51 +1731,7 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
                             'External session staging prepared replay conflicts with its existing receipt',
                         );
                     }
-                    if (pendingCharge) {
-                        const {
-                            preparedReplay: _preparedReplay,
-                            ...withoutPreparedReplay
-                        } = reservation;
-                        const {
-                            pendingPreparedReplay: _pendingPreparedReplay,
-                            ...withoutPendingPreparedReplay
-                        } = manifest;
-                        await atomicWrite(paths.manifestPath, Object.freeze({
-                            ...withoutPendingPreparedReplay,
-                            summary: summaryWithRowTransition(
-                                manifest.summary,
-                                Object.freeze(withoutPreparedReplay),
-                                reservation,
-                            ),
-                        }));
-                    }
                     return Object.freeze({ status: 'already_stored' as const });
-                }
-
-                let chargedManifest = manifest;
-                if (!pendingCharge) {
-                    const operationTotals = sumReservations([manifest]);
-                    if (operationTotals.serializedBytes + serializedBytes > limits.perOperation.maxBytes) {
-                        return Object.freeze({
-                            status: 'refused' as const,
-                            reason: 'per_operation_byte_capacity' as const,
-                        });
-                    }
-                    const aggregateTotals = sumReservations(await readAllHeaders(paths.rootDirectory));
-                    if (aggregateTotals.serializedBytes + serializedBytes > limits.aggregate.maxBytes) {
-                        return Object.freeze({
-                            status: 'refused' as const,
-                            reason: 'aggregate_byte_capacity' as const,
-                        });
-                    }
-                    chargedManifest = Object.freeze({
-                        ...manifest,
-                        pendingPreparedReplay: charge,
-                    });
-                    // Capacity becomes durable before the prepared payload. A
-                    // crash can therefore retain only an owner-local safe
-                    // overcharge, which this exact operation retry repairs.
-                    await atomicWrite(paths.manifestPath, chargedManifest);
                 }
 
                 await atomicWrite(
@@ -1961,18 +1746,6 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
                     resolveGroupRowPath(paths.operationDirectory, reservation.captureIndex),
                     retained,
                 );
-                const {
-                    pendingPreparedReplay: _pendingPreparedReplay,
-                    ...withoutPendingPreparedReplay
-                } = chargedManifest;
-                await atomicWrite(paths.manifestPath, Object.freeze({
-                    ...withoutPendingPreparedReplay,
-                    summary: summaryWithRowTransition(
-                        chargedManifest.summary,
-                        reservation,
-                        retained,
-                    ),
-                }));
                 return Object.freeze({ status: 'stored' as const });
             });
         },
@@ -1980,7 +1753,7 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
         async clearPreparedReplayGroup(clearInput) {
             const operationId = readNonemptyString(clearInput.operationId, 'operationId');
             const groupId = readNonemptyString(clearInput.groupId, 'groupId');
-            await withCapacityLock(operationId, async (paths) => {
+            await withStagingLock(operationId, async (paths) => {
                 const manifest = await readHeader(paths.manifestPath);
                 if (!manifest || manifest.operationId !== operationId) return;
                 const reservation = await readAddressedGroupRow(
@@ -1990,76 +1763,19 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
                     groupId,
                 );
                 if (!reservation) return;
-                const pendingCharge = manifest.pendingPreparedReplay;
-                const pendingTargetsReservation =
-                    pendingCharge?.captureIndex === reservation.captureIndex
-                    && pendingCharge.groupId
-                        === reservation.groupId;
-                const preparedReplayPath = resolvePreparedReplayGroupPath(
-                    paths.operationDirectory,
-                    reservation.captureIndex,
-                );
-                if (!reservation.preparedReplay) {
-                    if (pendingTargetsReservation) {
-                        const {
-                            pendingPreparedReplay: _pendingPreparedReplay,
-                            ...withoutPendingPreparedReplay
-                        } = manifest;
-                        await atomicWrite(
-                            paths.manifestPath,
-                            Object.freeze(withoutPendingPreparedReplay),
-                        );
-                    }
-                    // A prior clear may have published its row and header in
-                    // either order before crashing. The row is authoritative
-                    // that no replay receipt remains, so exact cleanup can
-                    // idempotently remove an orphaned prepared payload.
-                    await rm(preparedReplayPath, { force: true });
-                    return;
-                }
-                const {
-                    preparedReplay: _preparedReplay,
-                    ...withoutPreparedReplay
-                } = reservation;
-                const cleared = Object.freeze(withoutPreparedReplay);
-                const clearsPendingCharge =
-                    pendingCharge !== undefined
-                    && pendingTargetsReservation
-                    && pendingCharge.serializedBytes
-                        === reservation.preparedReplay.serializedBytes
-                    && pendingCharge.contentSha256
-                        === reservation.preparedReplay.contentSha256;
-                if (pendingTargetsReservation && !clearsPendingCharge) {
-                    throw new ExternalSessionStagingError(
-                        'external_session_staging_prepared_replay_conflict',
-                        'External session staging prepared replay charge conflicts with its row receipt',
+                if (reservation.preparedReplay) {
+                    const { preparedReplay: _preparedReplay, ...withoutPreparedReplay } = reservation;
+                    await atomicWrite(
+                        resolveGroupRowPath(paths.operationDirectory, reservation.captureIndex),
+                        Object.freeze(withoutPreparedReplay),
                     );
                 }
-                await atomicWrite(
-                    resolveGroupRowPath(paths.operationDirectory, reservation.captureIndex),
-                    cleared,
+                // The row owns the receipt. A retry can remove an orphaned payload
+                // after interruption before publish or after clearing the row.
+                await rm(
+                    resolvePreparedReplayGroupPath(paths.operationDirectory, reservation.captureIndex),
+                    { force: true },
                 );
-                const {
-                    pendingPreparedReplay: _pendingPreparedReplay,
-                    ...withoutPendingPreparedReplay
-                } = manifest;
-                await atomicWrite(paths.manifestPath, Object.freeze({
-                    ...(clearsPendingCharge
-                        ? withoutPendingPreparedReplay
-                        : manifest),
-                    // A pending charge means the prepared row won the write
-                    // race but its summary fold did not. Clearing that exact
-                    // row restores the already-published header summary; an
-                    // ordinarily folded row still needs the normal transition.
-                    summary: clearsPendingCharge
-                        ? manifest.summary
-                        : summaryWithRowTransition(
-                            manifest.summary,
-                            reservation,
-                            cleared,
-                        ),
-                }));
-                await rm(preparedReplayPath, { force: true });
             });
         },
 
@@ -2110,7 +1826,7 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
             const operationId = readNonemptyString(recordInput.operationId, 'operationId');
             const media = recordInput.media.map(normalizeOwnedWorkspaceMediaPath);
             if (media.length === 0) return;
-            await withCapacityLock(operationId, async (paths) => {
+            await withStagingLock(operationId, async (paths) => {
                 const manifest = await readHeader(paths.manifestPath);
                 if (!manifest || manifest.operationId !== operationId) {
                     throw new ExternalSessionStagingError(
@@ -2142,7 +1858,7 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
             const operationId = readNonemptyString(transferInput.operationId, 'operationId');
             const media = transferInput.media.map(normalizeOwnedWorkspaceMediaPath);
             if (media.length === 0) return;
-            await withCapacityLock(operationId, async (paths) => {
+            await withStagingLock(operationId, async (paths) => {
                 const current = await readHeader(paths.manifestPath);
                 if (!current || current.operationId !== operationId) {
                     throw new ExternalSessionStagingError(
@@ -2224,7 +1940,7 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
         async readCreatedWorkspaceMediaForCleanup(readInput) {
             const operationId = readNonemptyString(readInput.operationId, 'operationId');
             const requested = readInput.media?.map(normalizeOwnedWorkspaceMediaPath);
-            return await withCapacityLock(operationId, async (paths) => {
+            return await withStagingLock(operationId, async (paths) => {
                 const manifest = await readHeader(paths.manifestPath);
                 if (!manifest || manifest.operationId !== operationId) return Object.freeze([]);
                 const requestedKeys = requested
@@ -2268,7 +1984,7 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
                     .map(ownedWorkspaceMediaPathKey),
             );
             if (acknowledgedKeys.size === 0) return;
-            await withCapacityLock(operationId, async (paths) => {
+            await withStagingLock(operationId, async (paths) => {
                 const manifest = await readHeader(paths.manifestPath);
                 if (!manifest || manifest.operationId !== operationId) return;
                 const nextMedia = manifest.createdWorkspaceMedia.filter(
@@ -2286,7 +2002,7 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
 
         async completeCapture(completeInput) {
             const operationId = readNonemptyString(completeInput.operationId, 'operationId');
-            await withCapacityLock(operationId, async (paths) => {
+            await withStagingLock(operationId, async (paths) => {
                 const manifest = await readHeader(paths.manifestPath);
                 if (!manifest || manifest.operationId !== operationId) {
                     throw new ExternalSessionStagingError(
@@ -2330,7 +2046,7 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
 
         async reopenAcknowledgedCapture(reopenInput) {
             const operationId = readNonemptyString(reopenInput.operationId, 'operationId');
-            return await withCapacityLock(operationId, async (paths) => {
+            return await withStagingLock(operationId, async (paths) => {
                 const manifest = await readHeader(paths.manifestPath);
                 if (!manifest || manifest.operationId !== operationId) {
                     throw new ExternalSessionStagingError(
@@ -2377,7 +2093,7 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
 
         async resetUnpublishedCapture(resetInput) {
             const operationId = readNonemptyString(resetInput.operationId, 'operationId');
-            await withCapacityLock(operationId, async (paths) => {
+            await withStagingLock(operationId, async (paths) => {
                 const manifest = await readHeader(paths.manifestPath);
                 if (!manifest || manifest.operationId !== operationId) return;
                 if (manifest.summary.acknowledgedGroupCount > 0) {
@@ -2392,7 +2108,7 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
 
         async rollbackUnacknowledgedCaptureExtension(rollbackInput) {
             const operationId = readNonemptyString(rollbackInput.operationId, 'operationId');
-            await withCapacityLock(operationId, async (paths) => {
+            await withStagingLock(operationId, async (paths) => {
                 const manifest = await readHeader(paths.manifestPath);
                 if (!manifest || manifest.operationId !== operationId) return;
                 if (manifest.captureState === 'complete') {
@@ -2459,7 +2175,7 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
 
         async resumeOperation(resumeInput) {
             const operationId = readNonemptyString(resumeInput.operationId, 'operationId');
-            await withCapacityLock(operationId, async (paths) => {
+            await withStagingLock(operationId, async (paths) => {
                 const manifest = await readHeader(paths.manifestPath);
                 if (!manifest || manifest.operationId !== operationId) {
                     throw new ExternalSessionStagingError(
@@ -2488,7 +2204,7 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
                 acknowledgeInput.acceptedThroughServerSeq,
                 'acceptedThroughServerSeq',
             );
-            await withCapacityLock(operationId, async (paths) => {
+            await withStagingLock(operationId, async (paths) => {
                 const storedManifest = await readHeader(paths.manifestPath);
                 if (!storedManifest || storedManifest.operationId !== operationId) {
                     throw new ExternalSessionStagingError(
@@ -2561,7 +2277,7 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
 
         async cleanupTerminalOperation(completeInput) {
             const operationId = readNonemptyString(completeInput.operationId, 'operationId');
-            return await withCapacityLock(operationId, async (paths) => {
+            return await withStagingLock(operationId, async (paths) => {
                 const storedManifest = await readHeader(paths.manifestPath);
                 if (!storedManifest || storedManifest.operationId !== operationId) {
                     return Object.freeze({ status: 'missing' as const });
@@ -2621,7 +2337,7 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
 
         async cleanupAbandonedOperation(abandonInput) {
             const operationId = readNonemptyString(abandonInput.operationId, 'operationId');
-            return await withCapacityLock(operationId, async (paths) => {
+            return await withStagingLock(operationId, async (paths) => {
                 const manifest = await readHeader(paths.manifestPath);
                 if (!manifest || manifest.operationId !== operationId) {
                     return Object.freeze({ status: 'missing' as const });
@@ -2640,7 +2356,7 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
         async pauseOperation(pauseInput) {
             const operationId = readNonemptyString(pauseInput.operationId, 'operationId');
             const expiresAtMs = readNonnegativeSafeInteger(pauseInput.expiresAtMs, 'expiresAtMs');
-            await withCapacityLock(operationId, async (paths) => {
+            await withStagingLock(operationId, async (paths) => {
                 const manifest = await readHeader(paths.manifestPath);
                 if (!manifest || manifest.operationId !== operationId) {
                     throw new ExternalSessionStagingError(
@@ -2664,7 +2380,7 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
         async markExpiredPausedWorkDiscardRequired(markInput) {
             const operationId = readNonemptyString(markInput.operationId, 'operationId');
             const nowMs = readNonnegativeSafeInteger(markInput.nowMs, 'nowMs');
-            return await withCapacityLock(operationId, async (paths) => {
+            return await withStagingLock(operationId, async (paths) => {
                 const manifest = await readHeader(paths.manifestPath);
                 if (!manifest || manifest.operationId !== operationId) {
                     throw new ExternalSessionStagingError(

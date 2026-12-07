@@ -66,7 +66,6 @@ export type ExternalSessionMaterializeSourceInterruptionCode =
 
 type ExternalSessionMaterializeRecoverableInterruptionCode =
   | ExternalSessionMaterializeSourceInterruptionCode
-  | 'staging_capacity_exceeded'
   | 'historical_import_failed';
 
 class ExternalSessionMaterializeRecoverableInterruptionError extends Error {
@@ -1723,13 +1722,7 @@ export function createExternalSessionMaterializeActionExecutor(
             sourceRead: page.sourceRead,
           });
           if (staged.status === 'refused') {
-            if (staged.reason === 'source_state_not_storable' && staged.sourceState) {
-              throw sourceInterruptionFromStagingState(staged.sourceState);
-            }
-            throw new ExternalSessionMaterializeRecoverableInterruptionError(
-              'staging_capacity_exceeded',
-              'Materialization private staging capacity was exceeded.',
-            );
+            throw sourceInterruptionFromStagingState(staged.sourceState);
           }
           if (page.sourceRead.availability === 'reachable') {
             capturedThroughSourceRevision = page.sourceRead.revision;
@@ -1905,13 +1898,7 @@ export function createExternalSessionMaterializeActionExecutor(
         });
         throwIfCancellationRequested(operationId);
         if (staged.status === 'refused') {
-          if (staged.reason === 'source_state_not_storable' && staged.sourceState) {
-            throw sourceInterruptionFromStagingState(staged.sourceState);
-          }
-          throw new ExternalSessionMaterializeRecoverableInterruptionError(
-            'staging_capacity_exceeded',
-            'Materialization private staging capacity was exceeded.',
-          );
+          throw sourceInterruptionFromStagingState(staged.sourceState);
         }
         if (page.sourceRead.availability === 'reachable') {
           capturedThroughSourceRevision = page.sourceRead.revision;

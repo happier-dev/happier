@@ -1528,10 +1528,6 @@ describe('default external session materialize capture', () => {
     loadLinkedExternalSessionMock.mockResolvedValue({ ok: true, session: linked });
     const stagingObserver = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 100_000, maxBytes: 512 * 1024 * 1024 },
-        aggregate: { maxItems: 500_000, maxBytes: 2 * 1024 * 1024 * 1024 },
-      },
     });
     let uncursoredPageReads = 0;
     let stagedPagesBeforeSecondSourceRead: number | null = null;

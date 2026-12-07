@@ -192,10 +192,6 @@ describe('external-session operation account-scope propagation', () => {
       });
       const staging = createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       });
       // The source walk blocks until the test rotates the ambient Account, so
       // the operation's interruption-time record write happens after the

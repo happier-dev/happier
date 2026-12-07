@@ -38,10 +38,6 @@ async function createStore(
     if (!existingActiveServerDir) temporaryDirectories.push(activeServerDir);
     return createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-            perOperation: { maxItems: 100, maxBytes: 100_000 },
-            aggregate: { maxItems: 200, maxBytes: 200_000 },
-        },
     });
 }
 

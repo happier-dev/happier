@@ -263,8 +263,7 @@ it.each(['plain', 'e2ee'] as const)('publishes and renders repeated native Tool 
       linkGeneration: 'generation-1', source: fixture.source } as LoadedLinkedExternalSession;
     const secret = new Uint8Array(32).fill(7);
     const credentials = { token: 'fixture', encryption: encryptionMode === 'e2ee' ? { type: 'legacy' as const, secret } : null };
-    const staging = createExternalSessionOperationPrivateStagingStore({ activeServerDir,
-      limits: { perOperation: { maxItems: 100, maxBytes: 100000 }, aggregate: { maxItems: 200, maxBytes: 200000 } } });
+    const staging = createExternalSessionOperationPrivateStagingStore({ activeServerDir });
     const capturedSource = { sourceIdentity: 'source-1', sourceGeneration: 'generation-1', revision: 'revision-1', boundary: 'boundary-1' };
     await staging.beginOperation({ operationId: 'overlap-import', representation: 'content', capturedSource });
     for (const [index, items] of windows.entries()) {

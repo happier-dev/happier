@@ -360,10 +360,6 @@ describe('external session materialize action', () => {
       operationExclusion,
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource: async () => ({
         capturedSource: {
@@ -445,10 +441,6 @@ describe('external session materialize action', () => {
         },
         staging: createExternalSessionOperationPrivateStagingStore({
           activeServerDir,
-          limits: {
-            perOperation: { maxItems: 20, maxBytes: 50_000 },
-            aggregate: { maxItems: 40, maxBytes: 100_000 },
-          },
         }),
         describeSource: async () => { throw new Error('unexpected source read'); },
         readNewestFirstPages: async function* () {},
@@ -482,10 +474,6 @@ describe('external session materialize action', () => {
       }),
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource: async () => ({
         capturedSource: {
@@ -545,10 +533,6 @@ describe('external session materialize action', () => {
       operationExclusion: { acquire },
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource: async () => {
         effect();
@@ -607,10 +591,6 @@ describe('external session materialize action', () => {
       operationExclusion: { acquire },
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource: async () => {
         effect();
@@ -683,10 +663,6 @@ describe('external session materialize action', () => {
       operationExclusion,
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource: async () => {
         effect();
@@ -748,10 +724,6 @@ describe('external session materialize action', () => {
       operationExclusion: { acquire: vi.fn() },
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource: async () => {
         effect();
@@ -806,10 +778,6 @@ describe('external session materialize action', () => {
       operationExclusion: { acquire: vi.fn() },
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource: vi.fn(),
       readNewestFirstPages: async function* () {},
@@ -849,10 +817,6 @@ describe('external session materialize action', () => {
     await writeExternalSessionOperationRecord(activeServerDir, abandoned);
     const durableStaging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     await durableStaging.beginOperation({
       operationId: abandoned.operationId,
@@ -930,10 +894,6 @@ describe('external session materialize action', () => {
       operationExclusion,
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource: vi.fn(),
       readNewestFirstPages: async function* () {},
@@ -1016,10 +976,6 @@ describe('external session materialize action', () => {
     });
     const createStaging = () => createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     const admittedStaging = createStaging();
     await admittedStaging.beginOperation({
@@ -1108,10 +1064,6 @@ describe('external session materialize action', () => {
       await writeExternalSessionOperationRecord(activeServerDir, initial, { accountScope });
       const createStaging = () => createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       });
       const admittedStaging = createStaging();
       await admittedStaging.beginOperation({
@@ -1232,10 +1184,6 @@ describe('external session materialize action', () => {
       operationExclusion,
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource,
       readNewestFirstPages: async function* () {
@@ -1327,10 +1275,6 @@ describe('external session materialize action', () => {
       operationExclusion: { acquire },
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource,
       readNewestFirstPages: async function* () {
@@ -1368,10 +1312,6 @@ describe('external session materialize action', () => {
       operationExclusion: { acquire },
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource,
       readNewestFirstPages: async function* () {
@@ -1429,10 +1369,6 @@ describe('external session materialize action', () => {
       operationExclusion,
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource,
       validateProgressSelection,
@@ -1481,10 +1417,6 @@ describe('external session materialize action', () => {
       operationExclusion,
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource,
       readNewestFirstPages: async function* () {
@@ -1542,10 +1474,6 @@ describe('external session materialize action', () => {
       operationExclusion,
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource: async () => ({
         capturedSource: {
@@ -1656,10 +1584,6 @@ describe('external session materialize action', () => {
     });
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     const serverOrder: string[] = [];
     let observedCommittedCheckpointBeforeNextGroup = false;
@@ -1901,10 +1825,6 @@ describe('external session materialize action', () => {
       operationExclusion: createExternalSessionOperationExclusion({ activeServerDir, ownerId: 'catch-up-account' }),
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource: async () => ({
         capturedSource: { sourceIdentity: 'source-identity-1', sourceGeneration: 'source-1', revision: 'revision-1', boundary: 'boundary-1' },
@@ -1973,10 +1893,6 @@ describe('external session materialize action', () => {
     });
     const durableStaging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     let completeCaptureCalls = 0;
     const crashingStaging: ExternalSessionOperationPrivateStagingStore = {
@@ -2171,13 +2087,8 @@ describe('external session materialize action', () => {
       revision: 'revision-1',
       boundary: 'boundary-1',
     } as const;
-    const limits = {
-      perOperation: { maxItems: 20, maxBytes: 50_000 },
-      aggregate: { maxItems: 40, maxBytes: 100_000 },
-    } as const;
     const durableStaging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits,
     });
     const stagingReference = await durableStaging.beginOperation({
       operationId,
@@ -2207,7 +2118,6 @@ describe('external session materialize action', () => {
     let failHeaderFoldOnce = true;
     const crashingStaging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits,
       persistence: {
         writeJsonAtomic: async (path, value) => {
           const normalized = path.replaceAll('\\', '/');
@@ -2355,10 +2265,6 @@ describe('external session materialize action', () => {
     roots.push(activeServerDir);
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     let rejectedCheckpointPublication = false;
     const publishProgress = vi.fn(async ({
@@ -2492,10 +2398,6 @@ describe('external session materialize action', () => {
     });
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     const sendHistoricalCommand = vi.fn(async (
       command: ExternalSessionOperationSocketCommandV1,
@@ -2604,84 +2506,166 @@ describe('external session materialize action', () => {
       .toEqual(['begin', 'resume']);
   });
 
-  it('presents a declared staging-capacity error when durable page staging refuses the capture', async () => {
-    const activeServerDir = await mkdtemp(join(
-      tmpdir(),
-      'happier-materialize-staging-capacity-',
-    ));
-    roots.push(activeServerDir);
-    let secondPageRequested = false;
-    const executor = createExternalSessionMaterializeActionExecutor({
-      activeServerDir,
-      operationExclusion: createExternalSessionOperationExclusion({
+  it.runIf(process.env.HAPPIER_RUN_EXTERNAL_SESSION_BENCHMARK === '1')(
+    'completes a capture over 512 MiB by resuming its historical job and replaying oldest first',
+    async () => {
+      const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-materialize-large-capture-'));
+      roots.push(activeServerDir);
+      const oldStagingByteCap = 512 * 1024 * 1024;
+      const itemsPerPage = 32;
+      const text = 'x'.repeat(255 * 1024);
+      const pageCount = Math.floor(oldStagingByteCap / (itemsPerPage * text.length)) + 1;
+      const itemCount = pageCount * itemsPerPage;
+      const capturedSource = {
+        sourceIdentity: 'large-capture-source',
+        sourceGeneration: 'source-1',
+        revision: 'revision-1',
+        boundary: 'boundary-1',
+      } as const;
+      const staging = createExternalSessionOperationPrivateStagingStore({ activeServerDir });
+      const jobId = 'large-capture-job';
+      const accepted: string[] = [];
+      const commands: string[] = [];
+      let captureCount = 0;
+      let paused = false;
+      const executor = createExternalSessionMaterializeActionExecutor({
         activeServerDir,
-        ownerId: 'materialize-staging-capacity-owner',
-      }),
-      staging: createExternalSessionOperationPrivateStagingStore({
-        activeServerDir,
-        limits: {
-          perOperation: { maxItems: 1, maxBytes: 50_000 },
-          aggregate: { maxItems: 10, maxBytes: 100_000 },
+        operationExclusion: createExternalSessionOperationExclusion({
+          activeServerDir,
+          ownerId: 'large-capture-owner',
+        }),
+        staging,
+        describeSource: async () => ({
+          capturedSource,
+          priorStableStorage: machineOnlyPriorStableStorage,
+          linkedSessionRevision: 1,
+        }),
+        readNewestFirstPages: async function* () {
+          captureCount += 1;
+          for (let pageIndex = pageCount - 1; pageIndex >= 0; pageIndex -= 1) {
+            yield {
+              groupId: `source-page-${pageIndex}`,
+              items: Array.from({ length: itemsPerPage }, (_, itemIndex) => {
+                const id = pageIndex * itemsPerPage + itemIndex;
+                const message = item(String(id));
+                return { ...message, content: { ...message.content, v: { role: 'user', text } } };
+              }),
+              sourceRead: {
+                availability: 'reachable',
+                sourceIdentity: capturedSource.sourceIdentity,
+                sourceGeneration: capturedSource.sourceGeneration,
+                revision: capturedSource.revision,
+                relationshipToCapture: 'same',
+                eof: pageIndex === 0,
+              },
+            } as const;
+          }
         },
-      }),
-      describeSource: async () => ({
-        capturedSource: {
-          sourceIdentity: 'source-identity-staging-capacity',
-          sourceGeneration: 'source-1',
-          revision: 'revision-1',
-          boundary: 'boundary-1',
+        readFinalCatchUpPages: noFinalCatchUpPages,
+        sendHistoricalCommand: async (command) => {
+          const authority = inspectAuthorityResponse(command, machineOnlyPriorStableStorage);
+          if (authority) return authority;
+          if (command.kind === 'begin' || command.kind === 'resume') {
+            commands.push(command.kind);
+            return {
+              v: 1,
+              kind: 'ready',
+              claim: command.claim,
+              revision: command.expectedRevision,
+              historicalImportJobId: jobId,
+              limits: { maxItems: 200, maxSerializedBytes: 524_288 },
+              priorStableStorage: machineOnlyPriorStableStorage,
+              ...(command.kind === 'resume' ? { acceptedThroughServerSeq: accepted.length } : {}),
+            };
+          }
+          if (command.kind === 'batch') {
+            if (accepted.length === itemsPerPage && !paused) {
+              paused = true;
+              return {
+                v: 1,
+                kind: 'error',
+                errorCode: 'internal_error',
+                message: 'Temporary transport failure after the first oldest-first group.',
+              };
+            }
+            accepted.push(...command.items.map((entry) => entry.localId));
+            return {
+              v: 1,
+              kind: 'batch_accepted',
+              claim: command.claim,
+              revision: command.expectedRevision,
+              batchId: command.batchId,
+              acceptedThroughServerSeq: accepted.length,
+            };
+          }
+          if (command.kind === 'finalize') {
+            commands.push(command.kind);
+            return {
+              v: 1,
+              kind: 'finalized',
+              claim: command.claim,
+              revision: command.expectedRevision,
+              acceptedThroughServerSeq: command.expectedAcceptedThroughServerSeq,
+              publication: {
+                materializationPublicationId: 'large-capture-publication',
+                materializedThroughSourceAt: 2,
+                publishedThroughServerSeq: accepted.length,
+              },
+            };
+          }
+          throw new Error(`Unexpected historical import command: ${command.kind}`);
         },
-        priorStableStorage: machineOnlyPriorStableStorage,
-        linkedSessionRevision: 1,
-      }),
-      readNewestFirstPages: async function* () {
-        yield {
-          groupId: 'oversize-capacity-page',
-          items: [item('one'), item('two')],
-          sourceRead: {
-            availability: 'reachable',
-            sourceIdentity: 'source-identity-staging-capacity',
-            sourceGeneration: 'source-1',
-            revision: 'revision-1',
-            relationshipToCapture: 'same',
-            eof: true,
-          },
-        } as const;
-        secondPageRequested = true;
-        yield {
-          groupId: 'must-not-be-buffered-after-capacity-refusal',
-          items: [item('three')],
-          sourceRead: {
-            availability: 'reachable',
-            sourceIdentity: 'source-identity-staging-capacity',
-            sourceGeneration: 'source-1',
-            revision: 'revision-1',
-            relationshipToCapture: 'same',
-            eof: true,
-          },
-        } as const;
-      },
-      readFinalCatchUpPages: noFinalCatchUpPages,
-      sendHistoricalCommand: inspectOnlyCommandHandler(
-        machineOnlyPriorStableStorage,
-      ),
-    });
+      });
 
-    await expect(executor.start({
-      request: {
-        ...request(),
-        idempotencyKey: 'materialize-staging-capacity',
-      },
-    })).resolves.toMatchObject({
-      ok: true,
-      progress: {
-        status: 'awaiting_user_resume',
-        phase: 'staging',
-        error: { code: 'staging_capacity_exceeded', retryable: true },
-      },
-    });
-    expect(secondPageRequested).toBe(false);
-  });
+      const started = await executor.start({
+        request: { ...request(), idempotencyKey: 'materialize-large-capture' },
+      });
+      expect(started).toMatchObject({
+        ok: true,
+        progress: {
+          status: 'awaiting_user_resume',
+          phase: 'importing',
+          error: { code: 'historical_import_failed', publicationErrorCode: 'internal_error' },
+          checkpoint: {
+            sourcePagesRead: pageCount,
+            stagedItemCount: itemCount,
+            importedItemCount: itemsPerPage,
+          },
+        },
+      });
+      if (!started.ok) throw new Error('Expected the staged import to be resumable.');
+      const operationId = started.progress.operationId;
+      await staging.pauseOperation({ operationId, expiresAtMs: Number.MAX_SAFE_INTEGER });
+      await expect(staging.readReplayState(operationId)).resolves.toMatchObject({
+        status: 'ready',
+        lifecycle: 'paused',
+        acknowledgedItemCount: itemsPerPage,
+      });
+      await expect(readExternalSessionOperationRecord(activeServerDir, operationId))
+        .resolves.toMatchObject({ bindings: { historicalImportJobId: jobId } });
+
+      const resumed = await executor.resume(operationReference(started));
+
+      expect(resumed).toMatchObject({
+        ok: true,
+        progress: {
+          operationId,
+          status: 'completed',
+          checkpoint: {
+            stagedItemCount: itemCount,
+            importedItemCount: itemCount,
+            acceptedThroughServerSeq: itemCount,
+          },
+        },
+      });
+      await expect(readExternalSessionOperationRecord(activeServerDir, operationId))
+        .resolves.toMatchObject({ bindings: { historicalImportJobId: jobId } });
+      expect(captureCount).toBe(1);
+      expect(commands).toEqual(['begin', 'resume', 'finalize']);
+      expect(accepted).toEqual(Array.from({ length: itemCount }, (_, id) => `history:${id}`));
+    },
+    120_000,
+  );
 
   it('revalidates and rebuilds only private capture on correction Resume, while an unchanged bad source remains blocked', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-materialize-correction-resume-'));
@@ -2692,10 +2676,6 @@ describe('external session materialize action', () => {
     });
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     let sourceCorrected = false;
     let captureAttempts = 0;
@@ -2863,10 +2843,6 @@ describe('external session materialize action', () => {
       });
       const staging = createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       });
       const priorPublication = {
         materializationPublicationId: 'publication-before-post-ack-change',
@@ -2983,10 +2959,6 @@ describe('external session materialize action', () => {
     });
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     const commandKinds: string[] = [];
     const executor = createExternalSessionMaterializeActionExecutor({
@@ -3086,10 +3058,6 @@ describe('external session materialize action', () => {
     });
     const durableStaging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     let interruptAfterAcknowledgement = true;
     const staging: ExternalSessionOperationPrivateStagingStore = {
@@ -3197,10 +3165,6 @@ describe('external session materialize action', () => {
     });
     const durableStaging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     let interruptAfterAcknowledgement = true;
     const interruptedStaging: ExternalSessionOperationPrivateStagingStore = {
@@ -3407,10 +3371,6 @@ describe('external session materialize action', () => {
     });
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 100, maxBytes: 100_000 },
-        aggregate: { maxItems: 200, maxBytes: 200_000 },
-      },
       persistence: {
         writeJsonAtomic: async (path, value) => {
           // Atomic replacement is covered by the staging owner suite; this case
@@ -3587,10 +3547,6 @@ describe('external session materialize action', () => {
       });
       const staging = createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       });
       const sendHistoricalCommand = vi.fn(
         inspectOnlyCommandHandler(machineOnlyPriorStableStorage),
@@ -3671,10 +3627,6 @@ describe('external session materialize action', () => {
     });
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     const priorPublication = {
       materializationPublicationId: 'publication-prior',
@@ -3849,10 +3801,6 @@ describe('external session materialize action', () => {
       });
       const staging = createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       });
       let rejectNextBatch = true;
       const commands: ExternalSessionOperationSocketCommandV1[] = [];
@@ -4001,10 +3949,6 @@ describe('external session materialize action', () => {
     });
     const durableStaging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     const resumeOperation = vi.fn(async (
       input: Parameters<ExternalSessionOperationPrivateStagingStore['resumeOperation']>[0],
@@ -4180,10 +4124,6 @@ describe('external session materialize action', () => {
     });
     const durableStaging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     const resumeOperation = vi.fn(async (
       input: Parameters<ExternalSessionOperationPrivateStagingStore['resumeOperation']>[0],
@@ -4343,10 +4283,6 @@ describe('external session materialize action', () => {
     });
     const durableStaging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     let failCleanup = true;
     type StatusResponse = ReturnType<ReturnType<typeof createExternalSessionMaterializeActionExecutor>['status']>;
@@ -4543,10 +4479,6 @@ describe('external session materialize action', () => {
     });
     const durableStaging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     let failFirstBegin = true;
     const staging = {
@@ -4673,10 +4605,6 @@ describe('external session materialize action', () => {
     });
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     const readNewestFirstPages = vi.fn(async function* () {
       yield {
@@ -4743,10 +4671,6 @@ describe('external session materialize action', () => {
     roots.push(activeServerDir);
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     const sendHistoricalCommand = vi.fn(
       inspectOnlyCommandHandler(machineOnlyPriorStableStorage),
@@ -4876,10 +4800,6 @@ describe('external session materialize action', () => {
     });
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     let markWaitingForNextPage!: () => void;
     const waitingForNextPage = new Promise<void>((resolve) => {
@@ -5050,10 +4970,6 @@ describe('external session materialize action', () => {
       }),
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource,
       readNewestFirstPages,
@@ -5094,10 +5010,6 @@ describe('external session materialize action', () => {
     roots.push(activeServerDir);
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     const semanticRequest = {
       ...request(),
@@ -5224,10 +5136,6 @@ describe('external session materialize action', () => {
     });
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     let markImportInFlight!: () => void;
     const importInFlight = new Promise<void>((resolve) => {
@@ -5443,10 +5351,6 @@ describe('external session materialize action', () => {
     });
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     let acceptedThroughServerSeq: number | undefined;
     const historicalImportJobId = 'job-lost-ack';
@@ -5561,10 +5465,6 @@ describe('external session materialize action', () => {
     });
     const durableStaging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     let recordObservedDuringDiscardCleanup:
       | ExternalSessionOperationRecordV1
@@ -5987,10 +5887,6 @@ describe('external session materialize action', () => {
       });
       const staging = createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       });
       const validating = persistedTakeoverValidatingRecord();
       const semanticRequest = scenario === 'persisted_takeover_resume'
@@ -6151,10 +6047,6 @@ describe('external session materialize action', () => {
     });
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     const validating = persistedTakeoverValidatingRecord();
     const initial: ExternalSessionOperationRecordV1 = initialPhase === 'validating'
@@ -6446,10 +6338,6 @@ describe('external session materialize action', () => {
     });
     const staging = createExternalSessionOperationPrivateStagingStore({
       activeServerDir,
-      limits: {
-        perOperation: { maxItems: 20, maxBytes: 50_000 },
-        aggregate: { maxItems: 40, maxBytes: 100_000 },
-      },
     });
     const validating = persistedTakeoverValidatingRecord();
     const capturedSource = {
@@ -6692,10 +6580,6 @@ describe('external session materialize action', () => {
       }),
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       preparePersistedTakeover: async () => {
         throw new ExternalSessionPersistedTakeoverPreflightError(
@@ -6752,10 +6636,6 @@ describe('external session materialize action', () => {
       }),
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       preparePersistedTakeover: async () => ({
         destructiveQuiescence: createStoppedTakeoverQuiescenceFixture(initial),
@@ -6830,10 +6710,6 @@ describe('external session materialize action', () => {
       }),
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource: vi.fn(),
       readNewestFirstPages: async function* () {

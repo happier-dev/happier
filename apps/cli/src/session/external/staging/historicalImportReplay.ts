@@ -598,20 +598,12 @@ export function createExternalSessionHistoricalImportReplay(input: Readonly<{
                 }
                 for (const [batchIndex, batch] of packed.batches.entries()) {
                     if (shouldPersistGroupPreparedReplay && batchIndex === 0) {
-                        const persisted = await input.staging.persistPreparedReplayGroup({
+                        await input.staging.persistPreparedReplayGroup({
                             operationId,
                             captureIndex: group.captureIndex,
                             groupId: group.groupId,
                             items: parsed.items.map(({ item: { legacyInlineContentDigest: _comparisonOperand, ...prepared } }) => prepared),
                         });
-                        if (persisted.status === 'refused') {
-                            await Promise.all(parsed.items.map((entry) => entry.cleanup?.()));
-                            return Object.freeze({
-                                status: 'awaiting_user_resume' as const,
-                                reason: 'historical_import_failed' as const,
-                                acceptedThroughServerSeq,
-                            });
-                        }
                         preparedReplayStored = true;
                         preparedReplayPersistedThisAttempt = true;
                     }

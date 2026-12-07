@@ -602,10 +602,6 @@ describe('materialize semantic currentness after operation progress publication'
       operationExclusion: { acquire },
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       describeSource,
       revalidateSource: async () => undefined,
@@ -721,10 +717,6 @@ describe('materialize semantic currentness after operation progress publication'
       }),
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       preparePersistedTakeover: async () => ({
         destructiveQuiescence: createStoppedTakeoverQuiescenceFixture(initial),
@@ -899,10 +891,6 @@ describe('materialize semantic currentness after operation progress publication'
       }),
       staging: createExternalSessionOperationPrivateStagingStore({
         activeServerDir,
-        limits: {
-          perOperation: { maxItems: 20, maxBytes: 50_000 },
-          aggregate: { maxItems: 40, maxBytes: 100_000 },
-        },
       }),
       preparePersistedTakeover: async () => ({
         destructiveQuiescence: createStoppedTakeoverQuiescenceFixture(initial),

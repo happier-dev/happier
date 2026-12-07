@@ -1629,6 +1629,13 @@ older strict 0.3 readers reject the added field. The current `../0.2` frontier h
 no `packages/protocol/src/sessions/external/operationV1.ts` counterpart. No server
 command, migration, capability or retry behavior changes.
 
+The current daemon opens retained v1 staging manifests from earlier 0.3
+development builds. It uses the captured page rows and replay checkpoints and
+ignores the retired manifest byte total and pending byte charge. Earlier daemon
+builds require that manifest total, so a staging manifest written by the current
+daemon requires the current reader. Historical operation records can still carry
+`staging_capacity_exceeded` for progress displays.
+
 Exact-revision status reads of compacted External Session operations return the
 receipt's public operation reference and presentation. Full records continue
 to return owner progress on Machine RPC. Earlier strict 0.3 development UI

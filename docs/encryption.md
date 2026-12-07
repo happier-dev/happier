@@ -9326,7 +9326,13 @@ External transcript authority is separate from the session's `e2ee | plain` cont
 
 `legacy_external_unknown` has exactly one producer: the publication-authority migration (`20260723150000_add_external_session_publication_authority`) backfills every predecessor `direct:v1:*` Session into it, because those rows were created before any server-readable publication authority existed and nothing proves their server transcript is the complete conversation. Ordinary Sessions keep the `hosted` column default. Message count is never consulted — a partial predecessor import is exactly the row that looks non-empty — so a predecessor direct row with server messages also fails closed. The one transition out is the owner machine relinking the tag, which reaches the fenced `machine_only` reconciliation only while the row still holds no server transcript sequence and no publication tuple.
 
-The server applies the publication ceiling before ordinary pagination and derived projections, including counts, list previews, latest-turn/attention state, exports, notifications, and friend/public/share readers. Operation-private staging is never public. A failed or cancelled catch-up leaves the prior complete publication visible; only canonical publication advances the public ceiling.
+The server applies the publication ceiling before ordinary pagination and derived projections, including counts, list previews, latest-turn/attention state, exports, notifications, and friend/public/share readers. A failed or cancelled catch-up leaves the prior complete publication visible; only canonical publication advances the public ceiling.
+
+The originating daemon stages transcript pages privately under the operation's
+Account. Capture reads newest first, then historical import replays oldest first
+and keeps the same job and acknowledged checkpoint across Resume. Source pages and
+historical socket batches use their respective transport bounds. The daemon
+keeps staging on the originating Machine until the operation's cleanup runs.
 
 Server-readable publication metadata is limited to an opaque publication id, source observation time, and published server sequence. Raw Agent-source cursors and paths remain local or E2EE-owned, and content-derived watermark digests are not publication identities.
 
