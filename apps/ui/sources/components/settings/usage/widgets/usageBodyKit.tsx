@@ -752,6 +752,13 @@ export function usageCoverageSummary(slice: UsageQueryResultSlice, sources: read
     && usageCoverageHeadlineKey(gaps) === 'usage.board.page.coveragePartial') {
     return joinUsageCoverageLabels([sharedLabel, usagePartialHistoryLabel()]);
   }
+  // An unknown read with a stated reason says that reason alone: "Coverage unknown" beside it, and a second reason
+  // after it, said one thing three times on a Board card (C93-4).
+  if (sources.includes('accounting') && gaps.every(gap => gap.status === 'unknown' && !isUsageWorkOffline(gap)
+    && !isUsageQuotaOwnershipUnproven(gap) && !usageScopeRefusalCode(gap))) {
+    const [reason] = usageAccountingCoverageReasons(slice.accounting?.coverage);
+    if (reason !== undefined) return joinUsageCoverageLabels([sharedLabel, reason]);
+  }
   return formatUsageCoverageDescription(slice, sources, gaps, sharedLabel);
 }
 

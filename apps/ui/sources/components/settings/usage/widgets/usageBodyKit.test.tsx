@@ -1085,6 +1085,18 @@ describe('shared Usage identity and dependent coverage', () => {
         await screen.update(<UsageCoverageLine slice={oldest} sources={['accounting']} testID="source-date" />);
         expect(screen.getTextContent()).toContain(expected(observedAt));
     });
+    it('says an unknown read once in a body line: its stated reason alone, never the headline and every reason (C93-4)', () => {
+        const query = normalizeUsageQuery({ period: { startMs: 1000, endMs: 2000 } });
+        const slice = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, status: 'available', value: {
+            v: 1, totals: { tokens: { total: null, input: null, output: null, reasoning: null, cacheRead: null, cacheWrite: null },
+                cost: { reportedUsd: null, estimatedUsd: null, currency: 'USD' }, eventCount: 0 },
+            coverage: { status: 'unknown', reasons: ['unknown_source', 'incomplete_history'], sources: [], missingDimensions: [],
+                range: { startMs: 1000, endMs: 2000, complete: false }, ranked: [] },
+        } }] }, bundledUsageModelPriceCatalog).results[0]!;
+        expect(usageCoverageSummary(slice, ['accounting'])).toBe(t('usage.board.page.coverageReason_unknown_source'));
+        // The full wording stays one press away, in the detail.
+        expect(usageCoverageDescription(slice, ['accounting'])).toContain(t('usage.board.page.coverageReason_incomplete_history'));
+    });
     it('does not treat an available transport without coverage metadata as complete history', () => {
         const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 } });
         const slice = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, status: 'available', value: {

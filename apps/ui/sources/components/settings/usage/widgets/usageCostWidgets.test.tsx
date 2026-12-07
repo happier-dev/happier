@@ -299,11 +299,14 @@ describe('one selected money basis across Usage bodies', () => {
     const summary = (accounting: typeof measured) => <UsagePeriodSummaryWidget {...base} query={query}
       slice={{ ...base.slice, accounting }} id="usage_period_summary" testID="empty-session-summary" />;
     const screen = await renderScreen(summary(accounting));
-    const hero = () => screen.findAllByType(HappierDataMetric).find(node => node.props.testID === 'empty-session-summary.hero')!;
-    expect(hero().props).toMatchObject({ value: '—', unit: undefined });
-    expect(hero().props.qualifier).toBeUndefined();
+    const hero = () => screen.findAllByType(HappierDataMetric).find(node => node.props.testID === 'empty-session-summary.hero');
+    // A period nothing witnessed has no figure to lead with: no headline slot is kept for it (never "0 tokens", never a
+    // headline-size dash), only the one line that says why (C93-3).
+    expect(hero()).toBeUndefined();
+    expect(screen.findAllByType(HappierDataMetric)).toHaveLength(0);
+    expect(screen.findHostByTestId('empty-session-summary.coverage')).not.toBeNull();
     await screen.update(summary({ ...measured, coverage }));
-    expect(hero().props).toMatchObject({ value: 0, unit: t('usage.board.page.tokensUnit') });
+    expect(hero()!.props).toMatchObject({ value: 0, unit: t('usage.board.page.tokensUnit') });
   });
 
   it('leads the period summary with the measured token parts when no agent reported a total (USAGE-ACCEPT #13)', async () => {

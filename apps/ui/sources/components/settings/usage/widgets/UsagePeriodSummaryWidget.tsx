@@ -12,6 +12,7 @@ import {
   useUsagePluginTheme,
   type UsageBodyProps,
   UsageBodyNoUsage,
+  UsageBodyNothingYet,
   joinUsageCaption, useUsageCardCaptionFacts,
   useUsageCostBasisChipRepeatsPage,
   usageKnownStats,
@@ -27,6 +28,7 @@ import { readUsageCoverageTotalBound, type UsageAnalyticsQueryResponse } from '@
 import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
 import { UsageCostBasisChip } from './UsageModelPrices';
 import { usagePeriodSummaryColumns, usagePeriodSummaryStyles } from './usageBodyReadingRoom';
+import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetPageContext';
 
 
 /**
@@ -52,8 +54,16 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   const appCalls = readUsageAppCallsEnvironmentIds(props.query.sources) !== null;
   // The page's basis selector may already say this basis in the chip's word (API-equivalent): then neither repeats it.
   const basisOnPage = useUsageCostBasisChipRepeatsPage(view?.pageCost.unavailableReason === null ? view.pageCost.selection?.kind ?? null : null, appCalls);
+  const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
   if (!view)
     return <UsageBodyNoUsage slice={props.slice} testID={props.testID} readingShape={{ kind: 'summary', query: props.query }} onRetry={props.model.refresh} />;
+  // A period nothing witnessed has no figure: no headline slot and no stat row are kept for it (a headline-size dash
+  // read as a redaction, C93-3). The card is its caption and one line: why, where the host has no Sources detail (Home,
+  // a Board); the quiet "Nothing yet" where the page header already says what was not read.
+  if (unknown)
+    return pageHasDetail ? <UsageBodyNothingYet testID={props.testID} />
+      : <UsageCoverageLine slice={props.slice} sources={['accounting', 'comparison']} onRetry={props.model.refresh}
+        testID={`${props.testID}.coverage`} />;
   const cost = props.query.metric === 'cost';
   const selectedCost = view.pageCost;
   const currency = selectedCost.selection?.currency ?? view.costPresentation.currency;
@@ -65,16 +75,16 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
     readUsageCoverageTotalBound(coverage, measure) === 'at_least' ? t('usage.board.page.atLeast') : undefined;
   const formatCost = (value: number) => formatUsageCost(value, currency);
   // The money's basis is a chip beside it rather than a caption; a cost the owner could not total keeps its reason.
-  const amount = unknown ? null : selectedCost.amountUsd;
+  const amount = selectedCost.amountUsd;
   const costBasisChip = !basisOnPage && selectedCost.unavailableReason === null && selectedCost.selection && amount !== null
     ? <UsageCostBasisChip slice={props.slice} kind={selectedCost.selection.kind}
       appCalls={appCalls}
       figure={[qualifier('cost'), formatCost(amount)].filter(Boolean).join(' ')}
       testID={`${props.testID}.cost.basis`} /> : null;
-  const costFigureCaption = unknown || costBasisChip || basisOnPage ? undefined : costCaption;
+  const costFigureCaption = costBasisChip || basisOnPage ? undefined : costCaption;
   // The measured token figure is the analytics owner's (`resolveUsageMeasuredTokens`): the reported total, or else
   // the sum of the parts agents reported. "At least" qualifies it; how it was added up is the header Details' (80B M2).
-  const tokens = unknown ? null : view.hero.totalTokens;
+  const tokens = view.hero.totalTokens;
   const current = cost ? amount : tokens;
   // A measured floor in either period cannot establish an exact change.
   const previousTokens = previousAccounting ? resolveUsageMeasuredTokens(previousAccounting.totals.tokens) : null;
@@ -94,7 +104,7 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   const intervals = measuredIntervals?.coverage === 'complete_for_supplied_facts' ? measuredIntervals : null;
   const subline = [
     comparison !== null ? t('usage.board.page.vsPrevious') : null,
-    unknown ? null : t('usage.board.page.sessionsCount', { count: view.hero.sessions.toLocaleString() }),
+    t('usage.board.page.sessionsCount', { count: view.hero.sessions.toLocaleString() }),
     // Only beside what you paid: when the Cost column shows the same API-priced amount, the line would say it twice
     // (design clarity 1203 #10).
     !cost && invoice?.amountUsd != null && apiEquivalent?.amountUsd != null
@@ -146,10 +156,10 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
           id: 'total',
           label: cost ? t('usage.cost') : t('usage.tokens'),
           value: current ?? UNKNOWN_VALUE,
-          caption: cost ? costFigureCaption : current === null && !unknown ? t('common.unavailable') : undefined,
+          caption: cost ? costFigureCaption : current === null ? t('common.unavailable') : undefined,
           ...(cost && costBasisChip ? { basis: costBasisChip } : {}),
           ...(current !== null && qualifier(cost ? 'cost' : 'tokens') ? { qualifier: qualifier(cost ? 'cost' : 'tokens') } : {}),
-          // An unknown total is the quiet dash alone: "— tokens" would read as a measured figure.
+          // A total the read could not establish is the quiet dash alone: "— tokens" would read as a measured figure.
           unit: cost || current === null ? undefined : t('usage.board.page.tokensUnit'),
           valueFormatter:
             cost

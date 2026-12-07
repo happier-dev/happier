@@ -50,13 +50,14 @@ export function UsagePeriodSummaryBody(props: UsagePeriodSummaryBodyProps) {
       {!props.hero.comparison && props.subline !== undefined
         ? <HappierText style={props.sublineStyle ?? { ...resolveHappierTypeRoleStyle('micro', props.theme, typography), color: props.theme.colors.mutedText }}>{props.subline}</HappierText> : null}
     </View> : null}
-    <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: props.spacing?.statColumns ?? HAPPIER_SPACE_STEPS.s24,
+    {/* No stat, no row: an empty one still took the body's gap twice (C93-3). */}
+    {props.stats.length === 0 ? null : <View style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: props.spacing?.statColumns ?? HAPPIER_SPACE_STEPS.s24,
       rowGap: props.spacing?.statRows ?? HAPPIER_SPACE_STEPS.s16 }}>
       {/* Equal columns: six stats share one row on a wide page and pair evenly on a phone, rows aligned, no value cut. */}
       {props.stats.map((stat) => <View key={stat.id} style={{ flexGrow: 1, flexBasis: USAGE_SUMMARY_STAT_BASIS_PX, minWidth: 0 }}>
         <SummaryFigure metric={stat} testID={props.testID ? `${props.testID}.${stat.id}.detail` : undefined}><HappierDataMetric {...metricProps(stat)} testID={props.testID ? `${props.testID}.${stat.id}` : undefined} theme={props.theme} size="stat" showLabel /></SummaryFigure>
       </View>)}
-    </View>
+    </View>}
     {props.coverage}
   </View>;
 }
