@@ -21,7 +21,7 @@ import { collectImportBindingReads, findEvaluationCycles } from '../../apps/cli/
 import {
   collectRuntimeModuleSpecifiers, findStronglyConnectedComponents, formatCycleKey, isTestModulePath,
 } from '../../apps/cli/scripts/importCycleGuard.mjs';
-import { createRevisionViewReader, gitIn } from './commitProducerClosure.mjs';
+import { createRevisionViewReader, gitIn, isNativeMjsImport } from './commitProducerClosure.mjs';
 
 const ts = createRequire(import.meta.url)('typescript');
 
@@ -141,6 +141,9 @@ const specifierStem = specifier => {
 };
 
 function resolvedPath(ctx, file, specifier) {
+  // The persisted key is shared by importers in this directory. Native ESM
+  // can resolve to the executable beside the declaration used by TypeScript.
+  if (isNativeMjsImport(file, specifier)) return ctx.view.resolveImport(file, specifier).path ?? null;
   const key = `${posix.dirname(file)}\0${specifier}`;
   if (!ctx.resolutions.has(key)) {
     const resolved = ctx.view.resolveImport(file, specifier);

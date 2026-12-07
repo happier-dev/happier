@@ -18,6 +18,11 @@ const EXPORT_PARSED = /\.(?:[cm]?ts|tsx|mjs)$/u;
 const SOURCE_GLOBS = ['*.ts', '*.tsx', '*.mts', '*.cts', '*.js', '*.jsx', '*.mjs', '*.cjs'];
 
 const nul = text => text.split('\0').filter(Boolean);
+
+export function isNativeMjsImport(file, specifier) {
+  return file.endsWith('.mjs') && specifier.endsWith('.mjs')
+    && (specifier.startsWith('./') || specifier.startsWith('../'));
+}
 const stemOf = file => {
   const bare = file.replace(/(?:\.d)?\.[cm]?[jt]sx?$/u, '');
   return posix.basename(bare) === 'index' ? posix.basename(posix.dirname(bare)) : posix.basename(bare);
@@ -138,6 +143,12 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
   const resolutions = new Map();
   // external: not a repository module; missing: a local specifier with no tracked target.
   const resolveImport = (file, specifier) => {
+    // Native ESM loads the literal .mjs file. TypeScript can resolve the same
+    // spelling to a declaration sidecar that describes only its typed consumers.
+    if (isNativeMjsImport(file, specifier)) {
+      const path = posix.join(posix.dirname(file), specifier);
+      if (blobs.has(path)) return { kind: 'file', path, extension: ts.Extension.Mjs };
+    }
     const key = `${posix.dirname(file)}\0${specifier}`;
     if (resolutions.has(key)) return resolutions.get(key);
     const options = optionsFor(file);

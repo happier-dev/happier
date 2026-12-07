@@ -53,6 +53,33 @@ test('post-commit producer closure can scan more source than fits as simultaneou
   assert.match(result.stdout, /commit gate: producer closure:/u);
 });
 
+test('producer closure checks a JSON-backed runtime module even when it has a declaration sidecar', async t => {
+  const { repo, write, commit } = await fixture(t);
+  const dir = 'apps/ui/sources';
+  await write(`${dir}/definitions.json`, '{"available": true}\n');
+  await write(`${dir}/usage.mjs`, 'export const buildUsageJourney = () => true;\n');
+  const base = commit('apps/ui');
+  await write(`${dir}/usage.d.mts`, [
+    'export interface UsageOptions { enabled: boolean }',
+    'export declare const declarationOnly: () => boolean;',
+  ].join('\n'));
+  await write(`${dir}/registry.mjs`, [
+    "import definitions from './definitions.json' with { type: 'json' };",
+    "import { buildUsageJourney } from './usage.mjs';",
+    'export const results = [definitions.available, buildUsageJourney()];',
+  ].join('\n'));
+  await write(`${dir}/consumer.ts`, "export type { UsageOptions } from './usage.mjs';\n");
+  const tree = commit('apps/ui');
+  const result = await runCommitGate({ repo, base, tree, phase: 'post-commit' });
+  assert.deepEqual(result.findings, []);
+  assert.equal(result.verdict, 'pass');
+
+  await write(`${dir}/registry.mjs`, "export { declarationOnly } from './usage.mjs';\n");
+  const broken = await runCommitGate({ repo, base: tree, tree: commit('apps/ui'), phase: 'post-commit' });
+  assert.equal(broken.check, 'producer closure');
+  assert.deepEqual(broken.findings, [`missing export: ${dir}/registry.mjs imports { declarationOnly } from ./usage.mjs`]);
+});
+
 test('the dirty producer probe batches blobs behind a wide star barrel', async t => {
   const { repo, write, commit } = await fixture(t);
   const producers = Array.from({ length: 24 }, (_, i) => `./leaf${i}.js`);
