@@ -92,13 +92,18 @@ it.each([
     } finally { acknowledge(); await screen.unmount(); }
 });
 
-it('keeps its label while it waits, so the header does not change shape during a reload', async () => {
+it('explains why defaults are unavailable during a reload without changing the button label or writing a default', async () => {
+    const changeDefault = vi.fn();
     const screen = await renderScreen(React.createElement(AgentDefaultMenuButton, {
-        choices: [{ agentId: 'codex', title: 'Codex', isDefault: false }], onChange: () => undefined,
+        choices: [{ agentId: 'codex', title: 'Codex', isDefault: false }], onChange: changeDefault,
         disabledReason: 'Loading', testID: 'reloading-purpose-default',
     }));
     try {
         expect(screen.getTextContent()).not.toContain('Loading');
-        expect(screen.findHostByTestId('reloading-purpose-default')?.props.accessibilityState).toMatchObject({ disabled: true });
+        const button = screen.findHostByTestId('reloading-purpose-default');
+        expect(button?.props.accessibilityState).toMatchObject({ disabled: true });
+        await act(async () => { button?.props.onPress(); });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Loading'));
+        expect(changeDefault).not.toHaveBeenCalled();
     } finally { await screen.unmount(); }
 });

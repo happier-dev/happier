@@ -119,7 +119,7 @@ export const AgentDefaultMenuButton = React.memo(function AgentDefaultMenuButton
                     display={props.presentation === 'text' ? 'inverted' : 'secondary'}
                     title={title}
                     accessibilityLabel={defaults.length === 0 ? t('connectedServicesPool.makeDefaultA11y') : title}
-                    accessibilityHint={disabledReason}
+                    disabledReason={disabledReason}
                     disabled={disabled}
                     leading={props.presentation === 'text' ? undefined : (
                         <Icon
