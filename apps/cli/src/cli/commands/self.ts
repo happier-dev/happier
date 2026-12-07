@@ -456,6 +456,12 @@ async function cmdInternalInstallPayload(argv: string[], rawArgv: readonly strin
     });
   }
 
+  // Promotion moves this running payload. Load the follow-up while its modules
+  // still exist at their original paths; run it against the promoted install.
+  const migration = componentId === 'happier-cli' && !shouldSkipInstallPayloadMigration(process.env)
+    ? await import('./self/maybeRunVersionGatedRuntimeMigration')
+    : undefined;
+
   const promotion = await installVersionedPayload({
     componentId,
     channel,
@@ -476,14 +482,13 @@ async function cmdInternalInstallPayload(argv: string[], rawArgv: readonly strin
     }
   }
 
-  if (componentId === 'happier-cli' && !shouldSkipInstallPayloadMigration(process.env)) {
-    const { maybeRunVersionGatedRuntimeMigration } = await import('./self/maybeRunVersionGatedRuntimeMigration');
+  if (migration) {
     const installedPaths = resolveInstalledFirstPartyComponentPaths({
       componentId: 'happier-cli',
       channel,
       processEnv: process.env,
     });
-    await maybeRunVersionGatedRuntimeMigration({
+    await migration.maybeRunVersionGatedRuntimeMigration({
       fromVersion: promotion.previousVersionId,
       toVersion: promotion.currentVersionId,
       hadLegacyCurrentInstallWithoutVersionMarkers: promotion.hadLegacyCurrentInstallWithoutVersionMarkers,
