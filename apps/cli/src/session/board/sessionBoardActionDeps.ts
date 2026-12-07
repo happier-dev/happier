@@ -108,7 +108,6 @@ export function createSessionBoardActionDeps(options: Readonly<{
     if (actionId === 'session.board.get') return createSessionBoardFailureV1('unsupported_action');
     const declared = bindSessionBoardMutationRequestV1({ sessionId, mutation: SessionBoardMutationV1Schema.parse(input) });
     const mutation = declared.body;
-    const body = JSON.stringify(mutation);
     const path = declared.path;
     const authorization = resolveExternalActionServerRequestHeaders({ context, effectActionId: actionId,
       method: declared.method, path, body: mutation, daemonToken: options.credentials.token, serverIdentityId: options.serverIdentityId,
@@ -119,7 +118,7 @@ export function createSessionBoardActionDeps(options: Readonly<{
     if (signal?.aborted) return createSessionBoardFailureV1('cancelled');
     let response;
     try { response = await axios.request<unknown>({ url: `${serverUrl}${path}`, method: declared.method,
-      data: body, headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authorization.headers, 'Content-Type': 'application/json' },
+      data: mutation, headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authorization.headers, 'Content-Type': 'application/json' },
       timeout: configuration.sessionControlHttpTimeoutMs, validateStatus: () => true, signal,
     }); } catch (error) {
       // This carrier owns only its axios witness; whether an issued mutation may have committed
@@ -132,7 +131,7 @@ export function createSessionBoardActionDeps(options: Readonly<{
         return projectSessionBoardAdapterFailureV1(error, disposition === 'cancelled' ? 'cancelled' : 'offline');
       }
       return createSessionBoardOutcomeUnknownFailureV1({
-        actionId, serverId, sessionId, requestBody: body, mutationRequest: mutation, intent,
+        actionId, serverId, sessionId, requestBody: JSON.stringify(mutation), mutationRequest: mutation, intent,
       });
     }
     const settlement = classifySessionBoardMutationTransportResultV1({
@@ -140,7 +139,8 @@ export function createSessionBoardActionDeps(options: Readonly<{
       serverId,
       sessionId,
       intent,
-      requestBody: body,
+      // Recovery evidence records only the logical Board mutation.
+      get requestBody() { return JSON.stringify(mutation); },
       mutationRequest: mutation,
       status: response.status,
       body: response.data,

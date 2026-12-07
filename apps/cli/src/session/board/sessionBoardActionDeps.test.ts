@@ -1574,8 +1574,9 @@ describe('CLI Board Action family', () => {
       itemId: 'note', item, expectedItemRevision: null, placement: { tabId: 'overview', tabTitle: 'Overview' },
     } })).resolves.toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
     expect(bodies).toHaveLength(1);
-    const sealed = JSON.parse(String(bodies[0]));
-    expect(sealed.itemContent.t).toBe('encrypted');
+    const sealed = SessionBoardMutationV1Schema.parse(bodies[0]);
+    if (sealed.operation !== 'upsert_item' || sealed.itemContent.t !== 'encrypted'
+      || sealed.placement?.layoutContent.t !== 'encrypted') throw new Error('Expected encrypted Board upsert');
     expect(decrypt(secret, 'legacy', decodeBase64(sealed.itemContent.c, 'base64'))).toEqual(item);
     expect(decrypt(secret, 'legacy', decodeBase64(sealed.placement.layoutContent.c, 'base64'))).toMatchObject({ tabs: [{ items: [{ itemId: 'note' }] }] });
   });
@@ -1629,10 +1630,10 @@ describe('CLI Board Action family', () => {
     app.get('/v2/sessions/session-one/system-records/record', async () => ({ record: null }));
     app.put('/v2/sessions/session-one/board', async (_request, reply) => reply.hijack());
     const request = axios.request.bind(axios);
-    const writes: string[] = [];
+    const writes: unknown[] = [];
     vi.spyOn(axios, 'request').mockImplementation(async (config) => {
       if (config.method?.toUpperCase() === 'PUT') {
-        writes.push(String(config.data));
+        writes.push(config.data);
         throw new axios.AxiosError('acknowledgement lost', 'ECONNRESET');
       }
       return request(config);
@@ -1667,8 +1668,8 @@ describe('CLI Board Action family', () => {
           actionId: 'session.board.item.upsert',
           serverId: 'home-a',
           sessionId: 'session-one',
-          requestBody: writes[0],
-          mutationRequest: JSON.parse(writes[0]!),
+          requestBody: JSON.stringify(writes[0]),
+          mutationRequest: writes[0],
           intent: { ...input, destination: 'board' },
         },
       },

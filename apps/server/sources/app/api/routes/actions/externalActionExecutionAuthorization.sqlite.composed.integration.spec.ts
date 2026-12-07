@@ -264,6 +264,7 @@ import { registerSessionReadStateRoutes } from '@/app/api/routes/session/registe
 import { registerStoredContentPublicShareRoutes } from '@/app/api/routes/share/registerStoredContentPublicShareRoutes';
 import { SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER, SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import { SessionBoardMutationV1Schema } from '@happier-dev/protocol/sessions/board/mutations';
+import { SessionBoardMutationActionResultV1Schema } from '@happier-dev/protocol/sessions/board/actions';
 import { initializeSessionSystemRecordsProtocolV1Activation, resetSessionSystemRecordsProtocolV1ActivationForTests } from '@/app/session/systemRecords/sessionSystemRecordProtocolContract';
 import { readSessionSystemRecordV1 } from '@/app/session/systemRecords/sessionSystemRecordService';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol';
@@ -8327,11 +8328,11 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
-    it('admits signed CLI Board preflight for the resolved owned Session only', async () => {
+    it('round-trips signed CLI Board writes with exact Session scope and revisions', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const outsider = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const createSession = (accountId: string) => db.session.create({
-            data: { accountId, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' },
+            data: { accountId, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}', active: true },
         });
         const [session, otherSession, foreignSession] = await Promise.all([
             createSession(fixture.account.id), createSession(fixture.account.id), createSession(outsider.id),
@@ -8339,8 +8340,16 @@ describe("external Action execution authorization", () => {
         await db.accessKey.createMany({ data: [session, otherSession].map(({ id }) => ({
             accountId: fixture.account.id, machineId: fixture.machine.id, sessionId: id, data: 'opaque-source-key',
         })) });
+        const boardErrors: string[] = [];
         const { app } = await createApp(fixture.team.id, false, async () => fixture.machine.id, undefined, false,
-            registerSessionSystemRecordRoutes);
+            home => {
+                registerSessionSystemRecordRoutes(home);
+                home.addHook('onError', async (request, _reply, error) => {
+                    if (request.method === 'PUT' && request.routeOptions.url === '/v2/sessions/:sessionId/board') {
+                        boardErrors.push(error.code);
+                    }
+                });
+            });
         const token = await auth.createToken(fixture.account.id, undefined, {
             signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
         });
@@ -8348,11 +8357,13 @@ describe("external Action execution authorization", () => {
         const item = { v: 1, title: 'Visual', frame: 'frameless', height: { mode: 'auto', fallback: 'regular' },
             source: { kind: 'declarative', document: { version: 1, root: { kind: 'markdown', text: 'hello' } } } };
         const target = { kind: 'session' as const, sessionId: session.id };
-        const envelope = { ...fixture.envelope, target, requestId: crypto.randomUUID(), input: { sessionId: session.id,
-            itemId: 'visual', expectedItemRevision: null, destination: 'transcript', item } };
-        const mint = (body: ExternalActionRequestEnvelopeV1) => app.inject({ method: 'POST',
-            url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId), headers: { authorization: `Bearer ${token}` },
+        const createInput = { sessionId: session.id, itemId: 'visual', expectedItemRevision: null,
+            destination: 'board', placement: { tabId: 'overview', tabTitle: 'Overview' }, item };
+        const envelope = { ...fixture.envelope, target, requestId: crypto.randomUUID(), input: createInput };
+        const mint = (body: ExternalActionRequestEnvelopeV1, action: 'session.board.item.upsert' | 'session.board.get' = actionId) => app.inject({ method: 'POST',
+            url: bindExternalActionExecutionAuthorizationHttpPathV1(action), headers: { authorization: `Bearer ${token}` },
             payload: { v: 1, machineId: fixture.machine.id, envelope: body } });
+        vi.stubEnv('HAPPIER_FEATURE_SESSIONS_BOARD__ENABLED', '1');
         try {
             const issued = await mint(envelope);
             expect(issued.statusCode, issued.body).toBe(200);
@@ -8388,14 +8399,64 @@ describe("external Action execution authorization", () => {
                 expect.soft(detail.statusCode, detail.body).toBe(200);
                 if (detail.statusCode === 200) expect(detail.json()).toMatchObject({ session: { id: session.id } });
             }
-            const boardPath = `${path}/board`;
-            const mutation = { operation: 'upsert_item', itemId: 'visual', expectedItemRevision: null,
-                destination: 'transcript', itemContent: { t: 'plain', v: item } };
-            const updated = await app.inject({ method: 'PUT', url: boardPath, payload: mutation,
-                headers: machineHeaders({ authorizationToken: authorization.token, effectActionId: actionId,
-                    method: 'PUT', path: boardPath, body: mutation, privateKey: fixture.keyPair.secretKey }) });
-            expect.soft(updated.statusCode, updated.body).toBe(200);
-            if (updated.statusCode === 200) expect(updated.json()).toMatchObject({ operation: 'upsert_item', outcome: 'created' });
+            const { createSessionBoardActionDeps } = await importTestModule<{
+                createSessionBoardActionDeps(options: {
+                    credentials: TestStoredCredentials;
+                    serverId: string;
+                    serverIdentityId: string;
+                    serverHttpBaseUrl: string;
+                    externalActionMachineInstallationId: string;
+                    externalActionMachineRequestPrivateKey: Uint8Array;
+                    resolveServerFeaturesSnapshot: () => { status: 'ready'; provenance: 'authenticated'; features: ReturnType<typeof FeaturesResponseSchema.parse> };
+                }): Pick<ActionExecutorDeps, 'sessionBoardAction'>;
+            }>('../../../../../../cli/src/session/board/sessionBoardActionDeps');
+            const serverId = await getOrCreateServerIdentityId();
+            const deps = createSessionBoardActionDeps({
+                credentials: { token, encryption: null }, serverId, serverIdentityId: serverId,
+                serverHttpBaseUrl: await app.listen({ host: '127.0.0.1', port: 0 }),
+                externalActionMachineInstallationId: fixture.machine.installationId!,
+                externalActionMachineRequestPrivateKey: fixture.keyPair.secretKey,
+                resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
+                    features: FeaturesResponseSchema.parse({ features: { sessions: { enabled: true, board: { enabled: true } } }, capabilities: {} }) }),
+            });
+            const contextFor = (proof: ExternalActionExecutionAuthorizationV1) => ({
+                surface: 'cli' as const, authority: 'present_user' as const, serverId,
+                externalActionExecutionAuthorization: proof, externalActionTarget: target,
+            });
+            const upsert = (input: unknown, proof: ExternalActionExecutionAuthorizationV1) =>
+                deps.sessionBoardAction!({ actionId, input, context: contextFor(proof) });
+            const created = await upsert(createInput, authorization);
+            expect(created, boardErrors.join(', ')).toMatchObject({
+                result: { operation: 'upsert_item', outcome: 'created', itemRevision: expect.any(String) },
+                itemDestination: 'board',
+            });
+            const createdRevision = SessionBoardMutationActionResultV1Schema.parse(created).result;
+            if (createdRevision.operation !== 'upsert_item') throw new Error('Expected Board upsert receipt');
+
+            const updateInput = { ...createInput, expectedItemRevision: createdRevision.itemRevision,
+                item: { ...item, title: 'Updated visual' } };
+            const updateIssued = await mint({ ...envelope, requestId: crypto.randomUUID(), input: updateInput });
+            expect(updateIssued.statusCode, updateIssued.body).toBe(200);
+            const updateProof = ExternalActionExecutionAuthorizationV1Schema.parse(updateIssued.json());
+            const updated = await upsert(updateInput, updateProof);
+            expect(updated).toMatchObject({ result: { operation: 'upsert_item', outcome: 'updated' } });
+            const updatedRevision = SessionBoardMutationActionResultV1Schema.parse(updated).result;
+            if (updatedRevision.operation !== 'upsert_item') throw new Error('Expected Board upsert receipt');
+            expect(updatedRevision.itemRevision).not.toBe(createdRevision.itemRevision);
+
+            await expect(upsert(updateInput, updateProof)).resolves.toMatchObject({
+                ok: false, errorCode: 'session_board_revision_conflict',
+                details: { currentItemRevision: updatedRevision.itemRevision },
+            });
+
+            const readInput = { sessionId: session.id, itemIds: [createInput.itemId] };
+            const readIssued = await mint({ ...envelope, requestId: crypto.randomUUID(), input: readInput }, 'session.board.get');
+            expect(readIssued.statusCode, readIssued.body).toBe(200);
+            await expect(deps.sessionBoardAction!({ actionId: 'session.board.get', input: readInput,
+                context: contextFor(ExternalActionExecutionAuthorizationV1Schema.parse(readIssued.json())),
+            })).resolves.toMatchObject({ items: [{
+                itemId: createInput.itemId, revision: updatedRevision.itemRevision, title: 'Updated visual',
+            }] });
             const record = await readSession(`${path}/system-records/record?owner=host&namespace=surface&kind=item.v1&localId=visual`);
             expect.soft(record.statusCode, record.body).toBe(200);
             if (record.statusCode === 200) expect(record.json()).toMatchObject({ record: {
@@ -8403,7 +8464,10 @@ describe("external Action execution authorization", () => {
             } });
             const unrelated = await readSession(`${path}/system-records/record?owner=host&namespace=permission&kind=remote_grant.v1&localId=visual`);
             expect(unrelated.statusCode, unrelated.body).toBe(401);
-        } finally { await app.close(); }
+        } finally {
+            vi.unstubAllEnvs();
+            await app.close();
+        }
     });
 
     it.each(['account', 'terminal'] as const)('binds Session visual creator proof to its installed current publisher with %s credentials', async kind => {
