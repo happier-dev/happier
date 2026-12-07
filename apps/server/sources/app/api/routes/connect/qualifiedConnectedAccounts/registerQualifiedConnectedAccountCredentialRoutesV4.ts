@@ -49,13 +49,14 @@ import {
 import {
     deleteQualifiedProviderAccountUsageRecord,
     readExactQualifiedConnectedServiceUsageSource,
-    readExactQualifiedProviderAccountUsageHead,
     readQualifiedProviderAccountUsageRecord,
     readQualifiedProviderAccountUsageHistory,
     writeQualifiedProviderAccountUsagePageProjection,
     readQualifiedProviderAccountUsageDaySummaries,
     writeQualifiedProviderAccountUsageDaySummary,
     readQualifiedConnectedAccountQuota,
+    readQualifiedConnectedAccountQuotasBatch,
+    readQualifiedProviderAccountUsageBatchQuery,
     requestQualifiedProviderAccountUsageRefresh,
     requestQualifiedConnectedAccountQuotaRefresh,
     QualifiedConnectedAccountUsageBasisError,
@@ -164,6 +165,10 @@ function parseOptionalQualifiedGroupIncarnation(
 
 async function readQualifiedQuotaReply(accountId: string, ref: QualifiedConnectedAccountRef) {
     const quota = await readQualifiedConnectedAccountQuota({ accountId, ref });
+    return projectQualifiedQuotaReply(quota);
+}
+
+function projectQualifiedQuotaReply(quota: Awaited<ReturnType<typeof readQualifiedConnectedAccountQuota>>) {
     if (!quota) return { status: 404, body: { error: 'connect_quotas_not_found' } } as const;
     if (!('status' in quota)) return { status: 200, body: quota } as const;
     switch (quota.status) {
@@ -1441,10 +1446,16 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
         const send = (frame: ProviderAccountUsageDaySummaryBatchFrameV1) => {
             if (!stream.destroyed) stream.push(JSON.stringify(frame) + '\n');
         };
+        const quotaQueries = request.body.queries.flatMap((query, index) => 'quota' in query ? [{ index, ref: query.quota.ref }] : []);
+        const quotaOffsets = new Map(quotaQueries.map(({ index }, offset) => [index, offset]));
+        let quotas: ReturnType<typeof readQualifiedConnectedAccountQuotasBatch> | undefined;
         void Promise.all(request.body.queries.map(async (query, index) => {
             try {
                 if ('quota' in query) {
-                    send({ index, kind: 'quota', value: await readQualifiedQuotaReply(accountId, query.quota.ref) });
+                    quotas ??= readQualifiedConnectedAccountQuotasBatch({ accountId, refs: quotaQueries.map(item => item.ref) });
+                    const quota = (await quotas)[quotaOffsets.get(index)!]!;
+                    if (quota.status === 'rejected') throw quota.reason;
+                    send({ index, kind: 'quota', value: projectQualifiedQuotaReply(quota.value) });
                     return;
                 }
                 if ('teamQuota' in query) {
@@ -1459,21 +1470,15 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                     }
                     return;
                 }
-                let recordId: string;
-                if ('recordId' in query) {
-                    recordId = query.recordId;
-                } else {
-                    const input = { accountId, source: query.source };
-                    const head = query.includeCurrent ? await readExactQualifiedProviderAccountUsageHead(input) : null;
-                    const source = head ? head.source : await readExactQualifiedConnectedServiceUsageSource(input);
-                    send({ index, kind: 'source', value: source && ('status' in source ? { error: source.status } : source) });
+                const batch = await readQualifiedProviderAccountUsageBatchQuery({ accountId, query });
+                if ('source' in query) {
+                    const source = batch.source;
+                    send({ index, kind: 'source', value: source ? ('status' in source ? { error: source.status } : source) : null });
                     if (!source || 'status' in source || stream.destroyed) return;
-                    recordId = source.recordId;
-                    if (head?.current) send({ index, kind: 'record', value: projectCurrentUsage(head.current) });
+                    if (query.includeCurrent && batch.current) send({ index, kind: 'record', value: projectCurrentUsage(batch.current) });
                 }
                 if (!query.includeCoverage) return;
-                const result = await readQualifiedProviderAccountUsageDaySummaries({ accountId, recordId,
-                    range: query.range, includeCoverage: true });
+                const result = batch.summary!;
                 send({ index, kind: 'summary', value: result.status === 'resolved' ? {
                     status: result.status,
                     summaries: result.summaries.map(({ dayStartAtMs, payload: { content, coverage } }) => ({ dayStartAtMs, content, coverage })),
@@ -1486,7 +1491,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                 }
                 // Coverage precedes projection so a newer day proof cannot
                 // be attached to a projection read earlier.
-                const history = await readQualifiedProviderAccountUsageHistory({ accountId, recordId, projection: query.projection });
+                const history = batch.projection!;
                 if (history.status !== 'resolved') {
                     send({ index, kind: 'projection', value: { status: history.status } });
                 } else if ('projection' in history) {

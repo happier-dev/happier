@@ -11,6 +11,7 @@ import type { Fastify } from "@/app/api/types";
 import { QualifiedProviderAccountUsageRecordResponseV4Schema } from "@happier-dev/protocol/connect/qualified-connected-account-projections";
 import { buildProviderAccountUsageMaterialChangesV1 } from "@happier-dev/protocol/changes/providerAccountUsage";
 import { ConnectedServiceQuotaSnapshotV1Schema } from "@happier-dev/protocol/connect/connected-service-schemas";
+import { ProviderAccountUsageDaySummaryBatchFrameV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { buildProviderAccountUsageRecordId } from "@happier-dev/protocol/connect/account-usage-primitives";
 import { buildProviderAccountUsagePageProjectionV1, packProviderAccountUsagePageProjectionV1, PROVIDER_ACCOUNT_USAGE_PAGE_ENCODING } from "@happier-dev/protocol/connect/providerAccountUsagePageProjection";
 import { createProviderAccountUsageRecordKey, createUsageSnapshot } from "../providerAccountUsageTestkit";
@@ -139,6 +140,65 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("q
         try { return await run(); }
         finally { db.$transaction = original; }
     }
+
+    it('reads a quota batch in one snapshot and one set query while preserving missing and cross-account results', async () => {
+        const { account, payload, headers } = await fixture();
+        const alias = await additionalSource({ account, payload, headers });
+        const foreign = await fixture();
+        await writeQualifiedProviderAccountUsageRecord({ accountId: account.id, ...payload });
+        await writeQualifiedProviderAccountUsageRecord({ accountId: account.id, ...payload, ...alias });
+        await writeQualifiedProviderAccountUsageRecord({ accountId: foreign.account.id, ...foreign.payload });
+        let transactions = 0;
+        let selects = 0;
+        await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async app => {
+            const response = await observeTransactions(tx => {
+                transactions++;
+                const read = tx.$queryRaw.bind(tx);
+                tx.$queryRaw = ((...args: Parameters<typeof read>) => {
+                    selects++;
+                    return read(...args);
+                }) as typeof tx.$queryRaw;
+            }, () => app.inject({ method: 'POST', url: `${route}/day-summaries/read-batch`, headers,
+                payload: { queries: [payload.source.ref, alias.source.ref, foreign.payload.source.ref]
+                    .map(ref => ({ quota: { ref } })) } }));
+            expect(response.statusCode, response.body).toBe(200);
+            const frames = response.body.trim().split('\n').map(line => ProviderAccountUsageDaySummaryBatchFrameV1Schema.parse(JSON.parse(line)));
+            expect(frames).toHaveLength(3);
+            expect(frames.filter(frame => frame.kind === 'quota').sort((a, b) => a.index - b.index))
+                .toMatchObject([{ index: 0, value: { status: 200 } }, { index: 1, value: { status: 200 } },
+                    { index: 2, value: { status: 404, body: { error: 'connect_quotas_not_found' } } }]);
+        });
+        expect({ transactions, selects }).toEqual({ transactions: 1, selects: 1 });
+    });
+
+    it('shares one source admission snapshot for current usage, coverage and projection', async () => {
+        const { account, payload, headers } = await fixture();
+        await writeQualifiedProviderAccountUsageRecord({ accountId: account.id, ...payload });
+        let transactions = 0;
+        let admissions = 0;
+        await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async app => {
+            const response = await observeTransactions(tx => {
+                transactions++;
+                const read = tx.$queryRaw.bind(tx);
+                tx.$queryRaw = ((...args: Parameters<typeof read>) => {
+                    // The Account/record raw SELECT is the canonical content admission.
+                    const sql = args[0];
+                    if (sql && typeof sql === 'object' && 'strings' in sql
+                        && String(sql.strings).includes('accountEncryptionMode')) admissions++;
+                    return read(...args);
+                }) as typeof tx.$queryRaw;
+            }, () => app.inject({ method: 'POST', url: `${route}/day-summaries/read-batch`, headers,
+                payload: { queries: [{ source: payload.source, includeCurrent: true, includeCoverage: true,
+                    range: { startAtMs: 0, endAtMs: 86_400_000 },
+                    projection: { range: { startAtMs: 0, endAtMs: 86_400_000 }, resolution: 'accepted_observations' } }] } }));
+            expect(response.statusCode, response.body).toBe(200);
+            const frames = response.body.trim().split('\n').map(line => ProviderAccountUsageDaySummaryBatchFrameV1Schema.parse(JSON.parse(line)));
+            expect(frames.map(frame => frame.kind)).toEqual(['source', 'record', 'summary', 'projection']);
+            expect(frames).toMatchObject([{ value: { recordId: payload.recordId } }, { value: { status: 'resolved' } },
+                { value: { status: 'resolved' } }, { value: { status: 'resolved' } }]);
+        });
+        expect({ transactions, admissions }).toEqual({ transactions: 1, admissions: 1 });
+    });
 
     /** Continue once the competitor commits or PostgreSQL proves it waits on this transaction. */
     async function commitOrBlock(tx: Tx, write: () => Promise<unknown>, pending: Promise<unknown>[]) {

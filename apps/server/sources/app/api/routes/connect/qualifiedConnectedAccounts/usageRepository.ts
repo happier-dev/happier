@@ -12,7 +12,7 @@ import type { ProviderAccountUsagePageProjectionWriteV1Schema } from '@happier-d
 import { readProviderAccountUsagePageProjection, writeProviderAccountUsagePageProjection } from '../providerAccountUsage/pageProjectionStorage';
 import { daySummaryContentMatches, readProviderAccountUsageDaySummaries, writeProviderAccountUsageDaySummary } from '../providerAccountUsage/daySummaryStorage';
 import { publishUsageRecordChange } from '../providerAccountUsage/publishUsageRecordChange';
-import { type ProviderAccountUsageDaySummaryReadV1Schema,
+import { type ProviderAccountUsageDaySummaryBatchQueryV1, type ProviderAccountUsageDaySummaryReadV1Schema,
     type ProviderAccountUsageDaySummaryWriteV1Schema, type StoredProviderAccountUsageDaySummaryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { type ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { type ConnectedServiceQuotaSnapshotV1, type SealedConnectedServiceQuotaSnapshotV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
@@ -66,6 +66,8 @@ import {
     resolveLegacyQualifiedConnectedAccountService,
     resolveLegacyServiceIdForQualifiedConnectedAccountService,
 } from "./identity";
+
+import { readQualifiedConnectedAccountQuotaBatchRows, type RawAdmittedUsageRow } from './quotaBatchRead';
 
 type QualifiedUsageStorage = Pick<
     Tx,
@@ -204,6 +206,17 @@ async function resolveQualifiedCredential(
             },
         },
     });
+    return resolveQualifiedCredentialRow(credential, params);
+}
+
+function resolveQualifiedCredentialRow<T extends Readonly<{
+    id: string; accountId: string; servicePluginId: string; serviceLocalId: string;
+    qualifiedServiceDigest: string; connectedAccountId: string; qualifiedIdentityDigest: string; metadata: unknown;
+}>>(credential: T | null, params: Readonly<{
+    ref: QualifiedConnectedAccountRef; allowLegacyUnfencedCredential?: boolean;
+}>) {
+    const ref = params.ref;
+    const qualifiedIdentityDigest = createQualifiedConnectedAccountIdentityDigest(ref);
     if (!credential) {
         throw new ConnectedServiceUsageSourceBindingError(
             "Qualified Connected Account binding does not exist",
@@ -1407,18 +1420,62 @@ export async function readQualifiedProviderAccountUsageDaySummaries(
     return await inReadSnapshot(async tx => {
         const admitted = await admitQualifiedProviderAccountUsageRecordInTx(tx, params);
         if (admitted.status !== 'resolved') return admitted;
+        return readQualifiedProviderAccountUsageDaySummariesInTx(tx, params, admitted.record);
+    });
+}
+
+async function readQualifiedProviderAccountUsageDaySummariesInTx(
+    tx: Parameters<typeof readProviderAccountUsageDaySummaries>[1],
+    params: Readonly<{ accountId: string }> & ReturnType<typeof ProviderAccountUsageDaySummaryReadV1Schema.parse>,
+    record: StoredProviderAccountUsageRecord,
+): Promise<QualifiedProviderAccountUsageDaySummariesResult> {
         try {
-            const indexedPendingDays = Array.isArray(admitted.record.metadata?.daySummaryPendingDays)
-                ? admitted.record.metadata.daySummaryPendingDays
+            const indexedPendingDays = Array.isArray(record.metadata?.daySummaryPendingDays)
+                ? record.metadata.daySummaryPendingDays
                 : null;
             const result = await readProviderAccountUsageDaySummaries({ ...params, indexedPendingDays }, tx);
             const summaries = [...result.summaries, ...result.missingDays.flatMap(day => day.precedingSummary ? [day.precedingSummary] : [])];
-            if (summaries.some(day => !daySummaryMatchesRecord(day.payload, admitted.record, day.dayStartAtMs))) return { status: 'storage_mode_mismatch' as const };
+            if (summaries.some(day => !daySummaryMatchesRecord(day.payload, record, day.dayStartAtMs))) return { status: 'storage_mode_mismatch' as const };
             return { status: 'resolved' as const, ...result };
         } catch (error) {
             if (error instanceof ProviderAccountUsagePayloadInvariantError) return { status: 'storage_mode_mismatch' as const };
             throw error;
         }
+}
+
+/** Coverage and projection consume the same admitted record in the same read snapshot. */
+export async function readQualifiedProviderAccountUsageBatchQuery(params: Readonly<{
+    accountId: string; query: Extract<ProviderAccountUsageDaySummaryBatchQueryV1, { source: unknown } | { recordId: string }>;
+}>) {
+    return await inReadSnapshot(async tx => {
+        const { query, accountId } = params;
+        const source = 'source' in query
+            ? await readExactQualifiedConnectedServiceUsageSourceWithCredentialAdmission({ accountId, source: query.source }, tx)
+            : undefined;
+        if (source === null || source && 'status' in source) return { source };
+        const recordId = 'recordId' in query ? query.recordId : source!.recordId;
+        const current = await admitQualifiedProviderAccountUsageRecordInTx(tx,
+            { accountId, recordId, ...(source ? { source: source.source } : {}) },
+            { includePageProjection: query.projection !== undefined });
+        const summary = query.includeCoverage
+            ? current.status === 'resolved' ? await readQualifiedProviderAccountUsageDaySummariesInTx(tx,
+                { accountId, recordId, range: query.range, includeCoverage: true }, current.record) : current
+            : undefined;
+        if (!query.projection || !summary) return { source, current, summary };
+        if (summary.status !== 'resolved') return { source, current, summary, projection: summary };
+        let projection;
+        try {
+            if (current.status !== 'resolved') projection = current;
+            else if (current.record.metadata?.pageProjection && !projectionMatchesMode(current.record.metadata.pageProjection, current.record)) {
+                projection = { status: 'storage_mode_mismatch' as const };
+            } else projection = { status: 'resolved' as const,
+                ...await readProviderAccountUsagePageProjection({ accountId, recordId, projection: query.projection }, tx,
+                    { metadata: current.record.metadata }) };
+        } catch (error) {
+            if (!(error instanceof ProviderAccountUsagePayloadInvariantError)) throw error;
+            projection = { status: 'storage_mode_mismatch' as const };
+        }
+        return { source, current, summary, projection };
     });
 }
 
@@ -1756,10 +1813,79 @@ export async function readQualifiedConnectedAccountQuota(
         ref: QualifiedConnectedAccountRef;
     }>,
 ) {
-    const resolved =
-        await readQualifiedConnectedAccountUsageRecordWithSource(
-            params,
-        );
+    const [result] = await readQualifiedConnectedAccountQuotasBatch({ accountId: params.accountId, refs: [params.ref] });
+    if (result!.status === 'rejected') throw result!.reason;
+    return result!.value;
+}
+
+/** Resolve the requested credentials together; admission and projection stay shared with single reads. */
+export async function readQualifiedConnectedAccountQuotasBatch(params: Readonly<{
+    accountId: string; refs: readonly QualifiedConnectedAccountRef[];
+}>) {
+    if (!params.refs.length) return [];
+    return await inReadSnapshot(async tx => {
+        const rows = await readQualifiedConnectedAccountQuotaBatchRows(tx, params);
+        const byDigest = new Map<string, typeof rows>();
+        for (const row of rows) {
+            if (!row.credQualifiedIdentityDigest) continue;
+            const group = byDigest.get(row.credQualifiedIdentityDigest) ?? [];
+            group.push(row);
+            byDigest.set(row.credQualifiedIdentityDigest, group);
+        }
+        return params.refs.map(ref => {
+            try {
+                const candidates = byDigest.get(createQualifiedConnectedAccountIdentityDigest(ref)) ?? [];
+                const first = candidates[0];
+                if (!first?.credId || !first.credAccountId || !first.credServicePluginId || !first.credServiceLocalId
+                    || !first.credQualifiedServiceDigest || !first.credConnectedAccountId || !first.credQualifiedIdentityDigest) {
+                    return { status: 'fulfilled' as const, value: { status: 'not_found' as const } };
+                }
+                const binding = resolveQualifiedCredentialRow({ id: first.credId, accountId: first.credAccountId,
+                    servicePluginId: first.credServicePluginId, serviceLocalId: first.credServiceLocalId,
+                    qualifiedServiceDigest: first.credQualifiedServiceDigest, connectedAccountId: first.credConnectedAccountId,
+                    qualifiedIdentityDigest: first.credQualifiedIdentityDigest,
+                    metadata: typeof first.credMetadata === 'string' ? JSON.parse(first.credMetadata) : first.credMetadata }, { ref });
+                let ownershipUnproven = false;
+                for (const row of candidates) {
+                    const sourceRow = readRawQualifiedUsageSourceRow(row);
+                    if (!sourceRow) continue;
+                    try {
+                        assertQualifiedUsageOwnership({ ref, providerAccountId: binding.providerAccountId,
+                            providerOrganizationId: binding.providerOrganizationId, recordProviderId: sourceRow.providerAccountUsageRecord.providerId,
+                            recordAccountSubjectId: sourceRow.providerAccountUsageRecord.accountSubjectId,
+                            recordSubjectKind: sourceRow.providerAccountUsageRecord.subjectKind,
+                            recordQuotaScope: sourceRow.providerAccountUsageRecord.quotaScope,
+                            recordQuotaScopeId: sourceRow.providerAccountUsageRecord.quotaScopeId });
+                    } catch (error) {
+                        if (!(error instanceof ConnectedServiceUsageSourceOwnershipError)) throw error;
+                        ownershipUnproven = true;
+                        continue;
+                    }
+                    // This is the same stored identity validation used by record-id admission.
+                    const source = mapQualifiedSourceRow(sourceRow);
+                    const admitted = admitQualifiedProviderAccountUsageRows([row], { accountId: params.accountId, source });
+                    if (admitted.status !== 'resolved') return { status: 'fulfilled' as const, value: admitted };
+                    const resolved = { status: 'resolved' as const,
+                        sourceResolution: { source, recordId: admitted.record.recordId, providerAccountId: sourceRow.providerAccountUsageRecord.accountSubjectId,
+                            fetchedAt: admitted.record.fetchedAt, staleAfterMs: admitted.record.staleAfterMs }, record: admitted.record };
+                    return { status: 'fulfilled' as const, value: projectQualifiedConnectedAccountQuota(ref, resolved) };
+                }
+                return { status: 'fulfilled' as const, value: { status: ownershipUnproven || first.refusalId
+                    ? 'ownership_unproven' as const : 'no_usage_observed' as const } };
+            } catch (error) {
+                if (error instanceof ConnectedServiceUsageSourceBindingError && error.kind === 'unavailable') {
+                    return { status: 'fulfilled' as const, value: { status: 'not_found' as const } };
+                }
+                return { status: 'rejected' as const, reason: error };
+            }
+        });
+    });
+}
+
+function projectQualifiedConnectedAccountQuota(
+    ref: QualifiedConnectedAccountRef,
+    resolved: Awaited<ReturnType<typeof readQualifiedConnectedAccountUsageRecordWithSource>>,
+) {
     if (resolved.status !== "resolved") return resolved;
     const { record, sourceResolution } = resolved;
     const metadata = {
@@ -1783,7 +1909,7 @@ export async function readQualifiedConnectedAccountQuota(
     if (record.payloadMode === "sealed_account_scoped_v1") {
         if (!record.sealedPayload) return null;
         return {
-            ref: params.ref,
+            ref,
             sourceResolution,
             content: projectSealedProviderAccountUsageContentV4(record.sealedPayload),
             metadata,
@@ -1792,11 +1918,11 @@ export async function readQualifiedConnectedAccountQuota(
     if (!record.snapshot) return null;
     const quota =
         projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4({
-        ref: params.ref,
+        ref,
         snapshot: record.snapshot,
     });
     return {
-        ref: params.ref,
+        ref,
         sourceResolution,
         content: {
             t: "plain" as const,
@@ -1964,47 +2090,6 @@ type QualifiedProviderAccountUsageAdmission =
     | Readonly<{ status: "not_found" }>
     | Readonly<{ status: "storage_mode_mismatch" }>;
 
-type RawAdmittedUsageRow = Readonly<{
-    accountPublicKey: string | null;
-    accountEncryptionMode: string;
-    accountContentPublicKey: Uint8Array | null;
-    accountContentPublicKeySig: Uint8Array | null;
-    rec_accountId: string | null;
-    rec_recordId: string | null;
-    rec_payloadMode: string | null;
-    rec_status: string | null;
-    rec_staleAfterMs: number | bigint | null;
-    rec_recordKeyJson: unknown;
-    rec_snapshot: unknown;
-    rec_sealedPayload: unknown;
-    rec_fetchedAt: number | bigint | null;
-    rec_refreshRequestedAt: number | bigint | null;
-    rec_metadata: unknown;
-    rec_providerId: string | null;
-    rec_accountSubjectId: string | null;
-    rec_subjectKind: string | null;
-    rec_quotaScope: string | null;
-    rec_quotaScopeId: string | null;
-    sourceId: string | null;
-    sourceAccountId: string | null;
-    sourceServicePluginId: string | null;
-    sourceServiceLocalId: string | null;
-    sourceQualifiedServiceDigest: string | null;
-    sourceConnectedAccountId: string | null;
-    sourceQualifiedIdentityDigest: string | null;
-    sourceCredentialId: string | null;
-    sourceBindingKind: string | null;
-    sourceGroupId: string | null;
-    sourceGroupGeneration: number | bigint | null;
-    credId: string | null;
-    credAccountId: string | null;
-    credServicePluginId: string | null;
-    credServiceLocalId: string | null;
-    credQualifiedServiceDigest: string | null;
-    credConnectedAccountId: string | null;
-    credQualifiedIdentityDigest: string | null;
-    credMetadata: unknown;
-}>;
 
 async function admitQualifiedProviderAccountUsageRecordInTx(
     tx: QualifiedUsageStorage,
@@ -2101,6 +2186,13 @@ async function admitQualifiedProviderAccountUsageRecordInTx(
                 s.${sqlName('qualified_identity_digest')} ASC,
                 s.${sqlName('sourceKey')} ASC`);
 
+    return admitQualifiedProviderAccountUsageRows(rows, params);
+}
+
+function admitQualifiedProviderAccountUsageRows(
+    rows: readonly RawAdmittedUsageRow[],
+    params: Readonly<{ accountId: string; source?: QualifiedConnectedServiceUsageSourceV4 }>,
+): QualifiedProviderAccountUsageAdmission {
     // 1. Account mode first, as the encryption-mode authority.
     const first = rows[0];
     const currentness = first
@@ -2118,71 +2210,9 @@ async function admitQualifiedProviderAccountUsageRecordInTx(
     // 2. Source second (addressed snapshot reads already admitted this source).
     const sources: QualifiedConnectedServiceUsageSourceV4[] = params.source
         ? [params.source]
-        : rows.flatMap((row) => {
-            if (
-                row.sourceId === null
-                || row.sourceAccountId === null
-                || row.sourceServicePluginId === null
-                || row.sourceServiceLocalId === null
-                || row.sourceQualifiedServiceDigest === null
-                || row.sourceConnectedAccountId === null
-                || row.sourceQualifiedIdentityDigest === null
-                || row.sourceCredentialId === null
-                || row.sourceBindingKind === null
-                || row.credId === null
-                || row.credAccountId === null
-                || row.credServicePluginId === null
-                || row.credServiceLocalId === null
-                || row.credQualifiedServiceDigest === null
-                || row.credConnectedAccountId === null
-                || row.credQualifiedIdentityDigest === null
-                || row.rec_providerId === null
-                || row.rec_accountSubjectId === null
-                || row.rec_subjectKind === null
-                || row.rec_quotaScope === null
-            ) {
-                return [];
-            }
-            // SQLite can retain unreadable JSON text in this column. With no
-            // credential metadata we cannot prove this source owns the record.
-            let credentialMetadata: unknown = row.credMetadata;
-            if (typeof credentialMetadata === "string") {
-                try {
-                    credentialMetadata = JSON.parse(credentialMetadata);
-                } catch (error) {
-                    if (error instanceof SyntaxError) return [];
-                    throw error;
-                }
-            }
-            return projectOwnedQualifiedUsageSource({
-                accountId: row.sourceAccountId,
-                servicePluginId: row.sourceServicePluginId,
-                serviceLocalId: row.sourceServiceLocalId,
-                qualifiedServiceDigest: row.sourceQualifiedServiceDigest,
-                connectedAccountId: row.sourceConnectedAccountId,
-                qualifiedIdentityDigest: row.sourceQualifiedIdentityDigest,
-                credentialId: row.sourceCredentialId,
-                bindingKind: row.sourceBindingKind,
-                groupId: row.sourceGroupId,
-                groupGeneration: row.sourceGroupGeneration === null ? null : Number(row.sourceGroupGeneration),
-                credential: {
-                    id: row.credId,
-                    accountId: row.credAccountId,
-                    servicePluginId: row.credServicePluginId,
-                    serviceLocalId: row.credServiceLocalId,
-                    qualifiedServiceDigest: row.credQualifiedServiceDigest,
-                    connectedAccountId: row.credConnectedAccountId,
-                    qualifiedIdentityDigest: row.credQualifiedIdentityDigest,
-                    metadata: credentialMetadata,
-                },
-                providerAccountUsageRecord: {
-                    providerId: row.rec_providerId,
-                    accountSubjectId: row.rec_accountSubjectId,
-                    subjectKind: row.rec_subjectKind,
-                    quotaScope: row.rec_quotaScope,
-                    quotaScopeId: row.rec_quotaScopeId,
-                },
-            });
+        : rows.flatMap(row => {
+            const source = readRawQualifiedUsageSourceRow(row);
+            return source ? projectOwnedQualifiedUsageSource(source) : [];
         });
     if (sources.length === 0) return { status: "not_found" };
 
@@ -2216,4 +2246,71 @@ async function admitQualifiedProviderAccountUsageRecordInTx(
         return { status: "storage_mode_mismatch" };
     }
     return { status: "resolved", record, sources };
+}
+
+function readRawQualifiedUsageSourceRow(row: RawAdmittedUsageRow) {
+    if (
+        row.sourceId === null
+        || row.sourceAccountId === null
+        || row.sourceServicePluginId === null
+        || row.sourceServiceLocalId === null
+        || row.sourceQualifiedServiceDigest === null
+        || row.sourceConnectedAccountId === null
+        || row.sourceQualifiedIdentityDigest === null
+        || row.sourceCredentialId === null
+        || row.sourceBindingKind === null
+        || row.credId === null
+        || row.credAccountId === null
+        || row.credServicePluginId === null
+        || row.credServiceLocalId === null
+        || row.credQualifiedServiceDigest === null
+        || row.credConnectedAccountId === null
+        || row.credQualifiedIdentityDigest === null
+        || row.rec_providerId === null
+        || row.rec_accountSubjectId === null
+        || row.rec_subjectKind === null
+        || row.rec_quotaScope === null
+    ) {
+        return null;
+    }
+    // SQLite can retain unreadable JSON text in this column. With no
+    // credential metadata we cannot prove this source owns the record.
+    let credentialMetadata: unknown = row.credMetadata;
+    if (typeof credentialMetadata === "string") {
+        try {
+            credentialMetadata = JSON.parse(credentialMetadata);
+        } catch (error) {
+            if (error instanceof SyntaxError) return null;
+            throw error;
+        }
+    }
+    return {
+        accountId: row.sourceAccountId,
+        servicePluginId: row.sourceServicePluginId,
+        serviceLocalId: row.sourceServiceLocalId,
+        qualifiedServiceDigest: row.sourceQualifiedServiceDigest,
+        connectedAccountId: row.sourceConnectedAccountId,
+        qualifiedIdentityDigest: row.sourceQualifiedIdentityDigest,
+        credentialId: row.sourceCredentialId,
+        bindingKind: row.sourceBindingKind,
+        groupId: row.sourceGroupId,
+        groupGeneration: row.sourceGroupGeneration === null ? null : Number(row.sourceGroupGeneration),
+        credential: {
+            id: row.credId,
+            accountId: row.credAccountId,
+            servicePluginId: row.credServicePluginId,
+            serviceLocalId: row.credServiceLocalId,
+            qualifiedServiceDigest: row.credQualifiedServiceDigest,
+            connectedAccountId: row.credConnectedAccountId,
+            qualifiedIdentityDigest: row.credQualifiedIdentityDigest,
+            metadata: credentialMetadata,
+        },
+        providerAccountUsageRecord: {
+            providerId: row.rec_providerId,
+            accountSubjectId: row.rec_accountSubjectId,
+            subjectKind: row.rec_subjectKind,
+            quotaScope: row.rec_quotaScope,
+            quotaScopeId: row.rec_quotaScopeId,
+        },
+    };
 }
