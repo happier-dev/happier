@@ -40,6 +40,7 @@ import { ConnectedServiceMark } from '../ConnectedServiceMark';
 import { presentConnectedAccountAccessMode, type ConnectedAccountAccessMode } from '../model/presentConnectedAccountAccessMode';
 import { projectConnectedAccountSubscriptionFacts, resolveConnectedAccountAccessMode } from '../model/resolveConnectedAccountAccessMode';
 import { projectIndexMeters, type ConnectedAccountIndexMeter } from './projectIndexMeters';
+import { useConnectedAccountIndexUsage } from './ConnectedServicesSummaryLine';
 import { formatConnectedServiceQuotaReportedAmount } from '@/sync/domains/connectedServices/accountUsage/formatProviderUsageAmount';
 export { projectIndexMeters, type ConnectedAccountIndexMeter } from './projectIndexMeters';
 
@@ -323,7 +324,7 @@ export const ConnectedAccountSignInAction = React.memo(function ConnectedAccount
  * the page header's "Refresh all" reads every row again (R138: no per-row actions).
  */
 export const ConnectedAccountIndexRowView = React.memo(function ConnectedAccountIndexRowView(props: ConnectedAccountIndexRowViewProps) {
-    const { facts } = props;
+    const facts = useConnectedAccountIndexUsage(props.facts);
     const accessMode = props.accessMode ?? resolveConnectedAccountAccessMode(null, facts.subscription);
     // On a sheet that mixes services a mode alone ("Subscription", "API key") doesn't say whose: the service
     // leads it unless a plan already names the product ("ChatGPT Pro").
@@ -397,7 +398,7 @@ export const ConnectedAccountUsageFreshnessLine = React.memo(function ConnectedA
 });
 
 /** Reads a V4 account's usage record: quota (meters, plan, resets) and its subscription. */
-function useQualifiedFacts(account: QualifiedConnectedAccountRef, billedPerUse: boolean): ConnectedAccountIndexFacts {
+function useQualifiedFacts(account: QualifiedConnectedAccountRef, billedPerUse: boolean, now: number): ConnectedAccountIndexFacts {
     const quota = useQualifiedConnectedAccountQuota(account, { fetchPolicy: 'cache_only' });
     const pinnedByKey = useSetting('connectedServicesQuotaPinnedMeterIdsByKey');
     const pinnedMeterIds = resolveQualifiedConnectedAccountProfilePreference({
@@ -408,7 +409,6 @@ function useQualifiedFacts(account: QualifiedConnectedAccountRef, billedPerUse: 
     const subscription = snapshot?.subscription ?? null;
     const refresh = quota.refresh;
     const retry = React.useCallback(() => { void refresh(); }, [refresh]);
-    const now = Date.now();
     const meters = snapshot ? projectIndexMeters(snapshot.meters, now, pinnedMeterIds) : [];
     const usage: ConnectedAccountIndexUsage = meters.length > 0
         ? { kind: 'meters', meters, error: quota.error }
@@ -430,7 +430,7 @@ function useQualifiedFacts(account: QualifiedConnectedAccountRef, billedPerUse: 
 }
 
 /** Reads a released V2 account's usage (no subscription record on that transport). */
-function useLegacyFacts(serviceId: ConnectedServiceId, profileId: string, billedPerUse: boolean): ConnectedAccountIndexFacts {
+function useLegacyFacts(serviceId: ConnectedServiceId, profileId: string, billedPerUse: boolean, now: number): ConnectedAccountIndexFacts {
     // A displayed quota is a read, not a recovery-credit operation. The shared
     // reader owns negotiation/currentness; "Use one" mounts its own Action only
     // when the account actually reports a usable reset.
@@ -443,7 +443,6 @@ function useLegacyFacts(serviceId: ConnectedServiceId, profileId: string, billed
     const error = key ? quota.errorsByKey[key] ?? null : null;
     const refresh = quota.refresh;
     const retry = React.useCallback(() => { if (key) void refresh([key]); }, [key, refresh]);
-    const now = Date.now();
     const meters = snapshot ? projectIndexMeters(snapshot.meters, now, pinnedMeterIds) : [];
     const usage: ConnectedAccountIndexUsage = meters.length > 0
         ? { kind: 'meters', meters, error }
@@ -475,7 +474,7 @@ type LiveProps = Readonly<{
     signedOut: boolean;
     /** "Refresh all": each bump reads this account again. */
     refreshToken?: number;
-    render: (facts: ConnectedAccountIndexFacts) => React.ReactElement;
+    render: (facts: ConnectedAccountIndexFacts, now?: number) => React.ReactElement;
 }>;
 
 /** Reads the account again when "Refresh all" bumps the token (never on mount). */
@@ -489,15 +488,17 @@ function useRefreshOnToken(token: number | undefined, refresh: (() => void) | nu
 }
 
 const QualifiedFacts = React.memo(function QualifiedFacts(props: LiveProps & { account: QualifiedConnectedAccountRef }) {
-    const facts = useQualifiedFacts(props.account, props.billedPerUse);
+    const now = Date.now();
+    const facts = useQualifiedFacts(props.account, props.billedPerUse, now);
     useRefreshOnToken(props.refreshToken, facts.refresh);
-    return props.render(facts);
+    return props.render(facts, now);
 });
 
 const LegacyFacts = React.memo(function LegacyFacts(props: LiveProps & { serviceId: ConnectedServiceId; profileId: string }) {
-    const facts = useLegacyFacts(props.serviceId, props.profileId, props.billedPerUse);
+    const now = Date.now();
+    const facts = useLegacyFacts(props.serviceId, props.profileId, props.billedPerUse, now);
     useRefreshOnToken(props.refreshToken, facts.refresh);
-    return props.render(facts);
+    return props.render(facts, now);
 });
 
 /**

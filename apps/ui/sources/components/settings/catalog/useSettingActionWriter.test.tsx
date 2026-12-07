@@ -657,7 +657,7 @@ describe('declared setting Action writer', () => {
             return <ConnectedServicesIndexView model={{ sheets: [], connectable: [] }} labelsByKey={{}}
                 present={() => ({ label: null, email: null, accountId: null })} now={0}
                 presentation={view[0]} onPresentationChange={view[1]} compact={false}
-                summary={{ needsYouCount: 0, asOf: null }} connectMore={null} fixProminence="secondary" settled={null}
+                summary={{ needsYouCount: 0 }} connectMore={null} fixProminence="secondary" settled={null}
                 renderAccount={() => <React.Fragment />} renderPool={() => <React.Fragment />} renderStar={() => null}
                 onAddAccount={() => {}} onSignInAgain={() => {}} onOpenAccount={() => {}} onOpenPool={() => {}} />;
         }

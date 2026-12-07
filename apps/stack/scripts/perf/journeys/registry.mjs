@@ -160,8 +160,13 @@ export const journeys = Object.freeze({
   },
   connectedAccounts: {
     justification: connectedAccountsMinimum,
-    browser: route('/settings/connected-services',
-      '[data-testid="connected-services-index:search"], [data-testid="connected-services-first-run"], [data-testid="connected-services-empty"]'),
+    browser: route('/settings/connected-services', [
+      '[data-testid^="connected-services-account:"]',
+      '[data-testid^="connected-services-pool:"]',
+      '[data-testid^="team-credential-catalog-resource:"]',
+      '[data-testid="connected-services-first-run"]',
+      '[data-testid="connected-services-empty"]',
+    ].join(', ')),
     steps: ['open Connected services', 'observe the populated index or its first-run state'],
     ade: { metric: 'connected-accounts-open', ...phases('navigationStartMs', 'readyAtMs') },
   },

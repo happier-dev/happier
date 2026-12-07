@@ -45,6 +45,7 @@ import { ConnectedAccountIndexLiveFacts } from './index/ConnectedAccountIndexRow
 import { ConnectedServicePoolIndexItem } from './index/ConnectedServicePoolIndexItem';
 import { ConnectedServicesGatewaysGroup, useConnectedServicesGatewaysUnavailable } from './index/ConnectedServicesGatewaysGroup';
 import { ConnectedServicesIndexView, type ConnectedServicesIndexPresentation } from './index/ConnectedServicesIndexView';
+import { ConnectedServicesUsageFreshness } from './index/ConnectedServicesSummaryLine';
 import { NewPoolMenu, selectNewPoolServices } from './collection/NewPoolMenu';
 import { ConnectedServicesAddMenu } from './collection/ConnectedServicesAddMenu';
 import { CredentialsSecretsGroup } from './index/CredentialsSecretsGroup';
@@ -104,8 +105,6 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
   const layout = useHappierCollectionLayout();
   const phone = useDeviceType() === 'phone';
   const compact = phone || layout?.mode === 'stacked';
-  // "As of": when the usage the rows show was read (the one usage owner; never starts a read itself).
-  const usage = useUsageSummary({ load: 'cache' });
 
   // Legacy URLs translate once into the same sheet; desktop Connect more keeps its own inline flow.
   const params = useLocalSearchParams<{ connect?: string; service?: string; connectedService?: string; connectedAccount?: string }>();
@@ -254,7 +253,7 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
     buildConnectedAccountSettingsRoute(sheet.service, { kind: 'account', accountId }), 'ConnectedServices.openAccount');
   const newPoolServices = selectNewPoolServices(indexModel);
 
-  return (
+  const view = (
     <ConnectedServicesIndexView
       model={indexModel}
       labelsByKey={labelsByKey}
@@ -288,8 +287,6 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
       )}
       summary={{
         needsYouCount,
-        asOf: usage.asOf,
-        staleAt: usage.staleAt,
         onRefreshAll: () => setRefreshToken((token) => token + 1),
       }}
       banner={<>
@@ -426,7 +423,15 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
       ) : null}
     />
   );
+  return <ConnectedServicesUsageScope>{view}</ConnectedServicesUsageScope>;
 });
+
+function ConnectedServicesUsageScope({ children }: React.PropsWithChildren) {
+  const { asOf, staleAt } = useUsageSummary({ load: 'cache' });
+  return <ConnectedServicesUsageFreshness asOf={asOf} staleAt={staleAt} now={Date.now()}>
+    {children}
+  </ConnectedServicesUsageFreshness>;
+}
 
 /** Only the visible empty-state explanation needs live Machine presence, never the saved index or setup flow. */
 function ConnectedServicesEmptyState(props: Readonly<{

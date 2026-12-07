@@ -185,7 +185,7 @@ describe('ConnectedServiceSetupPanel tools disclosure', () => {
                 ...input, hidden: false, label: input.label ?? null, email: input.email ?? null, accountId: input.accountId ?? null,
             })}
             now={0} presentation={presentation} onPresentationChange={() => {}} compact
-            summary={{ needsYouCount: 1, asOf: null }} connectMore={null} fixProminence="primary" settled={null}
+            summary={{ needsYouCount: 1 }} connectMore={null} fixProminence="primary" settled={null}
             renderAccount={({ render }) => render({ usage: { kind: 'none' }, planLabel: null, subscription: null,
                 recoveryCredits: null, fetchedAt: null, staleSince: null, refreshing: false, refresh: null })}
             renderPool={() => { throw new Error('No pool exists'); }} renderStar={() => null}
@@ -211,7 +211,7 @@ describe('ConnectedServiceSetupPanel tools disclosure', () => {
                 ...input, hidden: false, label: input.label ?? null, email: input.email ?? null, accountId: input.accountId ?? null,
             })}
             now={0} presentation={presentation} onPresentationChange={() => {}} compact={false}
-            summary={{ needsYouCount: 1, asOf: null }} connectMore={null} fixProminence="primary" settled={null}
+            summary={{ needsYouCount: 1 }} connectMore={null} fixProminence="primary" settled={null}
             renderAccount={({ render }) => render({ usage: { kind: 'none' }, planLabel: null, subscription: null,
                 recoveryCredits: null, fetchedAt: null, staleSince: null, refreshing: false, refresh: null })}
             renderPool={() => { throw new Error('No pool exists in this diagnostic sheet'); }} renderStar={() => null}
@@ -235,7 +235,7 @@ describe('ConnectedServiceSetupPanel tools disclosure', () => {
                 email: input.email ?? null, accountId: input.accountId ?? null,
             })}
             now={0} presentation={presentation} onPresentationChange={() => {}} compact={false}
-            summary={{ needsYouCount: 0, asOf: null }} connectMore={null}
+            summary={{ needsYouCount: 0 }} connectMore={null}
             fixProminence="primary" settled={null}
             renderAccount={() => { throw new Error('No account exists in this diagnostic sheet'); }}
             renderPool={() => { throw new Error('No pool exists in this diagnostic sheet'); }}

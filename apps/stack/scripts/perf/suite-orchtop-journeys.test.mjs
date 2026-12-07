@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { readJourneyDefinition } from './journeys/registry.mjs';
+import { journeys, readJourneyDefinition } from './journeys/registry.mjs';
 import { runSuite } from './suite.mjs';
 
 async function load(flow) {
@@ -16,6 +16,14 @@ function ready(step, rows) {
   };
   return runInNewContext(step.args[2], { document });
 }
+
+test('Connected Accounts census recognizes a populated desktop index without a search field', () => {
+  const { readiness } = journeys.connectedAccounts.browser;
+  const alternatives = readiness.split(', ');
+  assert.ok(alternatives.includes('[data-testid^="connected-services-account:"]'));
+  assert.ok(alternatives.includes('[data-testid="connected-services-first-run"]'));
+  assert.ok(alternatives.includes('[data-testid="connected-services-empty"]'));
+});
 
 test('D05 revoke requires the selected grant to disappear from a loaded sharing editor', async () => {
   await load('D05');

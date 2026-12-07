@@ -8,6 +8,7 @@ import { ConnectedServiceAuthGroupPolicyV2Schema } from '@happier-dev/protocol/c
 import { createRootLayoutFeaturesResponse, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { getServerFeaturesSnapshot, primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { updateEffectiveHomeViewState } from '@/sync/domains/server/selection/homeViewSelectionState';
@@ -270,6 +271,54 @@ describe('useConnectedServiceQuotaSnapshots V4 transport', () => {
             await vi.waitFor(() => expect(page.findByTestId('multi-provider-pool:leg:1:account:secondary:meters')).toBeTruthy());
             expect(boundary.read).toHaveBeenCalledTimes(3);
             expect(boundary.refresh).not.toHaveBeenCalled();
+        } finally { await page.unmount(); }
+    });
+
+    it('updates usage on the populated index without rendering unrelated account rows', async () => {
+        const { ConnectedServicesSettingsView } = await import('@/components/settings/connectedServices/ConnectedServicesSettingsView');
+        const { ConnectedAccountIndexLiveFacts } = await import('@/components/settings/connectedServices/index/ConnectedAccountIndexRow');
+        const { ConnectedServicesIndexView } = await import('@/components/settings/connectedServices/index/ConnectedServicesIndexView');
+        const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+        const { router } = await import('expo-router');
+        const native = await import('react-native');
+        vi.spyOn(native, 'useWindowDimensions').mockReturnValue({ width: 1440, height: 940, scale: 1, fontScale: 1 });
+        const accounts = Array.from({ length: 7 }, (_, index) => ({ ...ref, accountId: `work-${index}` }));
+        const profile = storage.getState().profile;
+        storage.getState().applyProfile({ ...profile, connectedAccountsV4: accounts.map(account => ({
+            ...profile.connectedAccountsV4[0]!, ref: account,
+        })) });
+        const fetchedAt = Date.now();
+        boundary.read.mockImplementation(async account => Response.json(quotaTestResponse({ ...snapshot, fetchedAt, ref: account })));
+        const counts = createCommittedFiberRenderCounter();
+        let currentRoot: ReturnType<typeof readTestRendererRoot> | undefined;
+        const page = await renderScreen(React.createElement(Wrapper, { children: React.createElement(
+            DestinationInstanceContext.Provider, {
+                value: { tabId: 'services-overview', ref: { kind: 'settings', params: { view: 'all' } },
+                    pathname: '/settings/connected-services', focused: true, isFocused: () => true, visible: true, navigation: router },
+            }, React.createElement(React.Profiler, { id: 'connected-services', onRender: () => {
+                if (currentRoot) counts.onCommitRoot(currentRoot());
+            } }, React.createElement(ConnectedServicesSettingsView)),
+        ) }));
+        try {
+            await vi.waitFor(() => expect(page.findHostByTestId('connected-services-account:happier.agent.claude/anthropic:work-6')).not.toBeNull());
+            await flushHookEffects({ cycles: 8, turns: 8 });
+            expect(boundary.read).not.toHaveBeenCalled();
+            currentRoot = readTestRendererRoot(page.tree.root);
+            counts.start();
+            for (const account of accounts) {
+                const context = boundary.context(account);
+                const key = buildQualifiedQuotaSnapshotScopeKey(context);
+                await act(async () => loadQualifiedQuotaSnapshotOnce(key, context));
+                await vi.waitFor(() => expect(getQualifiedQuotaSnapshotEntry(key).snapshot?.fetchedAt).toBe(fetchedAt));
+            }
+            await flushHookEffects({ cycles: 8, turns: 8 });
+            counts.stop();
+            expect(page.findHostByTestId('connected-services-summary-as-of')).not.toBeNull();
+            expect(boundary.read.mock.calls.map(([account]) => account)).toEqual(accounts);
+            expect(boundary.refresh).not.toHaveBeenCalled();
+            const work = counts.read();
+            expect(work.rendersFor(ConnectedAccountIndexLiveFacts)).toBe(0);
+            expect(work.rendersFor(ConnectedServicesIndexView)).toBe(0);
         } finally { await page.unmount(); }
     });
 

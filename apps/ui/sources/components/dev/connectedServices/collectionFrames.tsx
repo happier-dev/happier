@@ -26,6 +26,7 @@ import { QualifiedAccountDetailView } from '@/components/settings/connectedServi
 import { projectIndexMeters, type ConnectedAccountIndexFacts } from '@/components/settings/connectedServices/index/ConnectedAccountIndexRow';
 import { ConnectedServicePoolIndexItemView, poolIndexMemberKey } from '@/components/settings/connectedServices/index/ConnectedServicePoolIndexItem';
 import { ConnectedServicesIndexView, type ConnectedServicesIndexPresentation } from '@/components/settings/connectedServices/index/ConnectedServicesIndexView';
+import { ConnectedServicesUsageFreshness } from '@/components/settings/connectedServices/index/ConnectedServicesSummaryLine';
 import { buildConnectedServicesIndexModel, type ConnectedServicesIndexSheet } from '@/components/settings/connectedServices/model/buildConnectedServicesIndexModel';
 import { derivePoolUsage } from '@/components/settings/connectedServices/pools/derivePoolUsage';
 import { ConnectedAccountSettledView } from '@/components/settings/connectedServices/setup/ConnectedAccountSettled';
@@ -254,7 +255,7 @@ function CollectionFrame(props: Readonly<{ presentation: ConnectedServicesIndexP
             return entry ? presentConnectedServicesIndexAccount(settledSheet, entry, LABELS, present).title : null;
         },
     }) : null;
-    const index = (
+    const indexView = (
         <ConnectedServicesIndexView
             model={model}
             labelsByKey={labels}
@@ -263,7 +264,7 @@ function CollectionFrame(props: Readonly<{ presentation: ConnectedServicesIndexP
             presentation={props.presentation}
             onPresentationChange={noop}
             compact={phone}
-            summary={{ needsYouCount: props.realData ? 0 : 1, asOf: NOW - 12 * MIN, onRefreshAll: noop }}
+            summary={{ needsYouCount: props.realData ? 0 : 1, onRefreshAll: noop }}
             connectMore={(
                 <ConnectedServicesConnectMore
                     model={model}
@@ -326,6 +327,7 @@ function CollectionFrame(props: Readonly<{ presentation: ConnectedServicesIndexP
             renderNewPool={(renderTrigger) => renderTrigger(noop)}
         />
     );
+    const index = <ConnectedServicesUsageFreshness asOf={NOW - 12 * MIN} now={NOW}>{indexView}</ConnectedServicesUsageFreshness>;
     if (phone) return index;
     return (
         <View style={styles.split}>

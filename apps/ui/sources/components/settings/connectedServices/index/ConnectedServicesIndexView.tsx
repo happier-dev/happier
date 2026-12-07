@@ -40,7 +40,7 @@ import {
     type ConnectedAccountIndexFacts,
     type ConnectedAccountIndexRole,
 } from './ConnectedAccountIndexRow';
-import { ConnectedServicesSummaryLine } from './ConnectedServicesSummaryLine';
+import { ConnectedServicesIndexSummary } from './ConnectedServicesSummaryLine';
 import type { ConnectedServicePoolIndexEntry, ConnectedServicePoolIndexMember } from './ConnectedServicePoolIndexItem';
 
 
@@ -67,9 +67,6 @@ export type ConnectedServicesIndexViewProps = Readonly<{
     headerActions?: React.ReactNode;
     summary: Readonly<{
         needsYouCount: number;
-        asOf: number | null;
-        /** When the page's first usage read goes stale (the usage summary owner's `staleAt`). */
-        staleAt?: number | null;
         onRefreshAll?: () => void;
     }>;
     /** Above the services: a notice about the whole collection (services could not be read). */
@@ -97,7 +94,7 @@ export type ConnectedServicesIndexViewProps = Readonly<{
     renderAccount: (input: Readonly<{
         sheet: ConnectedServicesIndexSheet;
         account: ConnectedServicesIndexAccount;
-        render: (facts: ConnectedAccountIndexFacts) => React.ReactElement;
+        render: (facts: ConnectedAccountIndexFacts, now?: number) => React.ReactElement;
     }>) => React.ReactElement;
     renderPool: (input: Readonly<{
         sheet: ConnectedServicesIndexSheet;
@@ -154,10 +151,6 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
     const agentSheets = model.sheets.filter((sheet) => sheet.section === 'agents');
     const toolSheets = model.sheets.filter((sheet) => sheet.section !== 'agents');
     const pooled = props.model.sheets.flatMap((sheet) => sheet.pools.map((pool) => ({ sheet, pool })));
-    // Old usage is said once, by the page's summary line; a row speaks only when its read differs from the page.
-    const pageUsageStale = props.summary.staleAt != null && props.now > props.summary.staleAt;
-    const againstPage = (facts: ConnectedAccountIndexFacts): ConnectedAccountIndexFacts =>
-        pageUsageStale && facts.staleSince !== null ? { ...facts, staleSince: null } : facts;
 
     // Words, not glyphs: the segmented owner draws icon tabs without their labels.
     const presentationTabs = React.useMemo(() => [
@@ -287,13 +280,13 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
                 {props.renderAccount({
                     sheet,
                     account,
-                    render: (facts) => (
+                    render: (facts, now = props.now) => (
                         <ConnectedAccountIndexRowView
                             {...entry}
                             fixProminence={fixProminence}
                             serviceFact={sheet.label}
-                            facts={againstPage(facts)}
-                            now={props.now}
+                            facts={facts}
+                            now={now}
                             compact={props.compact}
                             showDivider={index < rows.length - 1 || settled}
                         />
@@ -393,14 +386,14 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
                                     {props.renderAccount({
                                         sheet,
                                         account,
-                                        render: (facts) => (
+                                        render: (facts, now = props.now) => (
                                             <ConnectedAccountCardView
                                                 {...entry}
                                                 fixProminence="secondary"
-                                                facts={againstPage(facts)}
+                                                facts={facts}
                                                 legacyServiceMarkId={sheet.legacyServiceId}
                                                 agentIds={sheet.usedByAgentIds}
-                                                now={props.now}
+                                                now={now}
                                                 compact={{ usedBy }}
                                             />
                                         ),
@@ -443,15 +436,15 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
                                 {props.renderAccount({
                                     sheet,
                                     account,
-                                    render: (facts) => (
+                                    render: (facts, now = props.now) => (
                                         <ConnectedAccountCardView
                                             {...entry}
                                             // The grid has no Needs you group: a sign-in to repair stays bordered beside its siblings.
                                             fixProminence="secondary"
-                                            facts={againstPage(facts)}
+                                            facts={facts}
                                             legacyServiceMarkId={sheet.legacyServiceId}
                                             agentIds={sheet.usedByAgentIds}
-                                            now={props.now}
+                                            now={now}
                                         />
                                     ),
                                 })}
@@ -581,14 +574,13 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
                 details={(
                     <View style={styles.details}>
                         {/* A phone's purpose line replaces the count (lab `p4-creds`); old usage is still said here, once. */}
-                        {accountCount > 0 && (!props.compact || pageUsageStale) ? (
-                            <ConnectedServicesSummaryLine
+                        {accountCount > 0 ? (
+                            <ConnectedServicesIndexSummary
                                 accountCount={accountCount}
                                 poolCount={pooled.length}
                                 needsYouCount={props.summary.needsYouCount}
-                                asOf={props.summary.asOf}
-                                stale={pageUsageStale}
-                                onRefreshAll={props.compact ? undefined : props.summary.onRefreshAll}
+                                compact={props.compact}
+                                onRefreshAll={props.summary.onRefreshAll}
                             />
                         ) : null}
                     </View>

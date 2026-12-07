@@ -22,6 +22,7 @@ import {
     type ConnectedAccountIndexEntry,
     type ConnectedAccountIndexFacts,
 } from './ConnectedAccountIndexRow';
+import { useConnectedAccountIndexUsage } from './ConnectedServicesSummaryLine';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { ConnectedAccountIdentityText } from '../ConnectedAccountIdentityText';
 import { Text } from '@/components/ui/text/Text';
@@ -42,8 +43,8 @@ export const ConnectedAccountCardView = React.memo(function ConnectedAccountCard
      */
     compact?: Readonly<{ usedBy: readonly string[] }>;
 }>) {
-    const { facts } = props;
-    if (props.compact) return <ConnectedAccountCompactCard {...props} compact={props.compact} />;
+    const facts = useConnectedAccountIndexUsage(props.facts);
+    if (props.compact) return <ConnectedAccountCompactCard {...props} facts={facts} compact={props.compact} />;
     const identity = [props.identityLabel, facts.planLabel].filter(Boolean).join(' · ');
     return (
         <WidgetFrame

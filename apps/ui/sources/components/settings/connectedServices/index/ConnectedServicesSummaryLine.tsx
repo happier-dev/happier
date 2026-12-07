@@ -12,6 +12,35 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
+const PageUsageAsOf = React.createContext<number | null>(null);
+const PageUsageStale = React.createContext(false);
+
+export function ConnectedServicesUsageFreshness({ asOf, staleAt, now, children }: React.PropsWithChildren<Readonly<{
+    asOf: number | null;
+    staleAt?: number | null;
+    now: number;
+}>>) {
+    // The title reads the timestamp. Rows only need to know whether the page already explains staleness.
+    return <PageUsageStale.Provider value={staleAt != null && now > staleAt}>
+        <PageUsageAsOf.Provider value={asOf}>{children}</PageUsageAsOf.Provider>
+    </PageUsageStale.Provider>;
+}
+
+export function useConnectedAccountIndexUsage<T extends Readonly<{ staleSince: number | null }>>(facts: T): T {
+    if (facts.staleSince === null || !React.use(PageUsageStale)) return facts;
+    return { ...facts, staleSince: null };
+}
+
+export function ConnectedServicesIndexSummary({ compact, ...summary }: Omit<
+    React.ComponentProps<typeof ConnectedServicesSummaryLine>, 'asOf' | 'stale'
+> & Readonly<{ compact: boolean }>) {
+    const asOf = React.useContext(PageUsageAsOf);
+    const stale = React.useContext(PageUsageStale);
+    if (compact && !stale) return null;
+    return <ConnectedServicesSummaryLine {...summary} asOf={asOf} stale={stale}
+        onRefreshAll={compact ? undefined : summary.onRefreshAll} />;
+}
+
 /**
  * The page's present in one quiet line: how many accounts and pools, how many need you, when usage was
  * read and "Refresh all" ("7 accounts  2 pools  ● 1 needs you … As of 10:40  ↻ Refresh all"). Healthy

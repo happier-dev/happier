@@ -9,6 +9,7 @@ import type { ConnectedServiceRegistryEntry } from '@/sync/domains/connectedServ
 
 import { buildConnectedServicesIndexModel } from '../model/buildConnectedServicesIndexModel';
 import { ConnectedServicesIndexView } from './ConnectedServicesIndexView';
+import { ConnectedServicesUsageFreshness } from './ConnectedServicesSummaryLine';
 
 const CODEX = { pluginId: 'happier.agent.codex', localId: 'openai-codex' } as const;
 
@@ -75,7 +76,7 @@ function render(projectionStatus?: 'loading', options?: Readonly<{
   compact?: boolean;
   renderAddAccount?: (section: 'agents' | 'tools') => React.ReactNode;
 }>) {
-  return renderScreen(
+  const view = (
     <ConnectedServicesIndexView
       model={options?.model ?? model(projectionStatus)}
       labelsByKey={{}}
@@ -92,7 +93,7 @@ function render(projectionStatus?: 'loading', options?: Readonly<{
       presentation={options?.presentation ?? 'grid'}
       onPresentationChange={vi.fn()}
       compact={options?.compact ?? false}
-      summary={options?.summary ?? { needsYouCount: 0, asOf: null }}
+      summary={{ needsYouCount: options?.summary?.needsYouCount ?? 0 }}
       connectMore={null}
       fixProminence="primary"
       settled={null}
@@ -104,7 +105,13 @@ function render(projectionStatus?: 'loading', options?: Readonly<{
       onOpenAccount={vi.fn()}
       onOpenPool={vi.fn()}
       {...(options?.renderAddAccount ? { renderAddAccount: options.renderAddAccount } : {})}
-    />,
+    />
+  );
+  return renderScreen(
+    <ConnectedServicesUsageFreshness asOf={options?.summary?.asOf ?? null}
+      staleAt={options?.summary?.staleAt ?? null} now={options?.now ?? 0}>
+      {view}
+    </ConnectedServicesUsageFreshness>,
   );
 }
 
