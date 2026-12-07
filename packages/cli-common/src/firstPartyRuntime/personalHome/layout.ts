@@ -22,6 +22,8 @@ export type PersonalHomeRuntimeLayout = Readonly<{
   publicFilesDir: string;
   privateFilesDir: string;
   masterSecretPath: string;
+  storageKeyringPath: string;
+  authKeyringPath: string;
   backupsDir: string;
   derivedDataDir: string;
   logsDir: string;
@@ -90,6 +92,8 @@ export function resolvePersonalHomeRuntimeLayout(params: HomeRuntimeLayoutOption
   const privateFilesDir = resolvePersonalHomePrivateFilesDir({ dataDir, env: pathEnv, platform });
   return Object.freeze({ installRoot, configDir, dataDir, databasePath, publicFilesDir: filesDir, privateFilesDir,
     masterSecretPath: api.resolve(api.join(dataDir, 'handy-master-secret.txt')),
+    storageKeyringPath: api.resolve(api.join(dataDir, 'server-storage-keyring.json')),
+    authKeyringPath: api.resolve(api.join(dataDir, 'server-auth-keyring.json')),
     backupsDir: api.resolve(api.join(dataDir, 'backups')), derivedDataDir: api.resolve(api.join(dataDir, 'derived')), logsDir,
     irohEndpointKeyPath: resolveHomeIrohEndpointKeyPath(params), mode, platform });
 }

@@ -37,6 +37,14 @@ async function addFile(source: string, staging: string, archivePath: string, ent
   const hash = createHash('sha256'); for await (const chunk of createReadStream(source)) hash.update(chunk);
   const target = join(staging, archivePath); await mkdir(dirname(target), { recursive: true }); await protect(dirname(target), 'directory'); await cp(source, target); await protect(target, 'file'); entries.push({ path: archivePath, size: info.size, sha256: hash.digest('hex') });
 }
+async function addFileIfPresent(source: string, staging: string, archivePath: string, entries: PersonalHomeBackupEntry[], protect: PersonalHomePathProtection): Promise<void> {
+  try {
+    await addFile(source, staging, archivePath, entries, protect);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+}
 async function addTree(source: string, staging: string, prefix: string, entries: PersonalHomeBackupEntry[], protect: PersonalHomePathProtection, excludedPath?: string): Promise<void> {
   let names: string[]; try { names = await readdir(source); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
   // Materialize roots and nested directories so the archive owner can emit validated structural
@@ -68,7 +76,7 @@ async function assertSafeOutputPath(layout: PersonalHomeRuntimeLayout, outputPat
   const output = resolve(outputPath); const staging = resolve(stagingDir); const backups = resolve(layout.backupsDir);
   if (overlaps(output, staging) || overlaps(staging, output)) throw new Error('Personal Home backup output overlaps staging');
   const insideBackups = overlaps(backups, output);
-  for (const source of [layout.databasePath, layout.masterSecretPath, layout.publicFilesDir, layout.privateFilesDir, layout.configDir, layout.installRoot, layout.derivedDataDir]) {
+  for (const source of [layout.databasePath, layout.masterSecretPath, layout.storageKeyringPath, layout.authKeyringPath, layout.publicFilesDir, layout.privateFilesDir, layout.configDir, layout.installRoot, layout.derivedDataDir]) {
     if ((!insideBackups || resolve(source) !== resolve(layout.installRoot)) && (overlaps(source, output) || overlaps(output, source))) throw new Error('Personal Home backup output overlaps a Home source or runtime root');
   }
   let ancestor = dirname(output);
@@ -157,6 +165,8 @@ export async function createPersonalHomeBackupWithLease(params: Readonly<{
       await addTree(params.layout.publicFilesDir, staging, 'files/public', entries, protect, params.layout.privateFilesDir);
       await addTree(params.layout.privateFilesDir, staging, 'files/private', entries, protect);
       await addFile(params.layout.masterSecretPath, staging, 'secrets/handy-master-secret.txt', entries, protect);
+      await addFileIfPresent(params.layout.storageKeyringPath, staging, 'secrets/server-storage-keyring.json', entries, protect);
+      await addFileIfPresent(params.layout.authKeyringPath, staging, 'secrets/server-auth-keyring.json', entries, protect);
       const configBytes = Buffer.from(serializePersonalHomeRestorableConfigurationV1(
         normalizePersonalHomeRestorableConfigurationV1(params.configuration, params.homeServerIdentityId),
       )); const configPath = join(staging, 'configuration/home.env.json'); await mkdir(dirname(configPath), { recursive: true }); await protect(dirname(configPath), 'directory'); await writeFile(configPath, configBytes, { mode: 0o600 }); await protect(configPath, 'file'); entries.push({ path: 'configuration/home.env.json', size: configBytes.byteLength, sha256: createHash('sha256').update(configBytes).digest('hex') });

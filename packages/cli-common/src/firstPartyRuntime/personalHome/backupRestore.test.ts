@@ -61,6 +61,8 @@ function recoveryJournalFixture(layout: ReturnType<typeof resolvePersonalHomeRun
       [layout.publicFilesDir, join(stage, 'files/public')],
       [layout.privateFilesDir, join(stage, 'files/private')],
       [layout.masterSecretPath, join(stage, 'secrets/handy-master-secret.txt')],
+      [layout.storageKeyringPath, join(stage, 'secrets/server-storage-keyring.json')],
+      [layout.authKeyringPath, join(stage, 'secrets/server-auth-keyring.json')],
       [layout.derivedDataDir, join(stage, 'derived')],
     ].map(([target, source]) => ({ target, source, rollback: `${target}.restore-rollback-${id}`, hadTarget: false, state: 'untouched' })),
   };
@@ -402,6 +404,44 @@ describe('Personal Home backup and restore owner', () => {
       expect(result.archiveBytes).toBe((await stat(result.path)).size);
     } finally {
       await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('restores both server keyrings with the database to a fresh Home', async () => {
+    const source = await fixture();
+    const destination = await fixture();
+    try {
+      const storageKeyring = '{"active":{"id":"storage-a","secret":"storage-secret"},"previous":[]}';
+      const authKeyring = '{"active":{"id":"auth-a","secret":"auth-secret"},"previous":[]}';
+      await writeFile(join(source.layout.dataDir, 'server-storage-keyring.json'), storageKeyring, { mode: 0o600 });
+      await writeFile(join(source.layout.dataDir, 'server-auth-keyring.json'), authKeyring, { mode: 0o600 });
+      const archivePath = join(source.layout.backupsDir, 'home-keyrings.tar');
+      const backup = await createPersonalHomeBackup({
+        layout: source.layout,
+        outputPath: archivePath,
+        stagingDir: join(source.root, 'staging'),
+        homeServerIdentityId: 'home-identity',
+        schemaVersion: '1',
+        happierVersion: '0.0.0',
+        configuration: {},
+        sqlite: sqliteOk,
+      });
+      expect(backup.manifest.entries.map(entry => entry.path)).toContain('secrets/server-storage-keyring.json');
+      expect(backup.manifest.entries.map(entry => entry.path)).toContain('secrets/server-auth-keyring.json');
+      const restored = await restorePersonalHomeBackup({
+        layout: destination.layout,
+        archivePath,
+        expectedHomeServerIdentityId: 'home-identity',
+        confirmOverwrite: true,
+        healthCheck: async () => true,
+        prepareConfiguration,
+      });
+      expect(restored.outcome).toBe('restored');
+      expect(await readFile(join(destination.layout.dataDir, 'server-storage-keyring.json'), 'utf8')).toBe(storageKeyring);
+      expect(await readFile(join(destination.layout.dataDir, 'server-auth-keyring.json'), 'utf8')).toBe(authKeyring);
+    } finally {
+      await rm(source.root, { recursive: true, force: true });
+      await rm(destination.root, { recursive: true, force: true });
     }
   });
 
@@ -1872,6 +1912,83 @@ describe('Personal Home backup and restore owner', () => {
       expect(stopped).toBe(true);
       await expect(lstat(journalPath)).resolves.toBeTruthy();
     } finally { await rm(destination.root, { recursive: true, force: true }); }
+  });
+
+  it('rolls back storage and auth keyrings when restore fails after promotion', async () => {
+    const source = await fixture();
+    const destination = await fixture();
+    try {
+      await writeFile(source.layout.storageKeyringPath, '{"active":{"id":"src-s","secret":"src-storage"}}\n', { mode: 0o600 });
+      await writeFile(source.layout.authKeyringPath, '{"active":{"id":"src-a","secret":"src-auth"}}\n', { mode: 0o600 });
+      await writeFile(destination.layout.storageKeyringPath, '{"active":{"id":"dst-s","secret":"dst-storage"}}\n', { mode: 0o600 });
+      await writeFile(destination.layout.authKeyringPath, '{"active":{"id":"dst-a","secret":"dst-auth"}}\n', { mode: 0o600 });
+
+      const backup = await createPersonalHomeBackup({
+        layout: source.layout,
+        outputPath: join(source.root, 'backup.tar'),
+        stagingDir: join(source.root, 'stage'),
+        homeServerIdentityId: 'home-1',
+        schemaVersion: '1',
+        happierVersion: '0.3.0',
+        configuration: {},
+        sqlite: sqliteOk,
+      });
+      const rollbackArtifact = join(destination.layout.configDir, `server.env.${randomUUID()}.restore-rollback`);
+      await mkdir(destination.layout.configDir, { recursive: true });
+      await writeFile(rollbackArtifact, 'prev-env\n', { mode: 0o600 });
+
+      const result = await restorePersonalHomeBackup({
+        layout: destination.layout,
+        archivePath: backup.path,
+        confirmOverwrite: true,
+        prepareConfiguration: async () => ({ rollbackArtifact, apply: async () => undefined, rollback: async () => undefined }),
+        healthCheck: async () => false,
+      });
+      expect(result.outcome).toBe('rolled_back');
+      expect(await readFile(destination.layout.storageKeyringPath, 'utf8')).toBe('{"active":{"id":"dst-s","secret":"dst-storage"}}\n');
+      expect(await readFile(destination.layout.authKeyringPath, 'utf8')).toBe('{"active":{"id":"dst-a","secret":"dst-auth"}}\n');
+    } finally {
+      await rm(source.root, { recursive: true, force: true });
+      await rm(destination.root, { recursive: true, force: true });
+    }
+  });
+
+  it('removes stale destination keyrings when overwriting with a legacy v1 archive without keyrings', async () => {
+    const source = await fixture();
+    const destination = await fixture();
+    try {
+      await writeFile(destination.layout.storageKeyringPath, '{"active":{"id":"stale-s","secret":"stale-storage"}}\n', { mode: 0o600 });
+      await writeFile(destination.layout.authKeyringPath, '{"active":{"id":"stale-a","secret":"stale-auth"}}\n', { mode: 0o600 });
+
+      const backup = await createPersonalHomeBackup({
+        layout: source.layout,
+        outputPath: join(source.root, 'legacy.tar'),
+        stagingDir: join(source.root, 'stage'),
+        homeServerIdentityId: 'home-1',
+        schemaVersion: '1',
+        happierVersion: '0.3.0',
+        configuration: {},
+        sqlite: sqliteOk,
+      });
+      expect(backup.manifest.entries.some((entry) => entry.path.includes('keyring'))).toBe(false);
+
+      const rollbackArtifact = join(destination.layout.configDir, `server.env.${randomUUID()}.restore-rollback`);
+      await mkdir(destination.layout.configDir, { recursive: true });
+      await writeFile(rollbackArtifact, 'prev-env\n', { mode: 0o600 });
+
+      const result = await restorePersonalHomeBackup({
+        layout: destination.layout,
+        archivePath: backup.path,
+        confirmOverwrite: true,
+        prepareConfiguration: async () => ({ rollbackArtifact, apply: async () => undefined, rollback: async () => undefined }),
+      });
+      expect(result.outcome).toBe('restored');
+      await expect(lstat(destination.layout.storageKeyringPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(lstat(destination.layout.authKeyringPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await rm(source.root, { recursive: true, force: true });
+      await rm(destination.root, { recursive: true, force: true });
+    }
   });
 });
 

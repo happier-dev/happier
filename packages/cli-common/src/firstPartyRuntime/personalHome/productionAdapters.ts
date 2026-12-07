@@ -109,14 +109,19 @@ export async function validateCanonicalPersonalHomeLayout(
       throw new Error('Unsafe Personal Home data root: destructive target overlaps a filesystem, user-home, install, config, or log root');
     }
   }
-  if (!isWithin(layout.dataDir, layout.databasePath, platform) || !isWithin(layout.dataDir, layout.masterSecretPath, platform)) {
+  if (
+    !isWithin(layout.dataDir, layout.databasePath, platform)
+    || !isWithin(layout.dataDir, layout.masterSecretPath, platform)
+    || !isWithin(layout.dataDir, layout.storageKeyringPath, platform)
+    || !isWithin(layout.dataDir, layout.authKeyringPath, platform)
+  ) {
     throw new Error('Personal Home database and master secret must remain inside the canonical data root');
   }
   const roots = [layout.publicFilesDir, layout.privateFilesDir].map(canonical);
   if (comparable(roots[0]!) === comparable(roots[1]!) || isWithin(roots[0]!, roots[1]!, platform) || isWithin(roots[1]!, roots[0]!, platform)) {
     throw new Error('Personal Home public and private file roots must not overlap');
   }
-  const reserved = [layout.databasePath, layout.masterSecretPath, layout.backupsDir, layout.derivedDataDir, api.join(layout.dataDir, 'runtime'), layout.configDir];
+  const reserved = [layout.databasePath, layout.masterSecretPath, layout.storageKeyringPath, layout.authKeyringPath, layout.backupsDir, layout.derivedDataDir, api.join(layout.dataDir, 'runtime'), layout.configDir];
   for (const root of roots) {
     if (comparable(root) === comparable(layout.dataDir) || comparable(root) === comparable(layout.installRoot) || comparable(root) === comparable(layout.configDir)) throw new Error('Unsafe Personal Home file root');
     for (const path of reserved) if (isWithin(root, path, platform) || isWithin(path, root, platform)) throw new Error('Personal Home file root overlaps runtime, credentials, backups, or derived data');
