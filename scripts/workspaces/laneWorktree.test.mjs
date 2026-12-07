@@ -74,6 +74,35 @@ test('lane creator materializes only the selected directory and does not enroll 
   assert.equal(await readFile(join(arbitrary, 'source.txt'), 'utf8'), 'base\n');
 });
 
+test('lane creator opts into an offline hard-link install in the registered checkout only', async t => {
+  const repo = await fixture(t);
+  const bin = join(dirname(repo.repo), 'bin');
+  const cache = join(dirname(repo.repo), 'host-cache');
+  await mkdir(bin);
+  await mkdir(join(cache, 'pnpm-store'), { recursive: true });
+  // The package manager is the process boundary. Record its request before returning.
+  await writeFile(join(bin, 'pnpm'), '#!/bin/sh\nprintf "%s\\n" "$PWD" "$pnpm_config_store_dir" "$@" > install-request.txt\n',
+    { mode: 0o755 });
+  const env = { ...repo.env, PATH: `${bin}:${repo.env.PATH}`, HAPPIER_STACK_CANONICAL_HOME_DIR: cache };
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, env, args, write() {} });
+  const bare = await run('create', 'LANE-BARE');
+  await assert.rejects(readFile(join(bare.path, 'install-request.txt')), { code: 'ENOENT' });
+  const installed = await run('create', 'LANE-INSTALLED', '--with-install');
+  const [cwd, store, command, ...flags] = (await readFile(join(installed.path, 'install-request.txt'), 'utf8')).trim().split('\n');
+  assert.equal(cwd, installed.path);
+  assert.equal(store, join(cache, 'pnpm-store'));
+  assert.equal(command, 'install');
+  for (const flag of ['--offline', '--frozen-lockfile', '--ignore-scripts', '--package-import-method=hardlink']) {
+    assert.ok(flags.includes(flag));
+  }
+  assert.deepEqual(await run('list'), [bare, installed]);
+  await assert.rejects(readFile(join(repo.repo, 'install-request.txt')), { code: 'ENOENT' });
+  await assert.rejects(run('create', 'LANE-SPARSE', '--sparse=selected', '--with-install'), /full checkout/u);
+  await writeFile(join(bin, 'pnpm'), '#!/bin/sh\nexit 1\n');
+  await assert.rejects(run('create', 'LANE-INCOMPLETE', '--with-install'), /installation failed for registered lane/u);
+  assert.deepEqual((await run('list')).map(({ lane }) => lane), ['LANE-BARE', 'LANE-INSTALLED', 'LANE-INCOMPLETE']);
+});
+
 test('sweep reports old idle unregistered worktrees without closing them', async (t) => {
   const repo = await fixture(t);
   const old = join(dirname(repo.repo), 'old-unregistered');

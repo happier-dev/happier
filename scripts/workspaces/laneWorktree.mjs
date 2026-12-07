@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { constants, createWriteStream } from 'node:fs';
-import { lstat, mkdir, mkdtemp, open, readdir, readFile, readlink, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, open, readdir, readFile, readlink, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, normalize, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -9,7 +9,10 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 import { observeWorkerFilesystem } from '../../apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs';
+import { applyPackageManagerCachePaths, resolvePnpmStoreInvocation } from '../../apps/stack/scripts/utils/proc/package_manager_cache.mjs';
+import { run } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { CONTROLLER_DISK_FLOOR_BYTES } from './commitGateDiskFloor.mjs';
+import { resolvePnpmCommandInvocation } from './execPnpmCommand.mjs';
 import { withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
 
 const exec = promisify(execFile);
@@ -358,6 +361,18 @@ async function closeReleasedWorktree({ record, git, gitBytes, gitEnv, main, comm
   return { ...record, archive, bytes };
 }
 
+async function installLaneDependencies(path, env) {
+  const installEnv = { ...env };
+  applyPackageManagerCachePaths(installEnv, installEnv.HAPPIER_STACK_PM_CACHE_BASE_DIR);
+  const [worktree, store] = await Promise.all([stat(path), stat(installEnv.pnpm_config_store_dir)]);
+  if (!store.isDirectory() || store.dev !== worktree.dev) {
+    throw new Error('the existing pnpm store must be on the lane worktree filesystem');
+  }
+  const args = ['install', '--offline', '--frozen-lockfile', '--prod=false', '--ignore-scripts', '--package-import-method=hardlink'];
+  const pnpm = resolvePnpmStoreInvocation(resolvePnpmCommandInvocation(args, { preferPath: true }), { pnpmArgs: args });
+  await run(pnpm.command, pnpm.args, { cwd: path, env: installEnv, captureFailureDiagnostic: true });
+}
+
 export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env = process.env,
   now = () => new Date(), observe = observeWorkerFilesystem, measure = measureBytes,
   isInUse = hasOpenHandles, write = console.error, includeInventory = true, postUnregistered }) {
@@ -368,9 +383,10 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
   if ((['list', 'sweep'].includes(operation) && lane !== undefined)
     || (['release', 'remove'].includes(operation) && (!lane || options.length))
     || !['create', 'list', 'release', 'remove', 'sweep'].includes(operation)) {
-    throw new Error('usage: laneWorktree.mjs list | create <lane> [--sparse=<repo-directory>] | release <path> | remove <path> | sweep');
+    throw new Error('usage: laneWorktree.mjs list | create <lane> [--sparse=<repo-directory> | --with-install] | release <path> | remove <path> | sweep');
   }
-  const sparse = options.map(option => {
+  const withInstall = options.includes('--with-install');
+  const sparse = options.filter(option => option !== '--with-install').map(option => {
     if (!option.startsWith('--sparse=')) throw new Error(`unsupported lane worktree option ${option}`);
     const value = option.slice('--sparse='.length);
     if (!value || isAbsolute(value) || value.split(/[\\/]/u).includes('..')) {
@@ -378,6 +394,7 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
     }
     return value;
   });
+  if (withInstall && sparse.length) throw new Error('--with-install requires a full checkout');
   const gitEnv = { ...env };
   for (const name of ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete gitEnv[name];
   const gitBytes = async (argv, cwd = repo) => (await exec('git', argv, {
@@ -473,6 +490,12 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
     }
     return record;
   }, { lockPath: `${registry}.lock`, env, wait: operation !== 'sweep' });
+  if (withInstall) {
+    try { await installLaneDependencies(result.path, gitEnv); }
+    catch (error) {
+      throw new Error(`Dependency installation failed for registered lane ${result.path}: ${error.message}`, { cause: error });
+    }
+  }
   return await finish(result);
 }
 

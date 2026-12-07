@@ -161,13 +161,19 @@ checks run in the rolling post-commit report.
 ### P03 controller worktrees
 
 Create private P03 lane checkouts with `node scripts/workspaces/laneWorktree.mjs
-create <lane> [--sparse=<repo-directory>]` from the controller repository. The
+create <lane> [--sparse=<repo-directory> | --with-install]` from the controller repository. The
 command creates a detached sibling of the controller checkout. It prints the
 absolute path, using the lower-case lane name with a leading dot. Use `list` to
 see registration and release state. From the controller checkout, route a check
 with `./apps/stack/bin/hstack-exec --repo="$lane_path" --target=nl3 -- <command>`
 using that absolute path. Existing nested checkouts can still be closed out by
 the owner. Create a sibling checkout for new routed work.
+
+Use `--with-install` for a full checkout that needs its own tools for exact-tree
+publication. It installs the frozen lockfile offline with hard links to the
+existing host pnpm store, including development dependencies. It skips lifecycle
+scripts and builds. If the store is missing a locked package, creation reports
+the install failure and preserves the registered checkout.
 
 Running `node scripts/workspaces/laneWorktree.mjs sweep` also posts a board
 inventory of unregistered worktrees older than three hours with no observed
