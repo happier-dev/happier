@@ -1,5 +1,6 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -237,11 +238,19 @@ export type ListMultiSelectionRow = Readonly<{
  */
 export function useListMultiSelectionRow(key: ListMultiSelectionKey): ListMultiSelectionRow {
   const store = useContext(ListMultiSelectionContext);
-  const rowSnapshot = useSyncExternalStore(
-    store?.subscribe ?? subscribeInert,
-    () => store?.getRowSnapshot(key) ?? getInertRowSnapshot(),
-    () => store?.getRowSnapshot(key) ?? getInertRowSnapshot(),
+  const subscribe = useCallback(
+    (listener: () => void) => (
+      store?.subscribeRow
+        ? store.subscribeRow(key, listener)
+        : store ? store.subscribe(listener) : subscribeInert()
+    ),
+    [key, store],
   );
+  const readRowSnapshot = useCallback(
+    () => store?.getRowSnapshot(key) ?? getInertRowSnapshot(),
+    [key, store],
+  );
+  const rowSnapshot = useSyncExternalStore(subscribe, readRowSnapshot, readRowSnapshot);
   const { isSelectionMode, isSelected, isFocused } = parseHappierListMultiSelectionRowSnapshot(rowSnapshot);
   return useMemo(() => ({
     isSelectionMode,

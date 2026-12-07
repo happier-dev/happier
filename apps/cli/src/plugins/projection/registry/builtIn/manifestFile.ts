@@ -21,20 +21,41 @@ export function readBundledPluginManifestInput(locator: BundledManifestLocator, 
         : readIndexedBundledDeclarationManifest(resolveBundledPluginManifestPath(locator, runtimeRoot));
 }
 
+const EMPTY_OBJECT_SET: ReadonlySet<object> = new Set();
+
+function encodePrimitiveKey(value: unknown): string {
+    if (value === null) return 'null';
+    const type = typeof value;
+    if (type === 'boolean' || type === 'number') return String(value);
+    if (type === 'undefined') return 'undefined';
+    return JSON.stringify(value);
+}
+
 /**
  * Bundled declarations repeat the same JSON Schema subtrees across their Actions,
  * and every long-lived process retains them. Keep one object per repeated subtree
  * in this manifest; shared subtrees are frozen so a mutation cannot reach siblings.
  * Key order is part of the identity, so the parsed value stays structurally exact.
  */
-function shareRepeatedJsonSubtrees(root: unknown): unknown {
+function shareRepeatedJsonSubtrees(root: unknown, deferredGetterHolders?: ReadonlySet<object>): unknown {
     const canonicalByKey = new Map<string, { value: object; id: number; shared: boolean }>();
     const idOf = new Map<object, number>();
     let deferredHolders = 0;
     const freezeShared = (node: object): object => {
         if (Object.isFrozen(node)) return node;
-        for (const key of Object.keys(node)) {
-            const child = Object.getOwnPropertyDescriptor(node, key)?.value;
+        if (Array.isArray(node)) {
+            for (let index = 0; index < node.length; index += 1) {
+                const child = node[index];
+                if (child !== null && typeof child === 'object') freezeShared(child);
+            }
+            return Object.freeze(node);
+        }
+        const checkGetters = deferredGetterHolders === undefined || deferredGetterHolders.has(node);
+        const record = node as Record<string, unknown>;
+        for (const key of Object.keys(record)) {
+            const child = checkGetters
+                ? Object.getOwnPropertyDescriptor(record, key)?.value
+                : record[key];
             if (child !== null && typeof child === 'object') freezeShared(child);
         }
         return Object.freeze(node);
@@ -43,13 +64,31 @@ function shareRepeatedJsonSubtrees(root: unknown): unknown {
         if (node === null || typeof node !== 'object') return node;
         // Compact Action sections can arrive with already-shared identities.
         if (idOf.has(node)) return freezeShared(node);
-        const array = Array.isArray(node);
+        if (Array.isArray(node)) {
+            let key = '[';
+            for (let index = 0; index < node.length; index += 1) {
+                const original = node[index];
+                const child = visit(original);
+                if (child !== original) node[index] = child;
+                key += `${child !== null && typeof child === 'object' ? `#${idOf.get(child)}` : encodePrimitiveKey(child)},`;
+            }
+            const existing = canonicalByKey.get(key);
+            if (existing) {
+                if (!existing.shared) { existing.shared = true; Object.freeze(existing.value); }
+                return existing.value;
+            }
+            const entry = { value: node, id: canonicalByKey.size, shared: false };
+            canonicalByKey.set(key, entry);
+            idOf.set(node, entry.id);
+            return node;
+        }
         const record = node as Record<string, unknown>;
-        let key = array ? '[' : '{';
+        const checkGetters = deferredGetterHolders === undefined || deferredGetterHolders.has(record);
+        let key = '{';
         for (const property of Object.keys(record)) {
             // A deferred declaration value is not part of this read: never
             // materialize it here, and never merge its holder with another.
-            if (Object.getOwnPropertyDescriptor(record, property)?.get) {
+            if (checkGetters && Object.getOwnPropertyDescriptor(record, property)?.get) {
                 deferredHolders += 1;
                 key = `${key}deferred#${deferredHolders},`;
                 continue;
@@ -57,7 +96,7 @@ function shareRepeatedJsonSubtrees(root: unknown): unknown {
             const original = record[property];
             const child = visit(original);
             if (child !== original) record[property] = child;
-            key += `${array ? '' : `${JSON.stringify(property)}:`}${child !== null && typeof child === 'object' ? `#${idOf.get(child)}` : JSON.stringify(child)},`;
+            key += `${JSON.stringify(property)}:${child !== null && typeof child === 'object' ? `#${idOf.get(child)}` : encodePrimitiveKey(child)},`;
         }
         const existing = canonicalByKey.get(key);
         if (existing) {
@@ -91,22 +130,26 @@ function deferActionSchemaValues(
     action: Readonly<Record<string, unknown>>,
     createRead: (actionId: string, key: SchemaSection) => () => unknown,
     inputHints: Readonly<{ value: unknown }> | null,
+    deferredGetterHolders: Set<object>,
 ): Record<string, unknown> {
     const actionId = action.id as string;
     const deferred: Record<string, unknown> = {};
+    let hasDeferredField = false;
     for (const key of Object.keys(action)) {
         if ((SCHEMA_SECTIONS as readonly string[]).includes(key) && action[key] === null) {
             // The publisher defers only admitted Action JSON Schemas, which are JSON objects.
             defineDeferredDeclarationField(deferred, key, createRead(actionId, key as SchemaSection), { jsonObject: true });
+            hasDeferredField = true;
         } else {
             deferred[key] = action[key];
         }
     }
+    if (hasDeferredField) deferredGetterHolders.add(deferred);
     if (inputHints) attachPrecomputedDeclarationFields(deferred, { inputHints: inputHints.value });
     return deferred;
 }
 
-function deferSummaryActions(manifestPath: string, summary: DeclarationSummary): unknown {
+function deferSummaryActions(manifestPath: string, summary: DeclarationSummary, deferredGetterHolders: Set<object>): unknown {
     const manifest = summary.manifest as { id?: unknown; contributes?: { actions?: unknown } };
     const pluginId = String(manifest.id);
     const sections = new Map<SchemaSection, SchemaValues>();
@@ -117,7 +160,7 @@ function deferSummaryActions(manifestPath: string, summary: DeclarationSummary):
                 if (current.declarationDigest !== summary.declarationDigest) {
                     throw new BundledPluginDeclarationChangedError(pluginId);
                 }
-                return shareRepeatedJsonSubtrees(readSection(section)) as SchemaValues;
+                return shareRepeatedJsonSubtrees(readSection(section), EMPTY_OBJECT_SET) as SchemaValues;
             });
             sections.set(section, values);
         }
@@ -131,7 +174,7 @@ function deferSummaryActions(manifestPath: string, summary: DeclarationSummary):
             const actionId = (action as { id: string }).id;
             actions[index] = deferActionSchemaValues(action as Record<string, unknown>,
                 (id, section) => () => readActionSchema(id, section), Object.hasOwn(summary.inputHintsByActionId, actionId)
-                    ? { value: summary.inputHintsByActionId[actionId] } : null);
+                    ? { value: summary.inputHintsByActionId[actionId] } : null, deferredGetterHolders);
         }
     }
     return manifest;
@@ -142,7 +185,8 @@ export function readBundledPluginManifest(locator: BundledManifestLocator, runti
     if ('manifest' in locator) return locator.manifest;
     const manifestPath = resolveBundledPluginManifestPath(locator, runtimeRoot);
     return withIndexedBundledDeclaration(manifestPath, summary => {
-        const manifest = shareRepeatedJsonSubtrees(deferSummaryActions(manifestPath, summary));
+        const deferredGetterHolders = new Set<object>();
+        const manifest = shareRepeatedJsonSubtrees(deferSummaryActions(manifestPath, summary, deferredGetterHolders), deferredGetterHolders);
         if (manifest && typeof manifest === 'object') {
             attachPrecomputedDeclarationFields(manifest, { canonicalDeclarationDigest: summary.canonicalDeclarationDigest });
         }

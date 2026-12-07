@@ -2909,9 +2909,19 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         : (tree.get(model.keyOf(item))?.depth ?? 0) === 0)),
     };
   }), [collapsedGroups, model.keyOf, model.sections, nestedTable, openBranches, tree]);
-  const canPeek = useCallback((key: string) => expandable && drawnSections.some(section =>
-    section.items.some(item => model.keyOf(item) === key && anatomy.peek?.(item) != null)),
-  [anatomy.peek, drawnSections, expandable, model.keyOf]);
+  const drawnItemByKey = useMemo(() => {
+    if (!expandable) return null;
+    const byKey = new Map<string, Item>();
+    for (const section of drawnSections) {
+      for (const item of section.items) byKey.set(model.keyOf(item), item);
+    }
+    return byKey;
+  }, [drawnSections, expandable, model.keyOf]);
+  const canPeek = useCallback((key: string) => {
+    if (!expandable || drawnItemByKey === null) return false;
+    const item = drawnItemByKey.get(key);
+    return item !== undefined && anatomy.peek?.(item) != null;
+  }, [anatomy.peek, drawnItemByKey, expandable]);
 
   // ---- the List's cells: rows, and each open peek right below its row (table only) ----
   const expanded = model.expanded;
@@ -3240,28 +3250,45 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // The landing detail is only a preview. Leave the row available for explicit activation.
   const navigationSelectedKey = props.detailOpenIntent === 'landing' ? null : openKey;
   const selectedKey = singleChoice === undefined ? navigationSelectedKey : singleChoice.value;
+  const navigationKeyIndexByKey = useMemo(() => {
+    const indexByKey = new Map<string, number>();
+    for (let index = 0; index < navigationKeys.length; index += 1) {
+      const key = navigationKeys[index]!;
+      if (!indexByKey.has(key)) indexByKey.set(key, index);
+    }
+    return indexByKey;
+  }, [navigationKeys]);
   const tabStopIndex = resolveHappierRovingTabStop({
     entries: { selectableCount: navigationKeys.length },
-    selectedIndex: model.focusKey !== null && navigationKeys.includes(model.focusKey)
-      ? navigationKeys.indexOf(model.focusKey) : navigationKeys.indexOf(selectedKey ?? ''),
+    selectedIndex: model.focusKey !== null && navigationKeyIndexByKey.has(model.focusKey)
+      ? navigationKeyIndexByKey.get(model.focusKey)!
+      : (selectedKey !== null && selectedKey !== undefined ? navigationKeyIndexByKey.get(selectedKey) ?? -1 : -1),
   });
   const tabStopKey = tabStopIndex === null ? null : navigationKeys[tabStopIndex] ?? null;
-  const pageCellHeights = useMemo(() => new Map(cellsRef.current.flatMap(cell => [
-    [cell.key, cell[rowGeometry]] as const,
-    [encodeHappierSectionRowCellKey(cell.key), cell[rowGeometry]] as const,
-  ])), [sections, metrics, rowGeometry, grouped]);
+  const defaultPageRowHeight = rowGeometry === 'table' ? metrics.tableRow : metrics.listRow;
+  const pageCellHeights = useMemo(() => {
+    const overrides = new Map<string, number>();
+    for (const cell of cellsRef.current) {
+      const height = cell[rowGeometry];
+      if (height === defaultPageRowHeight) continue;
+      overrides.set(cell.key, height);
+      overrides.set(encodeHappierSectionRowCellKey(cell.key), height);
+    }
+    return overrides;
+  }, [sections, metrics, rowGeometry, grouped, defaultPageRowHeight]);
   const pageGeometry = useMemo(() => ({
-    rowHeight: (key: string) => pageCellHeights.get(key)
-      ?? (rowGeometry === 'table' ? metrics.tableRow : metrics.listRow),
+    rowHeight: (key: string) => pageCellHeights.size === 0
+      ? defaultPageRowHeight
+      : (pageCellHeights.get(key) ?? defaultPageRowHeight),
     headerHeight: metrics.groupHeader,
     width: size?.width ?? null,
-    defaultRowHeight: rowGeometry === 'table' ? metrics.tableRow : metrics.listRow,
+    defaultRowHeight: defaultPageRowHeight,
     ...(catalogDirectory ? { directory: {
       columns: directoryColumns,
       columnGapPx: CATALOG_ROW.directoryColumnGap,
       ...(props.testID === undefined ? {} : { lineTestID: `${props.testID}:directory-line` }),
     } } : {}),
-  }), [pageCellHeights, rowGeometry, metrics, size?.width, catalogDirectory, directoryColumns, props.testID]);
+  }), [pageCellHeights, defaultPageRowHeight, metrics, size?.width, catalogDirectory, directoryColumns, props.testID]);
   // The sheet stands while there are rows or their skeleton; an empty table's statement stands on the page.
   const sheetShown = sheetTable && (model.keys.length > 0 || props.loading === true);
   // A page list's rows start on their sheet's row inset; with no sheet of their own (a flat page list) on the page text

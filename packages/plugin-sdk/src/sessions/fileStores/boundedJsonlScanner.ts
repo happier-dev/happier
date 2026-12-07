@@ -198,13 +198,47 @@ function malformedUtf8Diagnostic(count: number, positions: readonly number[]): J
   return { code: 'malformed_source_utf8', severity: 'required', count, positions };
 }
 
-function splitLines(buffer: Buffer): string[] {
-  return splitCompleteLineBuffers(buffer, true).flatMap((line) => {
-    const decoded = decodeSourceLine(line.value);
-    if (!decoded.ok) return [];
+function forEachDecodedLineForward(
+  buffer: Buffer,
+  visitor: (line: string) => boolean,
+): void {
+  let startOffsetBytes = 0;
+  for (
+    let index = buffer.indexOf(0x0a, 0);
+    index >= 0;
+    index = buffer.indexOf(0x0a, startOffsetBytes)
+  ) {
+    const decoded = decodeSourceLine(buffer.subarray(startOffsetBytes, index));
+    startOffsetBytes = index + 1;
+    if (!decoded.ok) continue;
     const trimmed = decoded.value.trim();
-    return trimmed.length > 0 ? [trimmed] : [];
-  });
+    if (trimmed.length > 0 && visitor(trimmed)) return;
+  }
+  if (startOffsetBytes < buffer.byteLength) {
+    const decoded = decodeSourceLine(buffer.subarray(startOffsetBytes));
+    if (decoded.ok) {
+      const trimmed = decoded.value.trim();
+      if (trimmed.length > 0) visitor(trimmed);
+    }
+  }
+}
+
+function forEachDecodedLineBackward(
+  buffer: Buffer,
+  visitor: (line: string) => boolean,
+): void {
+  let endOffsetBytes = buffer.byteLength;
+  while (endOffsetBytes > 0) {
+    const newlineIndex = buffer.lastIndexOf(0x0a, endOffsetBytes - 1);
+    const startOffsetBytes = newlineIndex + 1;
+    const slice = buffer.subarray(startOffsetBytes, endOffsetBytes);
+    endOffsetBytes = newlineIndex;
+    if (slice.byteLength === 0) continue;
+    const decoded = decodeSourceLine(slice);
+    if (!decoded.ok) continue;
+    const trimmed = decoded.value.trim();
+    if (trimmed.length > 0 && visitor(trimmed)) return;
+  }
 }
 
 function splitCompleteLineBuffers(
@@ -221,8 +255,11 @@ function splitCompleteLineBuffers(
     endOffsetBytes: number;
   }>> = [];
   let startOffsetBytes = 0;
-  for (let index = 0; index < buffer.byteLength; index += 1) {
-    if (buffer[index] !== 0x0a) continue;
+  for (
+    let index = buffer.indexOf(0x0a, 0);
+    index >= 0;
+    index = buffer.indexOf(0x0a, startOffsetBytes)
+  ) {
     lines.push({
       value: buffer.subarray(startOffsetBytes, index),
       startOffsetBytes,
@@ -238,65 +275,6 @@ function splitCompleteLineBuffers(
     });
   }
   return lines;
-}
-
-function findTitleFromTail(records: readonly unknown[], fallback: string | null): string | null {
-  for (let index = records.length - 1; index >= 0; index -= 1) {
-    const record = records[index];
-    if (!isRecord(record)) continue;
-    if (record.type === 'session_info') {
-      const title = readString(record.name);
-      if (title) return title;
-    }
-  }
-  return fallback;
-}
-
-function findTitleFromHead(records: readonly unknown[], fallback: string | null): string | null {
-  for (const record of records) {
-    if (!isRecord(record) || record.type !== 'title') continue;
-    const title = readString(record.title);
-    if (title) return title;
-  }
-  return fallback;
-}
-
-function findLastUserMessage(records: readonly unknown[]): string | null {
-  for (let index = records.length - 1; index >= 0; index -= 1) {
-    const text = extractUserMessageText(records[index]);
-    if (text) return text;
-  }
-  return null;
-}
-
-function findLastTimestampMs(records: readonly unknown[]): number | null {
-  for (let index = records.length - 1; index >= 0; index -= 1) {
-    const record = records[index];
-    if (!isRecord(record)) continue;
-    const timestamp = parseTimestampMs(record.timestamp);
-    if (timestamp != null) return timestamp;
-  }
-  return null;
-}
-
-function findFirstUserMessage(lines: readonly string[], limit: number): string | null {
-  for (const line of lines.slice(0, limit)) {
-    const text = extractUserMessageText(parseJsonLine(line));
-    if (text) {
-      const userText = readSessionInputPromptUserTextV1(text);
-      if (userText.trim()) return userText;
-    }
-  }
-  return null;
-}
-
-/** The one rule for a session file's last activity: its last timestamped tail record, else its header's creation time, else its mtime. */
-function resolveJsonlSessionLastActivityMs(
-  tailRecords: readonly unknown[],
-  headerCreatedAtMs: number | null,
-  mtimeMs: number,
-): number {
-  return findLastTimestampMs(tailRecords) ?? headerCreatedAtMs ?? Math.max(0, Math.trunc(mtimeMs));
 }
 
 /**
@@ -315,16 +293,37 @@ export async function readJsonlSessionLastActivityMs(
     const tailBytes = normalizePositiveInteger(bounds.tailBytes, DEFAULT_TAIL_BYTES);
     const tailStart = Math.max(0, fileStat.size - tailBytes);
     const tail = await fileSystem.read(filePath, tailStart, Math.min(tailBytes, fileStat.size - tailStart));
-    const tailRecords = splitLines(tail).map(parseJsonLine).filter((record): record is unknown => record !== null);
-    if (findLastTimestampMs(tailRecords) !== null) {
-      return resolveJsonlSessionLastActivityMs(tailRecords, null, fileStat.mtimeMs);
+    let tailTimestampMs: number | null = null;
+    forEachDecodedLineBackward(tail, (line) => {
+      const record = parseJsonLine(line);
+      if (!isRecord(record)) return false;
+      const timestamp = parseTimestampMs(record.timestamp);
+      if (timestamp != null) {
+        tailTimestampMs = timestamp;
+        return true;
+      }
+      return false;
+    });
+    if (tailTimestampMs !== null) {
+      return tailTimestampMs;
     }
     const headBytes = normalizePositiveInteger(bounds.headBytes, DEFAULT_HEAD_BYTES);
     const head = await fileSystem.read(filePath, 0, Math.min(headBytes, fileStat.size));
-    const header = splitLines(head).map(parseJsonLine).filter((record): record is unknown => record !== null)
-      .map(parseDefaultSessionHeader)
-      .find((candidate) => candidate !== null) ?? null;
-    return header ? resolveJsonlSessionLastActivityMs(tailRecords, header.createdAtMs, fileStat.mtimeMs) : null;
+    let header: ReturnType<typeof parseDefaultSessionHeader> = null;
+    forEachDecodedLineForward(head, (line) => {
+      const record = parseJsonLine(line);
+      if (record === null) return false;
+      const candidate = parseDefaultSessionHeader(record);
+      if (candidate !== null) {
+        header = candidate;
+        return true;
+      }
+      return false;
+    });
+    return header !== null
+      ? (header as NonNullable<ReturnType<typeof parseDefaultSessionHeader>>).createdAtMs
+        ?? Math.max(0, Math.trunc(fileStat.mtimeMs))
+      : null;
   } catch {
     return null;
   }
@@ -341,26 +340,68 @@ export async function scanJsonlSessionFile(
     const tailBytes = normalizePositiveInteger(bounds.tailBytes, DEFAULT_TAIL_BYTES);
     const fullScanLineLimit = normalizePositiveInteger(bounds.fullScanLineLimit, DEFAULT_FULL_SCAN_LINE_LIMIT);
     const head = await fileSystem.read(filePath, 0, Math.min(headBytes, fileStat.size));
-    const headLines = splitLines(head);
-    const headRecords = headLines.map(parseJsonLine).filter((record): record is unknown => record !== null);
-    const header = headRecords
-      .map(parseDefaultSessionHeader)
-      .find((candidate) => candidate !== null) ?? null;
+
+    let header: ReturnType<typeof parseDefaultSessionHeader> = null;
+    let headTitle: string | null = null;
+    let firstUserMessage: string | null = null;
+    let headLineIndex = 0;
+
+    forEachDecodedLineForward(head, (line) => {
+      const lineNumber = headLineIndex;
+      headLineIndex += 1;
+      const record = parseJsonLine(line);
+      if (record === null) return false;
+      if (header === null) {
+        header = parseDefaultSessionHeader(record);
+      }
+      if (headTitle === null && isRecord(record) && record.type === 'title') {
+        headTitle = readString(record.title);
+      }
+      if (firstUserMessage === null && lineNumber < fullScanLineLimit) {
+        const text = extractUserMessageText(record);
+        if (text) {
+          const userText = readSessionInputPromptUserTextV1(text);
+          if (userText.trim()) firstUserMessage = userText;
+        }
+      }
+      return header !== null && headTitle !== null && (firstUserMessage !== null || headLineIndex >= fullScanLineLimit);
+    });
     if (!header) return null;
+    const resolvedHeader = header as NonNullable<ReturnType<typeof parseDefaultSessionHeader>>;
 
     const tailStart = Math.max(0, fileStat.size - tailBytes);
     const tail = await fileSystem.read(filePath, tailStart, Math.min(tailBytes, fileStat.size - tailStart));
-    const tailRecords = splitLines(tail).map(parseJsonLine).filter((record): record is unknown => record !== null);
+    let tailTitle: string | null = null;
+    let lastUserMessage: string | null = null;
+    let lastTimestampMs: number | null = null;
+
+    forEachDecodedLineBackward(tail, (line) => {
+      const record = parseJsonLine(line);
+      if (record === null) return false;
+      if (lastTimestampMs === null && isRecord(record)) {
+        const timestamp = parseTimestampMs(record.timestamp);
+        if (timestamp != null) lastTimestampMs = timestamp;
+      }
+      if (lastUserMessage === null) {
+        const text = extractUserMessageText(record);
+        if (text) lastUserMessage = text;
+      }
+      if (headTitle === null && tailTitle === null && isRecord(record) && record.type === 'session_info') {
+        const name = readString(record.name);
+        if (name) tailTitle = name;
+      }
+      return lastTimestampMs !== null && lastUserMessage !== null && (headTitle !== null || tailTitle !== null);
+    });
 
     return {
       filePath,
-      sessionId: header.sessionId,
-      cwd: header.cwd,
-      createdAtMs: header.createdAtMs,
-      title: findTitleFromHead(headRecords, null) ?? findTitleFromTail(tailRecords, header.title),
-      firstUserMessage: findFirstUserMessage(headLines, fullScanLineLimit),
-      lastUserMessage: findLastUserMessage(tailRecords),
-      lastActivityAtMs: resolveJsonlSessionLastActivityMs(tailRecords, header.createdAtMs, fileStat.mtimeMs),
+      sessionId: resolvedHeader.sessionId,
+      cwd: resolvedHeader.cwd,
+      createdAtMs: resolvedHeader.createdAtMs,
+      title: headTitle ?? tailTitle ?? resolvedHeader.title,
+      firstUserMessage,
+      lastUserMessage,
+      lastActivityAtMs: lastTimestampMs ?? resolvedHeader.createdAtMs ?? Math.max(0, Math.trunc(fileStat.mtimeMs)),
     };
   } catch {
     return null;

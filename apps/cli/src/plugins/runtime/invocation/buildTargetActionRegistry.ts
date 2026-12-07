@@ -216,23 +216,27 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             throw new Error('Target action registry requires current activation facts');
         }
         const expectedActionKeys = new Set<string>();
+        const activePluginIds = new Set<string>();
+        const activeActionFactByKey = new Map<string, PluginTargetActivationFact>();
         for (const fact of targetActivationFacts) {
             if (fact.status !== 'active') continue;
+            activePluginIds.add(fact.pluginId);
             for (const required of fact.required) {
                 if (required.family === 'actions') expectedActionKeys.add(`${fact.pluginId}\u0000${required.localId}`);
+            }
+            for (const bound of fact.bound) {
+                if (bound.family === 'actions') {
+                    const key = `${fact.pluginId}\u0000${bound.localId}`;
+                    if (!activeActionFactByKey.has(key)) activeActionFactByKey.set(key, fact);
+                }
             }
         }
         const actions = params.targetRegistrations.flatMap((entry) => {
             if (entry.registration.family !== 'actions') return [];
             const capturedHandler = entry.registration.value;
-            const hasActivePluginGeneration = targetActivationFacts.some((fact) => (
-                fact.pluginId === entry.pluginId && fact.status === 'active'
-            ));
-            const activationFact = targetActivationFacts.find((fact) => (
-                fact.pluginId === entry.pluginId
-                && fact.status === 'active'
-                && fact.bound.some((bound) => bound.family === 'actions' && bound.localId === entry.registration.localId)
-            ));
+            const actionLookupKey = `${entry.pluginId}\u0000${entry.registration.localId}`;
+            const hasActivePluginGeneration = activePluginIds.has(entry.pluginId);
+            const activationFact = activeActionFactByKey.get(actionLookupKey);
             if (!activationFact) {
                 // Cold activation deliberately retains diagnostics and may
                 // retain a captured registration while the plugin is dormant

@@ -70,18 +70,38 @@ export function definePluginProjectionFamilyCatalogV2(
     return Object.freeze(familyIds.map((family) => descriptorsByFamily.get(family)!));
 }
 
+type ProjectedFamilySchemaInfo = Readonly<{
+    entrySchema: (typeof PluginProjectedFamilyV2Schema._zod.def.options)[number]['shape']['entriesById']['_zod']['def']['innerType']['_zod']['def']['valueType'];
+    carriesOccurrence: boolean;
+}>;
+
+let projectedFamilySchemasByName: ReadonlyMap<string, ProjectedFamilySchemaInfo> | null = null;
+
+function resolveProjectedFamilySchemaInfo(family: string): ProjectedFamilySchemaInfo {
+    if (!projectedFamilySchemasByName) {
+        const indexed = new Map<string, ProjectedFamilySchemaInfo>();
+        for (const schema of PluginProjectedFamilyV2Schema._zod.def.options) {
+            const entrySchema = schema.shape.entriesById._zod.def.innerType._zod.def.valueType;
+            // Closed cold descriptors omit occurrences; existing union families keep their runtime custody.
+            const carriesOccurrence = !('shape' in entrySchema) || 'occurrenceId' in entrySchema.shape;
+            const info: ProjectedFamilySchemaInfo = { entrySchema, carriesOccurrence };
+            for (const familyName of schema.shape.family._zod.def.values) {
+                indexed.set(familyName, info);
+            }
+        }
+        projectedFamilySchemasByName = indexed;
+    }
+    const info = projectedFamilySchemasByName.get(family);
+    if (!info) throw new Error(`Missing canonical schema for projection family '${family}'`);
+    return info;
+}
+
 function freezeProjectedFamilyV2<Family extends PluginProjectedFamilyV2>(
     projected: Family,
     registry: ResolvedContributionRegistry,
     onInvalidEntry: PluginProjectionFamilyContextV2['onInvalidEntry'],
 ): Family {
-    const familySchema = PluginProjectedFamilyV2Schema._zod.def.options.find((schema) => (
-        schema.shape.family._zod.def.values.some((family) => family === projected.family)
-    ));
-    if (!familySchema) throw new Error(`Missing canonical schema for projection family '${projected.family}'`);
-    const entrySchema = familySchema.shape.entriesById._zod.def.innerType._zod.def.valueType;
-    // Closed cold descriptors omit occurrences; existing union families keep their runtime custody.
-    const carriesOccurrence = !('shape' in entrySchema) || 'occurrenceId' in entrySchema.shape;
+    const { entrySchema, carriesOccurrence } = resolveProjectedFamilySchemaInfo(projected.family);
     const hostOwnedInstallableIds = projected.family === 'managedDependencies'
         ? new Set((registry.managedDependencies ?? []).flatMap((contribution) => (
             isHostOwnedManagedDependency(contribution) && 'key' in contribution.definition

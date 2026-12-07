@@ -31,8 +31,102 @@ type Cell<Item> = Readonly<{
   key: string; index: number; count: number; columns: number; sectionIndex: number | null; declaredHeight: number;
   header: boolean; part: boolean; unit: string | null; inSheet: boolean; items: readonly Item[]; keys: readonly string[]; gap?: number;
 }>;
-/** Where the cells sit, by cell index beside the stable cells: a measured height re-places them without copying a cell. */
-type CellPlacement = Readonly<{ offsets: Float64Array; heights: Float64Array; total: number }>;
+/** Persistent 64-cell block prefix sums: O(1) reads and copy-on-write O(B + N/B) measurement updates. */
+const PLACEMENT_BLOCK_SHIFT = 6;
+const PLACEMENT_BLOCK_SIZE = 1 << PLACEMENT_BLOCK_SHIFT;
+const PLACEMENT_BLOCK_MASK = PLACEMENT_BLOCK_SIZE - 1;
+
+type PlacementBlock = Readonly<{
+  heights: Float64Array;
+  localOffsets: Float64Array;
+  total: number;
+}>;
+
+/** Where the cells sit, by cell index beside the stable cells: a measured height re-places them without copying every cell. */
+type CellPlacement = Readonly<{
+  length: number;
+  blocks: readonly PlacementBlock[];
+  blockOffsets: Float64Array;
+  total: number;
+}>;
+
+function placementHeightAt(placement: CellPlacement, index: number): number {
+  return placement.blocks[index >> PLACEMENT_BLOCK_SHIFT]!.heights[index & PLACEMENT_BLOCK_MASK]!;
+}
+
+function placementOffsetAt(placement: CellPlacement, index: number): number {
+  const blockIndex = index >> PLACEMENT_BLOCK_SHIFT;
+  return placement.blockOffsets[blockIndex]! + placement.blocks[blockIndex]!.localOffsets[index & PLACEMENT_BLOCK_MASK]!;
+}
+
+function buildCellPlacement<Item>(
+  cells: readonly Cell<Item>[],
+  measuredHeights: ReadonlyMap<string, number>,
+): CellPlacement {
+  const length = cells.length;
+  const blockCount = (length + PLACEMENT_BLOCK_SIZE - 1) >> PLACEMENT_BLOCK_SHIFT;
+  const blocks: PlacementBlock[] = new Array(blockCount);
+  const blockOffsets = new Float64Array(blockCount);
+  let total = 0;
+  for (let blockIndex = 0; blockIndex < blockCount; blockIndex += 1) {
+    const start = blockIndex << PLACEMENT_BLOCK_SHIFT;
+    const size = Math.min(PLACEMENT_BLOCK_SIZE, length - start);
+    const heights = new Float64Array(size);
+    const localOffsets = new Float64Array(size);
+    let blockTotal = 0;
+    for (let offsetInBlock = 0; offsetInBlock < size; offsetInBlock += 1) {
+      const cell = cells[start + offsetInBlock]!;
+      const height = measuredHeights.size === 0 ? cell.declaredHeight : (measuredHeights.get(cell.key) ?? cell.declaredHeight);
+      localOffsets[offsetInBlock] = blockTotal;
+      heights[offsetInBlock] = height;
+      blockTotal += height;
+    }
+    blockOffsets[blockIndex] = total;
+    blocks[blockIndex] = { heights, localOffsets, total: blockTotal };
+    total += blockTotal;
+  }
+  return { length, blocks, blockOffsets, total };
+}
+
+function updateCellPlacement(
+  previous: CellPlacement,
+  updates: ReadonlyMap<number, number>,
+): CellPlacement {
+  const dirtyBlocks = new Map<number, Array<readonly [number, number]>>();
+  for (const [cellIndex, height] of updates) {
+    if (cellIndex < 0 || cellIndex >= previous.length) continue;
+    const blockIndex = cellIndex >> PLACEMENT_BLOCK_SHIFT;
+    let list = dirtyBlocks.get(blockIndex);
+    if (list === undefined) {
+      list = [];
+      dirtyBlocks.set(blockIndex, list);
+    }
+    list.push([cellIndex & PLACEMENT_BLOCK_MASK, height] as const);
+  }
+  if (dirtyBlocks.size === 0) return previous;
+  const blocks = previous.blocks.slice();
+  for (const [blockIndex, blockUpdates] of dirtyBlocks) {
+    const prevBlock = previous.blocks[blockIndex]!;
+    const heights = new Float64Array(prevBlock.heights);
+    for (const [offsetInBlock, height] of blockUpdates) {
+      heights[offsetInBlock] = height;
+    }
+    const localOffsets = new Float64Array(heights.length);
+    let blockTotal = 0;
+    for (let i = 0; i < heights.length; i += 1) {
+      localOffsets[i] = blockTotal;
+      blockTotal += heights[i]!;
+    }
+    blocks[blockIndex] = { heights, localOffsets, total: blockTotal };
+  }
+  const blockOffsets = new Float64Array(blocks.length);
+  let total = 0;
+  for (let blockIndex = 0; blockIndex < blocks.length; blockIndex += 1) {
+    blockOffsets[blockIndex] = total;
+    total += blocks[blockIndex]!.total;
+  }
+  return { length: previous.length, blocks, blockOffsets, total };
+}
 // The key owns anchoring for these rows. Letting the browser also anchor them applies the same shift twice.
 const webKeyedAnchorStyle: ViewStyle & { overflowAnchor: 'none' } = { overflowAnchor: 'none' };
 const NO_MEASUREMENTS: ReadonlyMap<string, number> = new Map();
@@ -121,7 +215,7 @@ type PageCollectionLayout<Item> = Readonly<{
 }>;
 
 function readRowAnchor<Item>(layout: PageCollectionLayout<Item>, offset: number): PageRowAnchor | undefined {
-  const { cells, placement: { offsets, heights }, top } = layout;
+  const { cells, placement, top } = layout;
   const at = offset - top;
   if (at < 0) return undefined;
   // The first cell whose trailing edge is below the viewport's top.
@@ -129,16 +223,16 @@ function readRowAnchor<Item>(layout: PageCollectionLayout<Item>, offset: number)
   let end = cells.length;
   while (start < end) {
     const middle = (start + end) >>> 1;
-    if (offsets[middle]! + heights[middle]! <= at) start = middle + 1;
+    if (placementOffsetAt(placement, middle) + placementHeightAt(placement, middle) <= at) start = middle + 1;
     else end = middle;
   }
   const key = cells[start]?.keys[0];
-  return key === undefined ? undefined : { key, inset: at - offsets[start]! };
+  return key === undefined ? undefined : { key, inset: at - placementOffsetAt(placement, start) };
 }
 
 function resolveRowAnchor<Item>(layout: PageCollectionLayout<Item>, anchor: PageRowAnchor): number | undefined {
   const at = layout.cellOfKey.get(anchor.key);
-  return at === undefined || at >= layout.cells.length ? undefined : Math.max(0, layout.top + layout.placement.offsets[at]! + anchor.inset);
+  return at === undefined || at >= layout.cells.length ? undefined : Math.max(0, layout.top + placementOffsetAt(layout.placement, at) + anchor.inset);
 }
 
 /**
@@ -248,22 +342,32 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
   }, [geometry, request.kind, request.kind === 'flat' ? request.items : request.sections, request.keyForItem,
     request.kind === 'flat' ? request.renderRows === undefined : request.renderSectionRows === undefined]);
   const cellIndex = useMemo(() => indexCells(cells), [cells]);
-  // The one offset pass: each cell at its measured height where it has one, else its declared height. The revision
-  // stands for the in-place Map's contents.
+  const pendingMeasurements = useRef<Map<number, number>>(new Map());
+  const cachedPlacement = useRef<Readonly<{
+    cells: readonly Cell<Item>[];
+    measuredHeights: ReadonlyMap<string, number>;
+    placement: CellPlacement;
+  }> | null>(null);
+  // Persistent block prefix sums: a measured height updates only its 64-cell block and block offsets
+  // instead of probing every cell key in `measuredHeights` and reallocating full-inventory arrays.
   const placement = useMemo<CellPlacement>(() => {
-    const offsets = new Float64Array(cells.length);
-    const heights = new Float64Array(cells.length);
-    let offset = 0;
-    cells.forEach((cell, at) => {
-      const height = measuredHeights.get(cell.key) ?? cell.declaredHeight;
-      offsets[at] = offset;
-      heights[at] = height;
-      offset += height;
-    });
-    return { offsets, heights, total: offset };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the revision invalidates the Map updated in place
+    const previous = cachedPlacement.current;
+    let next: CellPlacement;
+    if (previous !== null && previous.cells === cells && previous.measuredHeights === measuredHeights) {
+      if (pendingMeasurements.current.size > 0) {
+        next = updateCellPlacement(previous.placement, pendingMeasurements.current);
+        pendingMeasurements.current.clear();
+      } else {
+        next = previous.placement;
+      }
+    } else {
+      pendingMeasurements.current.clear();
+      next = buildCellPlacement(cells, measuredHeights);
+    }
+    cachedPlacement.current = { cells, measuredHeights, placement: next };
+    return next;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the revision invalidates incremental measurements
   }, [cells, measuredHeights, measurementRevision]);
-  const { offsets, heights } = placement;
   const totalHeight = placement.total;
   const lastLayout = useRef<PageCollectionLayout<Item> | null>(null);
   const wasPresented = useRef(false);
@@ -307,13 +411,13 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
     reveal: location => {
       const at = cells.findIndex(cell => !cell.header && location.index >= cell.index && location.index < cell.index + cell.count
         && cell.sectionIndex === (location.sectionIndex ?? null));
-      if (at >= 0) position(placement.offsets[at]!);
+      if (at >= 0) position(placementOffsetAt(placement, at));
     },
     scrollToOffset: position,
     scrollToEnd: () => {
       let last = cells.length - 1;
       while (last >= 0 && cells[last]!.header) last -= 1;
-      position(last < 0 ? 0 : placement.offsets[last]!);
+      position(last < 0 ? 0 : placementOffsetAt(placement, last));
     },
     resolvePageTarget: (location, direction) => {
       const viewport = tracker.getVisibleWindow?.();
@@ -325,25 +429,33 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
         && cell.sectionIndex === (location.sectionIndex ?? null));
       const from = cells[fromAt];
       if (from === undefined) return null;
-      const offset = placement.offsets[fromAt]! + direction * height;
+      const offset = placementOffsetAt(placement, fromAt) + direction * height;
       let target: Cell<Item> | undefined;
-      let edge: Cell<Item> | undefined;
       if (direction === 1) {
-        for (let at = 0; at < cells.length; at += 1) {
+        const startAt = lowerBound(cells.length, at => placementOffsetAt(placement, at) >= offset);
+        for (let at = startAt; at < cells.length; at += 1) {
           const cell = cells[at]!;
-          if (cell.header) continue;
-          edge = cell;
-          if (placement.offsets[at]! >= offset) { target = cell; break; }
+          if (!cell.header) { target = cell; break; }
+        }
+        if (target === undefined) {
+          for (let at = cells.length - 1; at >= 0; at -= 1) {
+            const cell = cells[at]!;
+            if (!cell.header) { target = cell; break; }
+          }
         }
       } else {
-        for (let at = cells.length - 1; at >= 0; at -= 1) {
+        const startAt = lowerBound(cells.length, at => placementOffsetAt(placement, at) > offset) - 1;
+        for (let at = Math.min(cells.length - 1, startAt); at >= 0; at -= 1) {
           const cell = cells[at]!;
-          if (cell.header) continue;
-          edge = cell;
-          if (placement.offsets[at]! <= offset) { target = cell; break; }
+          if (!cell.header) { target = cell; break; }
+        }
+        if (target === undefined) {
+          for (let at = 0; at < cells.length; at += 1) {
+            const cell = cells[at]!;
+            if (!cell.header) { target = cell; break; }
+          }
         }
       }
-      target ??= edge;
       if (target === undefined) return null;
       return { index: target.index + Math.min(location.index - from.index, target.count - 1),
         ...(target.sectionIndex === null ? {} : { sectionIndex: target.sectionIndex }) };
@@ -368,12 +480,13 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
     <View key={cell.key} style={cell.gap ? { paddingBottom: cell.gap } : undefined} onLayout={(event: HappierLayoutChangeEvent) => {
       if (!presented) return;
       const height = event.nativeEvent.layout.height;
-      if (height <= 0 || height === heights[at]) return;
+      if (height <= 0 || height === placementHeightAt(placement, at)) return;
       if (!sameMeasuredGeometry(measurements.geometry, geometry)) {
         measurements.geometry = geometry;
         measurements.heights = new Map();
       }
       measurements.heights.set(cell.key, height);
+      pendingMeasurements.current.set(at, height);
       setMeasurementRevision(revision => revision + 1);
     }}>
       {cell.header && request.kind === 'sections'
@@ -391,7 +504,7 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
   );
 
   // The window's cells, from the ordered offsets (`usePageWindow` `nearRange`).
-  const [first, last] = nearRange(cells.length, at => offsets[at]!, at => heights[at]!);
+  const [first, last] = nearRange(cells.length, at => placementOffsetAt(placement, at), at => placementHeightAt(placement, at));
   const inRange = (at: number) => at >= first && at <= last;
   const visit: number[] = [];
   if (first <= last) for (let segment = cellIndex.segmentOf[first]!; segment <= cellIndex.segmentOf[last]!; segment += 1) visit.push(segment);
@@ -408,14 +521,14 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
     const segment = cellIndex.segments[segmentIndex]!;
     const lead = segment.start;
     if (segment.unit === null) {
-      gapTo(cells[lead]!.key, offsets[lead]!);
+      gapTo(cells[lead]!.key, placementOffsetAt(placement, lead));
       content.push(renderCell(lead));
-      renderedEnd = offsets[lead]! + heights[lead]!;
+      renderedEnd = placementOffsetAt(placement, lead) + placementHeightAt(placement, lead);
       continue;
     }
     // A sheet is drawn whenever any of its cells is near: its heading before it, and inside it the windowed cells
     // and their spacers, so the sheet's edges stay at its full extent.
-    gapTo(segment.unit, offsets[lead]!);
+    gapTo(segment.unit, placementOffsetAt(placement, lead));
     const sheetCells: ReactNode[] = [];
     const from = segment.inSheetFrom;
     if (from !== null) {
@@ -423,15 +536,16 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
       for (let at = Math.max(from, first); at <= Math.min(segment.end - 1, last); at += 1) drawnInSheet.push(at);
       for (const at of pinnedCells) if (at >= from && at < segment.end && !inRange(at)) drawnInSheet.push(at);
       drawnInSheet.sort((left, right) => left - right);
-      let cursor = offsets[from]!;
+      let cursor = placementOffsetAt(placement, from);
       for (const at of drawnInSheet) {
         const cell = cells[at]!;
         if (!cell.inSheet) continue;
-        if (offsets[at]! > cursor) sheetCells.push(spacer(`gap:${cell.key}`, offsets[at]! - cursor));
+        const cellOffset = placementOffsetAt(placement, at);
+        if (cellOffset > cursor) sheetCells.push(spacer(`gap:${cell.key}`, cellOffset - cursor));
         sheetCells.push(renderCell(at));
-        cursor = offsets[at]! + heights[at]!;
+        cursor = cellOffset + placementHeightAt(placement, at);
       }
-      const unitEnd = offsets[segment.end - 1]! + heights[segment.end - 1]!;
+      const unitEnd = placementOffsetAt(placement, segment.end - 1) + placementHeightAt(placement, segment.end - 1);
       if (unitEnd > cursor) sheetCells.push(spacer('end', unitEnd - cursor));
     }
     const tail = segment.end - 1;
@@ -443,7 +557,7 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
           : request.renderSectionRows?.(cells[from]!.sectionIndex!, sheetCells)}
       </Fragment>,
     );
-    renderedEnd = offsets[tail]! + heights[tail]!;
+    renderedEnd = placementOffsetAt(placement, tail) + placementHeightAt(placement, tail);
   }
   // A flat list's own sheet (`renderRows`) holds its rows' collection element, beside the sheet's totals.
   const semantics = request.kind === 'flat' && request.renderRows !== undefined ? null : request;

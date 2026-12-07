@@ -148,7 +148,6 @@ function pruneState(
   eligibleKeys: ReadonlySet<HappierListMultiSelectionKey>,
   entityKeysByOccurrenceKey?: ReadonlyMap<HappierListMultiSelectionKey, HappierListMultiSelectionKey>,
 ): Pick<HappierListMultiSelectionState, 'selectedKeys' | 'anchorKey' | 'focusedKey'> {
-  const visible = new Set(visibleOrderedKeys);
   const selectedKeys = new Set<HappierListMultiSelectionKey>();
   for (const key of state.selectedKeys) {
     if (eligibleKeys.has(key)) selectedKeys.add(key);
@@ -156,7 +155,9 @@ function pruneState(
   const anchorKey = state.anchorKey && selectedKeys.has(readEntityKey(state.anchorKey, entityKeysByOccurrenceKey))
     ? state.anchorKey
     : firstSelectedVisibleKey(selectedKeys, visibleOrderedKeys, entityKeysByOccurrenceKey);
-  const focusedKey = state.focusedKey && visible.has(state.focusedKey) && eligibleKeys.has(readEntityKey(state.focusedKey, entityKeysByOccurrenceKey))
+  const focusedKey = state.focusedKey !== null
+    && eligibleKeys.has(readEntityKey(state.focusedKey, entityKeysByOccurrenceKey))
+    && visibleOrderedKeys.includes(state.focusedKey)
     ? state.focusedKey
     : firstSelectedVisibleKey(selectedKeys, visibleOrderedKeys, entityKeysByOccurrenceKey);
   return { selectedKeys, anchorKey, focusedKey };
@@ -625,6 +626,8 @@ export type HappierListMultiSelectionStore = HappierListMultiSelectionActions & 
   /** A row's three facts as one primitive, so a row re-renders only on its own change. */
   getRowSnapshot: (key: HappierListMultiSelectionKey) => string;
   subscribe: (listener: () => void) => () => void;
+  /** Key-scoped subscription: wakes only when this row's snapshot can change. */
+  subscribeRow?: (key: HappierListMultiSelectionKey, listener: () => void) => () => void;
   /**
    * The rows the collection currently shows, in traversal order.
    *
@@ -653,6 +656,22 @@ export type HappierListMultiSelectionRowFlags = Readonly<{
   isFocused: boolean;
 }>;
 
+const ROW_SNAPSHOT_STRINGS = [
+  '0:0:0', '0:0:1', '0:1:0', '0:1:1',
+  '1:0:0', '1:0:1', '1:1:0', '1:1:1',
+] as const;
+
+const PARSED_ROW_SNAPSHOT_FLAGS: Readonly<Record<string, HappierListMultiSelectionRowFlags>> = Object.freeze({
+  '0:0:0': Object.freeze({ isSelectionMode: false, isSelected: false, isFocused: false }),
+  '0:0:1': Object.freeze({ isSelectionMode: false, isSelected: false, isFocused: true }),
+  '0:1:0': Object.freeze({ isSelectionMode: false, isSelected: true, isFocused: false }),
+  '0:1:1': Object.freeze({ isSelectionMode: false, isSelected: true, isFocused: true }),
+  '1:0:0': Object.freeze({ isSelectionMode: true, isSelected: false, isFocused: false }),
+  '1:0:1': Object.freeze({ isSelectionMode: true, isSelected: false, isFocused: true }),
+  '1:1:0': Object.freeze({ isSelectionMode: true, isSelected: true, isFocused: false }),
+  '1:1:1': Object.freeze({ isSelectionMode: true, isSelected: true, isFocused: true }),
+});
+
 /**
  * Decode one row primitive.
  *
@@ -663,6 +682,8 @@ export type HappierListMultiSelectionRowFlags = Readonly<{
 export function parseHappierListMultiSelectionRowSnapshot(
   rowSnapshot: string,
 ): HappierListMultiSelectionRowFlags {
+  const known = PARSED_ROW_SNAPSHOT_FLAGS[rowSnapshot];
+  if (known !== undefined) return known;
   const [modeFlag, selectedFlag, focusedFlag] = rowSnapshot.split(':');
   return {
     isSelectionMode: modeFlag === '1',
@@ -702,28 +723,105 @@ export function createHappierListMultiSelectionStore(
   input: CreateHappierListMultiSelectionStateInput,
 ): HappierListMultiSelectionStore {
   const listeners = new Set<() => void>();
+  const rowListeners = new Map<HappierListMultiSelectionKey, Set<() => void>>();
   let state = createInitialHappierListMultiSelectionState(input);
   let snapshot = toHappierListMultiSelectionSnapshot(state);
 
+  const notifyRowKey = (key: HappierListMultiSelectionKey) => {
+    const keyListeners = rowListeners.get(key);
+    if (!keyListeners) return;
+    for (const listener of keyListeners) listener();
+  };
+
+  const notifyAffectedRows = (
+    previous: HappierListMultiSelectionState,
+    next: HappierListMultiSelectionState,
+  ) => {
+    if (rowListeners.size === 0) return;
+    if (
+      previous.isSelectionMode !== next.isSelectionMode
+      || previous.entityKeysByOccurrenceKey !== next.entityKeysByOccurrenceKey
+    ) {
+      for (const keyListeners of rowListeners.values()) {
+        for (const listener of keyListeners) listener();
+      }
+      return;
+    }
+
+    const notifiedKeys = new Set<HappierListMultiSelectionKey>();
+    const notifyOnce = (key: HappierListMultiSelectionKey | null) => {
+      if (key === null || notifiedKeys.has(key)) return;
+      notifiedKeys.add(key);
+      notifyRowKey(key);
+    };
+
+    if (previous.focusedKey !== next.focusedKey) {
+      notifyOnce(previous.focusedKey);
+      notifyOnce(next.focusedKey);
+    }
+
+    if (previous.selectedKeys !== next.selectedKeys) {
+      const entityMap = next.entityKeysByOccurrenceKey;
+      if (entityMap !== undefined) {
+        for (const [occurrenceKey] of rowListeners) {
+          if (notifiedKeys.has(occurrenceKey)) continue;
+          const entityKey = readEntityKey(occurrenceKey, entityMap);
+          if (previous.selectedKeys.has(entityKey) !== next.selectedKeys.has(entityKey)) {
+            notifyOnce(occurrenceKey);
+          }
+        }
+      } else if (rowListeners.size < previous.selectedKeys.size + next.selectedKeys.size) {
+        for (const [key] of rowListeners) {
+          if (notifiedKeys.has(key)) continue;
+          if (previous.selectedKeys.has(key) !== next.selectedKeys.has(key)) {
+            notifyOnce(key);
+          }
+        }
+      } else {
+        for (const key of previous.selectedKeys) {
+          if (!next.selectedKeys.has(key)) notifyOnce(key);
+        }
+        for (const key of next.selectedKeys) {
+          if (!previous.selectedKeys.has(key)) notifyOnce(key);
+        }
+      }
+    }
+  };
+
   const dispatch = (action: HappierListMultiSelectionAction) => {
-    const nextState = reduceHappierListMultiSelection(state, action);
-    if (nextState === state) return;
+    const previousState = state;
+    const nextState = reduceHappierListMultiSelection(previousState, action);
+    if (nextState === previousState) return;
     state = nextState;
     snapshot = toHappierListMultiSelectionSnapshot(state);
     for (const listener of listeners) listener();
+    notifyAffectedRows(previousState, nextState);
   };
 
   return {
     getSnapshot: () => snapshot,
-    getRowSnapshot: (key) => [
-      state.isSelectionMode ? '1' : '0',
-      state.selectedKeys.has(readEntityKey(key, state.entityKeysByOccurrenceKey)) ? '1' : '0',
-      state.focusedKey === key ? '1' : '0',
-    ].join(':'),
+    getRowSnapshot: (key) => {
+      const bits = (state.isSelectionMode ? 4 : 0)
+        | (state.selectedKeys.has(readEntityKey(key, state.entityKeysByOccurrenceKey)) ? 2 : 0)
+        | (state.focusedKey === key ? 1 : 0);
+      return ROW_SNAPSHOT_STRINGS[bits]!;
+    },
     subscribe: (listener) => {
       listeners.add(listener);
       return () => {
         listeners.delete(listener);
+      };
+    },
+    subscribeRow: (key, listener) => {
+      let bucket = rowListeners.get(key);
+      if (bucket === undefined) {
+        bucket = new Set();
+        rowListeners.set(key, bucket);
+      }
+      bucket.add(listener);
+      return () => {
+        bucket.delete(listener);
+        if (bucket.size === 0) rowListeners.delete(key);
       };
     },
     setVisibleRows: (params) => dispatch({

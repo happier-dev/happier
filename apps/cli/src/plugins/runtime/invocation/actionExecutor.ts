@@ -147,12 +147,47 @@ export type TargetActionCurrentIntentResult = Pick<ActionExecuteResult, 'automat
 
 type TargetActionHostExecutionResult = TargetActionExecutionResult & Pick<ActionExecuteResult, 'automationNotices'>;
 
-function stable(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
-  if (value && typeof value === 'object') {
-    return `{${Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => `${JSON.stringify(key)}:${stable(item)}`).join(',')}}`;
+const frozenStableCache = new WeakMap<object, string>();
+
+function stableWithFrozen(value: unknown): Readonly<{ text: string; frozen: boolean }> {
+  if (value === null || typeof value !== 'object') {
+    return { text: JSON.stringify(value) ?? 'undefined', frozen: true };
   }
-  return JSON.stringify(value) ?? 'undefined';
+  const cached = frozenStableCache.get(value);
+  if (cached !== undefined) {
+    return { text: cached, frozen: true };
+  }
+  const selfFrozen = Object.isFrozen(value);
+  let deeplyFrozen = selfFrozen;
+  let text: string;
+  if (Array.isArray(value)) {
+    const parts = new Array<string>(value.length);
+    for (let index = 0; index < value.length; index += 1) {
+      const child = stableWithFrozen(value[index]);
+      parts[index] = child.text;
+      if (!child.frozen) deeplyFrozen = false;
+    }
+    text = `[${parts.join(',')}]`;
+  } else {
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record).sort((a, b) => a.localeCompare(b));
+    const parts = new Array<string>(keys.length);
+    for (let index = 0; index < keys.length; index += 1) {
+      const key = keys[index]!;
+      const child = stableWithFrozen(record[key]);
+      parts[index] = `${JSON.stringify(key)}:${child.text}`;
+      if (!child.frozen) deeplyFrozen = false;
+    }
+    text = `{${parts.join(',')}}`;
+  }
+  if (deeplyFrozen) {
+    frozenStableCache.set(value, text);
+  }
+  return { text, frozen: deeplyFrozen };
+}
+
+function stable(value: unknown): string {
+  return stableWithFrozen(value).text;
 }
 
 export function fingerprintTargetActionPolicy(action: NormalizedTargetActionPolicy & Readonly<{

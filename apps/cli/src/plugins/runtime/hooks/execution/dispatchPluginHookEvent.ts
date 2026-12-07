@@ -360,6 +360,43 @@ function createAggregateDispatchContext(params: Readonly<{
   };
 }
 
+type IndexedHookDeclaration = Readonly<{
+  pluginId: string;
+  declaration: ResolvedActivationTarget['manifest']['contributes']['hooks'][number];
+}>;
+
+const EMPTY_INDEXED_HOOK_DECLARATIONS: readonly IndexedHookDeclaration[] = Object.freeze([]);
+const indexedHooksByActivationTargets = new WeakMap<
+  readonly ResolvedActivationTarget[],
+  Readonly<{ length: number; byEventId: ReadonlyMap<string, readonly IndexedHookDeclaration[]> }>
+>();
+
+function readIndexedHookDeclarationsForEvent(
+  activationTargets: readonly ResolvedActivationTarget[] | undefined,
+  eventId: string,
+): readonly IndexedHookDeclaration[] {
+  if (!activationTargets || activationTargets.length === 0) return EMPTY_INDEXED_HOOK_DECLARATIONS;
+  let cached = indexedHooksByActivationTargets.get(activationTargets);
+  if (!cached || cached.length !== activationTargets.length) {
+    const byEventId = new Map<string, IndexedHookDeclaration[]>();
+    for (const target of activationTargets) {
+      const hooks = target.manifest.contributes.hooks;
+      for (let index = 0; index < hooks.length; index += 1) {
+        const declaration = hooks[index]!;
+        let bucket = byEventId.get(declaration.on);
+        if (!bucket) {
+          bucket = [];
+          byEventId.set(declaration.on, bucket);
+        }
+        bucket.push({ pluginId: target.pluginId, declaration });
+      }
+    }
+    cached = { length: activationTargets.length, byEventId };
+    indexedHooksByActivationTargets.set(activationTargets, cached);
+  }
+  return cached.byEventId.get(eventId) ?? EMPTY_INDEXED_HOOK_DECLARATIONS;
+}
+
 async function dispatchConcurrentHandler(params: Readonly<{
   handler: ResolvedPluginHookHandler;
   envelope: HookEventEnvelopeV1;
@@ -377,10 +414,14 @@ async function dispatchConcurrentHandler(params: Readonly<{
     const dispatchEnvelope = params.buildHandlerEvent
       ? params.buildHandlerEvent({ handler: params.handler, envelope: params.envelope })
       : params.envelope;
-    const payloadValidation = validatePluginHookPayloadV1({
-      hookId: dispatchEnvelope.eventId,
-      payload: dispatchEnvelope.payload,
-    });
+    // The shared envelope was already validated once at dispatch ingress; only
+    // handler-customized envelopes need re-validation.
+    const payloadValidation = dispatchEnvelope === params.envelope
+      ? { success: true as const }
+      : validatePluginHookPayloadV1({
+          hookId: dispatchEnvelope.eventId,
+          payload: dispatchEnvelope.payload,
+        });
     if (!payloadValidation.success) {
       outcome = buildRejectedOutcome({
         pluginId: params.handler.pluginId,
@@ -504,40 +545,41 @@ export async function dispatchPluginHookEvent(params: Readonly<{
       : {}),
     };
   }
-  const hookActivationDemands = (params.runtimeRegistry.contributes?.activationTargets ?? []).flatMap((target) => (
-    target.manifest.contributes.hooks.flatMap((hook) => (
-      hook.on === envelope.eventId
-      && matchesHookDefinitionFilters(envelope, hook)
-        ? [{ pluginId: target.pluginId, family: 'hooks', localId: hook.id }]
-        : []
-    ))
-  ));
-  await params.runtimeRegistry.activateContributionsOnDemand?.(hookActivationDemands);
+  const candidateDeclarations = readIndexedHookDeclarationsForEvent(
+    params.runtimeRegistry.contributes?.activationTargets,
+    envelope.eventId,
+  );
+  const failureMode = hookDefinition?.failureMode ?? null;
+  const hookActivationDemands: Array<{ pluginId: string; family: 'hooks'; localId: string }> = [];
+  const matchingFailClosedDeclarations: Array<Readonly<{
+    key: string;
+    pluginId: string;
+    hookId: string;
+    executionKind: ResolvedActivationTarget['manifest']['contributes']['hooks'][number]['executionKind'];
+  }>> = [];
+  for (const { pluginId, declaration } of candidateDeclarations) {
+    if (!matchesHookDefinitionFilters(envelope, declaration)) continue;
+    hookActivationDemands.push({ pluginId, family: 'hooks', localId: declaration.id });
+    if (failureMode === 'failClosed') {
+      matchingFailClosedDeclarations.push(Object.freeze({
+        key: buildCurrentHookDeclarationKey(pluginId, declaration.id),
+        pluginId,
+        hookId: declaration.on,
+        executionKind: declaration.executionKind,
+      }));
+    }
+  }
+  if (hookActivationDemands.length > 0) {
+    await params.runtimeRegistry.activateContributionsOnDemand?.(hookActivationDemands);
+  }
   const handlers = params.runtimeRegistry.hookHandlersByHookId.get(envelope.eventId) ?? [];
   const outcomes: DispatchedPluginHookOutcomeV1[] = [];
   let matchedExecutionKind: string | null = null;
   const aggregation = hookDefinition?.aggregation ?? null;
-  const failureMode = hookDefinition?.failureMode ?? null;
   const initialReplacementPayload = payloadValidation.payload;
   let currentReplacementPayload = payloadValidation.payload;
   let replacementFailed = false;
   let interception: DispatchPluginHookEventResultV1['interception'];
-  const matchingCurrentFailClosedDeclarations = failureMode === 'failClosed'
-    ? (params.runtimeRegistry.contributes?.activationTargets ?? []).flatMap((target) => (
-        target.manifest.contributes.hooks.flatMap((declaration) => (
-          declaration.on === envelope.eventId
-          && matchesHookDefinitionFilters(envelope, declaration)
-            ? [Object.freeze({
-                key: buildCurrentHookDeclarationKey(target.pluginId, declaration.id),
-                pluginId: target.pluginId,
-                hookId: declaration.on,
-                executionKind: declaration.executionKind,
-              })]
-            : []
-        ))
-      ))
-    : [];
-  const matchingFailClosedDeclarations = matchingCurrentFailClosedDeclarations;
   const matchingHandlers = handlers.filter((handler) => matchesHookRegistrationFilters(envelope, handler.registration));
   const availableRegistrationKeys = new Set(
     matchingHandlers.flatMap((handler) => (
