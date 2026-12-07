@@ -1,7 +1,7 @@
 import type { ChildProcess } from 'node:child_process';
 import { withProcessOwnerEnvironment } from '@/processes/ownerTag';
 
-import type { DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
+import type { DaemonDatabaseRow, DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 
 import { createManagedChildProcess } from '@/subprocess/supervision/managedChildProcess';
 import { spawnHappyCLI } from '@/utils/spawnHappyCLI';
@@ -62,12 +62,12 @@ export type DaemonDatabaseWorkerLease = Readonly<{
         sql: string,
         values: readonly DaemonDatabaseValue[],
         options: DaemonDatabaseWorkerAllRequestOptions,
-    ): Promise<readonly unknown[]>;
+    ): Promise<readonly DaemonDatabaseRow[]>;
     allWithChanges(
         sql: string,
         values: readonly DaemonDatabaseValue[],
         options: DaemonDatabaseWorkerAllRequestOptions,
-    ): Promise<Readonly<{ rows: readonly unknown[]; changes: DaemonDatabaseValue }>>;
+    ): Promise<Readonly<{ rows: readonly DaemonDatabaseRow[]; changes: DaemonDatabaseValue }>>;
     run(sql: string, values?: readonly DaemonDatabaseValue[], options?: DaemonDatabaseWorkerRequestOptions): Promise<unknown>;
     isRetired(): boolean;
 }>;

@@ -47,7 +47,7 @@ export function createConversationPairingResourceRuntime(
         index: CHANNEL_STATE_INDEX_ID.byKind,
         prefix: [CHANNEL_STATE_RECORD_KIND.connection],
         order: 'asc',
-      }, invalidate);
+      }, () => invalidate());
       return {
         dispose() {
           pairingObservation.dispose();

@@ -68,7 +68,7 @@ const issueResource: PluginDynamicResourceRuntime = {
     observe(invalidate, options) {
         // The Account Collection owner also delivers sharing resets to indexed watchers.
         const { issues, environmentIds, query } = environmentIssueDemand(options);
-        return environmentIds.length ? issues.watch(query, invalidate) : { dispose() {} };
+        return environmentIds.length ? issues.watch(query, () => invalidate()) : { dispose() {} };
     },
 };
 
