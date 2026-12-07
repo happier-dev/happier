@@ -15,9 +15,13 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { resolveBuiltInContributions } from '@/plugins/projection/registry/resolveBuiltInContributions';
 import { resolveExternalSessionSourceFromAgentProjection } from '@/plugins/projection/registry/externalSessionSources';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { resolveExternalSessionIdentityTag } from '@/api/session/external/linking/externalSessionTagLookupCandidates';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createPlainSessionOwnerMetadataEnvelopeV1, resolveExternalSessionsSourceKey, SessionOwnerMetadataV1Schema } from '@happier-dev/protocol';
 import { registerMachineExternalSessionsRpcHandlers } from '@/api/machine/rpcHandlers.externalSessions';
 
 const fixture = vi.hoisted(() => ({ activeServerDir: '', slowPath: '', nowMs: 0,
+    annotatable: null as null | { tag: string; row: ReturnType<typeof createSessionRecordFixture> },
     slowReads: [] as Array<{ startedAtMs: number; completedAtMs: number }>,
     duringOpen: null as ((path: unknown) => Promise<void>) | null,
     cancelDuringAnnotation: null as (() => void) | null, annotationSignalAborted: false }));
@@ -47,8 +51,8 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     } };
 });
 
-// A synthetic plain Account has no linked sessions. Only credential storage
-// and Account HTTP are replaced; ingestion, admission and codecs stay real.
+// A synthetic plain Account. Only credential storage and Account HTTP are
+// replaced; ingestion, admission and codecs stay real.
 vi.mock('@/persistence', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/persistence')>(),
     readSettings: async () => ({ memory: { v: 1, enabledAtMs: 1 } }),
@@ -56,15 +60,20 @@ vi.mock('@/persistence', async (importOriginal) => ({
 }));
 vi.mock('@/api/client/accountEncryptionCurrentness', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/api/client/accountEncryptionCurrentness')>(),
-    fetchAccountEncryptionCurrentnessFromServer: async ({ signal }: { signal?: AbortSignal }) => {
-        fixture.cancelDuringAnnotation?.();
-        if (fixture.cancelDuringAnnotation) fixture.annotationSignalAborted = signal?.aborted === true;
-        return { mode: 'plain' as const };
-    },
+    fetchAccountEncryptionCurrentnessFromServer: async () => ({ mode: 'plain' as const }),
 }));
 vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>(),
-    lookupSessionsByTags: async ({ tags }: { tags: readonly string[] }) => ({ state: 'available' as const, tags, sessions: [] }),
+    lookupSessionsByTags: async ({ tags, signal }: { tags: readonly string[]; signal?: AbortSignal }) => {
+        if (fixture.cancelDuringAnnotation) {
+            fixture.cancelDuringAnnotation();
+            fixture.annotationSignalAborted = signal?.aborted === true;
+            return { state: 'unavailable' as const };
+        }
+        return { state: 'available' as const, tags,
+            sessions: fixture.annotatable && tags.includes(fixture.annotatable.tag) ? [fixture.annotatable.row] : [],
+        };
+    },
 }));
 vi.mock('node:fs', async (importOriginal) => {
     const actual = await importOriginal<typeof import('node:fs')>();
@@ -176,6 +185,31 @@ describe('bundled conversation content search', () => {
                 happyHomeDir: join(root, 'happier'), controller: pluginReloadController,
                 runtimeOptions: { contributes, pluginIds: ['happier.agent.claude'] },
             });
+            const nativeSource = { kind: 'claudeConfig', configDir, projectId: 'zz-recent' } as const;
+            const nativeIdentity = { agentId: 'claude', machineId: 'fixture-machine', remoteSessionId: 'session' } as const;
+            fixture.annotatable = {
+                tag: resolveExternalSessionIdentityTag(nativeIdentity, resolveExternalSessionsSourceKey(nativeSource)),
+                row: {
+                    ...createSessionRecordFixture({ id: 'linked-claude' }), encryptionMode: 'plain',
+                    metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }),
+                    ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(SessionOwnerMetadataV1Schema.parse({
+                        v: 1, workspace: { machineId: nativeIdentity.machineId },
+                        nativeSession: { externalSessionV1: { v: 1, ...nativeIdentity, source: nativeSource,
+                            linkData: { projectId: nativeSource.projectId } } },
+                    })),
+                },
+            };
+            const rpc = new RpcHandlerManager({ scopePrefix: 'fixture-machine', encryptionMode: 'plain' });
+            registration = registerMachineExternalSessionsRpcHandlers({ rpcHandlerManager: rpc });
+            const browse = ExternalSessionsCandidatesListResponseSchema.parse(await rpc.handleRequest({
+                method: 'fixture-machine:daemon.externalSessions.candidates.list', timeoutMs: null,
+                params: { machineId: 'fixture-machine', agentId: 'claude', source: { kind: 'claudeConfig' }, limit: 50 },
+            }));
+            expect(browse).toMatchObject({ ok: true, candidates: expect.arrayContaining([
+                expect.objectContaining({ remoteSessionId: 'session', linkedSessionId: 'linked-claude' }),
+            ]) });
+            if (browse.ok) for (const candidate of browse.candidates) expect(candidate).not.toHaveProperty('resolvedSource');
+            fixture.annotatable = null;
             const result = await executeExternalSessionCandidatesListAction({
                 // The production source resolver must honor the invocation's
                 // configured native home even when the request omits configDir.
@@ -192,8 +226,6 @@ describe('bundled conversation content search', () => {
             const nulPath = join(configDir, 'projects', 'zz-recent', 'nul.jsonl');
             await writeFile(nulPath, '\0\n' + JSON.stringify({ type: 'assistant', uuid: 'nul-body', parentUuid: null,
                 message: { role: 'assistant', content: [{ type: 'text', text: 'test-r101 traced all 23' }] } }) + '\n');
-            const rpc = new RpcHandlerManager({ scopePrefix: 'fixture-machine', encryptionMode: 'plain' });
-            registration = registerMachineExternalSessionsRpcHandlers({ rpcHandlerManager: rpc });
             const nulResult = ExternalSessionsCandidatesListResponseSchema.parse(await rpc.handleRequest({
                 method: 'fixture-machine:daemon.externalSessions.candidates.list', timeoutMs: null,
                 params: { machineId: 'fixture-machine', agentId: 'claude', source: { kind: 'claudeConfig' },
@@ -349,6 +381,7 @@ describe('bundled conversation content search', () => {
             expect([...opened.values()].filter(count => count >= 2).length).toBeGreaterThanOrEqual(3);
         } finally {
             fixture.duringOpen = null;
+            fixture.annotatable = null;
             fixture.slowPath = '';
             fixture.cancelDuringAnnotation = null;
             fixture.annotationSignalAborted = false;

@@ -22,6 +22,7 @@ export type IndexedExternalSessionCandidate = ExternalSessionCandidateV1 & Reado
   /** Private Agent checkpoint consumed and persisted only by candidateQuery. */
   candidateIndexState?: AgentExternalSessionCandidateIndexState;
   logFacts?: AgentExternalSessionCandidate['logFacts'];
+  resolvedSource?: AgentExternalSessionCandidate['resolvedSource'];
 }>;
 
 type LocalHistoryRequest<T> = Omit<T, 'source' | 'signal' | 'managedEndpointRead' | 'managedEndpointDelete' | 'exec' | 'ripgrep' | 'logger' | 'readAccountSettings'> &

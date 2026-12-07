@@ -126,17 +126,19 @@ describe('Claude native External Sessions contribution', () => {
         await symlink(join(await realpath(configDir), 'projects', 'project-b'), linkedDirectory, 'junction');
         const history = createClaudeExternalSessionsContribution({ env: { HOME: configDir } }).localHistory;
         if (!history?.findCandidates) throw new Error('Claude exact Storage path lookup is unavailable');
-        const request = { ...invocation(), source: { kind: 'claudeConfig', configDir, projectId: 'project-a' } };
+        const request = { ...invocation(), source: { kind: 'claudeConfig', configDir } };
         const { size, mtimeMs } = await stat(file);
         const { directoryReads, opens } = fsBoundary;
 
         const expected = {
             ok: true, value: { candidates: [{ remoteSessionId: 'session-a', linkData: { projectId: 'project-a' },
+                resolvedSource: { ...request.source, projectId: 'project-a' },
                 updatedAtMs: Math.trunc(mtimeMs), logFacts: { sizeBytes: size, primaryPath: physicalFile, relatedPaths: [folder] } }] },
         };
         await expect(history.findCandidates({ ...request, paths: [child] })).resolves.toEqual(expected);
-        await expect(history.findCandidates({ ...request, paths: [physicalFile, child, foreignFile] })).resolves.toEqual(expected);
-        await expect(history.findCandidates({ ...request, paths: [
+        const scopedRequest = { ...request, source: { ...request.source, projectId: 'project-a' } };
+        await expect(history.findCandidates({ ...scopedRequest, paths: [physicalFile, child, foreignFile] })).resolves.toEqual(expected);
+        await expect(history.findCandidates({ ...scopedRequest, paths: [
             join(folder, 'subagents', 'gone.jsonl'), join(linkedDirectory, 'session-a.jsonl'), foreignFile,
         ] })).resolves.toEqual({
             ok: true, value: { candidates: [] },

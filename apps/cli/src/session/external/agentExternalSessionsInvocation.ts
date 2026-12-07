@@ -51,6 +51,7 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { run as runPackagedRipgrep } from '@/integrations/ripgrep';
 import { logger } from '@/ui/logger';
+import { preservesExternalSessionSourceIdentity } from './sourceIdentity';
 
 import {
     serializeManagedServiceEndpointReadRequestHeaders,
@@ -446,11 +447,11 @@ function parseCandidateDisplay(record: StrictRecord): Pick<AgentExternalSessionC
     };
 }
 
-function parseCandidate(value: unknown): AgentExternalSessionCandidate | null {
+function parseCandidate(value: unknown, admittedSource: AgentExternalSessionSource): AgentExternalSessionCandidate | null {
     const record = readStrictRecord(
         value,
         ['remoteSessionId', 'updatedAtMs'],
-        ['title', 'cwd', 'messageCount', 'createdAtMs', 'archived', 'thread', 'linkData', 'candidateIndexState', 'match', 'logFacts'],
+        ['title', 'cwd', 'messageCount', 'createdAtMs', 'archived', 'thread', 'linkData', 'resolvedSource', 'candidateIndexState', 'match', 'logFacts'],
     );
     if (!record) return null;
     const remoteSessionId = parseRemoteSessionId(record.remoteSessionId);
@@ -463,6 +464,7 @@ function parseCandidate(value: unknown): AgentExternalSessionCandidate | null {
         : ExternalSessionCandidateThreadV1Schema.safeParse(record.thread);
     const thread = parsedThread === undefined ? undefined : parsedThread.success ? parsedThread.data : null;
     const linkData = record.linkData === undefined ? undefined : parseLinkData(record.linkData);
+    const resolvedSource = record.resolvedSource === undefined ? undefined : parseSource(record.resolvedSource);
     const candidateIndexState = record.candidateIndexState === undefined
         ? undefined
         : parseLinkData(record.candidateIndexState);
@@ -477,6 +479,8 @@ function parseCandidate(value: unknown): AgentExternalSessionCandidate | null {
         || archived === null
         || thread === null
         || linkData === null
+        || resolvedSource === null
+        || (resolvedSource !== undefined && !preservesExternalSessionSourceIdentity(admittedSource, resolvedSource))
         || candidateIndexState === null
         || match === null
         || logFacts === null
@@ -491,6 +495,7 @@ function parseCandidate(value: unknown): AgentExternalSessionCandidate | null {
         ...(archived === undefined ? {} : { archived }),
         ...(thread === undefined ? {} : { thread }),
         ...(linkData === undefined ? {} : { linkData }),
+        ...(resolvedSource === undefined ? {} : { resolvedSource }),
         ...(candidateIndexState === undefined ? {} : { candidateIndexState }),
         ...(match === undefined ? {} : { match }),
         ...(logFacts === undefined ? {} : { logFacts }),
@@ -721,7 +726,7 @@ function parseListCandidatesValue(
 ): AgentExternalSessionsListCandidatesResult | null {
     const record = readStrictRecord(value, ['candidates', 'nextCursor'], ['searchIncomplete', 'contentCoverage']);
     if (!record || !Array.isArray(record.candidates) || record.candidates.length > maxItems) return null;
-    const candidates = record.candidates.map(parseCandidate);
+    const candidates = record.candidates.map(candidate => parseCandidate(candidate, scope.source));
     if (candidates.some((candidate) => candidate === null)) return null;
     const nextCursor = record.nextCursor === null
         ? null
@@ -1332,7 +1337,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
                     if (!record || !Array.isArray(record.candidates)) return null;
                     const candidates: AgentExternalSessionCandidate[] = [];
                     for (const rawCandidate of record.candidates) {
-                        const candidate = parseCandidate(rawCandidate);
+                        const candidate = parseCandidate(rawCandidate, request.source);
                         if (!candidate) return null;
                         candidates.push(candidate);
                     }
@@ -1547,7 +1552,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
                 || request.candidates.length > EXTERNAL_SESSIONS_CANDIDATE_PAGE_MAX_ITEMS) return invalidRequest();
             const candidates: AgentExternalSessionCandidate[] = [];
             for (const value of request.candidates) {
-                const candidate = parseCandidate(value);
+                const candidate = parseCandidate(value, source);
                 if (!candidate) return invalidRequest();
                 candidates.push(candidate);
             }

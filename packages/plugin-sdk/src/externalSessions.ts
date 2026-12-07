@@ -255,6 +255,8 @@ export type AgentExternalSessionCandidate = Readonly<{
     archived?: boolean;
     thread?: AgentExternalSessionCandidateThread;
     linkData?: AgentExternalSessionLinkData;
+    /** Private candidate-specific source refinement within the admitted source. */
+    resolvedSource?: AgentExternalSessionSource;
     /** Private machine-local facts requested only by the Local History inventory. */
     logFacts?: Readonly<{
         sizeBytes: number | null;

@@ -2486,8 +2486,11 @@ source admission fails.
 
 Claude's metadata reader keeps title and native working-directory interpretation
 in the plugin and resumes from the host's persisted per-row checkpoints.
-The same scan publishes candidate `cwd` for browse linking; unchanged checkpoints
-need no additional transcript read. Older title-only checkpoints are re-derived
+The same scan publishes candidate `cwd` for browse linking and supplies the
+project-qualified source privately for the batched linked/imported lookup. The
+host validates that the source refines the admitted source and omits the private
+field from Browse responses. Unchanged checkpoints need no additional transcript
+read. Older title-only checkpoints are re-derived
 once to establish working-directory knowledge. Concurrent reads share
 only in-flight JSONL pages for the same path, file identity and byte offset;
 each invocation applies its own prompt interpretation and title precedence.

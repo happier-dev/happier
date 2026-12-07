@@ -233,7 +233,7 @@ function mapCandidate(candidate: Readonly<{
     candidateIndexState?: AgentExternalSessionCandidate['candidateIndexState'];
     match?: AgentExternalSessionCandidate['match'];
     logFacts?: AgentExternalSessionCandidate['logFacts'];
-}>): AgentExternalSessionCandidate {
+}>, source: AgentExternalSessionSource): AgentExternalSessionCandidate {
     const details = isPlainObject(candidate.details) ? candidate.details : null;
     const projectId = typeof details?.projectId === 'string' ? details.projectId : null;
     return {
@@ -246,7 +246,7 @@ function mapCandidate(candidate: Readonly<{
         ...(candidate.archived !== undefined ? { archived: candidate.archived } : {}),
         ...(candidate.match ? { match: candidate.match } : {}),
         ...(candidate.logFacts ? { logFacts: candidate.logFacts } : {}),
-        ...(projectId ? { linkData: { projectId } } : {}),
+        ...(projectId ? { linkData: { projectId }, resolvedSource: { ...source, projectId } } : {}),
         ...(candidate.candidateIndexState === undefined
             ? {}
             : { candidateIndexState: candidate.candidateIndexState }),
@@ -410,7 +410,8 @@ function createClaudeLocalHistory(readEnv: () => NodeJS.ProcessEnv): AgentLocalH
                         if (!physicalPath || relative(path, physicalPath) !== ''
                             || !isCanonicalAbsolutePathInsideRoot(companion, physicalPath)) continue;
                     }
-                    candidates.set(key, { remoteSessionId, linkData: { projectId }, updatedAtMs: Math.trunc(stats.mtimeMs),
+                    candidates.set(key, { remoteSessionId, linkData: { projectId },
+                        resolvedSource: { ...validation.value.publicSource, projectId }, updatedAtMs: Math.trunc(stats.mtimeMs),
                         logFacts: { primaryPath: filePath, sizeBytes: stats.size, relatedPaths: [companion] } });
                 }
                 return invocationFailure(request) ?? ok({ candidates: [...candidates.values()] });
@@ -559,8 +560,10 @@ export function createClaudeExternalSessionsContribution(params: Readonly<{
                 reader = await import('./candidates.js');
                 const beforeRead = invocationFailure(request);
                 if (beforeRead) return beforeRead;
+                const mapListedCandidate = (candidate: import('./candidates.js').ClaudeExternalSessionCandidate) =>
+                    mapCandidate(candidate, validation.value.publicSource);
                 const countCandidateBytes = createExternalSessionCandidateArrayByteCounter(
-                    (candidate: import('./candidates.js').ClaudeExternalSessionCandidate) => serializedByteLength(mapCandidate(candidate)),
+                    (candidate: import('./candidates.js').ClaudeExternalSessionCandidate) => serializedByteLength(mapListedCandidate(candidate)),
                 );
                 const listed = await reader.listClaudeExternalSessionCandidates({
                     source: validation.value.legacySource,
@@ -606,7 +609,7 @@ export function createClaudeExternalSessionsContribution(params: Readonly<{
                 const after = invocationFailure(request);
                 if (after) return after;
                 return ok({
-                    candidates: listed.candidates.map(mapCandidate),
+                    candidates: listed.candidates.map(mapListedCandidate),
                     nextCursor: listed.nextCursor,
                     ...(listed.searchIncomplete !== undefined ? { searchIncomplete: listed.searchIncomplete } : {}),
                     ...(listed.contentCoverage !== undefined ? { contentCoverage: listed.contentCoverage } : {}),
