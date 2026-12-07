@@ -117,7 +117,8 @@ export const composeCatalogRegistryAdapterV1: RegistryFormatAdapterV1 = {
         payload: { kind: 'app', state: 'needs_review', ref, diagnostics }, fetchedAt };
     }
     const summary = appCatalogSummaryV1(req.source, req.itemId, entry, undefined, location);
-    const normalized = normalizeComposeTemplateV1({ document: selected.document,
+    const reviewSource = req.appMappingCorrection ?? { document: selected.document };
+    const normalized = normalizeComposeTemplateV1({ document: reviewSource.document,
       title: summary.title,
       ...(ctx.appTemplateHints?.domainHealthChecks ? { domainHealthChecks: ctx.appTemplateHints.domainHealthChecks } : {}),
       ...(typeof entry.slogan === 'string' ? { description: entry.slogan } : {}),
@@ -131,7 +132,7 @@ export const composeCatalogRegistryAdapterV1: RegistryFormatAdapterV1 = {
     return { summary: { ...summary, version,
       ...(diagnostics.length ? { problem: { code: 'needs_review' as const, diagnostics } } : {}) },
       payload: normalized.state === 'needs_review' || diagnostics.length > 0
-        ? { kind: 'app', state: 'needs_review', ref, diagnostics }
+        ? { kind: 'app', state: 'needs_review', ref, diagnostics, reviewSource }
         : { kind: 'app', state: 'ready', app: normalized.app, ref }, fetchedAt: selected.fetchedAt };
     });
   },

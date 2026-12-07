@@ -400,7 +400,7 @@ export type WidgetsActionResultById = {
         dashboard?: undefined | {
             name: string;
             ownerAccountId: string;
-            access: 'admin' | 'edit' | 'owner' | 'view';
+            access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
         };
     };
     readonly "widgets.item.add": ActionDtoShape_4612a56b55d9f361;

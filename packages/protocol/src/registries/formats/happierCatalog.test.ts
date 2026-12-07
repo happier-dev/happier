@@ -5,7 +5,7 @@ import { createRegistryHostV1 } from '../registryHostV1.js';
 import { RegistryItemV1Schema } from '../registryItemsV1.js';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../registryActionsV1.js';
 import type { RegistrySourceDescriptorV1 } from '../registrySourcesV1.js';
-import { HAPPIER_PICKS_SOURCE_ID, listRegistrySourcesV1 } from '../registrySourcesV1.js';
+import { HAPPIER_COMMUNITY_SOURCE_ID, HAPPIER_PICKS_SOURCE_ID, listRegistrySourcesV1 } from '../registrySourcesV1.js';
 import { createPluginRegistrySourceDescriptorV1 } from '../registryPluginSourcesV1.js';
 import { readPromptLibraryCatalogRecordV1, updatePromptLibraryRegistrySourcesV1, type PromptLibraryStackActionPortV1 } from '../../prompts/library/promptLibraryCatalogV1.js';
 import { StoredPromptLibraryRecordV1Schema } from '../../prompts/library/promptLibraryRowsV1.js';
@@ -277,4 +277,29 @@ it('lists and reads the shipped starter catalog through its advertised remote re
   expect(pages[0]?.items).toContainEqual(expect.objectContaining({ itemId: 'static-website' }));
   const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(await host.execute('registries.items.read', { kind: 'starter', sourceId: source.id, itemId: 'static-website' }));
   expect(item.payload).toMatchObject({ kind: 'starter', starter: { title: expect.any(String) } });
+});
+
+describe('Community Index detail', () => {
+  it.each([undefined, '1.0.0'])('opens %s in one version request', async version => {
+    const source = listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: [] }, pluginSources: [] })
+      .find(entry => entry.id === HAPPIER_COMMUNITY_SOURCE_ID)!;
+    const path = '/v1/community-index/listings/paper/versions';
+    const reads: string[] = [];
+    const selected = version ?? '2.0.0';
+    const item = { fetchedAt: 1, summary: { sourceId: source.id, kind: 'designTemplate', itemId: 'paper',
+      title: 'Paper', version: selected }, payload: { kind: 'designTemplate', version: selected, contentBase64: 'e30=' } };
+    const host = createRegistryHostV1({ host: 'web', readSources: async () => [source], http: {
+      async getJson(url) {
+        const pathname = new URL(url).pathname;
+        reads.push(pathname);
+        return pathname === (version ? `${path}/${version}` : path)
+          ? { ok: true, value: item, fetchedAt: 1 } : { ok: false, status: { state: 'not_found' } };
+      },
+      async getText() { throw new Error('Unexpected text read'); },
+      async getBytes() { throw new Error('Unexpected byte read'); },
+    }, daemonFetch: async () => { throw new Error('Unexpected daemon read'); } });
+    const result = await host.execute('registries.items.read', { kind: 'designTemplate', sourceId: source.id, itemId: 'paper', version });
+    expect(result).toMatchObject({ item });
+    expect(reads).toEqual([version ? `${path}/${version}` : path]);
+  });
 });

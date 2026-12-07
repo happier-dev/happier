@@ -8,7 +8,7 @@ import { ProjectSourcePublicationPatchV1Schema } from '../projects/sources/proje
 
 import { PrincipalRefV1Schema } from '../teams/principal.js';
 import { AccountEncryptionModeSchema } from '../features/payload/capabilities/encryptionCapabilities.js';
-import { ResourceAccessLevelV1Schema, ResourceCallerAccessV1Schema, ResourceAccessGrantRowV1Schema,
+import { ResourceAccessLevelV1Schema, ResourceCallerAccessV1Schema, ResourceContributedAccessLevelV1Schema, ResourceAccessGrantRowV1Schema,
   ResourceRecipientKeyEnvelopeInputV1Schema, ResourceRecipientCensusRowV1Schema,
   ResourceRecipientKeyEnvelopeCommitResponseV1Schema, ResourceRecipientKeyEnvelopeCommitInputV1Schema,
   ResourceAccessRecipientCensusV1Schema, resourceRecipientAccountIdsAreUnique, ResourceTeamShareScopeV1Schema } from '../teams/resourceGrantAccessV1.js';
@@ -72,6 +72,8 @@ const ArtifactAccessGrantsSnapshotV1Schema = lazyZodSchema(() => z.strictObject(
   grants: z.array(ArtifactAccessGrantRowV1Schema),
 }));
 export const ArtifactAccessGrantsListResponseV1Schema = lazyZodSchema(() => z.extend(ArtifactAccessGrantsSnapshotV1Schema, {
+  /** Strongest access held by another Account through the folder path, with no identities. */
+  inheritedAudienceAccess: z.optional(ResourceContributedAccessLevelV1Schema),
   /** Present only for a requested audience review; effective Team/Group access is resolved by the owner. */
   missingAudience: z.optional(z.array(PrincipalRefV1Schema)),
   /**
@@ -177,7 +179,6 @@ export type ArtifactHttpLockedListItemV1 = z.infer<typeof ArtifactHttpLockedList
 export const ArtifactCreateHttpResponseV1Schema = lazyZodSchema(() => z.extend(ArtifactHttpReadV1Schema, {
   created: z.optional(z.boolean()),
 }));
-
 
 /** V1 selected read: one result for every requested identity, in request order. */
 export const ArtifactReadBatchInputV1Schema = lazyZodSchema(() => z.strictObject({

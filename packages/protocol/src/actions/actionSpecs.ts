@@ -260,6 +260,7 @@ import {
   RUNTIME_ACTION_SPECS,
 } from './specs/index.js';
 import { HOME_GOVERNANCE_ACTION_SPECS } from './specs/home.js';
+import { COMMUNITY_INDEX_ACTION_SPECS_V1 } from './specs/communityIndex.js';
 import { ACCOUNT_PROFILE_ACTION_SPECS_V1 } from './specs/accountProfile.js';
 import { HOME_IDENTITY_ACTION_SPECS } from './specs/homeIdentity.js';
 import { SESSION_ORGANIZATION_RESOURCE_ACTION_SPECS } from './specs/sessionOrganization.js';
@@ -501,6 +502,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_FAMILIES: readonly (
   | (typeof USAGE_ACTION_SPECS)[number]
   | (typeof USAGE_COACH_ACTION_SPECS)[number]
   | (typeof HOME_GOVERNANCE_ACTION_SPECS)[number]
+  | (typeof COMMUNITY_INDEX_ACTION_SPECS_V1)[number]
   | (typeof ACCOUNT_PROFILE_ACTION_SPECS_V1)[number]
   | (typeof FRIENDS_ACTION_SPECS)[number]
   | (typeof ACCOUNT_LIFECYCLE_ACTION_SPECS)[number]
@@ -560,6 +562,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_FAMILIES: readonly (
   ...USAGE_ACTION_SPECS,
   ...USAGE_COACH_ACTION_SPECS,
   ...HOME_GOVERNANCE_ACTION_SPECS,
+  ...COMMUNITY_INDEX_ACTION_SPECS_V1,
   ...ACCOUNT_PROFILE_ACTION_SPECS_V1,
   ...FRIENDS_ACTION_SPECS,
   ...ACCOUNT_LIFECYCLE_ACTION_SPECS,

@@ -532,6 +532,8 @@
 | `./actions` | `CollectionSpaceMembershipActionResultById` | type | any |
 | `./actions` | `CommandPaletteActionInputById` | type | any |
 | `./actions` | `CommandPaletteActionResultById` | type | any |
+| `./actions` | `CommunityIndexActionInputById` | type | any |
+| `./actions` | `CommunityIndexActionResultById` | type | any |
 | `./actions` | `CompanionControlsActionInputById` | type | any |
 | `./actions` | `CompanionControlsActionResultById` | type | any |
 | `./actions` | `ComposerIngressActionInputById` | type | any |

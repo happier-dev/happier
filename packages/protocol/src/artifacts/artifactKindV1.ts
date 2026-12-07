@@ -19,6 +19,7 @@ export const PROMPT_DOC_ARTIFACT_KIND_V2 = 'prompt_doc.v2';
 export const PROMPT_BUNDLE_ARTIFACT_KIND_V2 = 'prompt_bundle.v2';
 export const WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 = 'workflow-definition.v1';
 export const THEME_PROFILE_ARTIFACT_KIND_V1 = 'theme_profile.v1';
+export const ASSET_PACK_ARTIFACT_KIND_V1 = 'asset_pack.v1';
 export const APPROVAL_PROFILE_ARTIFACT_KIND_V1 = 'approval-profile.v1';
 export { SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '../approvals/approvalArtifactKindV1.js';
 export const REVIEW_ARTIFACT_KIND_V1 = 'review.v1';
@@ -37,11 +38,11 @@ export type ArtifactContentDeliveryPolicyV1 = Readonly<{
   bodyPreviewAllowed: boolean;
 }>;
 
-/** Private theme bodies use addressed delivery; replay-bearing approval bodies have no excerpt. */
+/** Private binary and theme bodies use addressed delivery; approval bodies have no excerpt. */
 export function getArtifactContentDeliveryPolicyV1(kind: unknown): ArtifactContentDeliveryPolicyV1 {
-  const privateTheme = kind === THEME_PROFILE_ARTIFACT_KIND_V1 || kind === REVIEW_ARTIFACT_KIND_V1;
-  return { legacySocketPublication: !privateTheme,
-    bodyPreviewAllowed: !privateTheme && !isApprovalArtifactKindV1(kind) && !isDesignArtifactKindV1(kind)
+  const addressedDelivery = kind === THEME_PROFILE_ARTIFACT_KIND_V1 || kind === REVIEW_ARTIFACT_KIND_V1 || kind === ASSET_PACK_ARTIFACT_KIND_V1;
+  return { legacySocketPublication: !addressedDelivery,
+    bodyPreviewAllowed: !addressedDelivery && !isApprovalArtifactKindV1(kind) && !isDesignArtifactKindV1(kind)
       && kind !== ANALYTICS_VIEW_ARTIFACT_KIND_V1 };
 }
 

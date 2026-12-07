@@ -2,10 +2,17 @@ import { describe, expect, it } from 'vitest';
 import { encodeBase64 } from '../crypto/base64.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
 import { ArtifactRecipientKeyEnvelopeInputV1Schema, ArtifactRecipientKeyEnvelopeCommitInputV1Schema } from '../artifacts/artifactAccessV1.js';
-import { ResourceAccessGrantRowV1Schema, ResourceRecipientKeyEnvelopeInputV1Schema,
+import { hasResourceAccessLevelV1, ResourceAccessGrantRowV1Schema, ResourceRecipientKeyEnvelopeInputV1Schema,
   ResourceRecipientKeyEnvelopeCommitInputV1Schema } from './resourceGrantAccessV1.js';
 
 describe('shared resource grant and envelope contracts', () => {
+  it('allows comment access to post and keeps edit authority above it', () => {
+    expect(hasResourceAccessLevelV1('comment', 'comment')).toBe(true);
+    expect(hasResourceAccessLevelV1('comment', 'edit')).toBe(false);
+    expect(hasResourceAccessLevelV1('view', 'comment')).toBe(false);
+    expect(hasResourceAccessLevelV1('edit', 'comment')).toBe(true);
+    expect(hasResourceAccessLevelV1(null, 'view')).toBe(false);
+  });
   it('keeps Artifact provenance as a closed extension of the common content envelope', () => {
     const content = ResourceRecipientKeyEnvelopeInputV1Schema.parse({
       recipientAccountId: 'recipient', encryptedDataKey: encodeBase64(new Uint8Array(105)),

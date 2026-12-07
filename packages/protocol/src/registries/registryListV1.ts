@@ -15,6 +15,8 @@ export const RegistrySourceStatusV1Schema = lazyZodSchema(() => z.discriminatedU
   z.strictObject({ state: z.literal('rate_limited'), retryAt: z.optional(z.number().check(z.int(), z.nonnegative())) }),
   z.strictObject({ state: z.literal('auth_failed'), machineNpmProfileAdmission: z.optional(MachineNpmProfileAdmissionRefusalV1Schema) }),
   z.strictObject({ state: z.literal('invalid_source'), themeIssue: z.optional(RegistryThemeIssueV1Schema) }),
+  z.strictObject({ state: z.literal('restricted'), reason: z.string() }),
+  z.strictObject({ state: z.literal('not_found') }),
   ...(['unreachable', 'needs_machine'] as const).map(state => z.strictObject({ state: z.literal(state) })),
   z.strictObject({ state: z.literal('newer_format'), found: z.string() }),
 ]));

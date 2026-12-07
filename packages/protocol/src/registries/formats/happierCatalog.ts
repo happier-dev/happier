@@ -15,11 +15,32 @@ import { chromeWebStoreRegistryAdapterV1 } from './chromeWebStore.js';
 import { RegistryStarterCatalogV1Schema } from '../registryStarterV1.js';
 import { listHappierStarterCatalogV1, readHappierStarterCatalogItemV1, parseStarterCatalogV1 } from './happierStarterCatalog.js';
 import type { RegistryBrowserExtensionCatalogEntryV1 } from '../registryBrowserExtensionV1.js';
+import { CommunityIndexListingV1Schema } from '../communityIndexV1.js';
+import { communityIndexListingUrlV1, communityIndexVersionUrlV1, isCommunityIndexCatalogUrlV1 } from '../communityIndexReadV1.js';
+import { bindHappierCatalogItemV1, isHappierCatalogV1Envelope, listHappierCatalogV1, parseHappierCatalogV1,
+  readInlineHappierCatalogItemV1 } from '../happierCatalogV1.js';
+
+async function acquireCatalog(ctx: RegistryFetchContextV1, source: RegistrySourceV1) {
+  const response = await ctx.http.getJson(source.url, { source });
+  if (!response.ok) throw new RegistryFetchErrorV1(response.status);
+  return response;
+}
+
+async function readCommunityListingSummary(ctx: RegistryFetchContextV1, source: RegistrySourceV1, itemId: string) {
+  const response = await ctx.http.getJson(communityIndexListingUrlV1(source.url, itemId), { source });
+  if (!response.ok) throw new RegistryFetchErrorV1(response.status);
+  const listing = CommunityIndexListingV1Schema.safeParse(response.value);
+  if (!listing.success || listing.data.summary.itemId !== itemId) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+  return listing.data.summary;
+}
+
+function hasCatalogField(value: unknown, key: string): boolean {
+  return typeof value === 'object' && value !== null && Object.hasOwn(value, key);
+}
 
 async function readCatalog(ctx: RegistryFetchContextV1, source: RegistrySourceV1,
   pinned?: Readonly<{ pluginId: string; version: string }>, acquired?: Readonly<{ value: unknown; fetchedAt: number }>) {
-  const response = acquired ? { ok: true as const, ...acquired } : await ctx.http.getJson(source.url, { source });
-  if (!response.ok) throw new RegistryFetchErrorV1(response.status);
+  const response = acquired ?? await acquireCatalog(ctx, source);
   let catalog;
   try { catalog = parseMarketplaceIndexSourceSnapshotV1(response.value); }
   catch { throw new RegistryFetchErrorV1({ state: 'invalid_source' }); }
@@ -33,10 +54,21 @@ export const happierCatalogRegistryAdapterV1: RegistryFormatAdapterV1 = {
   async detect(ctx, url) {
     const response = await ctx.http.getJson(url);
     if (!response.ok) return null;
-    const apps = HappierAppCatalogV1Schema.safeParse(response.value);
-    if (apps.success) return { format: 'happier-catalog', kinds: ['app'], title: new URL(url).hostname, itemCount: apps.data.apps.length };
-    const starters = RegistryStarterCatalogV1Schema.safeParse(response.value);
-    if (starters.success) return { format: 'happier-catalog', kinds: ['starter'], title: new URL(url).hostname, itemCount: starters.data.starters.length };
+    if (isHappierCatalogV1Envelope(response.value)) {
+      try {
+        const catalog = parseHappierCatalogV1(response.value);
+        const kinds = [...new Set(catalog.items.map(item => item.summary.kind))];
+        return { format: 'happier-catalog', kinds, title: new URL(url).hostname, itemCount: catalog.items.length };
+      } catch { return null; }
+    }
+    if (hasCatalogField(response.value, 'apps')) {
+      const apps = HappierAppCatalogV1Schema.safeParse(response.value);
+      return apps.success ? { format: 'happier-catalog', kinds: ['app'], title: new URL(url).hostname, itemCount: apps.data.apps.length } : null;
+    }
+    if (hasCatalogField(response.value, 'starters')) {
+      const starters = RegistryStarterCatalogV1Schema.safeParse(response.value);
+      return starters.success ? { format: 'happier-catalog', kinds: ['starter'], title: new URL(url).hostname, itemCount: starters.data.starters.length } : null;
+    }
     let catalog;
     try { catalog = parseMarketplaceIndexSourceSnapshotV1(response.value); }
     catch { return null; }
@@ -55,19 +87,18 @@ export const happierCatalogRegistryAdapterV1: RegistryFormatAdapterV1 = {
   },
   async list(ctx, req) {
     try {
-      if (req.kind === 'starter') {
-        const response = await ctx.http.getJson(req.source.url, { source: req.source });
-        if (!response.ok) throw new RegistryFetchErrorV1(response.status);
-        return listHappierStarterCatalogV1({ sourceId: req.source.id, catalog: parseStarterCatalogV1(response.value),
-          fetchedAt: response.fetchedAt, query: req.query });
+      const acquired = await acquireCatalog(ctx, req.source);
+      if (isHappierCatalogV1Envelope(acquired.value)) {
+        return listHappierCatalogV1(parseHappierCatalogV1(acquired.value), { ...req, sourceId: req.source.id, fetchedAt: acquired.fetchedAt });
       }
-      let acquired: Readonly<{ value: unknown; fetchedAt: number }> | undefined;
-      if (req.kind === 'app') {
-        const response = await ctx.http.getJson(req.source.url, { source: req.source });
-        if (!response.ok) throw new RegistryFetchErrorV1(response.status);
-        const parsed = HappierAppCatalogV1Schema.safeParse(response.value);
-        if (parsed.success) return listHappierAppCatalogV1({ sourceId: req.source.id, catalog: parsed.data, fetchedAt: response.fetchedAt, query: req.query });
-        acquired = response;
+      if (req.kind === 'starter') {
+        return listHappierStarterCatalogV1({ sourceId: req.source.id, catalog: parseStarterCatalogV1(acquired.value),
+          fetchedAt: acquired.fetchedAt, query: req.query });
+      }
+      if (req.kind === 'app' && hasCatalogField(acquired.value, 'apps')) {
+        const parsed = HappierAppCatalogV1Schema.safeParse(acquired.value);
+        if (!parsed.success) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+        return listHappierAppCatalogV1({ sourceId: req.source.id, catalog: parsed.data, fetchedAt: acquired.fetchedAt, query: req.query });
       }
       const { catalog, fetchedAt } = await readCatalog(ctx, req.source, undefined, acquired);
       const query = (req.query ?? '').trim().toLocaleLowerCase();
@@ -105,20 +136,24 @@ export const happierCatalogRegistryAdapterV1: RegistryFormatAdapterV1 = {
     } catch (error) { if (error instanceof RegistryFetchErrorV1) return { sourceId: req.source.id, status: error.status, items: [], nextCursor: null }; throw error; }
   },
   async read(ctx, req) {
-    if (req.kind === 'starter') {
-      const response = await ctx.http.getJson(req.source.url, { source: req.source });
-      if (!response.ok) throw new RegistryFetchErrorV1(response.status);
-      return readHappierStarterCatalogItemV1({ sourceId: req.source.id, catalog: parseStarterCatalogV1(response.value),
-        fetchedAt: response.fetchedAt, itemId: req.itemId });
+    if (isCommunityIndexCatalogUrlV1(req.source.url)) {
+      const read = await ctx.http.getJson(communityIndexVersionUrlV1(req.source.url, req.itemId, req.version), { source: req.source });
+      if (!read.ok) throw new RegistryFetchErrorV1(read.status);
+      return bindHappierCatalogItemV1(read.value, { ...req, sourceId: req.source.id });
     }
-    let acquired: Readonly<{ value: unknown; fetchedAt: number }> | undefined;
-    if (req.kind === 'app') {
-      const response = await ctx.http.getJson(req.source.url, { source: req.source });
-      if (!response.ok) throw new RegistryFetchErrorV1(response.status);
-      const parsed = HappierAppCatalogV1Schema.safeParse(response.value);
-      if (parsed.success) return readHappierAppCatalogItemV1({ sourceId: req.source.id, catalog: parsed.data,
-        fetchedAt: response.fetchedAt, itemId: req.itemId, version: req.version, appMappingCorrection: req.appMappingCorrection });
-      acquired = response;
+    const acquired = await acquireCatalog(ctx, req.source);
+    if (isHappierCatalogV1Envelope(acquired.value)) {
+      return readInlineHappierCatalogItemV1(parseHappierCatalogV1(acquired.value), { ...req, sourceId: req.source.id, fetchedAt: acquired.fetchedAt });
+    }
+    if (req.kind === 'starter') {
+      return readHappierStarterCatalogItemV1({ sourceId: req.source.id, catalog: parseStarterCatalogV1(acquired.value),
+        fetchedAt: acquired.fetchedAt, itemId: req.itemId });
+    }
+    if (req.kind === 'app' && hasCatalogField(acquired.value, 'apps')) {
+      const parsed = HappierAppCatalogV1Schema.safeParse(acquired.value);
+      if (!parsed.success) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+      return readHappierAppCatalogItemV1({ sourceId: req.source.id, catalog: parsed.data,
+        fetchedAt: acquired.fetchedAt, itemId: req.itemId, version: req.version, appMappingCorrection: req.appMappingCorrection });
     }
     const { catalog, fetchedAt } = await readCatalog(ctx, req.source,
       (req.kind === 'plugin' || req.kind === 'agent') && req.version ? { pluginId: req.itemId, version: req.version } : undefined, acquired);
@@ -153,11 +188,31 @@ export const happierCatalogRegistryAdapterV1: RegistryFormatAdapterV1 = {
     if (items.length === 0) return result; // Plugins keep the plugin update-policy owner.
     const source = options?.source;
     if (!source) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
-    const response = await ctx.http.getJson(source.url, { source });
-    if (!response.ok) throw new RegistryFetchErrorV1(response.status);
-    const apps = HappierAppCatalogV1Schema.safeParse(response.value);
-    if (apps.success) return latestHappierAppCatalogRefsV1({ sourceId: source.id, catalog: apps.data,
-      fetchedAt: response.fetchedAt, itemIds: items.map(item => item.itemId) });
+    if (isCommunityIndexCatalogUrlV1(source.url)) {
+      await Promise.all(items.map(async item => {
+        const summary = await readCommunityListingSummary(ctx, source, item.itemId);
+        if (!summary.version) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+        result.set(item.itemId, { kind: 'version', version: summary.version });
+      }));
+      return result;
+    }
+    const response = await acquireCatalog(ctx, source);
+    if (isHappierCatalogV1Envelope(response.value)) {
+      const catalog = parseHappierCatalogV1(response.value);
+      const versions = new Map(catalog.items.map(({ summary }) => [summary.itemId, summary.version]));
+      for (const { itemId } of items) {
+        const version = versions.get(itemId);
+        if (version) result.set(itemId, { kind: 'version', version });
+        else if (!versions.has(itemId)) result.set(itemId, 'removed');
+      }
+      return result;
+    }
+    if (hasCatalogField(response.value, 'apps')) {
+      const apps = HappierAppCatalogV1Schema.safeParse(response.value);
+      if (!apps.success) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+      return latestHappierAppCatalogRefsV1({ sourceId: source.id, catalog: apps.data,
+        fetchedAt: response.fetchedAt, itemIds: items.map(item => item.itemId) });
+    }
     const { catalog } = await readCatalog(ctx, source, undefined, response);
     const groups = new Map<string, { source: RegistrySourceV1; adapter: RegistryFormatAdapterV1;
       items: { catalogId: string; provenance: RegistryRemoteProvenanceV1 }[] }>();

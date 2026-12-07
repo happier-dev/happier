@@ -6,7 +6,8 @@ import { AccountUsernameUpdateErrorV1Schema } from '../account/profile.js';
 import { z } from '../zodRuntimePolicy.js';
 import { PublicProfilePreparedRequestV1Schema, PublicProfileMutationResultV1Schema,
   type PublicProfilePreparedRequestV1 } from '../account/publicProfilePublication.js';
-import { ACTION_ID_FAMILIES_V1, ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1 } from './actionIds.js';
+import { ACTION_ID_FAMILIES_V1, ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1,
+  COMMUNITY_INDEX_ACTION_IDS_V1, HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1 } from './actionIds.js';
 import { HomeMonitorPlacementSetFailureV1Schema } from '../automations/automationApiV3.js';
 import { AlwaysOnAddOnSetFailureV1Schema, AlwaysOnServerEnrollmentSetFailureV1Schema,
   PlanResetRedeemFailureV1Schema } from '../plans/accountPlanV1.js';
@@ -52,6 +53,8 @@ import { HOSTED_DATA_VIEW_ACTION_IDS_V1 } from '../dataViews/hostedDataViewActio
 import { HostedDataViewActionFailureV1Schema } from '../dataViews/hostedDataViewActionsV1.js';
 import { USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '../usage/usageActionIdsV1.js';
 import { PLANS_RESET_REDEEM_ACTION_ID } from './actionIds.js';
+import { CommunityIndexActionErrorV1Schema } from '../registries/communityIndexV1.js';
+import { ArtifactQuotaExceededV1Schema } from '../artifacts/artifactActionsV1.js';
 
 /**
  * Home governance and Teams are two domains but one transport family: both are
@@ -74,6 +77,7 @@ export const HOME_DOMAIN_ACTION_IDS_V1 = [
   ...ACTION_ID_FAMILIES_V1.account_profile.filter((id): id is AccountProfileHomeDomainActionIdV1 => id !== 'account.public_profile.preview'),
   ...ACTION_ID_FAMILIES_V1.friends,
   ...HOME_GOVERNANCE_ACTION_IDS_V1,
+  ...Object.values(COMMUNITY_INDEX_ACTION_IDS_V1),
   ...HOME_IDENTITY_ACTION_IDS_V1,
   ...TEAM_HOME_ACTION_IDS_V1,
   ...MANAGED_IDENTITY_PROVIDER_ACTION_IDS_V1,
@@ -100,6 +104,7 @@ export type HomeDomainActionIdV1 =
   | AccountProfileHomeDomainActionIdV1
   | typeof ACTION_ID_FAMILIES_V1.friends[number]
   | HomeGovernanceActionIdV1
+  | typeof COMMUNITY_INDEX_ACTION_IDS_V1[keyof typeof COMMUNITY_INDEX_ACTION_IDS_V1]
   | HomeIdentityActionIdV1
   | typeof TEAM_HOME_ACTION_IDS_V1[number]
   | ManagedIdentityProviderActionIdV1
@@ -123,6 +128,8 @@ export function isHomeDomainActionIdV1(value: string): value is HomeDomainAction
 }
 
 const HOME_DOMAIN_ERROR_SCHEMAS_V1 = [
+  CommunityIndexActionErrorV1Schema,
+  ArtifactQuotaExceededV1Schema,
   AlwaysOnAddOnSetFailureV1Schema,
   AlwaysOnServerEnrollmentSetFailureV1Schema,
   HomeMonitorPlacementSetFailureV1Schema,

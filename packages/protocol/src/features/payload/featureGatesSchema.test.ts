@@ -6,6 +6,18 @@ import { readServerEnabledBit } from '../serverEnabledBit.js';
 import { FeaturesResponseSchema } from './featuresResponseSchema.js';
 
 describe('FeatureGatesSchema', () => {
+  it('keeps Cloud feature gates independent and defaults older Home responses to off', () => {
+    const olderHome = FeaturesResponseSchema.parse({ features: {}, capabilities: {} });
+    expect(readServerEnabledBit(olderHome, 'happierCloud.hostLinks')).toBe(false);
+
+    const mixed = FeaturesResponseSchema.parse({
+      features: { happierCloud: { hostLinks: { enabled: 'true' }, publishToCommunity: { enabled: true } } },
+      capabilities: {},
+    });
+    expect(readServerEnabledBit(mixed, 'happierCloud.hostLinks')).toBe(false);
+    expect(readServerEnabledBit(mixed, 'happierCloud.publishToCommunity')).toBe(true);
+  });
+
   it('negotiates compact Usage delivery only on an explicit valid Home bit', () => {
     const parse = (features: unknown) => FeaturesResponseSchema.parse({ features, capabilities: {} });
     expect(readServerEnabledBit(parse({ usage: { compactBatch: { enabled: true } } }), 'usage.compactBatch')).toBe(true);

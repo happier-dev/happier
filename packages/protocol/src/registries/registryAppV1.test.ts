@@ -20,6 +20,30 @@ const item = {
 };
 
 describe('registry app admission', () => {
+  it.each(['coolify-templates', 'dokploy-templates'] as const)('re-runs %s source mappings with exact generator sizes and unchanged source provenance', async format => {
+    const source: RegistrySourceDescriptorV1 = { id: 'apps', title: 'Apps', format, kinds: ['app'],
+      url: format === 'coolify-templates' ? 'https://catalog.example/templates/service-templates.json' : 'https://catalog.example/meta.json',
+      enabled: true, addedAt: 0, origin: { kind: 'user' }, removable: true };
+    const host = createRegistryHostV1({ host: 'node', readSources: async () => [source], http: {
+      getJson: async () => ({ ok: true, fetchedAt: 1, value: format === 'coolify-templates'
+        ? { db: { name: 'Database', license: 'MIT' } } : [{ id: 'db', name: 'Database', license: 'MIT' }] }),
+      getText: async url => ({ ok: true, fetchedAt: 1, value: url.endsWith('template.toml') ? '' : 'services: [' }),
+      getBytes: async () => { throw new Error('Unexpected binary fetch'); },
+    } });
+    const operand = { kind: 'app' as const, sourceId: 'apps', itemId: 'db' };
+    const original = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(await host.execute('registries.items.read', operand)).item;
+    expect(original.payload).toMatchObject({ state: 'needs_review', reviewSource: { document: 'services: [' } });
+    const corrected = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(await host.execute('registries.items.read', {
+      ...operand, version: original.summary.version, appMappingCorrection: {
+        document: 'services:\n  db:\n    image: postgres:17\n    environment:\n      POSTGRES_PASSWORD: ${SERVICE_PASSWORD_64_PASS}\n',
+        ...(format === 'dokploy-templates' ? { template: '' } : {}),
+      },
+    })).item;
+    expect(corrected.payload).toMatchObject({ state: 'ready', ref: original.payload.kind === 'app' ? original.payload.ref : null,
+      app: { generatedSecrets: [{ profile: { kind: 'alphanumeric-characters', characters: 64 } }] } });
+    expect(corrected.summary).toMatchObject({ version: original.summary.version, license: 'MIT' });
+  });
+
   it('reprocesses explicit imported mapping corrections while retaining the original selected content pin', async () => {
     const source: RegistrySourceDescriptorV1 = { id: 'apps', title: 'Apps', format: 'happier-catalog', kinds: ['app'],
       url: 'https://catalog.example/apps.json', enabled: true, addedAt: 0, origin: { kind: 'user' }, removable: true };

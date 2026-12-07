@@ -10,11 +10,12 @@ import { claudeMarketplaceRegistryAdapterV1, createClaudeMarketplaceRegistryAdap
 import { couldReadWellKnownSkillsV1, readWellKnownSkillsV1 } from './formats/wellKnownSkills.js';
 import { composeCatalogRegistryAdapterV1 } from './formats/composeCatalog.js';
 import type { RegistryDetectedSourceV1,RegistryFetchContextV1,RegistryHttpV1,RegistryFormatAdapterV1 } from './formats/registryFormatAdapterV1.js';
-import { HAPPIER_PICKS_SOURCE_ID,deriveRegistrySourceIdV1,normalizeRegistrySourceUrlV1,resolveLegacyRegistrySourceRefV1,readBuiltInRegistryAppTemplateHintsV1,type RegistrySourceV1,type RegistrySourceDescriptorV1,type RegistryRemoteSourceDescriptorV1 } from './registrySourcesV1.js';
+import { HAPPIER_PICKS_SOURCE_ID,deriveRegistrySourceIdV1,normalizeRegistrySourceUrlV1,resolveLegacyRegistrySourceRefV1,readBuiltInRegistryAppTemplateHintsV1,registrySourceSupportsKindV1,type RegistrySourceV1,type RegistrySourceDescriptorV1,type RegistryRemoteSourceDescriptorV1 } from './registrySourcesV1.js';
 import { DeploymentTemplateV1Schema } from '../plugins/contributions/deploymentTemplates.js';
-import { readRegistryPackageAppCatalogV1, readRegistryPackageStarterCatalogV1 } from './registryPackageContentV1.js';
-import { listHappierStarterCatalogV1, readHappierStarterCatalogItemV1 } from './formats/happierStarterCatalog.js';
-import { listHappierAppCatalogV1, readHappierAppCatalogItemV1 } from './formats/happierAppCatalog.js';
+import { readRegistryPackageCatalogValueV1 } from './registryPackageContentV1.js';
+import { listHappierStarterCatalogV1, parseStarterCatalogV1, readHappierStarterCatalogItemV1 } from './formats/happierStarterCatalog.js';
+import { HappierAppCatalogV1Schema, listHappierAppCatalogV1, readHappierAppCatalogItemV1 } from './formats/happierAppCatalog.js';
+import { isHappierCatalogV1Envelope, listHappierCatalogV1, parseHappierCatalogV1, readInlineHappierCatalogItemV1 } from './happierCatalogV1.js';
 import { RegistryFetchErrorV1, type RegistryListPageV1 } from './registryListV1.js';
 import { admitRegistryAdapterItemV1,isReadyRegistryThemeItemV1,type RegistryItemPointerV1,type RegistrySkillSourceV1,type RegistryItemV1,type RegistrySkillItemV1,type RegistrySkillContentRefV1 } from './registryItemsV1.js';
 import { deriveMarketplaceSourceId, normalizeMarketplaceSourceUrlV1 } from '../marketplace/marketplaceSourceRegistryV1.js';
@@ -171,14 +172,22 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
   };
   const direct=async(request:Extract<RegistryFetchRequestV1,{sourceId:string}>,source:RegistrySourceDescriptorV1, operationCtx: RegistryFetchContextV1):Promise<RegistryFetchResponseV1>=>{
     if ('packageContent' in source) {
-      if (request.op === 'files') throw new RegistryFetchErrorV1({state:'invalid_source'});
-      if (request.kind !== 'app' && request.kind !== 'starter') throw new RegistryFetchErrorV1({state:'invalid_source'});
+      if (request.op === 'files' || !registrySourceSupportsKindV1(source, request.kind)) throw new RegistryFetchErrorV1({state:'invalid_source'});
+      const { value, fetchedAt } = await readRegistryPackageCatalogValueV1(operationCtx, source);
+      if (isHappierCatalogV1Envelope(value)) {
+        const catalog = parseHappierCatalogV1(value);
+        const scope = { sourceId: source.id, kind: request.kind, fetchedAt };
+        if (request.op === 'list') return { op: 'list', page: listHappierCatalogV1(catalog, { ...scope, query: request.query }) };
+        return { op: 'read', item: readInlineHappierCatalogItemV1(catalog, { ...scope, itemId: request.itemId, version: request.version }) };
+      }
       if (request.kind === 'starter') {
-        const { catalog, fetchedAt } = await readRegistryPackageStarterCatalogV1(operationCtx, source);
+        const catalog = parseStarterCatalogV1(value);
         if (request.op === 'list') return { op: 'list', page: listHappierStarterCatalogV1({ sourceId: source.id, catalog, fetchedAt, query: request.query }) };
         return { op: 'read', item: readHappierStarterCatalogItemV1({ sourceId: source.id, catalog, fetchedAt, itemId: request.itemId, packageContent: source.packageContent }) };
       }
-      const {catalog,fetchedAt}=await readRegistryPackageAppCatalogV1(operationCtx,source);
+      const parsed = request.kind === 'app' ? HappierAppCatalogV1Schema.safeParse(value) : undefined;
+      if (!parsed?.success) throw new RegistryFetchErrorV1({state:'invalid_source'});
+      const catalog = parsed.data;
       if(request.op==='list') return {op:'list',page:listHappierAppCatalogV1({sourceId:source.id,catalog,fetchedAt,query:request.query})};
       return {op:'read',item:readHappierAppCatalogItemV1({sourceId:source.id,catalog,fetchedAt,
         itemId:request.itemId,version:request.version,packageContent:source.packageContent,appMappingCorrection:request.appMappingCorrection})};

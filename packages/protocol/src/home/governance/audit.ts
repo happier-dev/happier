@@ -21,7 +21,9 @@ export const HomeAdministrationActorKindV1Schema = lazyZodSchema(() => z.enum([
 ]));
 export type HomeAdministrationActorKindV1 = z.infer<typeof HomeAdministrationActorKindV1Schema>;
 
-export const HomeAdministrationTargetKindV1Schema = lazyZodSchema(() => z.enum(['account', 'setting', 'identity_provider', 'github_app']));
+export const HomeAdministrationTargetKindV1Schema = lazyZodSchema(() => z.enum([
+  'account', 'setting', 'identity_provider', 'github_app', 'community_index_listing',
+]));
 export type HomeAdministrationTargetKindV1 = z.infer<typeof HomeAdministrationTargetKindV1Schema>;
 
 export const HomeGovernancePolicyFieldV1Schema = lazyZodSchema(() => z.enum([
@@ -103,6 +105,9 @@ const DETAIL_SHAPES = {
   'account.sign_out_everywhere': z.strictObject({}),
   'public_profile.restricted': z.strictObject({ reason: z.string() }),
   'public_profile.restored': z.strictObject({ reason: z.string() }),
+  'community_index.listing.restricted': z.strictObject({ slug: z.string(), reason: z.string() }),
+  'community_index.listing.restored': z.strictObject({ slug: z.string(), reason: z.string() }),
+  'community_index.report.dismissed': z.strictObject({ slug: z.string(), reportId: z.string(), reason: z.string() }),
   'public_profile.handle_reclaimed': z.strictObject({ username: z.string(), reason: z.string(), notice: z.string() }),
   'billing.plan.set': z.strictObject({ planId: z.string(), reason: z.optional(z.string()), grantId: z.optional(z.string()), subscriptionId: z.optional(z.string()), effectiveAt: z.optional(z.enum(['now', 'renewal'])) }),
   'billing.plan.cancel': z.strictObject({ reason: z.optional(z.string()), revoked: z.number().check(z.int(), z.minimum(0)), subscriptionId: z.optional(z.string()), timing: z.optional(z.enum(['now', 'period_end'])), refundStatus: z.optional(z.enum(['not_requested', 'submitted', 'refused', 'outcome_unknown'])) }),
@@ -162,6 +167,9 @@ export const HomeAdministrationEventV1Schema = lazyZodSchema(() => z.discriminat
   eventOption('public_profile.restricted'),
   eventOption('public_profile.restored'),
   eventOption('public_profile.handle_reclaimed'),
+  eventOption('community_index.listing.restricted'),
+  eventOption('community_index.listing.restored'),
+  eventOption('community_index.report.dismissed'),
   eventOption('billing.plan.set'),
   eventOption('billing.plan.cancel'),
   eventOption('billing.credits.adjust'),

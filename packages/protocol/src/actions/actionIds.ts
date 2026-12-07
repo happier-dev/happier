@@ -27,6 +27,22 @@ export const SECRET_REQUEST_ACTION_ID_V1 = 'secrets.request' as const;
 export const ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1 = 'billing.alwaysOn.addOns.set' as const;
 export const ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1 = 'machines.alwaysOn.enrollment.set' as const;
 export const HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1 = 'deployments.health.monitorPlacement.set' as const;
+export const COMMUNITY_INDEX_ACTION_IDS_V1 = {
+  publish: 'store.publish',
+  publishVersion: 'store.listing.publish_version',
+  updateMetadata: 'store.listing.update_metadata',
+  withdraw: 'store.withdraw',
+  use: 'store.use',
+  like: 'store.listing.like',
+  follow: 'store.creator.follow',
+  following: 'community.following.list',
+  report: 'store.listing.report',
+  appeal: 'store.listing.appeal',
+  reports: 'operator.community_index.reports.list',
+  restrict: 'operator.community_index.listing.restrict',
+  restore: 'operator.community_index.listing.restore',
+  dismiss: 'operator.community_index.report.dismiss',
+} as const;
 export const SESSION_TOOLS_SEARCH_ACTION_ID_V1 = 'tools.search' as const;
 export const SESSION_TOOLS_DESCRIBE_ACTION_ID_V1 = 'tools.describe' as const;
 export const SESSION_TOOLS_CALL_ACTION_ID_V1 = 'tools.call' as const;
@@ -1239,6 +1255,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
    * becomes the other's registry.
    */
   home_governance: HOME_GOVERNANCE_ACTION_IDS_V1,
+  community_index: Object.values(COMMUNITY_INDEX_ACTION_IDS_V1),
   home_identity: HOME_IDENTITY_ACTION_IDS_V1,
   teams: TEAM_ACTION_IDS_V1,
   saved_secret_sharing: SHARED_SAVED_SECRET_ACTION_IDS_V1,

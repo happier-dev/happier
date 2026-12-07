@@ -1225,7 +1225,7 @@ export type WorkflowsActionResultById = {
             previewReviewScopes?: ('changes' | 'repository')[] | undefined;
             excerpt?: string | undefined;
             ownerAccountId?: string | undefined;
-            access?: 'admin' | 'edit' | 'owner' | 'view' | undefined;
+            access?: 'admin' | 'comment' | 'edit' | 'owner' | 'view' | undefined;
             sharedTeamIds?: string[] | undefined;
             savedBy?: ActionDtoShape_21583f7362cf6a1f;
             updatedAt?: number | undefined;
@@ -1246,7 +1246,7 @@ export type WorkflowsActionResultById = {
             previewReviewScopes?: ('changes' | 'repository')[] | undefined;
             excerpt?: string | undefined;
             ownerAccountId?: string | undefined;
-            access?: 'admin' | 'edit' | 'owner' | 'view' | undefined;
+            access?: 'admin' | 'comment' | 'edit' | 'owner' | 'view' | undefined;
             sharedTeamIds?: string[] | undefined;
             savedBy?: ActionDtoShape_21583f7362cf6a1f;
             updatedAt?: number | undefined;
@@ -1285,7 +1285,7 @@ export type WorkflowsActionResultById = {
         revision: ActionDtoShape_968a7793d24a089b;
         definition: WorkflowsActionDefinition2;
         metadata: ActionDtoShape_6dd3fcf7342eb922;
-        access: 'admin' | 'edit' | 'owner' | 'view';
+        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
         editability?: ActionDtoShape_ef24310c9abd1450;
         destinations?: ActionDtoShape_5f74c719edb0c4af;
         savedBy?: ActionDtoShape_21583f7362cf6a1f;
@@ -1308,7 +1308,7 @@ export type WorkflowsActionResultById = {
         revision: ActionDtoShape_968a7793d24a089b;
         definition: WorkflowsActionDefinition2;
         metadata: ActionDtoShape_6dd3fcf7342eb922;
-        access: 'admin' | 'edit' | 'owner' | 'view';
+        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
         editability?: ActionDtoShape_ef24310c9abd1450;
         destinations?: ActionDtoShape_5f74c719edb0c4af;
         savedBy?: ActionDtoShape_21583f7362cf6a1f;
@@ -1319,7 +1319,7 @@ export type WorkflowsActionResultById = {
         revision: ActionDtoShape_968a7793d24a089b;
         definition: WorkflowsActionDefinition2;
         metadata: ActionDtoShape_6dd3fcf7342eb922;
-        access: 'admin' | 'edit' | 'owner' | 'view';
+        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
         editability?: ActionDtoShape_ef24310c9abd1450;
         destinations?: ActionDtoShape_5f74c719edb0c4af;
         savedBy?: ActionDtoShape_21583f7362cf6a1f;
@@ -1510,7 +1510,7 @@ export type WorkflowsActionResultById = {
             setUpBy: ActionDtoShape_2402f203e473da75;
             workflowAccess?: undefined | {
                 ownerAccountId: string;
-                access: 'admin' | 'edit' | 'owner' | 'view';
+                access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
             };
             sourceStatus?: null | undefined | ActionDtoShape_b739ae955769b80b;
             sourceCatalogStatus?: null | undefined | ActionDtoShape_f046ca667316aa41;

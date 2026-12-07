@@ -1603,7 +1603,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `folderId` (text): Folder
+- `folderId` (select): Folder
 - `artifactId` (text, required): Artifact id
 - `tags` (text_list): Tags
 - `expectedRevision` (json, required): Expected revision
@@ -1642,7 +1642,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `artifact.folders.list`
 
-**List library folders** — Organize Artifacts in your personal folder tree without changing document contents or sharing.
+**List library folders** — Read your personal folder tree. Pass artifactIds to include placements for accessible Artifacts. A null folderId means the Artifact is unfiled.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `none` result; `deferred` flow.
@@ -1652,7 +1652,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-No field hints are published. Use the typed input accepted by `execute`.
+- `artifactIds` (json): Artifact IDs
 
 ## `artifact.folders.move`
 
@@ -4476,6 +4476,20 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `spaceId` (json): Space id
 - `sourceSpaceId` (json): Source space id
 
+## `community.following.list`
+
+**List followed Store creators** — Read live Community listings from creators you follow.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `not_required` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+No field hints are published. Use the typed input accepted by `execute`.
+
 ## `composer.attachments.pick`
 
 **Pick composer attachments** — Open the exact mounted composer file picker. Selected files use its existing staging custody and never auto-send. OS file handles and bytes cannot be authored in Action input.
@@ -5904,6 +5918,41 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `content` (text, required): Content — Base64-encoded file bytes
 - `expectedHash` (text): Expected current SHA-256
 - `workspace` (json): Workspace
+
+## `dataViews.hosted.invalidate`
+
+**Stop hosted Data View** — Invalidate the hosted copy before changing the view source. Requires a mounted plugin caller. Use the host-mounted import; standalone CLI invocation and an explicit Machine do not supply plugin provenance.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: none.
+
+### Input guidance
+
+- `hostedDataViewId` (text, required): Hosted data view id
+- `viewRevision` (integer, required): View revision
+
+## `dataViews.hosted.publish`
+
+**Publish hosted Data View** — Consent to a hosted copy of the exact view revision and source for scheduled reads. Requires a mounted plugin caller. Use the host-mounted import; standalone CLI invocation and an explicit Machine do not supply plugin provenance.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: none.
+
+### Input guidance
+
+- `id` (text, required): Id
+- `viewArtifactId` (text, required): View artifact id
+- `viewRevision` (integer, required): View revision
+- `expectedRevision` (integer): Expected revision
+- `visibleTeamId` (json): Visible team id
+- `sourceJson` (text, required): Source json
+- `consent` (json, required): Consent
 
 ## `deployments.backups.configure`
 
@@ -10001,6 +10050,23 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `scope` (select): Scope
 - `clientId` (text, required): Client id
 
+## `identity.githubApps.cloneSources.list`
+
+**List GitHub App clone sources** — List App installations and repositories available for the requester to clone.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+- `kind` (json, required): Kind
+- `installationId` (json): Installation id
+- `page` (json): Page
+- `search` (json): Search
+
 ## `identity.githubApps.create`
 
 **Create managed GitHub App** — Create a managed GitHub App registration for one Home or Team owner.
@@ -12491,6 +12557,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `preset` (json): Managed preset identity and revision
 - `workspace` (json): Workspace
 - `memoryDemand` (json): Memory demand
+- `repository` (json): Repository
 
 ## `machines.pools.update`
 
@@ -14737,6 +14804,65 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `channelId` (text, required): Webhook id
 - `patch` (json, required): Webhook configuration
 - `clientId` (text): Client id
+
+## `operator.community_index.listing.restore`
+
+**Restore Store listing** — Restore a restricted Community listing with an audited reason.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `api`.
+
+### Input guidance
+
+- `slug` (text, required): Slug
+- `reason` (text, required): Reason
+
+## `operator.community_index.listing.restrict`
+
+**Restrict Store listing** — Remove a Community listing from discovery and direct reads with an audited reason.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `api`.
+
+### Input guidance
+
+- `slug` (text, required): Slug
+- `reason` (text, required): Reason
+
+## `operator.community_index.report.dismiss`
+
+**Dismiss Community Index report** — Dismiss a Community Index report with an audited reason.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `api`.
+
+### Input guidance
+
+- `reportId` (text, required): Report id
+- `reason` (text, required): Reason
+
+## `operator.community_index.reports.list`
+
+**List Community Index reports** — Read open Community Index reports as a Home operator.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `api`.
+
+### Input guidance
+
+No field hints are published. Use the typed input accepted by `execute`.
 
 ## `paths.list_recent`
 
@@ -20666,6 +20792,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `authorizationToken` (text, required): Authorization token
 - `authentication` (text): Authentication
 - `initialCheckout` (json): Initial checkout
+- `managedCheckout` (json): Managed checkout
 
 ## `scm.repository.discover`
 
@@ -25404,6 +25531,162 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `sort` (text): Sort
 - `cursor` (text): Cursor
 - `rowsOnly` (boolean): Rows only
+
+## `store.creator.follow`
+
+**Set Store creator follow** — Follow or unfollow a Community creator.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+- `accountId` (text, required): Account id
+- `following` (boolean, required): Following
+
+## `store.listing.appeal`
+
+**Appeal Store listing restriction** — Send the publisher’s appeal or counter-notice to the Community Index operator.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+
+### Input guidance
+
+- `slug` (text, required): Slug
+- `details` (text, required): Details
+
+## `store.listing.like`
+
+**Set Store listing like** — Like a Community listing or remove your like.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+- `slug` (text, required): Slug
+- `liked` (boolean, required): Liked
+
+## `store.listing.publish_version`
+
+**Publish Store listing version** — Publish new reviewed plaintext for an existing Community listing.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `slug` (json, required): Slug
+- `version` (json, required): Version
+- `changelog` (text): Changelog
+- `payload` (json, required): Payload
+
+## `store.listing.report`
+
+**Report Store listing** — Send a report or copyright notice to the Community Index operator.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+
+### Input guidance
+
+- `slug` (text, required): Slug
+- `details` (text, required): Details
+- `kind` (select, required): Kind
+
+## `store.listing.update_metadata`
+
+**Edit Store listing** — Update the public metadata of an existing listing.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `slug` (text, required): Slug
+- `title` (text): Title
+- `summary` (text): Summary
+- `markdownDescription` (text): Markdown description
+- `galleryKeys` (text_list): Gallery keys
+- `tags` (text_list): Tags
+- `cover` (json): Cover
+- `category` (json): Category
+- `license` (text): License
+- `publisherByline` (text): Publisher byline
+
+## `store.publish`
+
+**Publish to Store** — Publish the reviewed plaintext payload and public byline to the selected Community Index.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `slug` (json, required): Slug
+- `kind` (select, required): Kind
+- `title` (json, required): Title
+- `summary` (text, required): Summary
+- `markdownDescription` (text, required): Markdown description
+- `galleryKeys` (json, required): Gallery keys
+- `tags` (json, required): Tags
+- `cover` (json, required): Cover
+- `category` (json, required): Category
+- `license` (json, required): License
+- `publisherByline` (json, required): Publisher byline
+- `version` (json, required): Version
+- `changelog` (text): Changelog
+- `payload` (json, required): Payload
+
+## `store.use`
+
+**Record Store use** — Record adoption of a Community listing after the copy succeeds.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+- `slug` (text, required): Slug
+
+## `store.withdraw`
+
+**Withdraw Store listing** — Withdraw an existing Community listing from discovery.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `slug` (text, required): Slug
 
 ## `subagents.delegate.start`
 

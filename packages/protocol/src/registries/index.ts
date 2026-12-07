@@ -21,3 +21,9 @@ export { chromeWebStoreRegistryAdapterV1 } from './formats/chromeWebStore.js';
 
 export * from './registryThemeV1.js';
 export * from './registryPetV1.js';
+export * from './happierCatalogV1.js';
+export * from './communityIndexV1.js';
+export * from './communityIndexReadV1.js';
+export * from './registryAssetPackV1.js';
+export * from './registryWorkflowPublicationV1.js';
+export * from './registryCopyLineageV1.js';

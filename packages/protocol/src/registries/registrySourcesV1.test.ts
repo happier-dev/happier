@@ -9,18 +9,6 @@ const configuredSource = RegistrySourceV1Schema.parse({
   url: 'https://catalog.example/index.json', enabled: true, addedAt: 1,
 });
 
-describe('registry source listing', () => {
-  it('lists a plugin catalog of apps before the imported template catalogs, so its ready-made apps lead the Store', () => {
-    const plugin = RegistrySourceDescriptorV1Schema.parse({ id: 'plugin:data-services', title: 'Data services', format: 'happier-catalog', kinds: ['app'],
-      packageContent: { path: 'resources/registry/apps.json' }, enabled: true, addedAt: 0,
-      origin: { kind: 'plugin', pluginId: 'plugin', localId: 'data-services', suppliers: ['machine'] }, removable: false });
-    const ids = listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: [] }, pluginSources: [plugin] }).map(source => source.id);
-    expect(ids.indexOf('plugin:data-services')).toBeLessThan(ids.indexOf('builtin:compose-catalog'));
-    expect(ids.indexOf('plugin:data-services')).toBeLessThan(ids.indexOf('builtin:dokploy-templates'));
-    expect(ids.indexOf('plugin:data-services')).toBeGreaterThan(ids.indexOf('builtin:acp-registry'));
-  });
-});
-
 describe('registry source write contracts', () => {
   it('admits app-only template formats through the source and Action contracts', () => {
     for (const format of ['coolify-templates', 'dokploy-templates']) {

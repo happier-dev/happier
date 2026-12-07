@@ -6,7 +6,7 @@ import { PromptFolderEntryV1Schema } from './promptFoldersV1.js';
 const revision = lazyZodSchema(() => z.union([z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)), z.literal('absent')]));
 const id = lazyZodSchema(() => z.string().check(z.minLength(1)));
 export const ARTIFACT_FOLDER_ACTION_INPUT_SCHEMAS_V1 = {
-  'artifact.folders.list': lazyZodSchema(() => z.strictObject({})),
+  'artifact.folders.list': lazyZodSchema(() => z.strictObject({ artifactIds: z.optional(z.array(id)) })),
   'artifact.folders.read': lazyZodSchema(() => z.strictObject({ folderId: id })),
   'artifact.folders.create': lazyZodSchema(() => z.strictObject({ id, name: id, parentId: z.optional(z.nullable(id)), expectedRevision: revision })),
   'artifact.folders.rename': lazyZodSchema(() => z.strictObject({ folderId: id, name: id, expectedRevision: revision })),
@@ -32,7 +32,8 @@ const unavailable = lazyZodSchema(() => z.strictObject({ status: z.literal('unav
 export const ArtifactFolderRowV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PromptFolderEntryV1Schema, { parentId: z.nullable(id) })));
 export const ArtifactFolderListResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal('ready'), items: z.array(ArtifactFolderRowV1Schema), revision,
-    coverage: z.literal('complete'), nextCursor: z.null() }),
+    coverage: z.literal('complete'), nextCursor: z.null(),
+    placements: z.optional(z.readonly(z.array(z.strictObject({ artifactId: id, folderId: z.nullable(id) })))) }),
   unavailable,
 ]));
 export type ArtifactFolderListResultV1 = z.infer<typeof ArtifactFolderListResultV1Schema>;

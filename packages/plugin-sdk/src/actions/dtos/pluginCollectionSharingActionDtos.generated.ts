@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_0209542ace379966, ActionDtoShape_20924bb32a439bfe, ActionDtoShape_23fc1acfacd95e01, ActionDtoShape_b72d4ec032684819 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_0209542ace379966, ActionDtoShape_23fc1acfacd95e01, ActionDtoShape_b72d4ec032684819, ActionDtoShape_f2fdf9e2a9b7c0a4 } from './pluginActionDtoShapes.generated.js';
 
 export type PluginCollectionSharingActionInputById = {
     readonly "plugins.collections.shared.list": {
@@ -71,7 +71,7 @@ export type PluginCollectionSharingActionResultById = {
             revision: number;
             rowId: string;
             ownerAccountId: string;
-            access: 'admin' | 'edit' | 'owner' | 'view';
+            access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
             sharedWithTeamScope?: 'group' | 'team' | 'team_and_group' | undefined;
         }[];
         identities?: undefined | {
@@ -81,11 +81,11 @@ export type PluginCollectionSharingActionResultById = {
         }[];
         nextCursor?: string | undefined;
     };
-    readonly "plugins.collections.shared.get": ActionDtoShape_20924bb32a439bfe;
-    readonly "plugins.collections.shared.put": ActionDtoShape_20924bb32a439bfe;
+    readonly "plugins.collections.shared.get": ActionDtoShape_f2fdf9e2a9b7c0a4;
+    readonly "plugins.collections.shared.put": ActionDtoShape_f2fdf9e2a9b7c0a4;
     readonly "plugins.collections.shared.grants.list": {
         ownerAccountId: string;
-        access: 'admin' | 'edit' | 'owner' | 'view';
+        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
         grants: ActionDtoShape_23fc1acfacd95e01[];
     };
     readonly "plugins.collections.shared.grants.set": {

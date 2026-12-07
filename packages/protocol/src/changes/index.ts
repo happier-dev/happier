@@ -162,7 +162,7 @@ export function isMachineProjectionChangeKindV1(kind: string): kind is 'machine'
 export const HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'home-governance' as const;
 
 const homeGovernanceFacetV1Schema = lazyZodSchema(() => z.enum([
-  'policy', 'roster', 'profile', 'identityProviders', 'settings', 'managedGitHubApp',
+  'policy', 'roster', 'profile', 'identityProviders', 'settings', 'managedGitHubApp', 'communityIndex',
 ]));
 export type HomeGovernanceChangeFacetV1 = z.infer<typeof homeGovernanceFacetV1Schema>;
 

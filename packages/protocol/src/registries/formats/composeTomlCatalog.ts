@@ -121,12 +121,14 @@ export const composeTomlCatalogRegistryAdapterV1: RegistryFormatAdapterV1 = {
       const version = appCatalogRefVersionV1(ref);
       if (req.version !== undefined && req.version !== version) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
       const listing = summary(req.source, location, id, metadata, version);
-      const normalized = normalizeDokployTemplateV1({ document: selected.compose, template: selected.template, title: listing.title,
+      const reviewSource = { document: req.appMappingCorrection?.document ?? selected.compose,
+        template: req.appMappingCorrection?.template ?? selected.template };
+      const normalized = normalizeDokployTemplateV1({ ...reviewSource, templateId: id, title: listing.title,
         ...(listing.description === undefined ? {} : { description: listing.description }),
         ...(ctx.appTemplateHints?.domainHealthChecks ? { domainHealthChecks: ctx.appTemplateHints.domainHealthChecks } : {}) });
       return { summary: { ...listing, ...(normalized.state === 'needs_review' ? { problem: { code: 'needs_review', diagnostics: normalized.diagnostics } } : {}) },
         payload: normalized.state === 'ready' ? { kind: 'app', state: 'ready', app: normalized.app, ref }
-          : { kind: 'app', state: 'needs_review', diagnostics: normalized.diagnostics, ref }, fetchedAt: selected.fetchedAt };
+          : { kind: 'app', state: 'needs_review', diagnostics: normalized.diagnostics, ref, reviewSource }, fetchedAt: selected.fetchedAt };
     });
   },
   async latest(ctx, items, options) {

@@ -46,8 +46,9 @@ export const MemoryDocIndexV1Schema = z.strictObject({
   v: z.literal(1), index: z.array(MemoryFactV1Schema), topics: z.array(MemoryTopicSummaryV1Schema),
 });
 export type MemoryDocIndexV1 = z.infer<typeof MemoryDocIndexV1Schema>;
+export const MEMORY_DOC_ARTIFACT_KIND_V1 = 'memory_doc.v1';
 export const MemoryDocArtifactHeaderV1Schema = z.strictObject({
-  v: z.literal(1), kind: z.literal('memory_doc.v1'), title: identity(),
+  v: z.literal(1), kind: z.literal(MEMORY_DOC_ARTIFACT_KIND_V1), title: identity(),
 });
 export const MemoryDocArtifactHeaderV1StoredSchema = createStoredReadSchema(MemoryDocArtifactHeaderV1Schema);
 

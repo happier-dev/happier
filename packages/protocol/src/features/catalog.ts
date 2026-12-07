@@ -358,6 +358,12 @@ const FEATURE_CATALOG_DEFINITION = {
     dependencies: ['machines.rpc'],
     representation: 'server',
   },
+  communityIndex: {
+    description: 'Public Community Index discovery, publication, and moderation.',
+    defaultFailMode: 'fail_closed',
+    dependencies: [],
+    representation: 'server',
+  },
   // Core local-services product gates are server-represented + default-allow (see
   // localServicesFeature.ts). The server can disable the product for its users; the daemon
   // stops scanning and the UI hides accordingly. Private `preview` (loopback-only, the user's
@@ -421,6 +427,36 @@ const FEATURE_CATALOG_DEFINITION = {
     description: 'Explicit public Quick Tunnel sharing when the Home has no isolated public origin.',
     defaultFailMode: 'fail_closed',
     dependencies: ['localServices.temporaryPreview'],
+    representation: 'server',
+  },
+  'happierCloud.recommendSignIn': {
+    description: 'Show an available Happier Cloud method first among sign-in choices.',
+    defaultFailMode: 'fail_closed',
+    dependencies: [],
+    representation: 'server',
+  },
+  'happierCloud.publishToCommunity': {
+    description: 'Offer publishing to the Happier Community from this Home.',
+    defaultFailMode: 'fail_closed',
+    dependencies: [],
+    representation: 'server',
+  },
+  'happierCloud.hostLinks': {
+    description: 'Offer encrypted link hosting on Happier Cloud from this Home.',
+    defaultFailMode: 'fail_closed',
+    dependencies: [],
+    representation: 'server',
+  },
+  'happierCloud.suggest': {
+    description: 'Show suggestions for Happier Cloud features where they can help.',
+    defaultFailMode: 'fail_closed',
+    dependencies: [],
+    representation: 'server',
+  },
+  'happierCloud.builtInContentServices': {
+    description: 'Offer built-in online sources for GIFs, photos, and icons.',
+    defaultFailMode: 'fail_closed',
+    dependencies: [],
     representation: 'server',
   },
   // Core browser product gates are server-represented + default-allow (see browserFeature.ts):

@@ -10,6 +10,7 @@ import { createStoredReadSchema } from '../json/storedReadSchema.js';
 export const AuthTokenKindSchema = lazyZodSchema(() => z.enum([
   'account',
   'account_directory',
+  'community_index_publisher',
   'terminal',
   'api_token',
   'ephemeral_session_runner',
@@ -25,6 +26,13 @@ export const AuthTokenAuthoritySchema = lazyZodSchema(() => z.enum([
 export type AuthTokenAuthority = z.infer<typeof AuthTokenAuthoritySchema>;
 
 const AuthTokenEvidenceString = z.string().check(z.trim(), z.minLength(1), z.maxLength(512));
+
+export const COMMUNITY_INDEX_PUBLISH_SCOPE_V1 = 'community_index:publish';
+export const CommunityIndexPublisherCredentialClaimsV1Schema = lazyZodSchema(() => z.strictObject({
+  issuerKind: z.literal('cloud_account_service'),
+  issuerServerIdentityId: AuthTokenEvidenceString,
+  scope: z.literal(COMMUNITY_INDEX_PUBLISH_SCOPE_V1),
+}));
 
 /**
  * A server-produced authentication fact attached to one ordinary credential.
@@ -82,6 +90,7 @@ export const StoredAuthTokenAuthenticationEvidenceSnapshotV1Schema = createStore
 export const AUTH_TOKEN_KIND_AUTHORITIES: Readonly<Record<AuthTokenKind, AuthTokenAuthority>> = Object.freeze({
   account: 'present_user',
   account_directory: 'present_user',
+  community_index_publisher: 'account_automation',
   terminal: 'account_automation',
   api_token: 'account_automation',
   ephemeral_session_runner: 'session_runtime',

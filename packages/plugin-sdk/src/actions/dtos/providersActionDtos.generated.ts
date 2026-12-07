@@ -28,8 +28,8 @@ export type ProvidersActionInputById = {
         action: 'createContribution';
         contributionKey: string;
         connectionId: string;
-        enable: boolean;
         savedSecretId: null | string;
+        enable: boolean;
         authoringReview?: undefined | {
             candidateId: null | string;
             fingerprint: string;
@@ -44,8 +44,8 @@ export type ProvidersActionInputById = {
         action: 'createCustom';
         connectionId: string;
         template: ActionDtoShape_606eac3cdd2b56d4;
-        enable: boolean;
         savedSecretId: null | string;
+        enable: boolean;
         manualModels?: undefined | ActionDtoShape_971b63ef35e394f2[];
         machineId?: string | undefined;
     };

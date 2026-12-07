@@ -5,6 +5,13 @@ import { FeatureGateSchema, type FeatureGate } from './featureGate.js';
 
 const DEFAULT_GATE_DISABLED: FeatureGate = { enabled: false };
 const DEFAULT_GATE_ENABLED: FeatureGate = { enabled: true };
+const DEFAULT_HAPPIER_CLOUD_GATES = {
+  recommendSignIn: DEFAULT_GATE_DISABLED,
+  publishToCommunity: DEFAULT_GATE_DISABLED,
+  hostLinks: DEFAULT_GATE_DISABLED,
+  suggest: DEFAULT_GATE_DISABLED,
+  builtInContentServices: DEFAULT_GATE_DISABLED,
+};
 
 const VoiceGateSchema = lazyZodSchema(() => z.object({
   enabled: z.boolean(),
@@ -12,6 +19,7 @@ const VoiceGateSchema = lazyZodSchema(() => z.object({
 }));
 
 export const FeatureGatesSchema = lazyZodSchema(() => z.object({
+  communityIndex: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
   usage: z.catch(z._default(z.optional(z.object({
     compactBatch: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
   })), { compactBatch: DEFAULT_GATE_DISABLED }), { compactBatch: DEFAULT_GATE_DISABLED }),
@@ -188,6 +196,13 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
       liveStream: { enabled: false, directPeer: DEFAULT_GATE_DISABLED, serverRouted: DEFAULT_GATE_DISABLED },
       rpc: { enabled: false, directPeer: DEFAULT_GATE_DISABLED },
     }),
+  happierCloud: z.catch(z._default(z.optional(z.object({
+    recommendSignIn: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
+    publishToCommunity: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
+    hostLinks: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
+    suggest: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
+    builtInContentServices: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
+  })), DEFAULT_HAPPIER_CLOUD_GATES), DEFAULT_HAPPIER_CLOUD_GATES),
   localServices: z._default(z.optional(z
     .object({
       enabled: z.boolean(),

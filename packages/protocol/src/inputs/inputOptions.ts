@@ -21,6 +21,8 @@ import { ExecutionRunRetentionPolicySchema } from '../execution/runs/runPrimitiv
 import { PluginSourceCustodyV1Schema } from '../plugins/runtime/sourceCustody.js';
 import { resolveActionBackendTargetSelection, resolveExecutionBackendTargetSelectionForValue } from '../actions/resolveActionBackendTargetSelection.js';
 import { readRecord, readRecordListProperty, readNonEmptyString, isRecord, hasOwn } from './inputRecords.js';
+import { ARTIFACT_FOLDERS_OPTIONS_SOURCE_ID_V1, projectArtifactFolderChoicesV1 } from '../prompts/library/artifactFolderOptionsV1.js';
+import { ArtifactFolderListResultV1Schema } from '../prompts/library/promptFolderActionSchemasV1.js';
 import { projectInputOptionsDependencies } from './inputOptionsDependencies.js';
 import { inputTypeOptionsSourceId, parseInputTypeOptionsSourceId, SESSION_ID_INPUT_OPTIONS_SOURCE_ID } from './inputTypes.js';
 import { resolveInputTypeOptions, narrowInputFieldOptions, type InputTypeOptionsQueryV1 } from './inputTypeRuntime.js';
@@ -384,6 +386,22 @@ export async function resolveInputOptions(params: Readonly<{
     return { ok: true, result: parsed.data.profiles.map(profile => ({ value: profile.profileId,
       label: profile.displayName ?? profile.profileId })) };
   }
+
+  if (optionsSourceId === ARTIFACT_FOLDERS_OPTIONS_SOURCE_ID_V1) {
+    if (!params.executeOwnerAction) {
+      return { ok: false, errorCode: 'unavailable', error: ARTIFACT_FOLDERS_OPTIONS_SOURCE_ID_V1 };
+    }
+    const executed = await params.executeOwnerAction('artifact.folders.list', {});
+    if (!executed.ok) return executed;
+    const result = executed.result;
+    const failure = params.readFailure(result);
+    if (failure) return failure;
+    const parsed = ArtifactFolderListResultV1Schema.safeParse(result);
+    if (!parsed.success) return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+    if (parsed.data.status === 'unavailable') return { ok: false, errorCode: parsed.data.reason, error: parsed.data.reason };
+    return { ok: true, result: projectArtifactFolderChoicesV1(parsed.data.items) };
+  }
+
 
   if (optionsSourceId === 'desktop.displays.list') {
     let result: unknown;

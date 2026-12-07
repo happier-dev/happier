@@ -4,11 +4,13 @@ import type { ArtifactPublicAudienceV1 } from './artifactActionsV1.js';
 import type { ArtifactBodyV1 } from './artifactBinaryV1.js';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, PROMPT_DOC_ARTIFACT_KIND_V2, PROMPT_BUNDLE_ARTIFACT_KIND_V2,
   WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, THEME_PROFILE_ARTIFACT_KIND_V1, APPROVAL_PROFILE_ARTIFACT_KIND_V1, getArtifactContentDeliveryPolicyV1,
-  DESIGN_ARTIFACT_KINDS_V1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, isDesignArtifactKindV1, type ArtifactContentDeliveryPolicyV1 } from './artifactKindV1.js';
+  DESIGN_WORK_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, ASSET_PACK_ARTIFACT_KIND_V1,
+  isDesignArtifactKindV1, type ArtifactContentDeliveryPolicyV1 } from './artifactKindV1.js';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1, ProjectSetupContentV1Schema, ProjectSharedSetupV1Schema } from '../projects/projectSetupV1.js';
 import { isArtifactHtmlHeaderV1 } from './artifactHtmlV1.js';
 import { APPROVAL_ARTIFACT_KINDS_V1, SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '../approvals/approvalArtifactKindV1.js';
-import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from './deploymentArtifactKindsV1.js';
+import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
+  DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1 } from './deploymentArtifactKindsV1.js';
 import { WIDGET_SURFACE_ARTIFACT_KIND_V1, readWidgetSurfaceArtifactV1 } from '../widgets/widgetSurfaceArtifactV1.js';
 import { HOME_HUB_ARTIFACT_KIND_V1 } from '../home/homeHubArtifactV1.js';
 import { WIDGET_LAYOUT_FRAGMENT_ARTIFACT_KIND_V1 } from '../widgets/widgetLayoutFragmentArtifactV1.js';
@@ -16,19 +18,20 @@ import { USAGE_NOTICE_ARTIFACT_KIND_V1, ACCOUNT_NOTICE_ARTIFACT_KIND_V1, deploym
 import { WorkflowDefinitionArtifactHeaderV1ReadSchema } from '../workflows/workflowDefinitionV1.js';
 import { roleArtifactSharingAdapterV1 } from '../prompts/roles/roleArtifactSharingV1.js';
 import { launchProfileArtifactSharingAdapterV1 } from '../launchProfiles/launchProfileArtifactV1.js';
+import { approvalProfileArtifactSharingAdapterV1 } from '../actions/approvalProfileArtifactV1.js';
 import { botTemplateArtifactSharingAdapterV1 } from '../bots/templates/botTemplateArtifactSharingV1.js';
 import { BotTemplateArtifactHeaderV1Schema } from '../bots/templates/botTemplateV1.js';
 import { readWorkBoardArtifactV1 } from '../boards/workBoardArtifactV1.js';
-import { approvalProfileArtifactSharingAdapterV1 } from '../actions/approvalProfileArtifactV1.js';
 import { getWidgetSharedInputIssuesV1 } from '../widgets/widgetSharedInputAdmissionV1.js';
 import { WIDGET_DEFINITION_ARTIFACT_KIND_V1 } from '../widgets/widgetDefinitionArtifactV1.js';
 import { WidgetDefinitionV1StoredSchema } from '../widgets/widgetDefinitionV1.js';
 import { PromptDocArtifactHeaderV1Schema, PromptDocBodyV1Schema } from '../prompts/library/promptDocV2.js';
-import { MemoryDocArtifactHeaderV1StoredSchema, MemoryDocBodyV1StoredSchema } from '../prompts/library/memoryDocV1.js';
+import { MEMORY_DOC_ARTIFACT_KIND_V1, MemoryDocArtifactHeaderV1StoredSchema, MemoryDocBodyV1StoredSchema } from '../prompts/library/memoryDocV1.js';
 import { PromptBundleBodyV1Schema, PromptBundleSchemaIdV1Schema,
   validatePromptBundleBodyV1AgainstSchemaId } from '../prompts/library/promptBundleShapeV1.js';
-
 import { REVIEW_ARTIFACT_KIND_V1, ReviewArtifactHeaderV1Schema, ReviewArtifactBodyV1Schema } from '../reviews/reviewArtifactV1.js';
+import type { RegistryKindV1 } from '../registries/registrySourcesV1.js';
+import { hasResourceAccessLevelV1 } from '../teams/resourceGrantAccessV1.js';
 
 export { readArtifactPublicNetworkPolicyV1 } from './artifactPublicNetworkPolicyV1.js';
 
@@ -51,10 +54,9 @@ export async function readArtifactSharedAudienceV1(params: Readonly<{
   signal?: AbortSignal;
 }>): Promise<boolean> {
   params.signal?.throwIfAborted();
-  if (params.current.access === 'view' || params.current.access === 'edit' || params.current.access === 'admin'
-    || params.current.publicAudience === 'retained') return true;
+  if ((params.current.access && params.current.access !== 'owner') || params.current.publicAudience === 'retained') return true;
   const audience = await readAdmittedArtifactRoster(params);
-  if (audience.access !== 'owner' || audience.grants.length > 0) return true;
+  if (hasArtifactPeopleAudience(audience)) return true;
   if (params.current.publicAudience === 'none') return false;
   // Missing predecessor or unavailable exposure facts cannot prove privacy,
   // including kinds that no longer permit creating new public publications.
@@ -73,15 +75,20 @@ export async function readArtifactAudienceFactsV1(params: Readonly<{
   signal?: AbortSignal;
 }>): Promise<Readonly<{ shared: boolean; othersCanWrite: boolean }>> {
   params.signal?.throwIfAborted();
-  if (params.current.access === 'view' || params.current.access === 'edit' || params.current.access === 'admin') {
+  if (params.current.access && params.current.access !== 'owner') {
     return { shared: true, othersCanWrite: true };
   }
   const audience = await readAdmittedArtifactRoster(params);
   const othersCanWrite = audience.access !== 'owner' || audience.writtenByOthers !== false
-    || audience.grants.some(grant => grant.accessLevel !== 'view');
-  if (audience.access !== 'owner' || audience.grants.length > 0 || params.current.publicAudience === 'retained') return { shared: true, othersCanWrite };
+    || hasResourceAccessLevelV1(audience.inheritedAudienceAccess ?? null, 'edit')
+    || audience.grants.some(grant => hasResourceAccessLevelV1(grant.accessLevel, 'edit'));
+  if (hasArtifactPeopleAudience(audience) || params.current.publicAudience === 'retained') return { shared: true, othersCanWrite };
   if (params.current.publicAudience === 'none') return { shared: false, othersCanWrite };
   throw artifactContentUnavailable();
+}
+
+function hasArtifactPeopleAudience(audience: ArtifactAccessGrantsListResponseV1): boolean {
+  return audience.access !== 'owner' || audience.grants.length > 0 || audience.inheritedAudienceAccess !== undefined;
 }
 
 function artifactContentUnavailable(): Error {
@@ -126,8 +133,12 @@ export type ArtifactKindPolicyV1 = Readonly<{
   addressedReadAllowed: boolean;
   ownerDeleteAllowed: boolean;
   publicLinkAllowed: boolean;
+  /** This kind exposes dedicated authenticated link management in its share sheet. */
+  signedInLinkAllowed?: boolean;
   peopleSharingAllowed: boolean;
   grantInspection: 'all' | 'owner_only';
+  registryKind?: RegistryKindV1;
+  storePublishAllowed: boolean;
 }> & ArtifactContentDeliveryPolicyV1;
 
 export const workflowDefinitionArtifactSharingAdapterV1 = {
@@ -170,7 +181,7 @@ export const promptBundleArtifactSharingAdapterV1 = {
 } as const satisfies ArtifactSharingKindAdapterV1;
 
 export const memoryDocArtifactSharingAdapterV1 = {
-  kind: 'memory_doc.v1',
+  kind: MEMORY_DOC_ARTIFACT_KIND_V1,
   canShare(resource: ArtifactSharingResourceV1) {
     try {
       return MemoryDocArtifactHeaderV1StoredSchema.safeParse(resource.header).success
@@ -231,8 +242,10 @@ export const widgetDefinitionArtifactSharingAdapterV1 = {
   },
 } as const satisfies ArtifactSharingKindAdapterV1;
 
-const documentPolicy = { browserListed: true, addressedReadAllowed: true, ownerDeleteAllowed: true, publicLinkAllowed: true, peopleSharingAllowed: true, grantInspection: 'all' } as const;
-const privatePolicy = { browserListed: false, addressedReadAllowed: false, ownerDeleteAllowed: false, publicLinkAllowed: false, peopleSharingAllowed: false, grantInspection: 'all' } as const;
+const documentPolicy = { browserListed: true, addressedReadAllowed: true, ownerDeleteAllowed: true, publicLinkAllowed: true,
+  peopleSharingAllowed: true, storePublishAllowed: false, grantInspection: 'all' } as const;
+const privatePolicy = { browserListed: false, addressedReadAllowed: false, ownerDeleteAllowed: false, publicLinkAllowed: false,
+  peopleSharingAllowed: false, storePublishAllowed: false, grantInspection: 'all' } as const;
 export const reviewArtifactSharingAdapterV1 = {
   kind: REVIEW_ARTIFACT_KIND_V1,
   canShare: (resource: ArtifactSharingResourceV1) => {
@@ -246,10 +259,10 @@ export const reviewArtifactSharingAdapterV1 = {
 // One table owns presentation, grant/public admission, intent and content validation.
 const kindPolicies: readonly Readonly<Omit<ArtifactKindPolicyV1, keyof ArtifactContentDeliveryPolicyV1> & {
   kind: string; adapter?: ArtifactSharingKindAdapterV1; useKind: ArtifactUseTargetV1['kind']; requiresTextBody: boolean;
-  signedInLinkAllowed?: boolean;
 }>[] = [
   ...[
-    { adapter: workflowDefinitionArtifactSharingAdapterV1, useKind: 'workflow' as const },
+    { adapter: workflowDefinitionArtifactSharingAdapterV1, useKind: 'workflow' as const,
+      registryKind: 'workflow' as const, storePublishAllowed: true },
     { adapter: roleArtifactSharingAdapterV1, useKind: 'role' as const },
     { adapter: launchProfileArtifactSharingAdapterV1, useKind: 'launch_profile' as const },
     { adapter: promptDocArtifactSharingAdapterV1, useKind: 'prompt_doc' as const },
@@ -268,16 +281,17 @@ const kindPolicies: readonly Readonly<Omit<ArtifactKindPolicyV1, keyof ArtifactC
     useKind: 'open', requiresTextBody: true, browserListed: false, addressedReadAllowed: false, publicLinkAllowed: false, signedInLinkAllowed: true, grantInspection: 'owner_only' },
   { ...documentPolicy, kind: WIDGET_SURFACE_ARTIFACT_KIND_V1, adapter: widgetSurfaceArtifactSharingAdapterV1, useKind: 'open', requiresTextBody: false,
     browserListed: false, addressedReadAllowed: false, ownerDeleteAllowed: false, publicLinkAllowed: false },
-  { ...privatePolicy, kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1,
-    get adapter() { return approvalProfileArtifactSharingAdapterV1; },
-    peopleSharingAllowed: true, useKind: 'approval_profile', requiresTextBody: true },
-  { ...privatePolicy, kind: THEME_PROFILE_ARTIFACT_KIND_V1, ownerDeleteAllowed: true, useKind: 'open', requiresTextBody: true },
+  { ...privatePolicy, kind: THEME_PROFILE_ARTIFACT_KIND_V1, registryKind: 'theme', ownerDeleteAllowed: true, useKind: 'open', requiresTextBody: true },
+  { ...documentPolicy, kind: ASSET_PACK_ARTIFACT_KIND_V1, registryKind: 'asset', storePublishAllowed: true,
+    publicLinkAllowed: false, useKind: 'open', requiresTextBody: false },
   { ...privatePolicy, kind: REVIEW_ARTIFACT_KIND_V1, adapter: reviewArtifactSharingAdapterV1,
     addressedReadAllowed: true, ownerDeleteAllowed: true, peopleSharingAllowed: true, useKind: 'review', requiresTextBody: true },
-  ...DESIGN_ARTIFACT_KINDS_V1.map(kind => ({
-    ...documentPolicy, kind, publicLinkAllowed: kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1,
-    peopleSharingAllowed: kind !== DESIGN_PREVIEW_ARTIFACT_KIND_V1, useKind: 'open' as const, requiresTextBody: false,
-  })),
+  { ...documentPolicy, kind: DESIGN_WORK_ARTIFACT_KIND_V1, publicLinkAllowed: false, signedInLinkAllowed: true,
+    useKind: 'open', requiresTextBody: false },
+  { ...documentPolicy, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, publicLinkAllowed: false, signedInLinkAllowed: true,
+    registryKind: 'designSystem', storePublishAllowed: true, useKind: 'open', requiresTextBody: false },
+  { ...documentPolicy, kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, peopleSharingAllowed: false,
+    registryKind: 'designTemplate', storePublishAllowed: true, useKind: 'open', requiresTextBody: false },
   { ...documentPolicy, kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, browserListed: false, publicLinkAllowed: false,
     useKind: 'open', requiresTextBody: false },
   { ...privatePolicy, kind: HOME_HUB_ARTIFACT_KIND_V1, useKind: 'open', requiresTextBody: false },
@@ -288,12 +302,28 @@ const kindPolicies: readonly Readonly<Omit<ArtifactKindPolicyV1, keyof ArtifactC
   // existing content through the ordinary authenticated grant writer.
   ...[DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, PROJECT_SETUP_ARTIFACT_KIND_V1]
     .map(kind => ({ ...privatePolicy, kind, peopleSharingAllowed: true, useKind: 'open' as const, requiresTextBody: true })),
+  // The Project Source owns its audience and requires the referenced defaults to stay unpublished.
+  { ...documentPolicy, kind: PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1, publicLinkAllowed: false,
+    useKind: 'open', requiresTextBody: true },
 ];
+
+/** Coverage checks use the declared rows without granting the ordinary fallback. */
+export function hasExplicitArtifactKindPolicyV1(kind: string): boolean {
+  return kindPolicies.some(policy => policy.kind === kind);
+}
 
 /** Indexed browser selection is the complement of this policy, including unknown kinds. */
 export const ARTIFACT_BROWSER_NON_LISTED_KINDS_V1: readonly string[] = Object.freeze(
   kindPolicies.filter(policy => !policy.browserListed).map(policy => policy.kind),
 );
+
+export const ARTIFACT_PEOPLE_SHARING_DISALLOWED_KINDS_V1: readonly string[] = Object.freeze(
+  kindPolicies.filter(policy => !policy.peopleSharingAllowed).map(policy => policy.kind),
+);
+
+export function isStorePublishAllowedRegistryKindV1(kind: unknown): boolean {
+  return kindPolicies.some(policy => policy.storePublishAllowed && policy.registryKind === kind);
+}
 
 /** Unknown and untyped ordinary documents retain generic document behavior. */
 export function getArtifactKindPolicyV1(kind: unknown, audience: 'anonymous' | 'signed_in' = 'anonymous'): ArtifactKindPolicyV1 {

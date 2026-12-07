@@ -6,11 +6,95 @@ import type {RegistryHttpV1} from './formats/registryFormatAdapterV1.js';
 import {computeGitBlobShaV1,computeGitTreeShaV1} from './registryGitTreeV1.js';
 import {encodeBase64} from '../crypto/base64.js';
 import {REGISTRY_ACTION_OUTPUT_SCHEMAS_V1} from './registryActionsV1.js';
+import {REPOSITORY_REVIEW_WORKFLOW_V1} from '../workflows/builtins/repositoryReview.js';
 const commit='1'.repeat(40);
 const source=(id:string):RegistrySourceDescriptorV1=>({id,title:id,format:'git',kinds:['skill'],url:`https://github.com/account/${id}`,enabled:true,addedAt:0,origin:{kind:'user'},removable:true});
 const tree={sha:'tree',tree:[{path:'review/SKILL.md',type:'blob',mode:'100644',sha:'blob',size:3},{path:'review',type:'tree',mode:'040000',sha:'subtree'}]};
 
 describe('registry link operation',()=>{
+  it('lists an asset pack without its bytes and reads the selected pinned pack from package content', async () => {
+    const source: RegistrySourceDescriptorV1 = {
+      id: 'plugin/expressions', title: 'Expressions', format: 'happier-catalog', kinds: ['asset'],
+      packageContent: { pluginId: 'plugin', pluginVersion: '1.0.0', occurrenceId: 'installed', path: 'assets.json' },
+      enabled: true, addedAt: 0, removable: false,
+      origin: { kind: 'plugin', pluginId: 'plugin', localId: 'expressions', suppliers: ['machine'] },
+    };
+    const summary = { sourceId: source.id, kind: 'asset', itemId: 'hello', title: 'Hello', version: '2',
+      assetPackMetadata: { itemType: 'sticker', itemCount: 1 } };
+    const payload = { kind: 'asset', version: '2', itemType: 'sticker', items: [
+      { id: 'wave', label: 'wave', mediaType: 'image/png', contentBase64: 'aGVsbG8=' },
+    ] };
+    let text = JSON.stringify({ v: 1, kind: 'happier-catalog', items: [{ summary, payload }] });
+    const unavailable = async (): Promise<never> => { throw new Error('Package catalog must not use HTTP'); };
+    const host = createRegistryHostV1({ host: 'node', readSources: async () => [source],
+      http: { getJson: unavailable, getText: unavailable, getBytes: unavailable },
+      packageContent: { read: async () => ({ text, fetchedAt: 1 }) },
+    });
+
+    const list = await host.fetchRequest({ op: 'list', sourceId: source.id, kind: 'asset' });
+    expect(list).toMatchObject({ op: 'list', page: { status: { state: 'ok' }, items: [summary] } });
+    expect(JSON.stringify(list)).not.toContain('aGVsbG8=');
+    const read = { op: 'read', sourceId: source.id, kind: 'asset', itemId: 'hello', version: '2' } as const;
+    await expect(host.fetchRequest(read)).resolves.toMatchObject({ op: 'read', item: { summary, payload } });
+
+    text = JSON.stringify({ v: 1, kind: 'happier-catalog', items: [{ summary, payload: { ...payload,
+      items: [{ ...payload.items[0], itemType: 'emoji' }],
+    } }] });
+    await expect(host.fetchRequest(read)).resolves.toMatchObject({ op: 'error', status: { state: 'invalid_source' } });
+  });
+
+  it('resolves Cloud Community on a clean Account and reads the selected version directly', async () => {
+    const sourceId = 'builtin:happier-community';
+    const catalogUrl = 'https://community.happier.dev/v1/community-index/catalog.json';
+    const summary = { sourceId, kind: 'theme', itemId: 'starlight', title: 'Starlight', version: '2' };
+    const urls: string[] = [];
+    const forbidden = async (): Promise<never> => { throw new Error('Unexpected transport'); };
+    const host = createRegistryHostV1({ host: 'web',
+      readSources: async () => listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: [] }, pluginSources: [] }),
+      http: { getText: forbidden, getBytes: forbidden, getJson: async url => {
+        urls.push(url);
+        return { ok: true, fetchedAt: 1, value: url === catalogUrl
+          ? { v: 1, kind: 'happier-catalog', items: [{ summary }] }
+          : { summary, payload: { kind: 'theme', state: 'listing', version: '2', listing: { includes: [] } }, fetchedAt: 1 } };
+      } },
+    });
+    await expect(host.fetchRequest({ op: 'list', sourceId, kind: 'theme' })).resolves.toMatchObject({
+      op: 'list', page: { status: { state: 'ok' }, items: [summary] },
+    });
+    await expect(host.fetchRequest({ op: 'read', sourceId, kind: 'theme', itemId: 'starlight', version: '2' }))
+      .resolves.toMatchObject({ op: 'read', item: { summary, payload: { kind: 'theme', version: '2' } } });
+    expect(urls).toEqual([catalogUrl, 'https://community.happier.dev/v1/community-index/listings/starlight/versions/2']);
+  });
+
+  it('browses and selects each typed member of one mixed catalog', async () => {
+    const catalogUrl = 'https://catalog.example.test/bundles.json';
+    const sourceId = 'mixed-catalog';
+    const version = '2';
+    const payloads = [
+      { kind: 'designSystem', state: 'published', version, contentBase64: 'aGVsbG8=' },
+      { kind: 'designTemplate', version, contentBase64: 'aGVsbG8=' },
+      { kind: 'workflow', version, definition: REPOSITORY_REVIEW_WORKFLOW_V1 },
+      { kind: 'theme', state: 'listing', version, listing: { includes: [] } },
+    ] as const;
+    const descriptor: RegistrySourceDescriptorV1 = { ...source(sourceId), format: 'happier-catalog', url: catalogUrl,
+      kinds: payloads.map(payload => payload.kind) };
+    const items = payloads.map(payload => ({ payload, summary: { sourceId, kind: payload.kind, itemId: payload.kind,
+      title: payload.kind, version } }));
+    const forbidden = async (): Promise<never> => { throw new Error('Unexpected transport'); };
+    const host = createRegistryHostV1({ host: 'web', readSources: async () => [descriptor],
+      http: { getText: forbidden, getBytes: forbidden, getJson: async url => {
+        expect(url).toBe(catalogUrl);
+        return { ok: true, fetchedAt: 1, value: { v: 1, kind: 'happier-catalog', items } };
+      } },
+    });
+    for (const { summary, payload } of items) {
+      await expect(host.fetchRequest({ op: 'list', sourceId, kind: summary.kind }))
+        .resolves.toMatchObject({ op: 'list', page: { items: [summary] } });
+      await expect(host.fetchRequest({ op: 'read', sourceId, kind: summary.kind, itemId: summary.itemId, version }))
+        .resolves.toMatchObject({ op: 'read', item: { summary, payload } });
+    }
+  });
+
   it('carries form POST through admitted transport to the Chrome Web Store parser', async () => {
     const selected: RegistrySourceDescriptorV1 = { id: 'cws-test', title: 'CWS', format: 'chrome-web-store', kinds: ['browserExtension'], url: 'https://chromewebstore.google.com', enabled: true, addedAt: 0, origin: {kind: 'user'}, removable: true };
     const forbidden = async (): Promise<never> => { throw new Error('Unexpected transport'); };

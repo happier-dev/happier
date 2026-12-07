@@ -355,7 +355,7 @@ export type SavedSecretSharingActionInputById = {
                                 id: string;
                                 title: string;
                                 format: 'acp-registry' | 'chrome-web-store' | 'claude-marketplace' | 'codex-pets' | 'coolify-templates' | 'design-md' | 'dokploy-templates' | 'git' | 'happier-catalog' | 'happier-npm' | 'mcp-registry' | 'open-vsx' | 'petdex' | 'skills-sh';
-                                kinds: ('agent' | 'app' | 'browserExtension' | 'designSystem' | 'mcpServer' | 'pet' | 'plugin' | 'skill' | 'starter' | 'theme')[];
+                                kinds: ('agent' | 'app' | 'asset' | 'browserExtension' | 'designSystem' | 'designTemplate' | 'mcpServer' | 'pet' | 'plugin' | 'skill' | 'starter' | 'theme' | 'workflow')[];
                                 url: string;
                                 enabled: boolean;
                                 addedAt: number;

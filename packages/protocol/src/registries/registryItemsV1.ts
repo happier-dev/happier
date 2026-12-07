@@ -18,6 +18,9 @@ import { DeployShapeV1Schema } from '../deployments/deployShapeV1.js';
 import { PluginWorkflowContributionV1Schema } from '../plugins/contributions/workflowDeclarationV1.js';
 import { PetAssetMediaTypeV1Schema } from '../pets/accountLibrary.js';
 import { PluginContentNotImportedV1Schema, PluginGitCatalogPointerV1Schema, PluginGitCatalogSourceV1Schema } from '../plugins/sourceSpecV1.js';
+import { WorkflowDefinitionV1Schema } from '../workflows/workflowV1.js';
+import { projectRegistryAssetPackListingV1, RegistryAssetPackListingV1Schema, RegistryAssetPackPayloadV1Schema } from './registryAssetPackV1.js';
+import { RegistryWorkflowPublicationV1Schema } from './registryWorkflowPublicationV1.js';
 export { RegistryGitTreeRefV1Schema, WellKnownSkillRefV1Schema, RegistrySkillContentRefV1Schema,
   RegistryContentRefV1Schema, RegistryItemPointerV1Schema } from './registryContentRefV1.js';
 export type { WellKnownSkillRefV1, RegistrySkillContentRefV1, RegistryContentRefV1, RegistryItemPointerV1 } from './registryContentRefV1.js';
@@ -86,7 +89,11 @@ export const RegistryItemSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   iconDarkUrl: z.optional(z.string()),
   /** The format declares its icons single-colour (`currentColor`): hosts draw them in theme ink. */
   iconMonochrome: z.optional(z.literal(true)),
-  publisher: z.optional(z.strictObject({ name: z.string().check(z.minLength(1)), verification: z.optional(z.enum(['github-account', 'domain', 'registry-checked', 'happier-reviewed'])) })),
+  publisher: z.optional(z.strictObject({
+    name: z.string().check(z.minLength(1)),
+    accountId: z.optional(z.string().check(z.minLength(1))),
+    verification: z.optional(z.enum(['github-account', 'domain', 'registry-checked', 'happier-reviewed'])),
+  })),
   updatedAt: z.optional(z.number()), installs: z.optional(z.number().check(z.nonnegative())), license: z.optional(z.string()),
   links: z.optional(z.strictObject({ repository: z.optional(z.string()), website: z.optional(z.string()) })),
   flags: z.optional(z.strictObject({ deprecated: z.optional(z.literal(true)), pick: z.optional(z.literal(true)) })),
@@ -103,6 +110,12 @@ export const RegistryItemSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   browserExtensionListing: z.optional(RegistryBrowserExtensionListingV1Schema),
   themeMetadata: z.optional(RegistryThemeListingV1Schema),
   petMetadata: z.optional(RegistryPetMetadataV1Schema),
+  assetPackMetadata: z.optional(RegistryAssetPackListingV1Schema),
+  adoption: z.optional(z.strictObject({
+    uses: z.number().check(z.int(), z.nonnegative()),
+    likes: z.number().check(z.int(), z.nonnegative()),
+    followers: z.number().check(z.int(), z.nonnegative()),
+  })),
 }));
 export type RegistryItemSummaryV1 = z.infer<typeof RegistryItemSummaryV1Schema>;
 export const RegistrySkillSourceV1Schema = lazyZodSchema(() => z.strictObject({
@@ -170,14 +183,24 @@ export const RegistryDesignSystemPayloadV1Schema = lazyZodSchema(() => {
       tokensCss: z.optional(z.string()),
       files: z.array(z.strictObject({ path: RegistryPackageContentPathV1Schema, blobSha: gitObjectId })),
     }),
+    z.strictObject({ kind: z.literal('designSystem'), state: z.literal('published'), ...publishedDesignContent() }),
   ]);
 });
 export type RegistryDesignSystemPayloadV1 = z.infer<typeof RegistryDesignSystemPayloadV1Schema>;
+
+const publishedDesignContent = () => ({
+  version: z.string().check(z.minLength(1)),
+  contentBase64: z.string().check(z.minLength(1), z.base64()),
+});
+
 export const RegistryItemPayloadV1Schema = lazyZodSchema(() => z.union([z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('pet'), pet: RegistryPetListingV1Schema,
     spritesheet: z.optional(z.strictObject({ mediaType: PetAssetMediaTypeV1Schema, contentBase64: z.string() })) }),
   RegistryThemePayloadV1Schema,
   RegistryDesignSystemPayloadV1Schema,
+  RegistryAssetPackPayloadV1Schema,
+  z.strictObject({ kind: z.literal('designTemplate'), ...publishedDesignContent() }),
+  z.strictObject({ kind: z.literal('workflow'), version: z.string().check(z.minLength(1)), definition: WorkflowDefinitionV1Schema }),
   z.discriminatedUnion('state', [
     z.strictObject({ kind: z.literal('app'), state: z.literal('ready'), app: DeploymentTemplateV1Schema, ref: RegistryContentRefV1Schema }),
     z.strictObject({ kind: z.literal('app'), state: z.literal('needs_review'), ref: RegistryContentRefV1Schema,
@@ -192,6 +215,7 @@ export const RegistryItemPayloadV1Schema = lazyZodSchema(() => z.union([z.discri
     listing: z.optional(RegistryBrowserExtensionListingV1Schema) }),
   z.strictObject({ kind: z.literal('starter'), starter: RegistryStarterV1Schema, ref: RegistryContentRefV1Schema }),
   ]),
+  RegistryWorkflowPublicationV1Schema,
   z.strictObject({ kind: z.literal('plugin'), listing: MarketplaceIndexEntryV1Schema,
     source: MarketplaceIndexSourceSnapshotV1Schema.shape.source }),
   z.strictObject({ kind: z.literal('plugin'), git: PluginGitCatalogSourceV1Schema, catalog: PluginGitCatalogPointerV1Schema }),
@@ -210,8 +234,9 @@ export const RegistryItemV1Schema = lazyZodSchema(() => z.strictObject({
       : item.payload.ref.kind === 'version' ? item.payload.ref.version
       : item.payload.ref.kind === 'packageContent' ? item.payload.ref.pluginVersion : item.payload.ref.digest
     : item.payload.kind === 'pet' ? undefined
-    : item.payload.kind === 'theme' ? item.payload.version
-    : item.payload.kind === 'designSystem' ? item.payload.ref.commit
+    : item.payload.kind === 'theme' || item.payload.kind === 'asset' || item.payload.kind === 'designTemplate'
+      || item.payload.kind === 'workflow' ? item.payload.version
+    : item.payload.kind === 'designSystem' ? item.payload.state === 'published' ? item.payload.version : item.payload.ref.commit
     : item.payload.kind === 'agent' ? item.payload.agent.version
       : item.payload.kind === 'mcpServer' ? item.payload.server.version
         : 'listing' in item.payload ? item.payload.listing.distribution.version : undefined;
@@ -220,7 +245,8 @@ export const RegistryItemV1Schema = lazyZodSchema(() => z.strictObject({
       ? item.summary.problem?.code !== 'needs_review' || !sameStrictJsonValue(item.summary.problem.diagnostics, item.payload.diagnostics)
       : item.summary.problem !== undefined)
     || item.payload.kind === 'agent' && item.summary.itemId !== item.payload.agent.id
-    || item.payload.kind === 'designSystem' && item.summary.itemId !== item.payload.itemId
+    || item.payload.kind === 'designSystem' && item.payload.state !== 'published' && item.summary.itemId !== item.payload.itemId
+    || item.payload.kind === 'asset' && !sameStrictJsonValue(item.summary.assetPackMetadata, projectRegistryAssetPackListingV1(item.payload))
     || item.payload.kind === 'mcpServer' && item.summary.itemId !== item.payload.server.name
     || item.payload.kind === 'plugin' && ('git' in item.payload
       ? item.summary.sourceId !== item.payload.catalog.sourceId || item.summary.itemId !== item.payload.catalog.itemId

@@ -13,12 +13,14 @@ export const RegistryFormatV1Schema = lazyZodSchema(() => z.enum([
 ]));
 export type RegistryFormatV1 = z.infer<typeof RegistryFormatV1Schema>;
 
-export const REGISTRY_KINDS_V1 = ['skill', 'mcpServer', 'agent', 'plugin', 'app', 'starter', 'browserExtension', 'theme', 'pet', 'designSystem'] as const;
+const LEGACY_CATALOG_KINDS_V1 = ['skill', 'mcpServer', 'agent', 'plugin', 'app', 'browserExtension', 'theme', 'pet'] as const;
+const COMMUNITY_ARTIFACT_KINDS_V1 = ['designSystem', 'designTemplate', 'workflow', 'asset'] as const;
+export const REGISTRY_KINDS_V1 = [...LEGACY_CATALOG_KINDS_V1, 'starter', ...COMMUNITY_ARTIFACT_KINDS_V1] as const;
 export const RegistryKindV1Schema = lazyZodSchema(() => z.enum(REGISTRY_KINDS_V1));
 export type RegistryKindV1 = z.infer<typeof RegistryKindV1Schema>;
 export const REGISTRY_FORMAT_KINDS_V1: Readonly<Record<RegistryFormatV1, readonly RegistryKindV1[]>> = {
   'skills-sh': ['skill'], git: ['skill'], 'design-md': ['designSystem'], 'claude-marketplace': ['skill', 'plugin'], 'mcp-registry': ['mcpServer'],
-  'acp-registry': ['agent'], 'happier-catalog': REGISTRY_KINDS_V1.filter(kind => kind !== 'designSystem'), 'happier-npm': ['plugin', 'agent'],
+  'acp-registry': ['agent'], 'happier-catalog': REGISTRY_KINDS_V1, 'happier-npm': ['plugin', 'agent'],
   'coolify-templates': ['app'], 'dokploy-templates': ['app'], 'chrome-web-store': ['browserExtension'], 'open-vsx': ['theme'],
   'codex-pets': ['pet'], petdex: ['pet'],
 };
@@ -65,9 +67,11 @@ export const RegistryPackageContentSourceV1Schema = lazyZodSchema(() => z.strict
   pluginId: z.string().check(z.minLength(1)), pluginVersion: z.string().check(z.minLength(1)),
   occurrenceId: z.string().check(z.minLength(1)), path: RegistryPackageContentPathV1Schema,
 }));
+export const RegistryPackageContentKindsV1Schema = lazyZodSchema(() =>
+  z.array(z.enum(['app', 'starter', 'theme', ...COMMUNITY_ARTIFACT_KINDS_V1])).check(z.minLength(1)));
 export const RegistryPackagedSourceDescriptorV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.minLength(1)), title: z.string().check(z.minLength(1)),
-  format: z.literal('happier-catalog'), kinds: z.array(z.union([z.literal('app'), z.literal('starter')])).check(z.minLength(1), z.maxLength(1)),
+  format: z.literal('happier-catalog'), kinds: RegistryPackageContentKindsV1Schema,
   packageContent: RegistryPackageContentSourceV1Schema, enabled: z.boolean(),
   addedAt: z.number().check(z.int(), z.nonnegative()), removable: z.literal(false),
   origin: z.strictObject({ kind: z.literal('plugin'), pluginId: z.string().check(z.minLength(1)),
@@ -82,7 +86,7 @@ export const RegistrySourceDescriptorV1Schema = lazyZodSchema(() => z.union([
   RegistryRemoteSourceDescriptorV1Schema, RegistryPackagedSourceDescriptorV1Schema,
 ]));
 export type RegistrySourceDescriptorV1 = RegistryRemoteSourceDescriptorV1 | RegistryPackagedSourceDescriptorV1;
-/** Kind membership over every descriptor shape (packaged sources narrow `kinds` to app/starter). */
+/** Kind membership over every descriptor shape. */
 export function registrySourceSupportsKindV1(source: Readonly<{ kinds: readonly RegistryKindV1[] }>, kind: RegistryKindV1): boolean {
   return source.kinds.includes(kind);
 }
@@ -107,6 +111,10 @@ export function deriveRegistrySourceIdV1(url: string, format?: RegistryFormatV1)
   return `registry:${bytesToHex(sha256(new TextEncoder().encode(identity))).slice(0, 12)}`;
 }
 export const HAPPIER_PICKS_SOURCE_ID = deriveMarketplaceSourceId(DEFAULT_CURATED_MARKETPLACE_SOURCE_URL);
+export const HAPPIER_COMMUNITY_SOURCE_ID = 'builtin:happier-community';
+export const COMMUNITY_INDEX_HTTP_PATH_V1 = '/v1/community-index';
+export const COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1 = `${COMMUNITY_INDEX_HTTP_PATH_V1}/catalog.json`;
+export const HAPPIER_COMMUNITY_CATALOG_URL = `https://community.happier.dev${COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1}`;
 
 export type RegistrySourcesInventoryV1 = Readonly<{
   status: 'ready' | 'partial';
@@ -188,7 +196,7 @@ export const DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1 = {
 
 // Other built-ins co-land with their format's first consuming unit.
 export const BUILT_IN_REGISTRY_SOURCES_V1: readonly RegistrySourceDescriptorV1[] = [{
-  id: HAPPIER_PICKS_SOURCE_ID, title: DEFAULT_CURATED_MARKETPLACE_SOURCE_TITLE, format: 'happier-catalog', kinds: REGISTRY_FORMAT_KINDS_V1['happier-catalog'].filter(kind => kind !== 'starter'),
+  id: HAPPIER_PICKS_SOURCE_ID, title: DEFAULT_CURATED_MARKETPLACE_SOURCE_TITLE, format: 'happier-catalog', kinds: [...LEGACY_CATALOG_KINDS_V1],
   url: DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
 }, {
   id: 'builtin:open-vsx', title: 'Open VSX', format: 'open-vsx', kinds: ['theme'], url: 'https://open-vsx.org/api', enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
@@ -230,6 +238,10 @@ export const BUILT_IN_REGISTRY_SOURCES_V1: readonly RegistrySourceDescriptorV1[]
   enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
 }, {
   id: 'builtin:petdex', title: 'petdex.dev', format: 'petdex', kinds: ['pet'], url: 'https://petdex.dev',
+  enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
+}, {
+  id: HAPPIER_COMMUNITY_SOURCE_ID, title: 'Happier Community', format: 'happier-catalog',
+  kinds: [...COMMUNITY_ARTIFACT_KINDS_V1, 'theme'], url: HAPPIER_COMMUNITY_CATALOG_URL,
   enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
 }];
 

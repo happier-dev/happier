@@ -168,6 +168,21 @@ describe('Open VSX theme acquisition through the registry host', () => {
     expect(result).toMatchObject({ op: 'read', item: { payload: { state: 'ready', themes: [], listing: { includes: [] } } } });
     expect(f.calls).toHaveLength(2);
   });
+  it('keeps public item reads metadata-only while its requester carrier can select finite theme content', async () => {
+    const f = await fixture();
+    const input = { kind: 'theme', sourceId: source.id, itemId: 'sample/palette' };
+    const metadata = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(await f.host.execute('registries.items.read', input));
+    expect(metadata.item.payload).toMatchObject({ kind: 'theme', state: 'listing' });
+    expect(f.calls).toHaveLength(2);
+    f.calls.length = 0;
+    const acquired = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(
+      await f.host.execute('registries.items.read', input, { themeContent: true }));
+    expect(acquired.item.payload).toMatchObject({ kind: 'theme', state: 'ready', themes: [
+      { mode: 'dark', document: { profile: { assetAppearance: 'dark' } } },
+      { mode: 'light', document: { profile: { assetAppearance: 'light' } } },
+    ] });
+    expect(f.calls).toHaveLength(4);
+  });
   it.each([{ badHash: true, issue: 'checksum_mismatch' }, { badIdentity: true, issue: 'manifest_mismatch' },
     { cycle: true, issue: 'include_cycle' }, { missing: true, issue: 'include_unavailable' }])('refuses invalid selected package %j without returning ready content', async options => {
     const f = await fixture(options);
@@ -207,10 +222,12 @@ describe('Open VSX theme acquisition through the registry host', () => {
     let reads = 0; let admissions = 0;
     const host = createRegistryHostV1({ host: 'web', http: f.http, sha256Bytes: f.sha256Bytes, readSources: async () => { reads++; return [source]; },
       admitSource: async () => { admissions++; return { http: f.http }; } });
-    const result = await host.readRegistryTheme({ sourceId: source.id, itemId: 'sample/palette', version: '1.0.0' });
+    const result = await host.readRegistryTheme({ sourceId: source.id, itemId: 'sample/palette' });
     expect(result.item.payload).toMatchObject({ kind: 'theme', state: 'ready' });
     expect(result.provenance).toMatchObject({ sourceId: source.id, sourceUrl: source.url, format: 'open-vsx', itemId: 'sample/palette', ref: { kind: 'version', version: '1.0.0' } });
     expect(reads).toBe(1); expect(admissions).toBe(1);
+    expect(f.calls).toEqual(['https://open-vsx.org/api/sample/palette/latest', 'https://open-vsx.org/manifest.json',
+      'https://open-vsx.org/package.vsix', 'https://open-vsx.org/package.sha256']);
   });
   it('acquires selected content for each request without retaining an acquired-content memo', async () => {
     const f = await fixture();

@@ -9,8 +9,18 @@ import { AccountEncryptionModeSchema } from '../features/payload/capabilities/en
 /** Shared grant/envelope vocabulary. Resource addresses and mutations stay resource-owned. */
 export const ResourceAccessLevelV1Schema = lazyZodSchema(() => z.enum(['view', 'edit', 'admin']));
 export type ResourceAccessLevelV1 = z.infer<typeof ResourceAccessLevelV1Schema>;
-export const ResourceCallerAccessV1Schema = lazyZodSchema(() => z.enum(['owner', 'view', 'edit', 'admin']));
+export const ResourceContributedAccessLevelV1Schema = lazyZodSchema(() => z.enum(['view', 'comment', 'edit', 'admin']));
+export type ResourceContributedAccessLevelV1 = z.infer<typeof ResourceContributedAccessLevelV1Schema>;
+export const ResourceCallerAccessV1Schema = lazyZodSchema(() => z.enum(['owner', ...ResourceContributedAccessLevelV1Schema.options]));
 export type ResourceCallerAccessV1 = z.infer<typeof ResourceCallerAccessV1Schema>;
+
+const accessRank = { view: 1, comment: 2, edit: 3, admin: 4, owner: 5 } as const;
+type RankedAccessLevel = keyof typeof accessRank;
+
+/** Compare effective permissions without widening a resource's grant input schema. */
+export function hasResourceAccessLevelV1(level: RankedAccessLevel | null, minimum: RankedAccessLevel): boolean {
+  return level !== null && accessRank[level] >= accessRank[minimum];
+}
 /** Selected-Team page provenance, without disclosing private Group identities. */
 export const ResourceTeamShareScopeV1Schema = z.enum(['team', 'group', 'team_and_group']);
 export type ResourceTeamShareScopeV1 = z.infer<typeof ResourceTeamShareScopeV1Schema>;

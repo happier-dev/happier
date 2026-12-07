@@ -43,6 +43,7 @@ import { BOT_TEMPLATE_ACTION_SPECS_V1 } from './specs/botTemplates.js';
 import { BUG_REPORT_ACTION_SPECS } from './specs/bugReport.js';
 import { CAPABILITY_RULES_ACTION_SPECS_V1 } from './specs/capabilityRules.js';
 import { ACTION_CATALOG_ACTION_SPECS, ACTION_OPTIONS_ACTION_SPECS, SESSION_TOOLS_ACTION_SPECS_V1 } from './specs/catalog.js';
+import { COMMUNITY_INDEX_ACTION_SPECS_V1 } from './specs/communityIndex.js';
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_SPECS } from './specs/connectedServices.js';
 import { DEPLOYMENT_ACTION_SPECS_V1 } from './specs/deployments.js';
 import { DEPLOYMENT_SUGGESTION_ACTION_SPECS_V1 } from './specs/deploySuggestions.js';
@@ -229,6 +230,7 @@ export const ACTION_SPEC_FAMILY_READERS: readonly (() => ActionSpecFamilyRows)[]
   () => USAGE_ACTION_SPECS,
   () => USAGE_COACH_ACTION_SPECS,
   () => HOME_GOVERNANCE_ACTION_SPECS,
+  () => COMMUNITY_INDEX_ACTION_SPECS_V1,
   () => ACCOUNT_PROFILE_ACTION_SPECS_V1,
   () => FRIENDS_ACTION_SPECS,
   () => ACCOUNT_LIFECYCLE_ACTION_SPECS,
@@ -412,6 +414,7 @@ export const ACTION_SPEC_FAMILY_IDS: readonly (readonly string[])[] = [
   ["usage.history.read", "usage.recap.deliver", "usage.recap.private.deliver", "usage.prices.get", "usage.prices.refresh", "usage.sources.importCoverage", "usage.calendar.export", "usage.recap.export", "usage.recap.private.export", "usage.recap.compose", "usage.recap.private.compose", "usage.query", "usage.export"],
   ["usage.coach.apply", "usage.coach.undo", "usage.coach.dismiss", "usage.coach.snooze"],
   ["home.public_profiles.restrict", "home.public_profiles.restore", "home.public_profiles.handle_reclaim", "home.search.rebuild", "home.governance.get", "home.governance.eligibility.get", "home.emptiness.get", "home.governance.claim", "home.accounts.list", "home.billing.people.list", "home.billing.people.get", "home.economics.period.read", "home.plans.editor.read", "home.plans.editor.preview", "home.plans.editor.apply", "home.billing.queue.list", "home.billing.plan.set", "home.billing.plan.cancel", "home.billing.credits.adjust", "home.billing.resync", "home.billing.reset.grant", "home.billing.reset.token.issue", "home.billing.bulk.preview", "home.billing.bulk.apply", "home.accounts.search", "home.accounts.get", "home.accounts.role.set", "home.accounts.disable", "home.accounts.enable", "home.accounts.delete", "home.accounts.signOutEverywhere", "home.policy.set", "home.settings.get", "home.settings.set", "home.mailDelivery.get", "home.mailDelivery.test", "home.audit.list", "home.reachability.get", "home.reachability.iroh.set", "home.retention.dryRun"],
+  ["store.publish", "store.listing.publish_version", "store.listing.update_metadata", "store.withdraw", "store.use", "store.listing.like", "store.creator.follow", "community.following.list", "store.listing.report", "store.listing.appeal", "operator.community_index.reports.list", "operator.community_index.listing.restrict", "operator.community_index.listing.restore", "operator.community_index.report.dismiss"],
   ["account.profile.get", "account.name.set", "account.username.set", "account.username.check", "account.username.release", "account.public_profile.get", "account.public_profile.preview", "account.public_profile.publish", "account.public_profile.resume", "account.public_profile.update", "account.public_profile.refresh", "account.public_profile.pause", "account.public_profile.unpublish", "account.public_profile.report.get", "account.public_profile.embed.get"],
   ["friends.add", "friends.remove"],
   ["account.signOut", "account.credentials.forgetAll", "account.delete"],

@@ -414,7 +414,7 @@ export type SettingsDeclarationsActionResultById = {
                 actions?: ActionDtoShape_6fba26076b27e082;
                 approvalWaivedSurfaces?: Record<string, ('agent' | 'api' | 'cli' | 'mcp' | 'plugin' | 'rpc' | 'ui' | 'voice')[]> | undefined;
             };
-            access: 'admin' | 'edit' | 'owner' | 'view';
+            access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
             revision: ActionDtoShape_968a7793d24a089b;
             ownerAccountId?: string | undefined;
             ownerDisplayName?: null | string | undefined;

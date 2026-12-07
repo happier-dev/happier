@@ -45,6 +45,7 @@ export const UI_FEATURE_REGISTRY = {
     'account.publicProfiles': {
         settingsToggle: undefined,
     },
+    communityIndex: { settingsToggle: undefined },
     automations: {
         settingsToggle: undefined,
     },
@@ -276,6 +277,20 @@ export const UI_FEATURE_REGISTRY = {
     'machines.peerMediation.observability': {
         settingsToggle: undefined,
     },
+    'happierCloud.recommendSignIn': { settingsToggle: undefined },
+    'happierCloud.publishToCommunity': { settingsToggle: undefined },
+    'happierCloud.hostLinks': { settingsToggle: undefined },
+    'happierCloud.suggest': {
+        settingsToggle: {
+            showInSettings: true,
+            isExperimental: false,
+            defaultEnabled: true,
+            serverVisibilityScope: 'runtime',
+            titleKey: 'homeFeatures.happierCloud.suggest.title',
+            subtitleKey: 'homeFeatures.happierCloud.suggest.description',
+        },
+    },
+    'happierCloud.builtInContentServices': { settingsToggle: undefined },
     localServices: {
         settingsToggle: undefined,
     },

@@ -1,0 +1,189 @@
+import { z } from '../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { AutomationPluginEventDefinitionTriggerSchema, AutomationScheduleTriggerSchema,
+  type AutomationTriggerDefinition } from '../automations/automationTriggerDefinition.js';
+import { sameStrictJsonValue } from '../json/strictJsonValue.js';
+import { scanInlineReferenceTokensV1 } from '../runtime/input/inlineReferenceTokenV1.js';
+import { readWorkflowStepInputIndexV1 } from '../workflows/workflowComposerDocumentV1.js';
+import { WorkflowDefinitionRefV1StringSchema, parseWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionRefV1.js';
+import { WorkflowDefinitionV1Schema, walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1,
+  type WorkflowDefinitionV1, type WorkflowStepSelectionV1 } from '../workflows/workflowV1.js';
+import { RegistryCopyMemberKeyV1Schema } from './registryCopyLineageV1.js';
+
+const name = z.string().check(z.trim(), z.minLength(1));
+const StoreWorkflowTriggerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  AutomationScheduleTriggerSchema,
+  z.strictObject({
+    kind: z.literal('pluginEvent'),
+    eventRef: AutomationPluginEventDefinitionTriggerSchema.shape.eventRef,
+    sourceContractVersion: AutomationPluginEventDefinitionTriggerSchema.shape.sourceContractVersion,
+  }),
+]));
+export const StoreWorkflowAutomationRecipeV1Schema = lazyZodSchema(() => z.strictObject({
+  name,
+  triggers: z.array(StoreWorkflowTriggerV1Schema).check(z.minLength(1)),
+}));
+const StoreWorkflowAutomationV1Schema = lazyZodSchema(() => z.strictObject({
+  ...StoreWorkflowAutomationRecipeV1Schema.shape,
+  memberKey: z.optional(RegistryCopyMemberKeyV1Schema),
+}));
+export type StoreWorkflowAutomationV1 = z.infer<typeof StoreWorkflowAutomationV1Schema>;
+
+/** Project declarative choices. The recipient supplies all local launch bindings. */
+function portableSelection(selection: WorkflowStepSelectionV1, inlineRoles: ReadonlySet<string>): WorkflowStepSelectionV1 {
+  const { agentTarget, permissionMode, roleId, engine, participant, executionTarget, conversation } = selection;
+  return {
+    ...(agentTarget && agentTarget.definitionId === undefined ? { agentTarget } : {}),
+    ...(permissionMode === undefined ? {} : { permissionMode }),
+    ...(roleId !== undefined && inlineRoles.has(roleId) ? { roleId } : {}),
+    ...(engine === undefined ? {} : { engine }),
+    ...(participant === undefined ? {} : { participant }),
+    ...(executionTarget === undefined ? {} : { executionTarget }),
+    ...(conversation && conversation.kind !== 'existing_session' ? { conversation } : {}),
+  };
+}
+
+function portableDocument<R extends { ref: string; token: string }, T extends { text: string; references: R[] }>(document: T): { text: string; references: R[] } {
+  const references = document.references.filter(reference => readWorkflowStepInputIndexV1(reference.ref) !== null);
+  const boundTokens = new Set(references.map(reference => reference.token));
+  let text = document.text;
+  for (const token of scanInlineReferenceTokensV1(text).reverse()) {
+    if (!boundTokens.has(text.slice(token.start, token.end))) {
+      text = text.slice(0, token.start) + token.label + text.slice(token.end);
+    }
+  }
+  return { text, references };
+}
+
+function remapWorkflowReferences(
+  definition: WorkflowDefinitionV1,
+  resolveMember: (ref: string) => string | undefined,
+): boolean {
+  for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
+    if (block.kind !== 'workflow') continue;
+    const ref = parseWorkflowDefinitionRefV1(block.workflowRef);
+    if (ref?.kind === 'plugin' || ref?.kind === 'builtin') continue;
+    const key = resolveMember(block.workflowRef);
+    if (key === undefined) return false;
+    block.workflowRef = key;
+  }
+  return true;
+}
+
+function projectPortableDefinition(
+  definition: WorkflowDefinitionV1,
+  resolveMember: (ref: string) => string | undefined,
+): WorkflowDefinitionV1 | null {
+  const copy = structuredClone(definition);
+  if (!remapWorkflowReferences(copy, resolveMember)) return null;
+  const roles = copy.roles?.flatMap(role => {
+    if (!('instructions' in role)) return [];
+    const { profileId: _profileId, engine: _engine, ...inline } = role;
+    return [inline];
+  });
+  const inlineRoles = new Set(roles?.map(role => role.roleId));
+  for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(copy))) {
+    if ('execution' in block && block.execution) block.execution = portableSelection(block.execution, inlineRoles);
+    if (block.kind === 'step' || block.kind === 'wait') {
+      block.document = { ...portableDocument(block.document), attachments: [] };
+      if (block.kind === 'step') delete block.discussionReplyTo;
+      else delete block.links;
+    }
+    if (block.kind === 'action') {
+      for (const binding of Object.values(block.input)) {
+        if (binding.kind === 'text') binding.document = portableDocument(binding.document);
+      }
+    }
+  }
+  return {
+    ...copy,
+    defaults: portableSelection(copy.defaults, inlineRoles),
+    inputs: copy.inputs.map(({ default: _default, optionsSourceId: _optionsSourceId, ...input }) =>
+      _default === undefined ? input : { ...input, required: true }),
+    ...(roles ? { roles } : {}),
+  };
+}
+
+const StoreWorkflowMemberV1Schema = lazyZodSchema(() => z.strictObject({
+  key: RegistryCopyMemberKeyV1Schema,
+  title: name,
+  definition: WorkflowDefinitionV1Schema,
+}));
+
+/** Legacy generic catalogs continue to read their normal executable documents. */
+export const RegistryWorkflowPublicationV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('workflow'),
+  version: name,
+  format: z.literal('store-workflow.v1'),
+  definition: WorkflowDefinitionV1Schema,
+  members: z.optional(z.array(StoreWorkflowMemberV1Schema)),
+  automations: z.array(StoreWorkflowAutomationV1Schema),
+}).check(z.superRefine((payload, context) => {
+  const members = payload.members ?? [];
+  const keys = new Set(members.map(member => member.key));
+  const resolveMember = (ref: string) => keys.has(ref) ? ref : undefined;
+  const isPortable = (definition: WorkflowDefinitionV1) => sameStrictJsonValue(
+    projectPortableDefinition(definition, resolveMember), definition, { omitUndefinedObjectMembers: true });
+  if (keys.size !== members.length || payload.automations.some(item => item.memberKey && !keys.has(item.memberKey))
+    || !isPortable(payload.definition) || members.some(member => !isPortable(member.definition))) {
+    context.addIssue({ code: 'custom', message: 'Workflow publication contains local bindings or invalid member references' });
+  }
+})));
+export type RegistryWorkflowPublicationV1 = z.infer<typeof RegistryWorkflowPublicationV1Schema>;
+
+/** The key is bundle-local. Source refs are used only during the client freeze. */
+export const RegistryWorkflowFreezeInputV1Schema = lazyZodSchema(() => z.strictObject({
+  version: name,
+  definition: WorkflowDefinitionV1Schema,
+  members: z.optional(z.array(z.strictObject({
+    ...StoreWorkflowMemberV1Schema.shape,
+    sourceRef: WorkflowDefinitionRefV1StringSchema,
+  }))),
+  automations: z.optional(z.array(StoreWorkflowAutomationV1Schema)),
+}));
+
+export function freezeStoreWorkflowAutomationV1(input: Readonly<{
+  name: string;
+  memberKey?: string;
+  triggers: readonly (z.infer<typeof StoreWorkflowTriggerV1Schema> | Readonly<{
+    kind: Exclude<AutomationTriggerDefinition['kind'], 'schedule' | 'pluginEvent'>;
+  }>)[];
+}>): StoreWorkflowAutomationV1 | null {
+  const triggers = input.triggers.flatMap((trigger): z.infer<typeof StoreWorkflowTriggerV1Schema>[] => {
+    if (trigger.kind === 'schedule') return [{ kind: 'schedule', schedule: trigger.schedule }];
+    if (trigger.kind === 'pluginEvent') return [{
+      kind: 'pluginEvent', eventRef: trigger.eventRef, sourceContractVersion: trigger.sourceContractVersion,
+    }];
+    return [];
+  });
+  if (triggers.length !== input.triggers.length) return null;
+  const frozen = StoreWorkflowAutomationV1Schema.safeParse({ name: input.name, memberKey: input.memberKey, triggers });
+  return frozen.success ? frozen.data : null;
+}
+
+export function freezeRegistryWorkflowV1(input: z.infer<typeof RegistryWorkflowFreezeInputV1Schema>): RegistryWorkflowPublicationV1 | null {
+  const members = input.members ?? [];
+  const memberKeys = new Map(members.map(member => [member.sourceRef, member.key]));
+  if (memberKeys.size !== members.length || members.some(member => memberKeys.has(member.key))) return null;
+  const resolveMember = (ref: string) => memberKeys.get(ref);
+  const definition = projectPortableDefinition(input.definition, resolveMember);
+  const frozenMembers = members.map(({ sourceRef: _sourceRef, ...member }) =>
+    ({ ...member, definition: projectPortableDefinition(member.definition, resolveMember) }));
+  const published = RegistryWorkflowPublicationV1Schema.safeParse({
+    kind: 'workflow', format: 'store-workflow.v1', version: input.version, definition,
+    ...(members.length ? { members: frozenMembers } : {}), automations: input.automations ?? [],
+  });
+  return published.success ? published.data : null;
+}
+
+/** Rebind only graph references. Automation recipes stay inert data until explicitly configured. */
+export function materializeRegistryWorkflowV1(
+  publication: RegistryWorkflowPublicationV1,
+  idsByMember: ReadonlyMap<string, string>,
+) {
+  const definition = structuredClone(publication.definition);
+  const members = structuredClone(publication.members ?? []);
+  const rebind = (current: WorkflowDefinitionV1) => remapWorkflowReferences(current, key => idsByMember.get(key));
+  if (!rebind(definition) || members.some(member => !rebind(member.definition))) return null;
+  return { definition, members, automations: publication.automations };
+}
