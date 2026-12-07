@@ -24,6 +24,7 @@ import * as privacyKit from "privacy-kit";
 import { afterTx, inReadSnapshot, type Tx } from "@/storage/inTx";
 import { getActivePrismaRuntime } from "@/storage/db";
 import { jsonPathEquals } from "@/storage/jsonPathFilter";
+import { hasUniqueManagedNativeResourceInTx } from './nativeResourceIdentity';
 import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { applyMachineReplacement } from "@/app/machines/applyMachineReplacement";
@@ -934,6 +935,14 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
                 boundResource = ManagedMachineV1Schema.parse(parsed.data).resource;
             } else if (!sameManagedInput(current.resource, canonical.result.resource)) {
                 throw new ManagedMachineError("resource_mismatch");
+            }
+            // A retained cache is safe only while Home can prove that its native resource
+            // is not also bound to another requester row on this controller.
+            const identityPath = declaration.provisioner.resourceIdentityPath;
+            if (identityPath && boundResource) {
+                if (!await hasUniqueManagedNativeResourceInTx(tx, row, boundResource, identityPath)) {
+                    throw new ManagedMachineError('resource_mismatch');
+                }
             }
             if (canonical.bootstrapInstalled && current.bootstrapInstalled && !canonical.observation) return { machine: current };
             const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: row.intentRevision, creationState: row.creationState,

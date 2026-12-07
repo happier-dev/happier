@@ -22,8 +22,9 @@ import {
     projectManagedControllerAccess,
     readManagedAdmissionState,
     hasPossibleManagedNativeResource, readStoredOpaquePresetLaunch,
-    resolveManagedMachineRoleInTx, resolveManagedMachineRolesInTx, resolveManagedMachineRole,
+    resolveManagedMachineRoleInTx, resolveManagedMachineRolesInTx, resolveManagedMachineRole, resolveManagedRowDeclarationInTx,
 } from "./managedRows";
+import { hasUniqueManagedNativeResourceInTx } from './nativeResourceIdentity';
 
 type ManagedResourceDependencyTarget =
     | Readonly<{ kind: "account"; accountId: string }>
@@ -151,11 +152,36 @@ export function isManagedMachineCreator(row: Pick<StoredManagedMachine, 'admitte
     const admission = readManagedAdmissionState(row.admittedInput);
     return admission.enrollmentAccountId === actorAccountId && !admission.resourceBoundSessionEnded;
 }
+/** Current Home fact consumed by target checkout and the finite locality probe. */
+export async function hasManagedRequesterRepositoryCacheInTx(tx: Tx, row: StoredManagedMachine,
+    requesterAccountId: string): Promise<boolean> {
+    const admission = readManagedAdmissionState(row.admittedInput);
+    if (row.archivedAt || row.creationState !== 'active' || row.allocation !== 'bound' || row.resource === null
+        || row.retention === null || typeof row.retention !== 'object' || !('kind' in row.retention)
+        || row.retention.kind !== 'until-delete' || row.desired !== 'start'
+        || admission.acquisitionMode !== 'resource-bound' || admission.enrollmentAccountId !== requesterAccountId) return false;
+    const declaration = await resolveManagedRowDeclarationInTx(tx, row);
+    const identityPath = declaration?.provisioner.resourceIdentityPath;
+    if (!identityPath) return false;
+    // Opaque preset rows keep native identity sealed; an older peer may refer to this resource.
+    const opaquePeer = await tx.managedMachine.findFirst({ where: {
+        id: { not: row.id }, homeId: row.homeId, custodianAccountId: row.custodianAccountId,
+        controllerMachineId: row.controllerMachineId, controllerInstallationId: row.controllerInstallationId,
+        presetId: { not: null }, allocation: 'bound', creationState: 'active', archivedAt: null,
+        admittedInput: jsonPathEquals(['acquisitionMode'], 'resource-bound'),
+    }, select: { id: true } });
+    if (opaquePeer) return false;
+    const resource = projectManagedMachine(row).resource;
+    return resource !== undefined && await hasUniqueManagedNativeResourceInTx(tx, row, resource, identityPath);
+}
 /** The retained target decides admission at the boundary of native work. */
 export async function admitsManagedTargetInTx(tx: Tx, row: StoredManagedMachine,
     target: ManagedTargetRequesterV1, purpose?: 'exec'): Promise<boolean> {
     if (row.archivedAt || row.creationState !== 'active') return false;
     const { requesterAccountId, committedSessionId } = target;
+    if (target.repositoryPresence) {
+        return hasManagedRequesterRepositoryCacheInTx(tx, row, requesterAccountId);
+    }
     const roles = await resolveManagedMachineRolesInTx(tx, row, requesterAccountId);
     if (purpose === 'exec') return roles.guestActivityRole === 'manage';
     if (roles.resourceRole === 'manage') return true;

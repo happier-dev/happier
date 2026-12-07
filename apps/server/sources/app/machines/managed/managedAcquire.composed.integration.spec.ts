@@ -21,7 +21,7 @@ import { defineMachineProvisionerSchemas, defineMachineProvisionerReconciliation
 import { createReleaseLessDeclarationV1 } from "@/app/plugins/availability/currentDeclaration";
 import { submitManagedAcquire, reportManagedAcquire, createManagedBootstrapCredential, requireManagedEnrollmentInTx, linkManagedEnrollmentInTx, admitManagedControl, submitManagedIntent, reportManagedIntent, admitManagedPolicy, requireManagedPolicyPurposeInTx } from "./managedMutations";
 import { enqueuePendingMessageByAuthenticatedMachine, deletePendingMessage } from '@/app/session/pending/pendingMessageService';
-import { cancelManagedCreation, getManagedMachine, listManagedMachines, readManagedResourceDependenciesInTx } from "./managedRead";
+import { cancelManagedCreation, getManagedMachine, listManagedMachines, readManagedResourceDependenciesInTx, hasManagedRequesterRepositoryCacheInTx } from "./managedRead";
 import fastify, { type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { registerManagedMachineRoutes } from './managedRoutes';
@@ -1099,7 +1099,8 @@ describe("managed acquisition durable authority", () => {
     });
 
     async function createManagedComputeFixture(suffix: string,
-        billing: { location: 'local' | 'cloud'; stoppedBilling: 'billed' | 'not-billed' } = { location: 'local', stoppedBilling: 'not-billed' }) {
+        billing: { location: 'local' | 'cloud'; stoppedBilling: 'billed' | 'not-billed' } = { location: 'local', stoppedBilling: 'not-billed' },
+        nativeIdentity = false) {
         const homeId = `srv_${"a".repeat(32)}`;
         const account = await db.account.create({ data: { publicKey: `managed-${suffix}-admission` } });
         const controller = { machineId: `managed-${suffix}-controller`, installationId: `${suffix}-installation` };
@@ -1118,7 +1119,7 @@ describe("managed acquisition durable authority", () => {
             { id: "power", inputSchema: roles.powerInput.jsonSchema, resultSchema: MachineProvisionerPowerResultV1Schema.jsonSchema },
         ];
         const manifest = PluginManifestV2Schema.parse({ schemaVersion: 2, id: "fixture.compute", version: "1.0.0", displayName: "Managed integration fixture", engines: { happier: "^1.0.0" }, runtime: { apiVersion: 1 }, contributes: {
-            machineProvisioners: [{ id: "compute", title: "Guest", icon: "machine", resourceKind: "vm", schemaVersion: 1, launchSchema: launch.jsonSchema, resourceSchema: native.jsonSchema, platforms: ["linux"], prerequisites: [], billing, retention: { supportedIntents: ["start", "stop", "delete", "resume"] }, actions: { check: "check", acquire: "acquire", bootstrap: "bootstrap", inspect: "inspect", power: "power", destroy: "destroy" } }],
+            machineProvisioners: [{ id: "compute", title: "Guest", icon: "machine", resourceKind: "vm", schemaVersion: 1, launchSchema: launch.jsonSchema, resourceSchema: native.jsonSchema, ...(nativeIdentity ? { resourceIdentityPath: 'id' } : {}), platforms: ["linux"], prerequisites: [], billing, retention: { supportedIntents: ["start", "stop", "delete", "resume"] }, actions: { check: "check", acquire: "acquire", bootstrap: "bootstrap", inspect: "inspect", power: "power", destroy: "destroy" } }],
             actions: actions.map(action => ({ ...action, title: action.id, execution: { target: "daemon" }, surfaces: ["plugin"], scopes: ["global"], dangerLevel: "safe" })),
         } });
         const declaration = createReleaseLessDeclarationV1(manifest);
@@ -2224,6 +2225,55 @@ describe("managed acquisition durable authority", () => {
             resource: retained,
             ...(followUp === 'observation' ? { observation, admittedInput: { bootstrapInstalled: true } } : {}),
         });
+    });
+
+    it('refuses one native resource bound to two requester rows', async () => {
+        const fixture = await createManagedComputeFixture('requester-native-identity', undefined, true);
+        const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const resource = { contributionRef: { pluginId: fixture.manifest.id, localId: 'compute' }, schemaVersion: 1,
+            value: { id: 'one-provider-resource' } };
+        const bind = async (requestId: string, requesterAccountId: string, nativeId: string) => {
+            const request = { ...fixture.request, input: { ...fixture.request.input, requestId } };
+            const created = await admitManagedAcquire(request);
+            const row = await db.managedMachine.findUniqueOrThrow({ where: { id: created.machine.id } });
+            await db.managedMachine.update({ where: { id: row.id }, data: { admittedInput: {
+                ...(row.admittedInput as Record<string, unknown>), acquisitionMode: 'resource-bound', enrollmentAccountId: requesterAccountId,
+            } } });
+            const correlation = { homeId: fixture.homeId, managedId: row.id, expectedIntentRevision: 0,
+                requestId, controller: fixture.controller };
+            await submitManagedAcquire(correlation);
+            return reportManagedAcquire({ ...correlation, result: { kind: 'bound' as const,
+                resource: { ...resource, value: { id: nativeId } } } });
+        };
+        const first = await bind('requester-native-first', fixture.account.id, 'one-provider-resource');
+        expect(first).toMatchObject({
+            machine: { allocation: 'bound' },
+        });
+        expect(await inTx(async tx => hasManagedRequesterRepositoryCacheInTx(tx,
+            await tx.managedMachine.findUniqueOrThrow({ where: { id: first.machine.id } }), fixture.account.id))).toBe(true);
+        const opaqueLaunch = storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', recipients: [],
+            content: { t: 'plain', v: { v: 1, name: 'Opaque peer', launch: fixture.input.selection.launch } } });
+        const preset = await db.managedMachinePreset.create({ data: { homeId: fixture.homeId,
+            custodianAccountId: fixture.account.id, name: '', launch: opaqueLaunch } });
+        const opaquePeer = await db.managedMachine.create({ data: { homeId: fixture.homeId,
+            custodianAccountId: fixture.account.id, controllerMachineId: fixture.controller.machineId,
+            controllerInstallationId: fixture.controller.installationId, admittedActionRequestId: 'native-opaque-peer',
+            admittedInput: { acquisitionMode: 'resource-bound', enrollmentAccountId: other.id },
+            presetId: preset.id, presetRevision: 1, launch: opaqueLaunch, allocation: 'bound', creationState: 'active',
+            desired: 'start', desiredWhen: 'now', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
+        expect(await inTx(async tx => hasManagedRequesterRepositoryCacheInTx(tx,
+            await tx.managedMachine.findUniqueOrThrow({ where: { id: first.machine.id } }), fixture.account.id))).toBe(false);
+        await db.managedMachine.update({ where: { id: opaquePeer.id }, data: { archivedAt: new Date() } });
+        await expect(bind('requester-native-other', other.id, 'one-provider-resource'))
+            .rejects.toMatchObject({ code: 'resource_mismatch' });
+        const second = await bind('requester-native-distinct', other.id, 'second-provider-resource');
+        expect(second).toMatchObject({
+            machine: { allocation: 'bound' },
+        });
+        // A pre-upgrade duplicate cannot acquire cache authority when the new reader first sees it.
+        await db.managedMachine.update({ where: { id: second.machine.id }, data: { resource } });
+        expect(await inTx(async tx => hasManagedRequesterRepositoryCacheInTx(tx,
+            await tx.managedMachine.findUniqueOrThrow({ where: { id: first.machine.id } }), fixture.account.id))).toBe(false);
     });
 
     it("creates one durable reviewed allocation through the real current provisioner declaration", async () => {

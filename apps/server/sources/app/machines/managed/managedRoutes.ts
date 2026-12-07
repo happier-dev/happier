@@ -25,7 +25,7 @@ import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorCon
 import { admitManagedAcquire } from "./managedAcquire";
 import { submitManagedAcquire, reportManagedAcquire, createManagedBootstrapCredential, requireManagedEnrollmentRowInTx, admitManagedControl, submitManagedIntent, reportManagedIntent, admitManagedPolicy, prepareManagedPolicy, reportManagedStoppedObservationInTx } from "./managedMutations";
 import { ManagedControllerDeclarationError, ManagedMachineError, readManagedMachineInTx, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedCurrentRequestId, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, projectManagedControllerAccess, inManagedMachinePublicationTx } from "./managedRows";
-import { getManagedMachine, getManagedMachineBatch, listManagedMachines, cancelManagedCreation, admitsManagedTargetInTx } from "./managedRead";
+import { getManagedMachine, getManagedMachineBatch, listManagedMachines, cancelManagedCreation, admitsManagedTargetInTx, hasManagedRequesterRepositoryCacheInTx } from "./managedRead";
 import { bindPresetAcquiredMachineToAutomationRunInTx, bindPresetAcquiredMachineToWebhookDeliveryInTx, readAdmittedManagedWakeTargetsInTx, readManagedWakeTargets } from './managedWake';
 import { markPendingActivationFailed } from '@/app/session/pending/pendingMessageService';
 import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
@@ -357,6 +357,8 @@ export function registerManagedMachineRoutes(app: Fastify): void {
             const [targetRow] = rows;
             const [targetMachine] = machines;
             const targetAdmitted = target === undefined ? undefined : Boolean(targetRow && await admitsManagedTargetInTx(tx, targetRow, target));
+            const targetRepositoryCacheSafe = target?.repositoryPresence ? targetAdmitted === true : targetAdmitted && targetRow
+                ? await hasManagedRequesterRepositoryCacheInTx(tx, targetRow, target.requesterAccountId) : false;
             // The other census placements are for Account execution and guest Stop.
             // Retained private content goes to the exact installed controller.
             const targetPresetContent = target?.includePresetContent && targetAdmitted && targetRow?.controllerMachineId
@@ -369,6 +371,7 @@ export function registerManagedMachineRoutes(app: Fastify): void {
             return { machines, retentionContinuations, targets: wakeTargets,
                 ...(presetAcquisitions && presetAcquisitions.length > 0 ? { presetAcquisitions } : {}),
                 ...(targetAdmitted === undefined ? {} : { targetAdmitted }),
+                ...(target === undefined ? {} : { targetRepositoryCacheSafe }),
                 ...(targetPresetContent ? { targetPresetContent } : {}),
                 ...(nativeCredentialPolicies ? { nativeCredentialPolicies } : {}) };
         });

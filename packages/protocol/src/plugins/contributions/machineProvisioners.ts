@@ -158,6 +158,8 @@ export const MachineProvisionerContributionV1Schema = lazyZodSchema(() => z.stri
   // Where the provider's own id for a created resource lives in its resource value (the id its console
   // shows), so a host can name it without guessing native field names. Display only, never an identity.
   resourceIdPath: z.optional(InputPathSchema),
+  /** Stable provider-native identity for separate requester resources, within the selected controller and provider binding. */
+  resourceIdentityPath: z.optional(InputPathSchema),
   // `stream` (optional): a long-lived non-PTY duplex byte channel running one argv in the guest
   // (the Session holder's `attach`). Lifetime = the invocation; the result is termination only,
   // and a channel that ends says nothing about the remote process (state unknown, reattach).
@@ -218,6 +220,10 @@ export const MachineProvisionerContributionV1Schema = lazyZodSchema(() => z.stri
   if (descriptor.resourceIdPath !== undefined && !resolveDeclaredInputLeaves(descriptor.resourceSchema, descriptor.resourceIdPath)
     ?.every(leaf => leaf.type === 'string' || leaf.type === 'integer' || leaf.type === 'number')) {
     context.addIssue({ code: 'custom', path: ['resourceIdPath'], message: 'A native resource id path must name a text or number field of every resource arm.' });
+  }
+  if (descriptor.resourceIdentityPath !== undefined && !resolveDeclaredInputLeaves(descriptor.resourceSchema, descriptor.resourceIdentityPath)
+    ?.every(leaf => leaf.type === 'string' || leaf.type === 'integer' || leaf.type === 'number')) {
+    context.addIssue({ code: 'custom', path: ['resourceIdentityPath'], message: 'A native resource identity path must name a text or number field of every resource arm.' });
   }
   if (descriptor.preparation && !resolveDeclaredInputLeaves(descriptor.preparation.artifactSchema, descriptor.preparation.artifactLaunchPath)?.length) {
     context.addIssue({ code: 'custom', path: ['preparation', 'artifactLaunchPath'], message: 'Prepared launch paths require declared artifact fields.' });

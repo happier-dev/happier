@@ -4,7 +4,7 @@ import { isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedM
 import { ManagedAdmissionPresetContentV1Schema, resolveManagedAcquireReviewV1, managedWorkspaceAttachmentIdV1, type ManagedAdmissionInputV1, type ManagedAdmissionOutputV1, type ManagedAdmissionPresetContentV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { sandboxCredentialSource } from '@/app/sandboxes/sandboxLedger';
-import { ManagedMachineFullV1Schema, type ManagedMachineV1, type ValidatedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachineFullV1Schema, type ManagedControllerV1, type ManagedMachineV1, type ValidatedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { createPluginJsonSchemaZodValueAdapter } from "@happier-dev/protocol/plugins/actions/json-schema-validation";
 import { db, isPrismaUniqueConstraintError } from "@/storage/db";
@@ -66,6 +66,30 @@ function withSelectedPresetRevision(input: AcquireInput, revision: number | null
 /** Explicit reviewed policy still receives the sole resolver's native qualification. */
 export function qualifyManagedAcquisitionPolicy(input: Pick<ReturnType<typeof resolveManagedAcquireReviewV1>, "retention" | "wakeOnAcceptedMessage">, declaration: Pick<ManagedDeclaration, "billing" | "retention">, selectedCapabilities?: RetentionCapabilitiesV1) {
     return resolveMachineRetentionPolicyV1({ billing: declaration.billing, nativeCapabilities: selectedCapabilities ?? declaration.retention, machineOverride: input });
+}
+
+/** The existing shared-kept admission's requester-bound idle row, also read by Pool locality without allocating. */
+export async function findReusableManagedRequesterTargetInTx(tx: Tx, input: Readonly<{
+    homeId: string;
+    custodianAccountId: string;
+    controller: ManagedControllerV1;
+    presetId: string;
+    presetConfigurationRevision: number;
+    requesterAccountId: string;
+}>) {
+    return await tx.managedMachine.findFirst({ where: {
+        homeId: input.homeId, custodianAccountId: input.custodianAccountId,
+        controllerMachineId: input.controller.machineId, controllerInstallationId: input.controller.installationId,
+        presetId: input.presetId, presetConfigurationRevision: input.presetConfigurationRevision,
+        allocation: 'bound', creationState: 'active', archivedAt: null, desired: 'start',
+        birthSessions: { none: { archivedAt: null } },
+        OR: [{ birthSessions: { some: { archivedAt: { not: null } } } },
+            { admittedInput: jsonPathEquals(['resourceBoundSessionEnded'], true) }],
+        AND: [{ admittedInput: jsonPathEquals(['acquisitionMode'], 'resource-bound') },
+            { admittedInput: jsonPathEquals(['reuseIdle'], true) },
+            { admittedInput: jsonPathEquals(['enrollmentAccountId'], input.requesterAccountId) },
+            { retention: jsonPathEquals(['kind'], 'until-delete') }],
+    }, orderBy: { createdAt: 'asc' } });
 }
 
 /**
@@ -221,18 +245,12 @@ Promise<ManagedAcquireAdmissionResult> {
                     // Selection is optimistic. Session birth locks this exact row and
                     // excludes an incumbent nonarchived Session before guest execution.
                     // A never-born resource remains owned by its creating request's Retry.
-                    const idle = await tx.managedMachine.findFirst({ where: {
+                    const idle = await findReusableManagedRequesterTargetInTx(tx, {
                         homeId: review.homeId, custodianAccountId: selected.custodianAccountId,
-                        controllerMachineId: controller?.machineId, controllerInstallationId: controller?.installationId,
-                        presetId: preset.id, presetConfigurationRevision: preset.configurationRevision, allocation: 'bound', creationState: 'active',
-                        archivedAt: null, desired: 'start', birthSessions: { none: { archivedAt: null } },
-                        OR: [{ birthSessions: { some: { archivedAt: { not: null } } } },
-                            { admittedInput: jsonPathEquals(['resourceBoundSessionEnded'], true) }],
-                        AND: [{ admittedInput: jsonPathEquals(['acquisitionMode'], 'resource-bound') },
-                            { admittedInput: jsonPathEquals(['reuseIdle'], true) },
-                            { admittedInput: jsonPathEquals(['enrollmentAccountId'], params.requesterAccountId) },
-                            { retention: jsonPathEquals(['kind'], 'until-delete') }],
-                    }, orderBy: { createdAt: 'asc' } });
+                        controller: controller!, presetId: preset.id,
+                        presetConfigurationRevision: preset.configurationRevision,
+                        requesterAccountId: params.requesterAccountId,
+                    });
                     if (idle) {
                         const { resourceBoundSessionEnded, ...admission } = readManagedAdmissionState(idle.admittedInput);
                         if (resourceBoundSessionEnded) {

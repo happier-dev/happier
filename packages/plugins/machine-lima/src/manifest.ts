@@ -54,7 +54,7 @@ export const LIMA_MACHINE_PROVISIONER = {
   title: 'Lima', icon: 'terminal', resourceKind: 'lima-vm', schemaVersion: 1,
   enrollmentRole: 'server',
   kindTitle: machinePresentationLabel('kind'), description: machinePresentationLabel('description'),
-  launchSchema: LimaLaunchSchema.jsonSchema, resourceSchema: LimaResourceSchema.jsonSchema, resourceIdPath: 'instance',
+  launchSchema: LimaLaunchSchema.jsonSchema, resourceSchema: LimaResourceSchema.jsonSchema, resourceIdPath: 'instance', resourceIdentityPath: 'instance',
   platforms: ['darwin', 'linux'],
   // These are full Linux VMs, including on macOS; Agent isolation runs in
   // the guest kernel rather than nesting inside a restricted container.

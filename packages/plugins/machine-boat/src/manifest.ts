@@ -96,7 +96,7 @@ export const MACHINE_PROVISIONER = {
   browserReachable: false,
   enrollmentRole: 'server',
   kindTitle: boatPresentationLabel('kind'), description: boatPresentationLabel('description'),
-  launchSchema: BoatLaunchV1Schema.jsonSchema, resourceSchema: BoatResourceV1Schema.jsonSchema, resourceIdPath: 'sandboxId',
+  launchSchema: BoatLaunchV1Schema.jsonSchema, resourceSchema: BoatResourceV1Schema.jsonSchema, resourceIdPath: 'sandboxId', resourceIdentityPath: 'sandboxId',
   platforms: ['darwin', 'linux', 'win32'], prerequisites: [{ kind: 'systemTool', id: 'ssh-keyscan' }],
   billing, retention, bootstrapCredential: { kind: 'ssh' },
   actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy', renew: 'renew' },

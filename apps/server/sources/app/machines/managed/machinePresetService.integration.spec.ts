@@ -1453,6 +1453,7 @@ describe("Machine preset relational owner", () => {
         const homeId = await getOrCreateServerIdentityId();
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const otherMember = await db.account.create({ data: { encryptionMode: 'plain' } });
         const controller = await seedCurrentProvisioner(owner.id, homeId);
         const id = `preset-member-local-reuse-${end}`;
         expect((await requestPreset(owner.id, 'create', taggedPlainPreset({ id, homeId,
@@ -1482,6 +1483,8 @@ describe("Machine preset relational owner", () => {
         expect(await admitBirth()).toBe(false);
         expect(await admitManagedAcquire(request(`member-local-next-${end}`))).toMatchObject({ machine: { id: first.machine.id } });
         expect(await admitBirth()).not.toBe(false);
+        const other = await admitManagedAcquire({ ...request(`other-member-local-${end}`), requesterAccountId: otherMember.id });
+        expect(other.machine.id).not.toBe(first.machine.id);
     });
 
     it('reuses only an unoccupied kept local resource from the same custodian and preset configuration', async () => {

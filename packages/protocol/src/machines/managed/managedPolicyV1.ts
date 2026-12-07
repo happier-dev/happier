@@ -69,6 +69,8 @@ const ManagedTargetRequesterV1Schema = lazyZodSchema(() => z.strictObject({
   requesterAccountId: z.string().check(z.minLength(1)),
   committedSessionId: z.optional(z.string().check(z.minLength(1))),
   includePresetContent: z.optional(z.literal(true)),
+  /** Finite read-only locality probe of the requester's retained native resource. */
+  repositoryPresence: z.optional(z.literal(true)),
 }));
 export type ManagedTargetRequesterV1 = z.infer<typeof ManagedTargetRequesterV1Schema>;
 export const ManagedPolicyCensusInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -82,6 +84,8 @@ export const ManagedPolicyCensusOutputV1Schema = lazyZodSchema(() => z.strictObj
   machines: z.array(ManagedMachineV1Schema), targets: z.array(ManagedWakeTargetV1Schema),
   presetAcquisitions: z.optional(z.array(ManagedPresetAcquisitionWakeV1Schema)),
   targetAdmitted: z.optional(z.boolean()),
+  /** Home has proven a requester-bound, distinct retained native resource at this admission. */
+  targetRepositoryCacheSafe: z.optional(z.boolean()),
   targetPresetContent: z.optional(ManagedAdmissionPresetContentV1Schema),
   /** Private current-set read requested only by a consuming native controller. */
   nativeCredentialPolicies: z.optional(z.array(z.strictObject({ managedId: z.string().check(z.minLength(1)),

@@ -112,6 +112,7 @@ describe('managed row role matrix at the HTTP ingress', () => {
     const targetAdmitted = async (
       requesterAccountId: string,
       committedSessionId?: string,
+      repositoryPresence = false,
     ) => {
       const response = await app.inject({
         method: 'POST',
@@ -130,10 +131,12 @@ describe('managed row role matrix at the HTTP ingress', () => {
           target: {
             requesterAccountId,
             ...(committedSessionId ? { committedSessionId } : {}),
+            ...(repositoryPresence ? { repositoryPresence: true } : {}),
           },
         },
       });
       expect(response.statusCode, response.body).toBe(200);
+      if (repositoryPresence) expect(response.json()).toMatchObject({ targetRepositoryCacheSafe: false });
       return response.json().targetAdmitted as boolean;
     };
     const expectRead = async (
@@ -202,6 +205,15 @@ describe('managed row role matrix at the HTTP ingress', () => {
       expect(await targetAdmitted(creator.id, session.id)).toBe(true);
       expect(await targetAdmitted(user.id)).toBe(false);
       expect(await targetAdmitted(stranger.id)).toBe(false);
+      expect(await targetAdmitted(creator.id, undefined, true)).toBe(false);
+      expect(await targetAdmitted(user.id, undefined, true)).toBe(false);
+      expect(await targetAdmitted(manager.id, undefined, true)).toBe(false);
+      await db.managedMachine.update({ where: { id: row.id }, data: { admittedInput: {
+        enrollmentAccountId: creator.id, acquisitionMode: 'resource-bound', resourceBoundSessionEnded: true,
+      } } });
+      expect(await targetAdmitted(creator.id, undefined, true)).toBe(false);
+      // The creator also has explicit controller Manage; ordinary target authority remains available.
+      expect(await targetAdmitted(creator.id, session.id)).toBe(true);
     } finally {
       await app.close();
     }

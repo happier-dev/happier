@@ -9,6 +9,7 @@ import { ManagedMachinePresetContentV1Schema } from '@happier-dev/protocol/machi
 import { digestManagedControllerPresetContentV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { MANAGED_CONTROLLER_WORKSPACE_CLI_REPORT_PATH_V1, MANAGED_POLICY_PROOF_HEADER,
     decodeManagedPolicyProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
@@ -1741,6 +1742,49 @@ describe('Session placement on a managed target (driver)', () => {
         await driver.openSessionTarget({ managedId: machine.id, sessionId: 's1', requesterAccountId: 'team-member',
             lifetime: session.signal, holder }).catch(() => undefined);
         expect(h.calls.slice(0, 2)).toEqual(['bootstrap', 'exec']);
+    });
+
+    it('offers a retained repository root only on the requester-owned native resource', async () => {
+        const base = fixture({ credentialPurposes: [] }).manifest;
+        const identityManifest = normalizePluginManifestV2({ ...base, contributes: { ...base.contributes,
+            machineProvisioners: base.contributes.machineProvisioners.map(provisioner => ({ ...provisioner,
+                resourceIdentityPath: 'guest' })) } });
+        const h = harness({ guest: true, nativeOptions: { fixtureManifest: identityManifest } });
+        const owner = 'installed-custodian';
+        const requester = 'team-requester';
+        const row = ManagedMachineFullV1Schema.parse({ ...machine, custodianAccountId: owner,
+            enrollmentAccountId: requester, acquisitionMode: 'resource-bound',
+            resource: { ...machine.resource!, value: { guest: 'requester-resource' } } });
+        const driver = createManagedMachineAcquisitionDriver({ ...h.input,
+            readTargetCurrent: async (_id, target) => ({ machine: row, repositoryCacheSafe: true,
+                admitted: target.requesterAccountId === requester && (target.committedSessionId === 'requester-session'
+                    || target.repositoryPresence === true) }) });
+        const lifetime = new AbortController();
+        onTestFinished(() => lifetime.abort());
+        const request = { managedId: row.id, sessionId: 'requester-session', committedSessionId: 'requester-session',
+            requesterAccountId: requester, lifetime: lifetime.signal, holder };
+        const target = await driver.openSessionTarget(request);
+        expect(target).toMatchObject({ repositoryCacheRoot: '/home/u/.happier/repositories' });
+        await expect(driver.openSessionTarget({ ...request, requesterAccountId: 'other-team-member' }))
+            .rejects.toMatchObject({ code: 'managed_target_access_unavailable' });
+        const probe = await driver.openRepositoryPresenceTarget({ managedId: row.id, requesterAccountId: requester,
+            lifetime: lifetime.signal, repositoryPresence: true });
+        expect(probe.repositoryCacheRoot).toBe(target.repositoryCacheRoot);
+        expect((await probe.exec('test -d /home/u/.happier/repositories', lifetime.signal)).status).toBe(0);
+        await expect(driver.openRepositoryPresenceTarget({ managedId: row.id, requesterAccountId: 'other-team-member',
+            lifetime: lifetime.signal, repositoryPresence: true })).rejects.toMatchObject({ code: 'managed_target_access_unavailable' });
+        expect(h.calls).not.toContain('stream');
+
+        const duplicate = createManagedMachineAcquisitionDriver({ ...h.input,
+            readTargetCurrent: async () => ({ machine: row, admitted: true, repositoryCacheSafe: false }) });
+        expect(await duplicate.openSessionTarget(request)).not.toHaveProperty('repositoryCacheRoot');
+
+        const unsupported = harness({ guest: true });
+        const fallback = createManagedMachineAcquisitionDriver({ ...unsupported.input,
+            readTargetCurrent: async () => ({ machine: row, admitted: true }) });
+        expect(await fallback.openSessionTarget(request)).not.toHaveProperty('repositoryCacheRoot');
+        await expect(fallback.openRepositoryPresenceTarget({ managedId: row.id, requesterAccountId: requester,
+            lifetime: lifetime.signal, repositoryPresence: true })).rejects.toMatchObject({ code: 'provider_unavailable' });
     });
 
     it('refuses a row this controller does not currently hold', async () => {

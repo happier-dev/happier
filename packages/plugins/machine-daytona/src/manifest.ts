@@ -26,7 +26,7 @@ export const MACHINE_PROVISIONER = {
   title: 'Daytona', icon: 'cloud', resourceKind: 'daytona-sandbox', schemaVersion: 1,
   enrollmentRole: 'sandbox', kindTitle: 'Sandbox', description: 'Run Happier in a retained Daytona Cloud sandbox.',
   launchSchema: DaytonaLaunchSchema.jsonSchema, resourceSchema: DaytonaResourceSchema.jsonSchema,
-  resourceIdPath: 'sandboxId', platforms: ['darwin', 'linux', 'win32'], prerequisites: [], browserReachable: true,
+  resourceIdPath: 'sandboxId', resourceIdentityPath: 'sandboxId', platforms: ['darwin', 'linux', 'win32'], prerequisites: [], browserReachable: true,
   billing: BILLING, retention,
   actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy' },
   bootstrapTransport: { kind: 'native', exec: 'exec', putFile: 'put-file' },

@@ -87,6 +87,7 @@ import type { ProjectSetupOperationContext } from '@/workspaces/projectSetup/pro
 import { measureSessionLaunchPhase, startSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import { installManagedNativePayload } from './enrollmentPayload';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { posix } from 'node:path';
 import type { MachineSetupReportInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 import { ManagedMachineControllerError, ManagedMachineNativeRefusal, ManagedMachineNativeObservationFailure, isUncertainManagedControllerRequest } from './controllerErrors';
@@ -117,7 +118,7 @@ export type ManagedMachineAcquisitionDriverInput = Readonly<{
     subscribeManagedMachineChanges?: import('@/api/apiMachine').ApiMachineClient['onManagedMachinePolicyInvalidated'];
     readPolicyCurrent?: (managedId: string, signal?: AbortSignal) => Promise<ManagedMachineV1 | null>;
     readTargetCurrent?: (managedId: string, target: ManagedTargetRequesterV1, signal: AbortSignal) => Promise<
-        (ManagedPresetContentCarrier & Readonly<{ admitted: boolean }>) | null>;
+        (ManagedPresetContentCarrier & Readonly<{ admitted: boolean; repositoryCacheSafe?: boolean }>) | null>;
     /** HTTP boundary shared by Home CLI identity and public release discovery. */
     guestCliFetch?: typeof fetch;
     /** Controller lifetime for detached preset preparation. */
@@ -658,6 +659,19 @@ export type ManagedSessionTargetRequest = Readonly<{
     holder: Readonly<{ version: string; resolveArtifacts(platform: ManagedGuestPlatform): Promise<Readonly<{ holder: SessionHolderArtifact; helper: SessionHolderArtifact }>> }>;
 }>;
 
+export type ManagedRepositoryPresenceTargetRequest = Readonly<{
+    managedId: string;
+    requesterAccountId: string;
+    lifetime: AbortSignal;
+    repositoryPresence: true;
+    holder?: undefined;
+}>;
+
+export type ManagedRepositoryPresenceTarget = Readonly<{
+    repositoryCacheRoot: string;
+    exec: Pick<ManagedSessionTarget, 'exec'>['exec'];
+}>;
+
 /** The target's provider operations for one Session, under the Session authority, plus where its holder lives. */
 export type ManagedSessionTarget = Readonly<{
     id: string;
@@ -669,6 +683,8 @@ export type ManagedSessionTarget = Readonly<{
     /** The guest's platform and home (from the shared platform probe). */
     platform: ManagedGuestPlatform;
     home: string;
+    /** Retained clone storage only for a requester-owned, native-resource-identified guest. */
+    repositoryCacheRoot?: string;
     /** Agent environment admitted by the target owner, independent of the host environment. */
     agentEnvironment?: Readonly<Record<string, string>>;
     /** Carrier transport kind for archive compression selection. */
@@ -709,6 +725,13 @@ type TargetHolderPlacementScope = Pick<ManagedMachineFullV1,
     & Readonly<{ transport: 'native' | 'ssh'; providerOccurrenceId: string }>;
 type TargetHolderPlacements = Map<string, Readonly<{ scope: TargetHolderPlacementScope; verified: VerifiedManagedGuestSessionHolder }>>;
 
+function readManagedRepositoryCacheRoot(input: ManagedMachineAcquisitionDriverInput, machine: ManagedMachineFullV1,
+    requesterAccountId: string, guestHome: string, repositoryCacheSafe: boolean): string | undefined {
+    return repositoryCacheSafe && machine.acquisitionMode === 'resource-bound' && machine.enrollmentAccountId === requesterAccountId
+        && resolveRetainedMachineProvisioner(input.runtimeRegistry.contributes.machineProvisioners, machine.launch)?.definition.resourceIdentityPath
+        ? posix.join(guestHome, '.happier', 'repositories') : undefined;
+}
+
 export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcquisitionDriverInput,
     holderPlacements?: TargetHolderPlacements) {
     const inFlight = new Map<string, Promise<JsonValue | null>>();
@@ -744,11 +767,13 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
         return retained.machine;
     }
     async function openTarget(request: ManagedSessionTargetRequest): Promise<ManagedSessionTarget>;
+    async function openTarget(request: ManagedRepositoryPresenceTargetRequest): Promise<ManagedRepositoryPresenceTarget>;
     async function openTarget(request: ManagedWorkspaceSyncTargetRequest): Promise<ManagedWorkspaceSyncTarget>;
     async function openTarget(request: ManagedProjectWorkspaceTargetRequest): Promise<ManagedSessionTarget>;
-    async function openTarget(targetRequest: ManagedSessionTargetRequest | ManagedWorkspaceSyncTargetRequest | ManagedProjectWorkspaceTargetRequest): Promise<ManagedSessionTarget | ManagedWorkspaceSyncTarget> {
+    async function openTarget(targetRequest: ManagedSessionTargetRequest | ManagedRepositoryPresenceTargetRequest | ManagedWorkspaceSyncTargetRequest | ManagedProjectWorkspaceTargetRequest): Promise<ManagedSessionTarget | ManagedRepositoryPresenceTarget | ManagedWorkspaceSyncTarget> {
         const sync = 'relationshipId' in targetRequest ? targetRequest : undefined;
         const session = 'sessionId' in targetRequest ? targetRequest : undefined;
+        const probe = 'repositoryPresence' in targetRequest ? targetRequest : undefined;
         const request = session ?? {
             ...targetRequest, managedId: 'workspace' in targetRequest ? targetRequest.workspace.managedId : targetRequest.managedId,
             committedSessionId: undefined, onNativeAbsent: undefined, operation: undefined,
@@ -765,7 +790,8 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
         const readTargetCurrent = input.readTargetCurrent;
         if (!readTargetCurrent) throw new ManagedMachineControllerError('admission_unavailable');
         const target: ManagedTargetRequesterV1 = { requesterAccountId: request.requesterAccountId,
-            ...(session ? { committedSessionId: request.committedSessionId } : { includePresetContent: true }) };
+            ...(session ? { committedSessionId: request.committedSessionId } : { includePresetContent: true }),
+            ...(probe ? { repositoryPresence: true } : {}) };
         const readCurrent = (signal: AbortSignal) => readTargetCurrent(request.managedId, target, signal);
         const revoked = new AbortController();
         const lifetime = AbortSignal.any([request.lifetime, revoked.signal]);
@@ -789,7 +815,10 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
             }
             return await openPolicyMachine(current.machine, { ...options, signal }, 'machines.managed.inspect', hydrator, request.committedSessionId);
         };
-        let current = await admit(await readCurrent(finiteSignal), finiteSignal);
+        const initialTarget = await readCurrent(finiteSignal);
+        let current = await admit(initialTarget, finiteSignal);
+        const repositoryCacheSafe = initialTarget?.repositoryCacheSafe === true;
+        if (probe && !repositoryCacheSafe) throw new ManagedMachineControllerError('provider_unavailable');
         const admitted = current;
         if (current.acquisitionMode === 'resource-bound' && request.operation && !request.committedSessionId) {
             throw new ManagedMachineControllerError('admission_unavailable');
@@ -895,6 +924,14 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                     resolveArtifacts: holder.resolveArtifacts, signal: finiteSignal, previous,
                     ...(session && holderPlacements && holderScope ? { retainVerification: verified => { verifiedHolder = verified; } } : {}) }))
                 : { platform: await probeManagedNativeGuestPlatform(io.exec, finiteSignal) };
+            if (probe) {
+                const repositoryCacheRoot = readManagedRepositoryCacheRoot(input, current, request.requesterAccountId, placed.platform.home, repositoryCacheSafe);
+                if (!repositoryCacheRoot) throw new ManagedMachineControllerError('provider_unavailable');
+                return Object.freeze({ repositoryCacheRoot, exec: async (command: string, signal: AbortSignal) => {
+                    const result = await io.exec({ command: 'exec sh -s', input: command, signal });
+                    return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+                } });
+            }
             const setup = hydrator.readSetupDefinition(current);
             const setupRemaining = current.machineSetup?.state !== 'succeeded' && current.machineSetup?.state !== 'skipped'
                 && managedMachineSetupHasWorkV1(setup);
@@ -1000,9 +1037,11 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                 if (holderPlacements.get(request.managedId) === entry) holderPlacements.delete(request.managedId);
             }, { once: true });
         }
+        const repositoryCacheRoot = readManagedRepositoryCacheRoot(input, current, request.requesterAccountId, placed.platform.home, repositoryCacheSafe);
         return Object.freeze({
             id: `managed:${current.id}`, holderPath: placed.holderPath, helperPath: placed.helperPath, socketDirectory: placed.socketDirectory,
             platform: placed.platform, home: placed.platform.home, lifetime, transportKind,
+            ...(repositoryCacheRoot ? { repositoryCacheRoot } : {}),
             // Only the creating provider can attest an isolated target that Happier created.
             ...(correlation.resource.origin === 'created' ? { agentEnvironment: { IS_SANDBOX: '1' } } : {}),
             putFile: (path, bytes, signal) => io.putFile({ path, bytes, signal }),
@@ -1019,6 +1058,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
     return {
         /** Existing custody admits transport only; every guest shares the row's custodian Account. */
         openSessionTarget: (request: ManagedSessionTargetRequest) => openTarget(request),
+        openRepositoryPresenceTarget: (request: ManagedRepositoryPresenceTargetRequest) => openTarget(request),
         /** The Account relationship owns this channel independently of any creating Session. */
         openWorkspaceSyncTarget: (request: ManagedWorkspaceSyncTargetRequest) => openTarget(request),
         /** A Project attaches only this custodian's resource on its exact controller. */

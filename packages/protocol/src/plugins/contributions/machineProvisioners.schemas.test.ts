@@ -1115,6 +1115,15 @@ describe('public machine provisioner role schemas', () => {
     ).toBe(false);
   });
 
+  it('requires a declared scalar native identity for requester-isolated resource reuse', () => {
+    const descriptor = nativeDurationManifest().contributes.machineProvisioners[0]!;
+    const schema = provisioners.MachineProvisionerContributionV1Schema;
+    expect(schema.parse(descriptor)).not.toHaveProperty('resourceIdentityPath');
+    expect(schema.parse({ ...descriptor, resourceIdentityPath: 'name' }))
+      .toHaveProperty('resourceIdentityPath', 'name');
+    expect(schema.safeParse({ ...descriptor, resourceIdentityPath: 'serverId' }).success).toBe(false);
+  });
+
   it('rejects missing, nonnumeric and ambiguous native duration field bindings without relaxing ordinary hints', () => {
     const manifest = nativeDurationManifest();
     const descriptor = manifest.contributes.machineProvisioners[0];
