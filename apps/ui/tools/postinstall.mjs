@@ -194,10 +194,19 @@ function prepareEnrichedMarkdownOutputs() {
         for (const packageDir of packageDirs) {
             const sourceTargetPath = path.resolve(packageDir, 'src', 'web', 'wasm', 'md4c.js');
             const builtTargetPath = path.resolve(packageDir, 'lib', 'module', 'web', 'wasm', 'md4c.js');
-            fs.mkdirSync(path.dirname(sourceTargetPath), { recursive: true });
-            fs.mkdirSync(path.dirname(builtTargetPath), { recursive: true });
-            fs.copyFileSync(vendoredWasmModulePath, sourceTargetPath);
-            fs.copyFileSync(vendoredWasmModulePath, builtTargetPath);
+            for (const target of [sourceTargetPath, builtTargetPath]) {
+                const directory = path.dirname(target);
+                fs.mkdirSync(directory, { recursive: true });
+                // Rename over the installed entry so a pnpm hardlink cannot mutate the store.
+                const staging = fs.mkdtempSync(path.join(directory, '.happier-wasm-'));
+                try {
+                    const stagedModule = path.join(staging, path.basename(target));
+                    fs.copyFileSync(vendoredWasmModulePath, stagedModule);
+                    fs.renameSync(stagedModule, target);
+                } finally {
+                    fs.rmSync(staging, { recursive: true, force: true });
+                }
+            }
         }
     }
 

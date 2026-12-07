@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cp, lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { cp, link, lstat, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
@@ -9,6 +10,47 @@ import { ensureUiPostinstallOutputs, inspectUiPostinstallOutputs } from './ui_po
 import { inspectDependencyRefresh, isDependencyRefreshLockActive, readDependencyPublicationState, resolveDependencyRefreshLockPath,
   withDependencyRefresh, withDependencyRefreshLock } from './dependency_refresh.mjs';
 import { withBuildInputDependencies } from '../../../../../scripts/workspaces/buildInputConvergence.mjs';
+
+test('UI WASM postinstall leaves the hardlinked package store pristine', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-ui-postinstall-store-' });
+  const uiDir = fixture.path('apps', 'ui');
+  const tools = join(uiDir, 'tools');
+  await mkdir(uiDir, { recursive: true });
+  await cp(new URL('../../../../../apps/ui/tools/', import.meta.url), tools, { recursive: true });
+  await mkdir(join(uiDir, 'scripts'));
+  await cp(new URL('../../../../../apps/ui/scripts/sourceUiAssetPaths.mjs', import.meta.url),
+    join(uiDir, 'scripts/sourceUiAssetPaths.mjs'));
+  await writeFile(join(uiDir, 'package.json'), '{}');
+  const moduleDir = fixture.path('node_modules');
+  await mkdir(moduleDir);
+  const require = createRequire(import.meta.url);
+  for (const name of ['esbuild', 'diff', 'yaml']) {
+    await symlink(dirname(require.resolve(`${name}/package.json`)), join(moduleDir, name),
+      process.platform === 'win32' ? 'junction' : 'dir');
+  }
+
+  const packageDir = join(moduleDir, 'react-native-enriched-markdown');
+  const targets = ['src/web/wasm/md4c.js', 'lib/module/web/wasm/md4c.js'];
+  const storeCopies = targets.map((_, index) => fixture.path(`package-content-${index}`));
+  for (const [index, target] of targets.entries()) {
+    await mkdir(dirname(join(packageDir, target)), { recursive: true });
+    await writeFile(storeCopies[index], `original package file ${index}`);
+    await link(storeCopies[index], join(packageDir, target));
+  }
+  await writeFile(join(packageDir, 'package.json'), '{}');
+
+  const result = spawnSync(process.execPath, [join(tools, 'postinstall.mjs')], {
+    cwd: uiDir, encoding: 'utf8', env: { ...process.env,
+      HAPPIER_UI_POSTINSTALL_TASKS: '["install-react-native-enriched-markdown-web-wasm"]' },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const vendor = await readFile(join(tools, 'react-native-enriched-markdown/md4c.esm.single-file.js'));
+  for (const [index, target] of targets.entries()) {
+    assert.ok((await readFile(join(packageDir, target))).equals(vendor), target);
+    assert.ok((await readFile(storeCopies[index])).equals(Buffer.from(`original package file ${index}`)),
+      `postinstall must preserve the store inode for ${target}`);
+  }
+});
 
 async function repairFixture(t) {
   const fixture = await createTempFixture(t, { prefix: 'hstack-ui-repair-writer-' });

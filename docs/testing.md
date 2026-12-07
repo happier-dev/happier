@@ -842,6 +842,8 @@ existing `gate-entry-loads` resource class. It composes and judges its frozen
 patch on the current Git parent under that grant. Git syntax, affected generated
 outputs, local imports and exports, eager import cycles, and lockfile sanity
 are checked per packet. The grant ends before waiting for the publication lock.
+During preparation, a changed lockfile also gets a controller offline install
+check. Missing packages warn the publisher to refresh the controller pnpm store.
 A prepared packet may publish as soon as its expected parent matches the ref
 under the lock. A moved HEAD releases the lock and sends the packet back through
 admission to judge the new exact tree. Each publishing writer advances the ref
