@@ -45,9 +45,16 @@ it.each(['ready', 'temporarily_unavailable'] as const)(
           displayName: 'Picker key', kind: 'apiKey', encryptionMode: 'plain', revision: 1, materialStatus: 'ready',
           storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'picker-key', mode: 'plain',
             content: { v: 1, kind: 'apiKey', name: 'Picker key', value: 'synthetic-picker-material' } }) }] });
+      let providersEnabled = true;
+      let providerAdmissions = 0;
       const services = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId, registry,
-        featureGate: { isEnabled: () => true }, getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot,
+        featureGate: { isEnabled: feature => {
+          if (feature !== 'providers') return true;
+          providerAdmissions += 1;
+          return providersEnabled;
+        } }, getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot,
         acquireRuntimeLease: async () => {
+          providersEnabled = false;
           const lease = controller.tryAcquireRuntimeRegistry();
           if (!lease) throw new Error('Expected current runtime');
           return lease;
@@ -73,18 +80,20 @@ it.each(['ready', 'temporarily_unavailable'] as const)(
       expect(getActiveAccountSettingsSnapshot()?.settings).toBe(snapshot.settings);
       expect(getActiveAccountSettingsSnapshot()?.savedSecretCatalogState).toBe('temporarily_unavailable');
 
-      const result = await services.projectModelsForAccount({
+      const request = {
         machineId: fixture.machineId,
         agentTargetKey: fixture.agentTargetKey,
         sourceConnectionId: connectionId,
-        mode: 'management',
-        refreshPolicy: 'current_only',
-      }, {
+        mode: 'management' as const,
+        refreshPolicy: 'current_only' as const,
+      };
+      const account = {
         getAccountSettingsSnapshot: () => snapshot,
         resolveManagedPurposeBindingIntent: purposes.resolveBindingIntent,
         isCurrent: () => true,
         signal: new AbortController().signal,
-      });
+      };
+      const result = await services.projectModelsForAccount(request, account);
       expect(result.status).toBe('success');
       if (result.status !== 'success') throw new Error(result.error.code);
       if (state === 'ready') {
@@ -96,6 +105,11 @@ it.each(['ready', 'temporarily_unavailable'] as const)(
           error: expect.objectContaining({ code: 'provider_secret_unavailable', action: 'retry', savedSecretReason: 'reference_unavailable' }),
         })]);
       }
+      expect(providerAdmissions).toBe(1);
+      await expect(services.projectModelsForAccount(request, account)).resolves.toMatchObject({
+        status: 'error', error: { code: 'provider_feature_disabled' },
+      });
+      expect(providerAdmissions).toBe(2);
     } finally {
       await fixture.cleanup();
     }

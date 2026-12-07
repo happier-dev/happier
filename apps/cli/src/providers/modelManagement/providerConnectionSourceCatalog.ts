@@ -25,7 +25,7 @@ type SourceInput = Readonly<{
   source: NonNullable<DaemonProviderModelProjectionRequestV1['providerConnection']>;
   snapshot: ActiveAccountSettingsSnapshot;
   registry: ProviderContributionRegistryView;
-  runtime: RuntimeProviderServices;
+  runtime: Pick<RuntimeProviderServices, 'resolvePresentationCatalogContext' | 'scheduleDemandRefresh' | 'probeInfrastructure' | 'runtimeStore'>;
   lifetime: ProviderOperationLifetime;
   resolveAddresses?: (hostname: string) => Promise<readonly string[]>;
   refreshPolicy?: 'current_only';

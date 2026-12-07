@@ -62,7 +62,8 @@ export async function createTeamCredentialNativeProviderSourceFixture(input: Rea
       return lease;
     }, resolveAddresses: async () => { dnsReads++; return ['1.1.1.1']; },
     teamCredentialNativeSource: { controllerAccountId: 'controller-account', readResource: async () => {
-      input.onSourceRead?.(++sourceReads);
+      sourceReads++;
+      input.onSourceRead?.(sourceReads);
       return resource;
     } },
     modelSettingsMutation: async (): Promise<never> => { throw new Error('Unexpected mutation'); } });

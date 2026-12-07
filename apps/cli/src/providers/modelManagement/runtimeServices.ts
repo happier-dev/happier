@@ -28,7 +28,7 @@ import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { getProviderContribution } from '@/providers/registry/lookup';
 import { readProviderModelNameCatalog, resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
 import { createProviderProbeHttpClient } from '@/providers/probe/client';
-import { createRuntimeProviderServices, projectProviderCatalogContextRuntimeState } from '@/providers/probe/runtimeServices';
+import { composeRuntimeProviderServices, type createRuntimeProviderServices, projectProviderCatalogContextRuntimeState } from '@/providers/probe/runtimeServices';
 import type {
   RuntimeProviderOperationScope,
   ResolveContributedProviderCatalogParsers,
@@ -350,7 +350,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     const readSnapshot = context?.getAccountSettingsSnapshot
       ?? input.getAccountSettingsSnapshot ?? getActiveAccountSettingsSnapshot;
     const captured = readSnapshot();
-    if (!captured?.scopeKey || !input.featureGate.isEnabled('providers')) return null;
+    if (!captured?.scopeKey) return null;
     // An issued Account context cannot hydrate the ambient Account's catalog.
     if (context && captured.providerConnectionsCatalog?.status !== 'ready') return null;
     const catalog = captured.providerConnectionsCatalog?.status === 'ready' && (context || input.getAccountSettingsSnapshot)
@@ -358,11 +358,11 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       : await (!reobserve || context || input.getAccountSettingsSnapshot ? prepareProviderConnectionsCatalogForCli
         : refreshProviderConnectionsCatalogForCli)({ expectedScopeKey: captured.scopeKey, signal });
     const snapshot = readSnapshot();
-    return input.featureGate.isEnabled('providers') && catalog.status === 'ready' && snapshot?.scopeKey === captured.scopeKey
+    return catalog.status === 'ready' && snapshot?.scopeKey === captured.scopeKey
       ? snapshot : null;
   };
   const client = input.client ?? createProviderProbeHttpClient({});
-  const sharedRuntime = createRuntimeProviderServices({
+  const { services: sharedRuntime, admitted: admittedRuntime } = composeRuntimeProviderServices({
     ...(input.resolveSharedGateway ? { resolveSharedGateway: input.resolveSharedGateway } : {}),
     machineId: input.machineId,
     featureGate: input.featureGate,
@@ -394,6 +394,11 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     modelLoadEnabled: () => input.featureGate.isEnabled('providers.localModelManagement'),
 
   });
+  const sourceRuntime = {
+    ...admittedRuntime,
+    probeInfrastructure: sharedRuntime.probeInfrastructure,
+    runtimeStore: sharedRuntime.runtimeStore,
+  };
   const resolveManagementRegistry = async (): Promise<ProviderContributionRegistryView> => {
     if (input.registry) return input.registry;
     if (input.resolveRegistry) return input.resolveRegistry();
@@ -426,9 +431,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     loadNow: service.loadNow,
     cancelNow: service.cancelNow,
   });
-  const readSourceModelCatalogs: RuntimeProviderModelManagementServices['readSourceModelCatalogs'] = async (request, signal) => {
+  const readAdmittedSourceModelCatalogs: RuntimeProviderModelManagementServices['readSourceModelCatalogs'] = async (request, signal) => {
     signal?.throwIfAborted();
-    if (!input.featureGate.isEnabled('providers')) return { status: 'error', error: createProviderErrorV1('provider_feature_disabled') };
     if (request.machineId !== input.machineId) return { status: 'error', error: createProviderErrorV1('provider_not_enabled_on_machine') };
     const lifetime = createProviderOperationLifetime({ signal });
     const pendingLease = input.acquireRuntimeLease ? input.acquireRuntimeLease()
@@ -446,7 +450,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         if (!snapshot) return { status: 'error', error: createProviderErrorV1('provider_authorization_changed') };
         const observation = await readProviderConnectionSourceCatalog({ machineId: request.machineId,
           source: { connectionId: request.source.connectionId, expectedConnectionSecurityFingerprint: request.source.connectionSecurityFingerprint },
-          snapshot, registry, runtime: sharedRuntime, lifetime,
+          snapshot, registry, runtime: sourceRuntime, lifetime,
           resolveAddresses: input.resolveAddresses, refreshPolicy: request.refreshPolicy, forceRefresh: request.forceRefresh });
         if (observation.status !== 'success') return observation;
         if ((input.getAccountSettingsSnapshot ?? getActiveAccountSettingsSnapshot)()?.scopeKey !== snapshot.scopeKey) {
@@ -489,6 +493,11 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       throw error;
     } finally { await lease.release(); }
   };
+  const readSourceModelCatalogs: RuntimeProviderModelManagementServices['readSourceModelCatalogs'] = async (request, signal) => {
+    signal?.throwIfAborted();
+    if (!input.featureGate.isEnabled('providers')) return { status: 'error', error: createProviderErrorV1('provider_feature_disabled') };
+    return readAdmittedSourceModelCatalogs(request, signal);
+  };
   const projectModelsFromCurrentSource = async (
     request: DaemonProviderModelProjectionRequestV1,
     accountContext?: RuntimeProviderAccountModelProjectionContext,
@@ -509,12 +518,6 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       return { status: 'error', error: createProviderErrorV1('provider_authorization_changed', { machineId: request.machineId }) };
     }
     const sourceProjection = Boolean(request.connectedAccountTarget && request.sourceCatalog);
-    if (!input.featureGate.isEnabled('providers')) {
-      return DaemonProviderModelProjectionResponseV1Schema.parse({
-        status: 'error',
-        error: createProviderErrorV1('provider_feature_disabled', { machineId: request.machineId }),
-      });
-    }
     if (request.machineId !== input.machineId) {
       return DaemonProviderModelProjectionResponseV1Schema.parse({
         status: 'error',
@@ -527,6 +530,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       return nativeSourceServices.projectModels(request, signal);
     }
 
+    const localModelManagementEnabled = input.featureGate.isEnabled('providers.localModelManagement');
     const target = parseBackendTargetKeyV2(request.agentTargetKey);
     // Source visibility is discovery policy, never Team/broker/route authorization.
     const routeConsumer = Boolean(request.connectedServices || request.providerConnection || request.connectedAccountTarget
@@ -603,7 +607,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         const registry = resolveProviderContributionRegistryView(lease.registry.contributes,
           lease.registry.generation, lease.registry.readPluginOccurrenceId);
         const observation = await readProviderConnectionSourceCatalog({ machineId: request.machineId,
-          source: request.providerConnection, snapshot, registry, runtime: sharedRuntime, lifetime: operationLifetime,
+          source: request.providerConnection, snapshot, registry, runtime: sourceRuntime, lifetime: operationLifetime,
           accountScope: {
             resolveContributedCatalogParsers: leasedCatalogParserResolver(lease),
             ...(accountContext ? {
@@ -620,7 +624,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
           return { status: 'error', error: createProviderErrorV1('provider_authorization_changed') };
         }
         const projected = projectProviderConnectionSourceCatalog({ observation, registry, request,
-          localModelManagementEnabled: input.featureGate.isEnabled('providers.localModelManagement'),
+          localModelManagementEnabled,
           delivery: sourceDelivery ?? (request.includeDirectMaterialization ? 'direct' : 'brokered') });
         if (projected.status !== 'success' || !request.includeTeamCredentialRequestPolicySupport) return projected;
         return DaemonProviderModelProjectionResponseV1Schema.parse({ ...projected,
@@ -912,7 +916,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             const sourceKind = connection.source.kind === 'custom' ? 'custom'
               : getProviderContribution(registry, connection.source.contributionKey)?.definition.kind;
             const demand = sourceKind === undefined || hasPickerDemand(connection.id, sourceKind);
-            const placed = await awaitWithinProviderOperation(sharedRuntime.readPlacedModelProjection({
+            const placed = await awaitWithinProviderOperation(admittedRuntime.readPlacedModelProjection({
               ...request, sourceConnectionId: connection.id, mode: 'management',
               favoriteSelections: [...(request.favoriteSelections ?? []),
                 ...(settingsRead.settings.defaultsByAgentTargetKey[request.agentTargetKey]?.ref
@@ -928,7 +932,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
               return { connection, context: null };
             }
           }
-          const context = await awaitWithinProviderOperation(sharedRuntime.resolvePresentationCatalogContext(
+          const context = await awaitWithinProviderOperation(admittedRuntime.resolvePresentationCatalogContext(
             { ...identity, expectedConnectionSecurityFingerprint: request.providerConnection?.expectedConnectionSecurityFingerprint },
             initialRuntimeStateForConnection(connection.id), operationScope, presentationSettingsBasis,
           ), operationLifetime);
@@ -948,7 +952,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         providerSettings: settingsRead.settings, registry,
         ...(input.resolveAddresses ? { resolveAddresses: input.resolveAddresses } : {}),
         admitResolution: sharedRuntime.probeInfrastructure.scheduler.runDns,
-        isCurrent: () => input.featureGate.isEnabled('providers'), lifetime: operationLifetime,
+        lifetime: operationLifetime,
         onConnectionResolved: (connectionId, { evidence, error }) => {
           const connection = connectionsById.get(connectionId)!;
           if (error) resolutionFailures.set(connection.id, createProviderErrorV1(
@@ -1003,7 +1007,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             });
           }
           modelLoadProjectionByConnectionId.set(connection.id, projectProviderModelLoadCapability(
-            context.connection, input.featureGate.isEnabled('providers.localModelManagement'),
+            context.connection, localModelManagementEnabled,
           ));
           // The recovery-row decision belongs to the catalog assembler, so this
           // first pass carries the same current selection: whatever it retains is
@@ -1131,7 +1135,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       if (awaitedDemand.length > 0) {
         const outcomes = await Promise.all(awaitedDemand.map(async (identity) => ({
           identity,
-          error: await awaitWithinProviderOperation(sharedRuntime.scheduleDemandRefresh(
+          error: await awaitWithinProviderOperation(admittedRuntime.scheduleDemandRefresh(
             identity, request.forceRefresh ? 'manual_refresh' : 'picker_open', operationScope,
           ), operationLifetime).catch(error => {
             if (!(error instanceof ProviderOperationAbandonedError) || error.reason === 'cancelled') throw error;
@@ -1331,7 +1335,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       if (request.refreshPolicy !== 'current_only') {
         for (const identity of pickerDemand) {
           if (awaitedConnectionIds.has(identity.connectionId)) continue;
-          void sharedRuntime.scheduleDemandRefresh(identity, 'picker_open', operationScope);
+          void admittedRuntime.scheduleDemandRefresh(identity, 'picker_open', operationScope);
         }
       }
       refreshFailures.push(...[...placedProjections.values()].flatMap(placed => placed.refreshFailures ?? []));
@@ -1362,7 +1366,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     }
   };
 
-  const projectModels: typeof projectModelsFromCurrentSource = async (request, accountContext, signal, observeSnapshot, rpcContext, sourceDelivery) => {
+  const projectAdmittedModels: typeof projectModelsFromCurrentSource = async (request, accountContext, signal, observeSnapshot, rpcContext, sourceDelivery) => {
     try {
       return await projectModelsFromCurrentSource(request, accountContext, signal, observeSnapshot, rpcContext, sourceDelivery);
     } catch (error) {
@@ -1375,6 +1379,16 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       logProviderUnexpectedFailure('model_projection', error);
       return { status: 'error', error: createProviderErrorV1('agent_error', { machineId: request.machineId }, error) };
     }
+  };
+
+  const projectModels: typeof projectModelsFromCurrentSource = async (request, ...args) => {
+    if (!input.featureGate.isEnabled('providers')) {
+      return DaemonProviderModelProjectionResponseV1Schema.parse({
+        status: 'error',
+        error: createProviderErrorV1('provider_feature_disabled', { machineId: request.machineId }),
+      });
+    }
+    return projectAdmittedModels(request, ...args);
   };
 
   const resolveTeamCredentialRequestPolicySupport: RuntimeProviderModelManagementServices['resolveTeamCredentialRequestPolicySupport'] = async (request, signal) => {
@@ -1409,7 +1423,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       resourceId: request.resourceId,
       expectedResourceRevision: request.expectedResourceRevision,
       source: request.source,
-      readSourceModelCatalogs,
+      readSourceModelCatalogs: readAdmittedSourceModelCatalogs,
       refreshPolicy: request.refreshPolicy,
       createRequestId: randomUUID,
       ...(signal ? { signal } : {}),
@@ -1485,7 +1499,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             if (request.source.kind === 'provider_connection') {
               const observation = await readProviderConnectionSourceCatalog({ machineId: request.machineId,
                 source: { connectionId: request.source.connectionId, expectedConnectionSecurityFingerprint: request.source.connectionSecurityFingerprint },
-                snapshot: snapshot!, registry, runtime: sharedRuntime, lifetime: createProviderOperationLifetime({ signal }),
+                snapshot: snapshot!, registry, runtime: sourceRuntime, lifetime: createProviderOperationLifetime({ signal }),
                 resolveAddresses: input.resolveAddresses, refreshPolicy: 'current_only' });
               return observation.status === 'success' && projectCurrentProviderConnectionBrokerCatalogs({ observation, registry }).catalogs.length > 0
                 ? { status: 'eligible' as const }
@@ -1511,7 +1525,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         })()
       : await resolveTeamCredentialBrokerEligibility({
           ...request,
-          readSourceModelCatalogs,
+          readSourceModelCatalogs: readAdmittedSourceModelCatalogs,
           ...(signal ? { signal } : {}),
         });
     // A cancelled joiner must not wait again for another caller's transport.
@@ -1526,8 +1540,9 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
 
   const resolveBrokerSourceSelection: RuntimeProviderModelManagementServices['resolveTeamCredentialBrokerSourceSelection'] = async (request) => {
     request.signal.throwIfAborted();
+    if (!input.featureGate.isEnabled('providers') || request.machineId !== input.machineId) return null;
     const snapshot = await readAdmittedSnapshot(undefined, request.signal, false);
-    if (!snapshot || !input.featureGate.isEnabled('providers') || request.machineId !== input.machineId) return null;
+    if (!snapshot) return null;
     const lease = await (input.acquireRuntimeLease ? input.acquireRuntimeLease()
       : acquireAuthoritativePluginRuntimeRegistryLease({ happyHomeDir: input.happyHomeDir ?? configuration.happyHomeDir }));
     try {
@@ -1535,7 +1550,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     const registry = resolveProviderContributionRegistryView(lease.registry.contributes, lease.registry.generation, lease.registry.readPluginOccurrenceId);
     const observation = await readProviderConnectionSourceCatalog({ machineId: request.machineId,
       source: { connectionId: request.source.connectionId, expectedConnectionSecurityFingerprint: request.source.connectionSecurityFingerprint },
-      snapshot, registry, runtime: sharedRuntime, lifetime: createProviderOperationLifetime({ signal: request.signal }),
+      snapshot, registry, runtime: sourceRuntime, lifetime: createProviderOperationLifetime({ signal: request.signal }),
       resolveAddresses: input.resolveAddresses, refreshPolicy: 'current_only' });
     if (observation.status !== 'success') return null;
     const { catalogs } = projectCurrentProviderConnectionBrokerCatalogs({ observation, registry, application: request.application });
@@ -1603,7 +1618,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       }
 
       if (request.action === 'confirmExperimental') {
-        const projection = await projectModels({
+        const projection = await projectAdmittedModels({
           machineId: request.machineId,
           agentTargetKey: request.agentTargetKey,
           refreshPolicy: 'current_only',
@@ -1718,7 +1733,6 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
               registry,
               ...(input.resolveAddresses ? { resolveAddresses: input.resolveAddresses } : {}),
               admitResolution: sharedRuntime.probeInfrastructure.scheduler.runDns,
-              isCurrent: () => input.featureGate.isEnabled('providers'),
               lifetime: operationLifetime,
             }));
           const connectionResolution = resolveProviderConnectionForMachine({
@@ -1737,10 +1751,10 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             };
             // Presentation owns probe selection and readiness. A ready catalog
             // may still contain only another operation's selected references.
-            const presented = await sharedRuntime.resolvePresentationCatalogContext({ connectionId, machineId: request.machineId }, undefined, scope);
+            const presented = await admittedRuntime.resolvePresentationCatalogContext({ connectionId, machineId: request.machineId }, undefined, scope);
             if (presented.status === 'error' && presented.error.savedSecretReason !== undefined) {
               if (scope.savedSecretOperationContext) return { status: 'incompatible', error: presented.error };
-              const admitted = await sharedRuntime.resolveCatalogContext({ connectionId, machineId: request.machineId }, undefined, scope);
+              const admitted = await admittedRuntime.resolveCatalogContext({ connectionId, machineId: request.machineId }, undefined, scope);
               if (admitted.status === 'error') return { status: 'incompatible', error: admitted.error };
             }
             if (scope.savedSecretOperationContext || presented.status === 'error' && presented.error.savedSecretReason !== undefined) {
@@ -1922,7 +1936,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     getAccountSettingsSnapshot: input.getAccountSettingsSnapshot ?? getActiveAccountSettingsSnapshot,
     acquireRuntimeLease: input.acquireRuntimeLease ?? (() => acquireAuthoritativePluginRuntimeRegistryLease({
       happyHomeDir: input.happyHomeDir ?? configuration.happyHomeDir })),
-    projectSourceModels: (request, signal) => projectModels(request, undefined, signal, undefined, undefined, 'vendor-native'),
+    projectSourceModels: (request, signal) => projectAdmittedModels(request, undefined, signal, undefined, undefined, 'vendor-native'),
     resolveAddresses: input.resolveAddresses,
   });
   return Object.freeze({

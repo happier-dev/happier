@@ -43,7 +43,8 @@ export function createTeamCredentialNativeSourceServices(input: Readonly<{
     return { ...source, includeDirectMaterialization: true, refreshPolicy: 'current_only', forceRefresh: undefined };
   };
   const readResource = async (request: DaemonProviderModelProjectionRequestV1, signal: AbortSignal) => {
-    if (!input.isFeatureEnabled() || !request.nativeSource || !request.providerConnection || !input.context || request.machineId !== input.machineId) return null;
+    signal.throwIfAborted();
+    if (!request.nativeSource || !request.providerConnection || !input.context || request.machineId !== input.machineId) return null;
     const resource = await input.context.readResource(request.nativeSource.resourceId, signal);
     return resource && resource.resourceId === request.nativeSource.resourceId
       && resource.resourceRevision === request.nativeSource.expectedResourceRevision

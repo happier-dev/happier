@@ -343,7 +343,7 @@ function sourceForRow(row: ProviderMergedCatalogRowV1): 'manual' | 'static' | 'p
  * connection and machine identity; every endpoint, probe, grant, credential,
  * and catalog fact is re-derived from current daemon state.
  */
-export function createRuntimeProviderServices(input: Readonly<{
+type RuntimeProviderServicesInput = Readonly<{
   machineId: string;
   featureGate?: Readonly<{ isEnabled(featureId: 'providers'): boolean }>;
   happyHomeDir?: string;
@@ -374,7 +374,13 @@ export function createRuntimeProviderServices(input: Readonly<{
   resolveContributedUsageParsers?: (identity: Readonly<{ pluginId: string; localId: string }>) => Promise<ProviderUsageParserBinding | null>;
   connectedAccountUsage?: ConnectedAccountUsageAuthority;
   openTeamDirect?: Parameters<typeof createRuntimeProviderProbeAuthorizationPort>[0]['openTeamDirect'];
-}>): RuntimeProviderServices {
+}>;
+
+export function createRuntimeProviderServices(input: RuntimeProviderServicesInput): RuntimeProviderServices {
+  return composeRuntimeProviderServices(input).services;
+}
+
+export function composeRuntimeProviderServices(input: RuntimeProviderServicesInput) {
   const happyHomeDir = input.happyHomeDir ?? configuration.happyHomeDir;
   const resolveRegistry = input.resolveRegistry ?? (input.registry
     ? () => input.registry!
@@ -470,13 +476,6 @@ export function createRuntimeProviderServices(input: Readonly<{
     error: createProviderErrorV1('provider_endpoint_unavailable', detail),
   });
   const isProviderFeatureEnabled = () => input.featureGate?.isEnabled('providers') === true;
-  const withProviderFeatureCurrentness = (
-    waiterLifetime: ProviderProbeWaiterLifetime = {},
-  ): ProviderProbeWaiterLifetime => ({
-    ...waiterLifetime,
-    isCurrent: () => isProviderFeatureEnabled()
-      && (waiterLifetime.isCurrent?.() ?? true),
-  });
 
   const withOperationLifetime = (
     scope: RuntimeProviderOperationScope | undefined,
@@ -498,7 +497,6 @@ export function createRuntimeProviderServices(input: Readonly<{
     });
 
   const refreshAmbientCatalog = async (identity: RuntimeProviderIdentity, lifetime: RuntimeProviderOperationScope['lifetime']) => {
-    if (!isProviderFeatureEnabled()) return providerFeatureDisabled(identity).error;
     // An issued snapshot reader retains its caller's already-admitted basis.
     if (input.getAccountSettingsSnapshot) return null;
     const snapshot = getSnapshot();
@@ -519,17 +517,11 @@ export function createRuntimeProviderServices(input: Readonly<{
     scope: RuntimeProviderOperationScope,
     settingsBasis?: RuntimeProviderPresentationResolutionBasis,
   ) {
-    if (!isProviderFeatureEnabled()) {
-      return { ok: false as const, error: providerFeatureDisabled(identity).error };
-    }
     if (scope.isAccountCurrent && !await scope.isAccountCurrent()) {
       return { ok: false as const, error: authorizationChanged(identity, 'account_scope_retired') };
     }
     const readSnapshot = scope.getAccountSettingsSnapshot ?? getSnapshot;
     let snapshot = settingsBasis?.snapshot ?? readSnapshot();
-    if (!isProviderFeatureEnabled()) {
-      return { ok: false as const, error: providerFeatureDisabled(identity).error };
-    }
     if (!snapshot) {
       return { ok: false as const, error: createProviderErrorV1('provider_connection_not_found', identity) };
     }
@@ -549,7 +541,6 @@ export function createRuntimeProviderServices(input: Readonly<{
         throw error;
       }
       snapshot = readSnapshot();
-      if (!isProviderFeatureEnabled()) return { ok: false as const, error: providerFeatureDisabled(identity).error };
       if (catalog.status !== 'ready') return { ok: false as const, error: catalogAdmissionError(catalog, identity) };
       if (!snapshot) return { ok: false as const, error: authorizationChanged(identity, 'account_snapshot_unavailable') };
     }
@@ -596,9 +587,6 @@ export function createRuntimeProviderServices(input: Readonly<{
     if (!registry) {
       throw new TypeError('Provider contribution registry resolution returned no registry');
     }
-    if (!isProviderFeatureEnabled()) {
-      return { ok: false as const, error: providerFeatureDisabled(identity).error };
-    }
     if (
       scope.dnsEvidenceByConnectionId
       && !scope.dnsEvidenceByConnectionId.has(identity.connectionId)
@@ -617,7 +605,6 @@ export function createRuntimeProviderServices(input: Readonly<{
           registry,
           ...(input.resolveAddresses ? { resolveAddresses: input.resolveAddresses } : {}),
           admitResolution: scheduler.runDns,
-          isCurrent: isProviderFeatureEnabled,
           lifetime: scope.lifetime,
         });
     }
@@ -626,9 +613,6 @@ export function createRuntimeProviderServices(input: Readonly<{
         ok: false as const,
         error: authorizationChanged(identity, 'dns_evidence_unavailable'),
       };
-    }
-    if (!isProviderFeatureEnabled()) {
-      return { ok: false as const, error: providerFeatureDisabled(identity).error };
     }
     const resolution = resolveProviderConnectionForMachineFromSettingsRead({
       ...identity,
@@ -698,9 +682,6 @@ export function createRuntimeProviderServices(input: Readonly<{
       resolveManagedPurposeBindingIntent,
     } = context;
     let savedSecretMaterializer = context.savedSecretMaterializer;
-    if (!isProviderFeatureEnabled()) {
-      return { ok: false, error: providerFeatureDisabled(identity).error };
-    }
     if (!connection.authorization.authorized) {
       return { ok: false, error: createProviderErrorV1(connection.authorization.errorCode, identity) };
     }
@@ -858,9 +839,6 @@ export function createRuntimeProviderServices(input: Readonly<{
           ok: false,
           error: providerManagedPurposeBindingError(error, identity),
         };
-      }
-      if (!isProviderFeatureEnabled()) {
-        return { ok: false, error: providerFeatureDisabled(identity).error };
       }
       // Static catalogs still admit the exact managed declaration and current
       // purpose bindings, but have no transport observation to authorize.
@@ -1059,13 +1037,7 @@ export function createRuntimeProviderServices(input: Readonly<{
     scope: RuntimeProviderOperationScope,
     admittedSnapshot?: ActiveAccountSettingsSnapshot,
   ): Promise<SavedResolutionResult> {
-    if (!isProviderFeatureEnabled()) {
-      return { ok: false, error: providerFeatureDisabled(identity).error };
-    }
     const context = await resolveConnectionContext(identity, scope);
-    if (!isProviderFeatureEnabled()) {
-      return { ok: false, error: providerFeatureDisabled(identity).error };
-    }
     if (!context.ok) return context;
     return resolveSavedFromAdmittedContext(identity, context.value, mode, scope, admittedSnapshot);
   }
@@ -1151,19 +1123,15 @@ export function createRuntimeProviderServices(input: Readonly<{
     runtimeStateOverride?: Awaited<ReturnType<ProviderRuntimeStateStore['read']>>,
     scope?: RuntimeProviderOperationScope,
   ) => {
-    if (!isProviderFeatureEnabled()) return providerFeatureDisabled(identity);
     const resolved = await resolveSaved(identity, 'catalog', withOperationLifetime(scope));
     if (!resolved.ok) return { status: 'error' as const, error: resolved.error };
-    if (!isProviderFeatureEnabled()) return providerFeatureDisabled(identity);
     const runtimeState = runtimeStateOverride ?? await runtimeStore.read();
-    if (!isProviderFeatureEnabled()) return providerFeatureDisabled(identity);
     return projectResolvedCatalogContext(identity, resolved.value, runtimeState);
   };
 
   const resolvePresentationCatalogContext: RuntimeProviderServices['resolvePresentationCatalogContext'] = async (
     { expectedConnectionSecurityFingerprint, ...identity }, runtimeStateOverride, scope, settingsBasis,
   ) => {
-    if (!isProviderFeatureEnabled()) return providerFeatureDisabled(identity);
     const operationScope = withOperationLifetime(scope);
     const connectionContext = await resolveConnectionContext(identity, operationScope, settingsBasis);
     if (!connectionContext.ok) return { status: 'error', error: connectionContext.error };
@@ -1191,7 +1159,6 @@ export function createRuntimeProviderServices(input: Readonly<{
     modelNameCatalog?: ReturnType<typeof readProviderModelNameCatalog>,
     resolveLocalCatalog?: () => Promise<SavedResolutionResult>,
   ) {
-    if (!isProviderFeatureEnabled()) return providerFeatureDisabled(identity);
     // A remote gateway has no local probe observation to authorize. Its
     // executing Machine owns probes; presentation consumes the saved grant.
     if (!context.connection.authorization.authorized
@@ -1212,7 +1179,6 @@ export function createRuntimeProviderServices(input: Readonly<{
     const resolved = resolveLocalCatalog ? await resolveLocalCatalog()
       : await resolveSavedFromConnectionContext(identity, context, 'catalog');
     if (!resolved.ok) return { status: 'error' as const, error: resolved.error };
-    if (!isProviderFeatureEnabled()) return providerFeatureDisabled(identity);
     return projectResolvedCatalogContext(identity, resolved.value, runtimeState, modelNameCatalog);
   }
 
@@ -1276,7 +1242,7 @@ export function createRuntimeProviderServices(input: Readonly<{
       return {
         serverUrl: resolveServerHttpBaseUrl(), readCredentials: readStoredCredentials,
         readAccountSettingsSnapshot: async () => context.readSnapshot(),
-        isCurrent: () => isProviderFeatureEnabled() && getActiveAccountSettingsSnapshotLifetimeToken() === lifetimeToken,
+        isCurrent: () => getActiveAccountSettingsSnapshotLifetimeToken() === lifetimeToken,
       };
     })();
     const reader = { ...createAccountScopedProviderCatalogReader(readerInput),
@@ -1357,7 +1323,7 @@ export function createRuntimeProviderServices(input: Readonly<{
       return readConnectedAccountProviderUsage({ selected: request.connectedAccountSource, machineId: request.machineId,
         authority: input.connectedAccountUsage, resolveRegistry, resolveParsers: resolveContributedUsageParsers, client,
         operationScope: scope, staleAfterMs: DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS,
-        isCurrent: () => isProviderFeatureEnabled() && waiterLifetime?.isCurrent?.() !== false });
+        isCurrent: () => waiterLifetime?.isCurrent?.() !== false });
     }
     const identityForConnection = request;
     const unavailable = await refreshAmbientCatalog(identityForConnection, scope.lifetime);
@@ -1377,12 +1343,10 @@ export function createRuntimeProviderServices(input: Readonly<{
       staleAfterMs: DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS,
       operationScope: { ...scope, registry, accountSettingsBasis,
         dnsEvidenceByConnectionId: new Map([[identityForConnection.connectionId, dnsEvidenceByEndpointUrl]]),
-        isAccountCurrent: isProviderFeatureEnabled,
       },
       admitSource: async usageSourceId => {
         const snapshot = context.value.readSnapshot();
         if (!snapshot) return { ok: false, error: authorizationChanged(identityForConnection, 'account_snapshot_unavailable') };
-        if (!isProviderFeatureEnabled()) return { ok: false, error: authorizationChanged(identityForConnection, 'providers_disabled') };
         return admitRuntimeProviderSavedSecret({ connection, providerSettings, snapshot,
           getAccountSettingsSnapshot: context.value.readSnapshot, lifetime: scope.lifetime, usageSourceId,
         });
@@ -1407,7 +1371,6 @@ export function createRuntimeProviderServices(input: Readonly<{
           : await refreshAmbientCatalog(identity, scope.lifetime);
         if (unavailable) return { status: 'error', error: unavailable };
         const context = await resolveConnectionContext(identity, scope);
-        if (!isProviderFeatureEnabled()) return providerFeatureDisabled(identity);
         if (!context.ok) return { status: 'error', error: context.error };
         const remote = await readPlacedGatewayCatalog(identity, context.value,
           (reader, target, signal) => reader.probe(target, signal));
@@ -1427,7 +1390,7 @@ export function createRuntimeProviderServices(input: Readonly<{
           // Shared scheduler work retains the containing deadline, independently
           // of one waiter's cancellation interest.
           lifetime: { wallDeadlineAtMs: scope.lifetime.wallDeadlineAtMs, diagnostics },
-        } }, trigger, withProviderFeatureCurrentness(waiterLifetime), scope.lifetime);
+        } }, trigger, waiterLifetime, scope.lifetime);
       });
     } finally { diagnostics.finish(); }
   }
@@ -1468,17 +1431,14 @@ export function createRuntimeProviderServices(input: Readonly<{
   ): Promise<ProviderErrorV1 | null> => {
     let catalogUsable = false;
     try {
-      if (!isProviderFeatureEnabled()) return providerFeatureDisabled(identity).error;
       const operationScope = withOperationLifetime(scope);
       const catalog = await resolveSaved(identity, 'catalog', operationScope);
       if (!catalog.ok) return catalog.error;
-      if (!isProviderFeatureEnabled()) return providerFeatureDisabled(identity).error;
       const resolvedDnsEvidenceByConnectionId = operationScope.dnsEvidenceByConnectionId
         ?? new Map([[identity.connectionId, catalog.value.dnsEvidenceByEndpointUrl]]);
       const resolvedAccountSettingsBasis = operationScope.accountSettingsBasis
         ?? catalog.value.accountSettingsBasis;
       {
-        if (!isProviderFeatureEnabled()) return providerFeatureDisabled(identity).error;
         const admittedScope: RuntimeProviderOperationScope = {
           ...operationScope,
           registry: catalog.value.registry,
@@ -1498,7 +1458,7 @@ export function createRuntimeProviderServices(input: Readonly<{
         const catalogRefresh = await runResolvedCatalogProbe(
           { ...catalog.value.request, operationScope: admittedScope },
           trigger,
-          withProviderFeatureCurrentness(),
+          undefined,
           admittedScope.lifetime,
         );
         if (catalogRefresh.status === 'error') return catalogRefresh.error;
@@ -1507,7 +1467,7 @@ export function createRuntimeProviderServices(input: Readonly<{
       // independent row fact and must never turn that catalog into a failed
       // projection, even when health resolution, admission, or transport fails.
       catalogUsable = true;
-      if (!isProviderFeatureEnabled() || catalog.value.request.managedSources) return null;
+      if (catalog.value.request.managedSources) return null;
       const health = await resolveSaved(identity, 'health', {
         ...operationScope,
         ...(resolvedAccountSettingsBasis
@@ -1515,7 +1475,7 @@ export function createRuntimeProviderServices(input: Readonly<{
           : {}),
         dnsEvidenceByConnectionId: resolvedDnsEvidenceByConnectionId,
       }, catalog.value.savedSecretSnapshot);
-      if (!health.ok || !isProviderFeatureEnabled() || health.value.request.probes.length !== 1) return null;
+      if (!health.ok || health.value.request.probes.length !== 1) return null;
       // The catalog refresh has just published health for its observed
       // endpoints. Consume that fact instead of issuing the same endpoint
       // observation a second time during this demand.
@@ -1526,7 +1486,6 @@ export function createRuntimeProviderServices(input: Readonly<{
         && observed.endpointFingerprint === endpoint.endpointFingerprint))
         && health.value.request.observationAuthorizationFingerprints.every(fingerprint =>
           catalog.value.request.observationAuthorizationFingerprints.includes(fingerprint))) return null;
-      if (!isProviderFeatureEnabled()) return null;
       const admittedScope: RuntimeProviderOperationScope = {
         ...operationScope,
         registry: health.value.registry,
@@ -1543,7 +1502,7 @@ export function createRuntimeProviderServices(input: Readonly<{
       await runResolvedHealthProbe(
         { ...health.value.request, operationScope: admittedScope },
         trigger,
-        withProviderFeatureCurrentness(),
+        undefined,
         admittedScope.lifetime,
       );
       return null;
@@ -1573,7 +1532,6 @@ export function createRuntimeProviderServices(input: Readonly<{
         }),
         {
           signal,
-          isCurrent: isProviderFeatureEnabled,
           unavailable: () => providerProbeUnavailable({
             connectionId: request.connectionId,
             machineId: request.machineId,
@@ -1674,11 +1632,11 @@ export function createRuntimeProviderServices(input: Readonly<{
   const models: RuntimeProviderServices['models'] = (request, signal, scope) => createProviderSavedModelsRpcHandler({
     machineId: input.machineId,
     models: async (identity, signal): Promise<ProviderSavedModelsRpcResult> => {
+      if (!isProviderFeatureEnabled()) return providerFeatureDisabled(identity);
       const operationScope = { ...withOperationLifetime(undefined, signal), ...scope };
       const unavailable = scope?.getAccountSettingsSnapshot ? null : await refreshAmbientCatalog(identity, operationScope.lifetime);
       if (unavailable) return { status: 'error', error: unavailable };
       const connection = await resolveConnectionContext(identity, operationScope);
-      if (!isProviderFeatureEnabled()) return providerFeatureDisabled(identity);
       if (!connection.ok) return { status: 'error', error: connection.error };
       const remote = await readPlacedGatewayCatalog(identity, connection.value,
         async (reader, target, signal) => {
@@ -1734,7 +1692,6 @@ export function createRuntimeProviderServices(input: Readonly<{
             const catalog = snapshot.providerConnectionsCatalog?.status === 'ready'
               ? snapshot.providerConnectionsCatalog
               : await awaitWithinProviderOperation(prepareProviderConnectionsCatalogForCli({ expectedScopeKey: snapshot.scopeKey }), lifetime);
-            if (!isProviderFeatureEnabled()) return providerFeatureDisabled({ connectionId: request.draftConnectionId, machineId: request.machineId });
             if (catalog.status !== 'ready') return providerProbeUnavailable({
               connectionId: request.draftConnectionId, machineId: request.machineId,
               failureCause: catalogAdmissionError(catalog).failureCause,
@@ -1746,7 +1703,7 @@ export function createRuntimeProviderServices(input: Readonly<{
           }
         },
         {
-          ...withProviderFeatureCurrentness(waiterLifetime),
+          ...waiterLifetime,
           unavailable: () => providerProbeUnavailable({
             connectionId: request.draftConnectionId,
             machineId: request.machineId,
@@ -1763,7 +1720,7 @@ export function createRuntimeProviderServices(input: Readonly<{
       connectionId: input.connectionId,
       machineId: input.machineId,
     };
-    if (!isProviderFeatureEnabled()) return providerFeatureDisabled(identity);
+    if (!('resolution' in input) && !isProviderFeatureEnabled()) return providerFeatureDisabled(identity);
     // Connection description is a point-in-time projection. Reuse its exact
     // settings resolution instead of replacing it with the latest snapshot.
     const operationScope = 'resolution' in input
@@ -1804,7 +1761,6 @@ export function createRuntimeProviderServices(input: Readonly<{
     const authorization = context.connection.authorization;
     if (!authorization.authorized) return { status: 'error' as const,
       error: createProviderErrorV1(authorization.errorCode, identity) };
-    if (!isProviderFeatureEnabled()) return providerFeatureDisabled(identity);
     if (context.catalogFingerprint !== null && (!('resolution' in input) || input.refreshOnDetailOpen !== false)) {
       void scheduleDemandRefresh(identity, 'detail_open', operationScope);
     }
@@ -1832,9 +1788,23 @@ export function createRuntimeProviderServices(input: Readonly<{
     };
   };
 
-  return Object.freeze({
+  const services = Object.freeze<RuntimeProviderServices>({
     probe, probeForAccount, probeDraft, refreshUsage, models, summary, modelLoadCatalog, modelLoadAuthorization,
-    resolveCatalogContext, resolvePresentationCatalogContext, readPlacedModelProjection, scheduleDemandRefresh, runtimeStore,
+    resolveCatalogContext: async (identity, ...args) => isProviderFeatureEnabled()
+      ? resolveCatalogContext(identity, ...args) : providerFeatureDisabled(identity),
+    resolvePresentationCatalogContext: async (identity, ...args) => isProviderFeatureEnabled()
+      ? resolvePresentationCatalogContext(identity, ...args) : providerFeatureDisabled(identity),
+    readPlacedModelProjection: async (request, scope) => isProviderFeatureEnabled()
+      ? readPlacedModelProjection(request, scope)
+      : providerFeatureDisabled({ connectionId: request.sourceConnectionId, machineId: request.machineId }),
+    scheduleDemandRefresh: async (identity, ...args) => isProviderFeatureEnabled()
+      ? scheduleDemandRefresh(identity, ...args) : providerFeatureDisabled(identity).error,
+    runtimeStore,
     probeInfrastructure: Object.freeze({ client, scheduler }),
   });
+  // Model-management entry points have already admitted the feature once.
+  const admitted: Pick<RuntimeProviderServices,
+    'resolveCatalogContext' | 'resolvePresentationCatalogContext' | 'readPlacedModelProjection' | 'scheduleDemandRefresh'> =
+    { resolveCatalogContext, resolvePresentationCatalogContext, readPlacedModelProjection, scheduleDemandRefresh };
+  return { services, admitted };
 }

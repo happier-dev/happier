@@ -789,6 +789,46 @@ describe('runtime provider services', () => {
     } });
   });
 
+  it('checks the Providers gate once per catalog admission and lets admitted work settle', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-provider-admitted-catalog-'));
+    temporaryPaths.push(happyHomeDir);
+    const snapshot = providerSnapshot(grantedSettings());
+    const entered = createDeferred<void>();
+    const release = createDeferred<void>();
+    let pause = false;
+    let enabled = true;
+    const isEnabled = vi.fn(() => enabled);
+    const services = createRuntimeProviderServices({
+      machineId: 'machine-a', happyHomeDir,
+      getAccountSettingsSnapshot: () => snapshot,
+      featureGate: { isEnabled },
+      resolveRegistry: async () => {
+        if (pause) {
+          entered.resolve();
+          await release.promise;
+        }
+        return registry;
+      },
+      resolveAddresses: async () => ['1.1.1.1'],
+    });
+    const identity = { connectionId, machineId: 'machine-a' };
+    await expect(services.resolveCatalogContext(identity)).resolves.toMatchObject({ status: 'success' });
+    isEnabled.mockClear();
+    pause = true;
+
+    const pending = services.resolveCatalogContext(identity);
+    await entered.promise;
+    enabled = false;
+    release.resolve();
+
+    await expect(pending).resolves.toMatchObject({ status: 'success' });
+    expect(isEnabled.mock.calls).toHaveLength(1);
+    await expect(services.resolveCatalogContext(identity)).resolves.toMatchObject({
+      status: 'error', error: { code: 'provider_feature_disabled' },
+    });
+    expect(isEnabled.mock.calls).toHaveLength(2);
+  });
+
   it('retains the Home catalog refusal when a draft probe cannot open its Account catalog', async () => {
     const credentials = { token: 'draft-provider-catalog-refused', encryption: null };
     vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
