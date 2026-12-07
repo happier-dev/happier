@@ -3,7 +3,9 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import type { StoredCredentials } from '@/persistence';
 import type { UsagePacingTargetsV1 } from '@happier-dev/protocol/account/settings/usagePacingPreferencesV1';
 import { resolveQualifiedProviderAccountUsageSourceV4, readQualifiedProviderAccountUsageRecordV4, readQualifiedProviderAccountUsageHistoryV4, type QualifiedProviderAccountUsageHeadV4 } from '@/api/client/qualifiedConnectedAccountApi';
-import { requireAccountEncryptionCredentials } from '@/api/client/encryptionKey';
+import { AccountEncryptionMaterialUnavailableError } from '@/api/client/encryptionKey';
+import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
+import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
 import type { PendingResetStartsReadInputV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { evaluatePendingResetStartReadinessV1 } from '@happier-dev/protocol/sessions/pending/pendingResetStartReadinessV1';
@@ -31,6 +33,14 @@ export type ProviderAccountUsageReadOptions = Readonly<{
   authorizeRequest?: (request: Readonly<{ method: 'GET'; path: string }>) => Readonly<Record<string, string>> | null;
   authorizePendingReadRequest?: (request: Readonly<{ method: 'POST'; path: string; body: PendingResetStartsReadInputV1 }>) => Readonly<Record<string, string>> | null;
 }>;
+
+function resolveQuotaReadMaterial({ accountMode, credentials }: ProviderAccountUsageReadOptions): AccountScopedCryptoMaterial | undefined {
+  if (accountMode === 'plain') return undefined;
+  const material = resolveCliAccountScopedPredecessorMaterial(credentials);
+  if (!material) throw new AccountEncryptionMaterialUnavailableError();
+  return material;
+}
+
 export async function readProviderAccountUsageQuotaV4(input: ConnectedServiceQuotaGetInputV1, options: ProviderAccountUsageReadOptions): Promise<ConnectedServiceQuotaGetResultV1> {
   const request = ConnectedServiceQuotaGetInputV1Schema.parse(input);
   await options.assertCurrent?.();
@@ -42,7 +52,7 @@ export async function readProviderAccountUsageQuotaV4(input: ConnectedServiceQuo
   if (!resolution && options.requirePublishedQuotaSource) {
     throw createActionExecuteFailureError({ ok: false, errorCode: 'unsupported', error: 'unsupported' });
   }
-  const material = options.accountMode === 'e2ee' ? requireAccountEncryptionCredentials(options.credentials).encryption : undefined;
+  const material = resolveQuotaReadMaterial(options);
   const recordRead = options.head ? options.head.record : resolution ? readQualifiedProviderAccountUsageRecordV4({ ...transport, recordId: resolution.recordId }) : null;
   const range = request.projection?.range ?? request.history?.range;
   const historyRead = range && resolution ? Promise.all([
@@ -127,7 +137,7 @@ export async function readProviderAccountUsageHistoryWitnessV4(input: Readonly<{
     requestPurpose: 'connected-accounts:quota-qualification' });
   await options.assertCurrent?.();
   if (!page) return null;
-  const opened = openProviderAccountUsageHistoryPageV4({ recordId: input.recordId, accountMode: options.accountMode, material: options.accountMode === 'e2ee' ? requireAccountEncryptionCredentials(options.credentials).encryption : undefined, page });
+  const opened = openProviderAccountUsageHistoryPageV4({ recordId: input.recordId, accountMode: options.accountMode, material: resolveQuotaReadMaterial(options), page });
   const entry = opened.entries.find(entry => entry.id === input.witness.id && entry.observedAtMs === input.witness.observedAtMs);
   if (!entry && opened.entries.length) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_identity_mismatch');
   return entry?.snapshot ?? null;

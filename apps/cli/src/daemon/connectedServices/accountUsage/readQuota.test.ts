@@ -88,6 +88,14 @@ describe('qualified quota read', () => {
       expect(result.history).toBeUndefined();
       expect(result.pageFacts).toMatchObject({ historyStatus: 'complete', resetWitness: { id: 'accepted' } });
       expect(result.pageFacts?.dayQuotaHistory).toEqual([summary]);
+      if (accountMode === 'e2ee') {
+        await expect(readProviderAccountUsageQuotaV4(request, {
+          ...options,
+          credentials: { token: 'token', encryption: {
+            type: 'rotatedContent', contentRoot: new Uint8Array(32).fill(5), recoveryLocator: new Uint8Array(32).fill(6),
+          } },
+        })).rejects.toMatchObject({ code: 'encryption_material_unavailable' });
+      }
       tailAvailable = false;
       await expect(readProviderAccountUsageQuotaV4(request, options)).rejects.toMatchObject({ code: 'provider_account_usage_content_unavailable' });
     } finally { http.mockRestore(); }
