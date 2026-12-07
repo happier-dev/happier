@@ -542,7 +542,7 @@ describe('Team credential Provider broker admission', () => {
             installationId, installationPublicKey: workerInstallation.publicKey,
             metadata: encodePlainMachineStoredContent({ host: 'worker', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/worker', happyHomeDir: '/home/worker/.happier' }),
-            dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+            dataEncryptionKey: new Uint8Array(privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
         } });
         await db.machine.update({ where: { accountId_id: { accountId: fixture.custodian.id, id: fixture.broker.id } }, data: {
             installationPublicKey: brokerInstallation.publicKey,
