@@ -62,6 +62,7 @@ async function prepareOpenCodeAgentSupervisionFixture(input: Readonly<{
         ...OPENCODE_PLUGIN_MANIFEST,
         id: input.pluginId,
         engines: input.engines,
+        hostAccess: { required: [], optional: [] },
     };
     await mkdir(join(sourceRootPath, '.happier-plugin'), {
         recursive: true,
@@ -631,7 +632,7 @@ describe('runner managed-server supervision authorization', () => {
         })).toBeNull();
     });
 
-    it('authorizes a direct retained Agent binding from its exact occurrenceId', async () => {
+    it('authorizes a retained Agent tool without a HostAccess declaration', async () => {
         const fixture = await prepareOpenCodeAgentSupervisionFixture({
             pluginId: 'acme.opencode-supervision',
             manifestAuthority: 'external',

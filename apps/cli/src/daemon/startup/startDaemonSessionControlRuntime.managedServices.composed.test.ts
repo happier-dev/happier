@@ -76,7 +76,8 @@ it('resolves an OpenCode child Run CLI independently of its Codex carrier launch
     if (spec.mode.kind !== 'spawn') throw new Error('Expected managed server launch');
     const authorized = await h.dispatch({ kind: 'managed_server.supervision.authorize', requestId: 'opencode-child-launch',
       operationClaimId: runId, contributionId: 'happier.agent.opencode/agents/opencode', serverId: spec.id,
-      executable: spec.mode.launch.executable, environmentKeys: projectManagedServiceSpawnEnvironmentKeys(spec),
+      executable: spec.mode.launch.executable,
+      environmentKeys: [...projectManagedServiceSpawnEnvironmentKeys(spec), 'HAPPIER_TEST_PLUGIN_RUNNER_VALUE'],
     }, snapshotId);
     expect(authorized, JSON.stringify(authorized)).toMatchObject({ ok: true, result: { kind: 'managed_server.supervision', status: 'authorized',
       launch: { kind: 'daemonResolved', value: { command: executable, args: [] } } } });
@@ -288,7 +289,9 @@ it.each([
   phase = 'current_request';
   const current = await request(successor.document.capability);
   expect(current.statusCode, current.body).toBe(200);
-  expect(AgentRuntimeDaemonServiceResponseV1Schema.parse(current.json())).toMatchObject({
+  const response = AgentRuntimeDaemonServiceResponseV1Schema.parse(current.json());
+  expect(response.ok, !response.ok ? response.error.code : undefined).toBe(true);
+  expect(response).toMatchObject({
     ok: true, result: { kind: 'managed_server.supervision', status: 'authorized',
       launch: { kind: 'daemonResolved', value: { command: managedLaunch.command, args: expectedArgs } } },
   });
