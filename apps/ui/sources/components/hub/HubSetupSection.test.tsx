@@ -478,7 +478,9 @@ describe('HubSetupSection on Home (tiles)', () => {
         state.dismissed = true;
         const screen = await renderSection();
         await act(async () => { screen.pressByTestId('hub-setup.addMachine.action'); });
-        expect(screen.findByTestId('hub-setup.add-machine-panel')).toBeTruthy();
+        await vi.waitFor(() => {
+            expect(screen.findByTestId('hub-setup.add-machine-panel')).toBeTruthy();
+        });
 
         const machine = createMachineFixture({ id: 'first-machine', metadata: null });
         const serverId = resolveServerProfileScopeIdForIdentifier(connection!.home.id);
@@ -500,6 +502,9 @@ describe('HubSetupSection on Home (tiles)', () => {
         state.dismissed = true;
         const screen = await renderSection();
         await act(async () => { screen.pressByTestId('hub-setup.addMachine.action'); });
+        await vi.waitFor(() => {
+            expect(screen.findByTestId('hub-setup.add-machine-panel.path.anotherComputer')).toBeTruthy();
+        });
         await act(async () => { screen.pressByTestId('hub-setup.add-machine-panel.path.anotherComputer'); });
         await flushHookEffects({ cycles: 2 });
         expect(screen.findByTestId('hub-setup.add-machine-panel.pane.pairing-panel')).toBeTruthy();
@@ -517,6 +522,9 @@ describe('HubSetupSection on Home (tiles)', () => {
             await setActiveServerId(home.id);
             const screen = await renderSection();
             await act(async () => { screen.pressByTestId('hub-setup.addMachine.action'); });
+            await vi.waitFor(() => {
+                expect(screen.findByTestId('hub-setup.add-machine-panel.path.anotherComputer')).toBeTruthy();
+            });
             await act(async () => { await setActiveServerId(other.id); });
             state.authenticated = false;
             await act(async () => { screen.pressByTestId('hub-setup.add-machine-panel.path.anotherComputer'); });
@@ -586,8 +594,9 @@ describe('HubSetupSection on Home (tiles)', () => {
         expect(screen.findByTestId('hub-setup.connect-computer-panel')).toBeNull();
 
         await act(async () => { screen.pressByTestId('hub-setup.connectComputer.action'); });
-        await flushHookEffects({ cycles: 2 });
-        expect(screen.findByTestId('hub-setup.connect-computer-panel')).toBeTruthy();
+        await vi.waitFor(() => {
+            expect(screen.findByTestId('hub-setup.connect-computer-panel')).toBeTruthy();
+        });
     });
 
     describe('Personalize Happier', () => {

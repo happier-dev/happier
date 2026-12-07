@@ -2,7 +2,7 @@ import { DEFAULT_LANGUAGE, SUPPORTED_LANGUAGE_CODES, SUPPORTED_LANGUAGES, getLan
 import type { Translations } from './_types';
 import { commitPreferredLanguage, getPreferredLanguage, normalizePreferredLanguage, resolveLanguageFromDeviceLocales } from './preferredLanguage';
 import { preloadLocaleBundle, readLocaleBundle } from './localeBundlesSync';
-import { BUNDLED_PLUGIN_TRANSLATION_KEYS, type BundledPluginTranslationKey } from './bundledPluginTranslationKeys.generated';
+import type { BundledPluginTranslationKey } from './bundledPluginTranslationKeys.generated';
 
 export { DEFAULT_LANGUAGE, SUPPORTED_LANGUAGE_CODES, SUPPORTED_LANGUAGES, getLanguageEnglishName, getLanguageNativeName, type SupportedLanguage };
 export { getPreferredLanguage, resolveSupportedLanguageFromTag, subscribePreferredLanguage } from './preferredLanguage';
@@ -122,7 +122,7 @@ function readAllTranslationKeys(): TranslationKey[] {
     if (!allTranslationKeysCache) {
         allTranslationKeysCache = [
             ...collectTranslationKeys(getTranslationTree(DEFAULT_LANGUAGE)),
-            ...BUNDLED_PLUGIN_TRANSLATION_KEYS,
+            ...Object.keys(readLocaleBundle(DEFAULT_LANGUAGE)?.plugins ?? {}),
         ] as TranslationKey[];
     }
     return allTranslationKeysCache;

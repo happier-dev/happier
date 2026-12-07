@@ -6,7 +6,6 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useAuth } from '@/auth/context/AuthContext';
 import { useRecoveryKeyReminder } from '@/components/account/useRecoveryKeyReminder';
-import { HomePairingPanel } from '@/components/auth/pairing/HomePairingPanel';
 import { useHomesJourneySetupItems } from '@/components/homes/journeys/useHomesJourneySetupItems';
 import { useConnectServicesSetupItem } from '@/components/settings/connectedServices/home/useConnectServicesSetupItem';
 import { HOME_CONNECT_INVITATION_STEP_ID } from '@/components/settings/connectedServices/home/selectHomeConnectInvitations';
@@ -32,14 +31,12 @@ import { useHomeSetupDismissals } from './layout/useHomeSetupDismissals';
 import { useHasHomeArrived } from './homeArrival';
 import { useHomeHubBuiltinWidgetShown } from './layout/useHomeHubArtifactLayout';
 import { homeHasMachine } from '@/components/machines/add/machineAddPaths';
-import { AddMachinePanel } from './setup/AddMachinePanel';
 import { useSetupDevice } from './setup/useSetupDevice';
 import { PERSONALIZE_SETUP_ENTRY_ID } from '@/components/onboarding/personalize/personalizeFlowModel';
 import { usePersonalizeSetupItem } from '@/components/onboarding/personalize/usePersonalizeSetupItem';
 import { ADD_NAME_SETUP_STEP_ID, useAddNameSetupItem } from '@/components/account/useAddNameSetupItem';
 import { useAskHappierOfferVisible } from '@/components/sessions/bots/useAskHappierOffer';
 import { useAskHappierSetupItem } from '@/components/sessions/bots/useAskHappierSetupItem';
-import { ConnectComputerPanel } from './setup/ConnectComputerPanel';
 import { useTeamSetupItems } from './setup/useTeamSetupItems';
 import { SetupBlockGrid, type SetupBlockItem } from '@/components/ui/setupBlocks/SetupBlockGrid';
 import { SetupBlockTile } from '@/components/ui/setupBlocks/SetupBlockTile';
@@ -479,17 +476,41 @@ export function HubSetupGridView(props: Readonly<{
     );
 }
 
+const LazyConnectComputerPanel = retryableLazy(async () => ({
+    default: (await import('./setup/ConnectComputerPanel')).ConnectComputerPanel,
+}));
+const LazyAddMachinePanel = retryableLazy(async () => ({
+    default: (await import('./setup/AddMachinePanel')).AddMachinePanel,
+}));
+const LazyHomePairingPanel = retryableLazy(async () => ({
+    default: (await import('@/components/auth/pairing/HomePairingPanel')).HomePairingPanel,
+}));
+
 function renderSetupPanel(panel: SetupEntryPanel, close: () => void, onPhoneCompleted: () => void): React.ReactNode {
-    if (panel === 'scanComputer') return <ConnectComputerPanel testIDPrefix="hub-setup.connect-computer" close={close} />;
-    if (panel === 'addMachine') return <AddMachinePanel testIDPrefix="hub-setup.add-machine" close={close} />;
+    if (panel === 'scanComputer') {
+        return (
+            <React.Suspense fallback={null}>
+                <LazyConnectComputerPanel testIDPrefix="hub-setup.connect-computer" close={close} />
+            </React.Suspense>
+        );
+    }
+    if (panel === 'addMachine') {
+        return (
+            <React.Suspense fallback={null}>
+                <LazyAddMachinePanel testIDPrefix="hub-setup.add-machine" close={close} />
+            </React.Suspense>
+        );
+    }
     return (
-        <HomePairingPanel
-            purpose="phone"
-            layout="inline"
-            testIDPrefix="hub-setup.pairing"
-            onClose={close}
-            onCompleted={onPhoneCompleted}
-        />
+        <React.Suspense fallback={null}>
+            <LazyHomePairingPanel
+                purpose="phone"
+                layout="inline"
+                testIDPrefix="hub-setup.pairing"
+                onClose={close}
+                onCompleted={onPhoneCompleted}
+            />
+        </React.Suspense>
     );
 }
 

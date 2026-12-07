@@ -12,7 +12,7 @@ import type { PermissionToolCallMessageLocation } from '@/utils/sessions/permiss
 import { buildPermissionToolCallRoute, canOpenPermissionToolCallRoute } from '@/utils/sessions/permissions/buildPermissionToolCallRoute';
 
 import { Text } from '@/components/ui/text/Text';
-import { ToolInlineBody } from '@/components/tools/shell/views/ToolInlineBody';
+import { LazyToolInlineBody } from '@/components/tools/shell/views/LazyToolInlineBody';
 import { buildPermissionPromptModel } from '@/components/tools/shell/permissions/presentation/buildPermissionPromptModel';
 import { t } from '@/text';
 import { PresentedQuestionRequest, type QuestionPresentation } from '@/components/tools/renderers/workflow/useQuestionForm';
@@ -102,7 +102,7 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
 
             <View style={styles.preview}>
                 <PresentedQuestionRequest.Provider value={presentedQuestion}>
-                    <ToolInlineBody
+                    <LazyToolInlineBody
                         mode="timeline"
                         tool={model.tool}
                         normalizedToolName={headerText.normalizedToolName}

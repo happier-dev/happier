@@ -23,7 +23,7 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import { useSetting } from '@/sync/domains/state/storage';
 import { resolveToolViewDetailLevel } from '@/components/tools/normalization/policy/resolveToolViewDetailLevel';
-import { ToolInlineBody } from '@/components/tools/shell/views/ToolInlineBody';
+import { LazyToolInlineBody } from '@/components/tools/shell/views/LazyToolInlineBody';
 import { CommandViewPresentationProvider } from '@/components/sessions/transcript/CommandView';
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
 import {
@@ -226,7 +226,7 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
             ) : isPreviewVisible ? (
                 // In the composer tray a command is one quiet line; the card keeps the full command.
                 <CommandViewPresentationProvider presentation={chrome === 'inline' ? 'line' : 'block'}>
-                <ToolInlineBody
+                <LazyToolInlineBody
                     mode="timeline"
                     tool={model.tool}
                     normalizedToolName={headerText.normalizedToolName}
