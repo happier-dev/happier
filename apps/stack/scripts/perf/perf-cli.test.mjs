@@ -263,6 +263,9 @@ test('Hosted read journeys accept the Home server id required for their browser 
     'the quota journey must wait for the hosted quota section');
   assert.equal(browserJourneyPath(journeys.homeEconomicsPeriod.browser, { 'server-id': 'srv 1' }),
     '/settings/home/srv%201/economics');
+  assert.equal(browserJourneyPath(journeys.homePlansEditorRead.browser, { 'server-id': 'srv 1' }),
+    '/settings/home/srv%201/plans');
+  assert.equal(journeys.homePlansEditorRead.browser.readiness, '[data-testid="home-plans-editor"]');
   const temp = await createTempFixture(t, { prefix: 'perf-hosted-read-' });
   const observations = temp.path('capture.json');
   const out = temp.path('report.json');
