@@ -133,6 +133,12 @@ import { PoliteAccessibilityStatus } from '@/components/ui/accessibility/PoliteA
 
 const registry = createDefaultVoiceProviderRegistry();
 
+const EMPTY_AGENT_SELECTION: ReturnType<typeof projectVoiceConversationAgentSelection> = Object.freeze({
+  configuredAgent: null,
+  configuredAgentTarget: null,
+  selectedAgent: null,
+});
+
 /** The registry narrowed to the selected service; lookups still see every entry. */
 function selectedVoiceProviderRegistryView(providerId: string | null | undefined): Pick<typeof registry, 'get' | 'list'> {
   const selected = providerId ? registry.get(providerId) : null;
@@ -416,10 +422,33 @@ export function useVoiceConversationsReadinessModel(props: {
   });
   const rememberedAgent = useLastUsedBackendSelectionForScope(settingsScope);
   const observedAgents = useObservedMachineAgents({ serverId: settingsScope?.serverId, machineId: props.executionMachineId });
-  const agentSelection = projectVoiceConversationAgentSelection({ voice, presentation: 'gallery', localAdapter: localAdapterSettings,
-    backendEnabledByTargetKey: accountSettings.backendEnabledByTargetKey, rememberedAgent,
-    acpCatalogSnapshot: agentCatalog?.catalog.status === 'ready' && !agentCatalog.stale ? agentCatalog.catalog : undefined,
-    daemonMergedProjectionInputs: agentProjection.inputs });
+  const selectionRows = React.useMemo(() => projectVoiceProviderSelectionRows(voice,
+    props.rowScope === 'selected' ? selectedVoiceProviderRegistryView(voice.providerId) : registry),
+  [voice, props.rowScope, registryRevision]);
+  const needsAgentSelection = props.rowScope !== 'selected'
+    || voice.providerId === 'local_conversation'
+    || selectionRows.some((row) => row.providerId === 'local_conversation' || row.entry.requirements.includes('runtime'));
+  const readyAcpCatalog = agentCatalog?.catalog.status === 'ready' && !agentCatalog.stale ? agentCatalog.catalog : undefined;
+  const agentSelection = React.useMemo(() => {
+    if (!needsAgentSelection) return EMPTY_AGENT_SELECTION;
+    return projectVoiceConversationAgentSelection({
+      voice,
+      presentation: 'gallery',
+      localAdapter: localAdapterSettings,
+      backendEnabledByTargetKey: accountSettings.backendEnabledByTargetKey,
+      rememberedAgent,
+      acpCatalogSnapshot: readyAcpCatalog,
+      daemonMergedProjectionInputs: agentProjection.inputs,
+    });
+  }, [
+    needsAgentSelection,
+    voice,
+    localAdapterSettings,
+    accountSettings.backendEnabledByTargetKey,
+    rememberedAgent,
+    readyAcpCatalog,
+    agentProjection.inputs,
+  ]);
   const { selectedAgent } = agentSelection;
   const localAgentReadinessTarget = checksLocalAgent && areAccountSettingsScopesEqual(settingsScope, activeAccountScopeLifetime?.scope)
     ? selectedAgent : null;
@@ -434,28 +463,50 @@ export function useVoiceConversationsReadinessModel(props: {
   const selectedAgentProviderProjection = useProviderModelProjection({ serverId: settingsScope?.serverId ?? null,
     machineId: props.executionMachineId ?? null, agentTargetKey: selectedAgent ? buildBackendTargetKeyV2(selectedAgent) : null,
     enabled: personalProvidersEnabled && Boolean(selectedProviderModel?.providerConnectionId), currentSelection: selectedProviderModel ?? undefined });
-  const agentContext = { serverId: settingsScope?.serverId, machineId: props.executionMachineId, activeRuntime: activeAgentRuntime,
-    ...(selectedAgentModel ? { modelRoute: { selection: selectedAgentModel,
-      agentTargetKey: selectedAgent ? buildBackendTargetKeyV2(selectedAgent) : null,
-      declarationContext: providerDeclarationContext(props.executionMachineId, agentProjection.inputs?.pluginProjectionV2),
-      providerSources: personalProvidersEnabled ? selectedAgentProviderProjection.data?.groups : [],
-      teamCredentialResources: selectedAgentTeamCatalog.resources,
-      teamCredentialResourceStatusByKey: selectedAgentTeamCatalog.resourceStatusByKey,
-    } } : {}) };
-  const selectedSpeechProviderIds = [
+  const agentContext = React.useMemo(() => ({
+    serverId: settingsScope?.serverId,
+    machineId: props.executionMachineId,
+    activeRuntime: activeAgentRuntime,
+    ...(selectedAgentModel ? {
+      modelRoute: {
+        selection: selectedAgentModel,
+        agentTargetKey: selectedAgent ? buildBackendTargetKeyV2(selectedAgent) : null,
+        declarationContext: providerDeclarationContext(props.executionMachineId, agentProjection.inputs?.pluginProjectionV2),
+        providerSources: personalProvidersEnabled ? selectedAgentProviderProjection.data?.groups : [],
+        teamCredentialResources: selectedAgentTeamCatalog.resources,
+        teamCredentialResourceStatusByKey: selectedAgentTeamCatalog.resourceStatusByKey,
+      },
+    } : {}),
+  }), [
+    settingsScope?.serverId,
+    props.executionMachineId,
+    activeAgentRuntime,
+    selectedAgentModel,
+    selectedAgent,
+    agentProjection.inputs?.pluginProjectionV2,
+    personalProvidersEnabled,
+    selectedAgentProviderProjection.data?.groups,
+    selectedAgentTeamCatalog.resources,
+    selectedAgentTeamCatalog.resourceStatusByKey,
+  ]);
+  const selectedSpeechProviderIds = React.useMemo(() => [
     parseLocalVoiceSttSettings(localAdapterSettings.config.stt).provider,
     parseLocalVoiceTtsSettings(localAdapterSettings.config.tts).provider,
-  ];
-  const selectedRawSpeechTargets = projectVoiceRawSpeechReadinessTargets({ ...accountSettings, voice }, registry, props.executionMachineId ?? null, 'conversation', connectedPurposes);
-  const selectionRows = React.useMemo(() => projectVoiceProviderSelectionRows(voice,
-    props.rowScope === 'selected' ? selectedVoiceProviderRegistryView(voice.providerId) : registry),
-  [voice, props.rowScope, registryRevision]);
-  const savedSecretReferences = useSavedSecretReferenceResolver({ refs: listVoiceCredentialSavedSecretReferences({
+  ], [localAdapterSettings.config.stt, localAdapterSettings.config.tts]);
+  const selectedRawSpeechTargets = React.useMemo(
+    () => projectVoiceRawSpeechReadinessTargets({ ...accountSettings, voice }, registry, props.executionMachineId ?? null, 'conversation', connectedPurposes),
+    [accountSettings, voice, props.executionMachineId, connectedPurposes, registryRevision],
+  );
+  const savedSecretRefInput = React.useMemo(() => listVoiceCredentialSavedSecretReferences({
     entries: selectionRows.map(row => row.entry), settings: accountSettings, connectedPurposes,
     machineId: props.executionMachineId,
-  }) });
+  }), [selectionRows, accountSettings, connectedPurposes, props.executionMachineId]);
+  const savedSecretReferences = useSavedSecretReferenceResolver({ refs: savedSecretRefInput });
   const selectedProviderDescriptor = selectionRows.find((row) => row.selected) ?? null;
-  const unavailableDescriptor = projectSelectedUnavailableVoiceProvider(voice, registry);
+  const unavailableDescriptor = React.useMemo(
+    () => projectSelectedUnavailableVoiceProvider(voice, registry),
+    [voice, registryRevision],
+  );
   const selectedAgentRealtimeExecution = selectedProviderDescriptor?.entry.kind === 'voice.conversation-provider.v1'
     && selectedProviderDescriptor.entry.declaration?.kind === 'conversation'
     ? selectedProviderDescriptor.entry.declaration.execution ?? null

@@ -196,6 +196,28 @@ function buildSearchDocs(
     return out;
 }
 
+function areRouteParamsEqualIgnoringQuery(
+    left: Record<string, unknown> | null,
+    right: Record<string, unknown>,
+): boolean {
+    if (!left) return false;
+    if (left === right) return true;
+    const leftKeys = Object.keys(left);
+    const rightKeys = Object.keys(right);
+    let leftCount = 0;
+    for (const key of leftKeys) {
+        if (key === 'q') continue;
+        leftCount += 1;
+        if (left[key] !== right[key]) return false;
+    }
+    let rightCount = 0;
+    for (const key of rightKeys) {
+        if (key === 'q') continue;
+        rightCount += 1;
+    }
+    return leftCount === rightCount;
+}
+
 const EMPTY_SEARCH_FEATURE_IDS: readonly FeatureId[] = [];
 const EMPTY_DECLARATIONS: readonly SettingsPageDeclaration[] = [];
 
@@ -215,8 +237,18 @@ export function useResolvedSettingsPageCatalog(): ResolvedSettingsPageCatalog & 
     }, [presentation]);
     const { tree, activePageId, featureSnapshot: pageFeatures, host, teamAdmittedServerIds, homeAdmittedServerIds } = useResolvedSettingsPageTree(true);
     // Only the search index reads route params (route-function hrefs), so only its consumers follow them.
+    // Stabilize params ignoring search query `q` so typing in `/search` never rebuilds routeContext.
     const pathname = usePathname();
-    const routeParams = useGlobalSearchParams();
+    const rawRouteParams = useGlobalSearchParams();
+    const prevRouteParamsRef = React.useRef<Record<string, unknown> | null>(null);
+    const routeParams = React.useMemo(() => {
+        const record = rawRouteParams as Record<string, unknown>;
+        if (areRouteParamsEqualIgnoringQuery(prevRouteParamsRef.current, record)) {
+            return prevRouteParamsRef.current!;
+        }
+        prevRouteParamsRef.current = record;
+        return record;
+    }, [rawRouteParams]);
     const routeContext = React.useMemo<SettingsRouteContext>(() => ({ pathname: pathname ?? '/', params: routeParams }), [pathname, routeParams]);
     const routeServerId = routeParams.serverId;
     const teamRouteAdmitted = typeof routeServerId === 'string' && teamAdmittedServerIds.includes(routeServerId);
@@ -244,10 +276,10 @@ export function useResolvedSettingsPageCatalog(): ResolvedSettingsPageCatalog & 
         voiceSettingsDeclarationRegistry.getRevision ?? (() => 0),
         voiceSettingsDeclarationRegistry.getRevision ?? (() => 0),
     );
-    const voiceProviderId = useStorage((state) => state.settings.voice.providerId, { settings: ['voice'] });
-    // A selector runs on every render and Store publish; the language kind parses the selected
-    // service's stored config, so it is derived only when voice settings or their registry change.
+    // A selector runs on every render and Store publish; share one subscription for voice settings
+    // and derive providerId + language kind only when voice settings or their registry change.
     const voiceSettings = useStorage((state) => state.settings.voice, { settings: ['voice'] });
+    const voiceProviderId = voiceSettings.providerId;
     const voiceLanguageKind = React.useMemo(() => projectConversationLanguagePreference(voiceSettings, voiceSettingsDeclarationRegistry).kind,
         [voiceDeclarationRevision, voiceSettings]);
     const declarations = React.useMemo(() => presentation?.getSettingsPageDeclarations(
@@ -295,11 +327,13 @@ export function useResolvedSettingsPageCatalog(): ResolvedSettingsPageCatalog & 
         searchIdentity.current = { search, revision: searchIdentity.current.revision + 1 };
     }
 
-    return {
+    const searchRevision = searchIdentity.current.revision;
+    const presentationStatus = presentation ? 'ready' : presentationFailed ? 'error' : 'loading';
+    return React.useMemo(() => ({
         tree,
         activePageId,
         search,
-        searchRevision: searchIdentity.current.revision,
-        presentationStatus: presentation ? 'ready' : presentationFailed ? 'error' : 'loading',
-    };
+        searchRevision,
+        presentationStatus,
+    }), [activePageId, presentationStatus, search, searchRevision, tree]);
 }

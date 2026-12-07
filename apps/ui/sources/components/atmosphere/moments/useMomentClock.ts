@@ -20,11 +20,31 @@ export function useGlyphClock(
     const digitTimeMs = React.useRef(0);
     const elapsedTime = React.useRef(0);
     const hiddenWarm = React.useRef<GlyphSurfaceReadiness | null>(null);
+    const lastDrawn = React.useRef<Readonly<{
+        paint: (seconds: number, digitSeconds: number) => void;
+        seconds: number;
+        digitSeconds: number;
+        readiness: GlyphSurfaceReadiness;
+    }> | null>(null);
     React.useEffect(() => {
         let scheduled: (() => void) | undefined;
         let digitStart: number | undefined;
         const digitTimeAt = (now: number) => digitTimeMs.current + (digitStart === undefined ? 0 : Math.max(0, now - digitStart));
-        const draw = (seconds: number, now = performance.now()) => paint(seconds, digitTimeAt(now) / 1000);
+        const draw = (seconds: number, now = performance.now(), allowSkipIdentical = false) => {
+            const digitSeconds = digitTimeAt(now) / 1000;
+            const prev = lastDrawn.current;
+            if (allowSkipIdentical && readiness && prev
+                && prev.paint === paint
+                && prev.seconds === seconds
+                && prev.digitSeconds === digitSeconds
+                && prev.readiness === readiness) {
+                return;
+            }
+            paint(seconds, digitSeconds);
+            if (readiness) {
+                lastDrawn.current = { paint, seconds, digitSeconds, readiness };
+            }
+        };
         const stop = () => {
             scheduled?.();
             scheduled = undefined;
@@ -62,7 +82,8 @@ export function useGlyphClock(
             stop();
             const visible = presented && inViewport !== 'hidden';
             if (!visible && motion?.kind === 'sequence') motion.onSuspended?.();
-            if (!readiness) { hiddenWarm.current = null; return; }
+            if (!readiness) { hiddenWarm.current = null; lastDrawn.current = null; return; }
+            if (!visible) lastDrawn.current = null;
             if (!presented && warmWhenHidden) {
                 if (hiddenWarm.current !== readiness) {
                     hiddenWarm.current = readiness;
@@ -73,7 +94,7 @@ export function useGlyphClock(
             if (visible && inViewport !== 'backdrop' && readiness === 'ready' && digitCadence && hostFocused) digitStart = performance.now();
 
             if (!motion) {
-                if (visible) { draw(0); digitsAtRest(0); }
+                if (visible) { draw(0, performance.now(), true); digitsAtRest(0); }
                 return;
             }
             if (motion.kind === 'sequence') {
@@ -85,7 +106,7 @@ export function useGlyphClock(
                     return motion.continues(seconds);
                 };
                 const now = performance.now();
-                if (readiness === 'still') draw(readTime(now), now);
+                if (readiness === 'still') draw(readTime(now), now, true);
                 else if (sample(now)) animate(sample);
                 return;
             }
@@ -113,7 +134,7 @@ export function useGlyphClock(
             const now = performance.now();
             const end = duration();
             if (!visible || readiness === 'still' || settledEpoch.current === motion.epoch || elapsedAt(now) >= end) {
-                if (visible) draw(end, now);
+                if (visible) draw(end, now, true);
                 finish();
                 if (visible) digitsAtRest(end);
                 return;

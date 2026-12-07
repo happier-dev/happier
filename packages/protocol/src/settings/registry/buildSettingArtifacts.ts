@@ -109,8 +109,27 @@ export function buildSettingArtifacts<TDefinitions extends SettingDefinitionMap>
     const definition = definitions[key];
 
     assertAnalyticsDefinitionIsSafe(String(key), definition);
+    if (!definition?.schema) {
+      throw new Error(`Invalid schema for setting "${String(key)}"`);
+    }
     shape[key] = definition.schema;
-    defaults[key] = parseSettingDefault(String(key), definition);
+    if (typeof definition.resolveParsedDefault === 'function') {
+      let hasResolved = false;
+      let resolvedDefault: ZodOutput<TDefinitions[TKey]['schema']> | undefined;
+      Object.defineProperty(defaults, key, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          if (!hasResolved) {
+            resolvedDefault = definition.resolveParsedDefault!() as ZodOutput<TDefinitions[TKey]['schema']>;
+            hasResolved = true;
+          }
+          return resolvedDefault;
+        },
+      });
+    } else {
+      defaults[key] = parseSettingDefault(String(key), definition);
+    }
 
     if (definition.analytics?.trackCurrentState) {
       trackedCurrentStateDefinitions[key] = definition;

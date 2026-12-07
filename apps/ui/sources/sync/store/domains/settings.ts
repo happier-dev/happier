@@ -5,7 +5,7 @@ import type { SessionListRenderableSession } from '../../domains/session/listing
 import type { Machine, Session } from '../../domains/state/storageTypes';
 import type { SessionListIndexItem } from '../../domains/sessionList/sessionListIndex';
 import { applyLocalSettings, type LocalSettings } from '../../domains/settings/localSettings';
-import { applySettings, projectRuntimeAccountSettings, settingsDefaults, settingsParse, type Settings } from '../../domains/settings/settings';
+import { applySettings, markFastDefaultSettingsSnapshot, isFastDefaultSettingsSnapshot, projectRuntimeAccountSettings, settingsDefaults, settingsParse, type Settings } from '../../domains/settings/settings';
 import {
     loadAccountSettings,
     prepareAccountSettingsScopeForActivation,
@@ -223,12 +223,41 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
     const { settings: parsedSettings } = loadStartupAccountSettings();
     const homeViewState = loadHomeViewState();
     const settings = homeViewState
-        ? projectRuntimeAccountSettings({
-            ...parsedSettings,
-            serverSelectionGroups: normalizeServerSelectionGroupsForSettings(homeViewState.groups),
-            serverSelectionActiveTargetKind: homeViewState.activeTargetKind,
-            serverSelectionActiveTargetId: homeViewState.activeTargetId,
-        })
+        ? (() => {
+            if (isFastDefaultSettingsSnapshot(parsedSettings)) {
+                const overlaid = Object.defineProperties(
+                    {},
+                    {
+                        ...Object.getOwnPropertyDescriptors(parsedSettings),
+                        serverSelectionGroups: {
+                            value: normalizeServerSelectionGroupsForSettings(homeViewState.groups),
+                            enumerable: true,
+                            writable: true,
+                            configurable: true,
+                        },
+                        serverSelectionActiveTargetKind: {
+                            value: homeViewState.activeTargetKind,
+                            enumerable: true,
+                            writable: true,
+                            configurable: true,
+                        },
+                        serverSelectionActiveTargetId: {
+                            value: homeViewState.activeTargetId,
+                            enumerable: true,
+                            writable: true,
+                            configurable: true,
+                        },
+                    },
+                ) as Settings;
+                return markFastDefaultSettingsSnapshot(overlaid);
+            }
+            return projectRuntimeAccountSettings({
+                ...parsedSettings,
+                serverSelectionGroups: normalizeServerSelectionGroupsForSettings(homeViewState.groups),
+                serverSelectionActiveTargetKind: homeViewState.activeTargetKind,
+                serverSelectionActiveTargetId: homeViewState.activeTargetId,
+            });
+        })()
         : parsedSettings;
     safeSetPreferredLanguageFromSettings(settings.preferredLanguage);
     const localSettings = loadLocalSettings();

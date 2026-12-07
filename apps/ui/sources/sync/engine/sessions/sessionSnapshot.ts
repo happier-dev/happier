@@ -781,6 +781,9 @@ function buildHydratedSessionRenderablePatch(
 ): SessionListRenderablePatch | null {
     if (!currentRenderable) return null;
     if ((currentRenderable.archivedAt ?? null) !== (session.archivedAt ?? null)) return null;
+    // Skip full renderable projection when neither metadata nor agent-state tuple is current.
+    const earlyTupleCurrentness = classifySessionTupleApplyCurrentness(currentRenderable, session);
+    if (!earlyTupleCurrentness.metadataCurrent && !earlyTupleCurrentness.agentStateCurrent) return null;
 
     const hydratedRenderable = buildSessionListRenderableFromSession(session as Session, currentRenderable);
     const patch: Partial<Omit<SessionListRenderableSession, 'id'>> = {};
@@ -2306,11 +2309,27 @@ export async function fetchAndApplySessions(params: {
         if (applySessionListRenderablePatches && params.getCurrentSessionListRenderable) {
             const previousRenderables = new Map(openedDisplays.map(session => [session.id,
                 params.getCurrentSessionListRenderable?.(session.id)]));
-            applyHydratedSessionRenderablePatches({ sessions: openedDisplays,
-                getCurrentSessionListRenderable: params.getCurrentSessionListRenderable,
-                applySessionListRenderablePatches, phase: 'flush', batchSize: openedDisplays.length, flushDelayMs: 0 });
+            const displayPatches: SessionListRenderablePatch[] = [];
+            for (const session of openedDisplays) {
+                const patch = buildHydratedSessionRenderablePatch(session, previousRenderables.get(session.id));
+                if (patch) displayPatches.push(patch);
+            }
             const unavailablePatches = buildMetadataUnavailableRenderablePatches({ sessions: openedDisplays, previousRenderables });
-            if (unavailablePatches.length) applySessionListRenderablePatches(unavailablePatches);
+            const combinedPatches = unavailablePatches.length > 0
+                ? [...displayPatches, ...unavailablePatches]
+                : displayPatches;
+            if (combinedPatches.length > 0) {
+                applySessionListRenderablePatches(combinedPatches);
+            }
+            if (displayPatches.length > 0) {
+                syncPerformanceTelemetry.count('sync.sessions.snapshot.hydrationApply.displayPatch', {
+                    sessions: displayPatches.length,
+                    batchSize: openedDisplays.length,
+                    flushDelayMs: 0,
+                    beforeEnqueue: 0,
+                    flush: 1,
+                });
+            }
         } else if (params.applySessionListRenderables && shouldContinue()) {
             const openedById = new Map(openedDisplays.map(session => [session.id, session]));
             params.applySessionListRenderables(sessions.filter(row => isSessionCurrent(row.id)).map(row => {
@@ -2450,6 +2469,19 @@ export async function fetchAndApplySessions(params: {
                     const markBackgroundRowProcessed = (): void => {
                         backgroundRowsSinceLastYield += 1;
                     };
+                    const pendingStaleBeforeEnqueueSessions: HydratedSession[] = [];
+                    const flushPendingStaleBeforeEnqueuePatches = (): void => {
+                        if (pendingStaleBeforeEnqueueSessions.length === 0) return;
+                        const batch = pendingStaleBeforeEnqueueSessions.splice(0, pendingStaleBeforeEnqueueSessions.length);
+                        applyHydratedSessionRenderablePatches({
+                            sessions: batch,
+                            getCurrentSessionListRenderable: params.getCurrentSessionListRenderable,
+                            applySessionListRenderablePatches,
+                            phase: 'beforeEnqueue',
+                            batchSize: backgroundHydrationApplyBatchSize,
+                            flushDelayMs: backgroundHydrationApplyFlushDelayMs,
+                        });
+                    };
                     const results = await runTasksWithLimit(
                         rowsNeedingHydration.map((row) => async () => {
                             const taskStartedAtMs = nowMs();
@@ -2575,14 +2607,15 @@ export async function fetchAndApplySessions(params: {
                                             params.getCurrentSessionListRenderable,
                                             decryptedSession.updatedAt,
                                         )) {
-                                            applyHydratedSessionRenderablePatches({
-                                                sessions: [decryptedSession],
-                                                getCurrentSessionListRenderable: params.getCurrentSessionListRenderable,
-                                                applySessionListRenderablePatches,
-                                                phase: 'beforeEnqueue',
-                                                batchSize: backgroundHydrationApplyBatchSize,
-                                                flushDelayMs: backgroundHydrationApplyFlushDelayMs,
-                                            });
+                                            pendingStaleBeforeEnqueueSessions.push(decryptedSession);
+                                            // Required list-projection rows immediately inspect the patched renderable below;
+                                            // ordinary background stale rows coalesce into batches to avoid per-row index rebuilds.
+                                            if (
+                                                (isListProjectionDemand && isRequiredHydrationRow)
+                                                || pendingStaleBeforeEnqueueSessions.length >= backgroundHydrationApplyBatchSize
+                                            ) {
+                                                flushPendingStaleBeforeEnqueuePatches();
+                                            }
                                             reportStaleHydratedSessionsSkipped({
                                                 sessions: 1,
                                                 phase: 'beforeEnqueue',
@@ -2675,6 +2708,7 @@ export async function fetchAndApplySessions(params: {
                     ) {
                         await yieldToSessionListBackgroundHydration(backgroundHydrationApplyFlushDelayMs);
                     }
+                    flushPendingStaleBeforeEnqueuePatches();
                     hydratedSessionBatcher.flush('final');
                     addBackgroundHydrationDuration(
                         hydrationAttribution,
@@ -2712,6 +2746,7 @@ export async function fetchAndApplySessions(params: {
                 if (holdHydrationPublication) {
                     // Keep successful siblings, including workers still finishing after the failure.
                     holdHydrationPublication = false;
+                    flushPendingStaleBeforeEnqueuePatches();
                     hydratedSessionBatcher.flush('final');
                 }
                 rejectPendingRequiredHydration(error);

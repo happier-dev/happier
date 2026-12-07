@@ -54,10 +54,12 @@ export const GlyphSurface = React.memo(function GlyphSurface({
     onPaintRef.current = onPaint;
     const onWebPaintRef = React.useRef(onWebPaint);
     onWebPaintRef.current = onWebPaint;
-    const lastStaticPaintRef = React.useRef<Readonly<{
+    const lastPaintRef = React.useRef<Readonly<{
         state: Prepared;
         target: HTMLCanvasElement;
-        scene: readonly unknown[];
+        scene: GlyphSurfaceProps['scene'];
+        seconds: number;
+        digitSeconds: number;
         width: number;
         height: number;
         pixelWidth: number;
@@ -78,16 +80,16 @@ export const GlyphSurface = React.memo(function GlyphSurface({
         const stillCanvas = still.current;
         setReady(null);
         paintedStatus.current = null;
-        lastStaticPaintRef.current = null;
+        lastPaintRef.current = null;
         void import('./glyphPainter.web').then(async backend => {
             if (disposed) return;
             painter = backend.createWebGlyphPainter(canvas, () => {
                 canvas.dataset.glyphContextLost = String(painter?.lost ?? 0);
-                lastStaticPaintRef.current = null;
+                lastPaintRef.current = null;
                 if (prepared.current) setReady('still');
             }, (restored) => {
                 canvas.dataset.glyphLinked = String(restored);
-                lastStaticPaintRef.current = null;
+                lastPaintRef.current = null;
                 if (prepared.current) setReady(restored ? 'ready' : 'still');
             });
             const atlas = await (warmup && 'atlas' in warmup && warmup.dpr === dpr && cellW === defaultCell[0] && cellH === defaultCell[1]
@@ -107,7 +109,7 @@ export const GlyphSurface = React.memo(function GlyphSurface({
             disposed = true;
             currentCanvas.current = null;
             prepared.current = null;
-            lastStaticPaintRef.current = null;
+            lastPaintRef.current = null;
             painter?.dispose(() => currentCanvas.current !== canvas);
             releaseCanvasBackingStore(stillCanvas);
         };
@@ -133,20 +135,23 @@ export const GlyphSurface = React.memo(function GlyphSurface({
         const staticCanvas = still.current;
         if (!canvas || !staticCanvas || pixelWidth <= 0 || pixelHeight <= 0) return;
         const expectedTarget = state ? (state.painter.ready ? canvas : staticCanvas) : null;
-        const lastStatic = lastStaticPaintRef.current;
-        if (state && expectedTarget && typeof scene !== 'function' && lastStatic
-            && lastStatic.state === state
-            && lastStatic.target === expectedTarget
-            && lastStatic.scene === scene
-            && lastStatic.width === width
-            && lastStatic.height === height
-            && lastStatic.pixelWidth === pixelWidth
-            && lastStatic.pixelHeight === pixelHeight
-            && lastStatic.dpr === dpr
-            && lastStatic.theme === theme
-            && lastStatic.cellW === cellW
-            && lastStatic.cellH === cellH
-            && lastStatic.readiness === readiness
+        const canReuseStaticFrame = motion === null || readiness === 'still';
+        const lastPaint = lastPaintRef.current;
+        if (state && expectedTarget && canReuseStaticFrame && lastPaint
+            && lastPaint.state === state
+            && lastPaint.target === expectedTarget
+            && lastPaint.scene === scene
+            && lastPaint.seconds === seconds
+            && lastPaint.digitSeconds === digitSeconds
+            && lastPaint.width === width
+            && lastPaint.height === height
+            && lastPaint.pixelWidth === pixelWidth
+            && lastPaint.pixelHeight === pixelHeight
+            && lastPaint.dpr === dpr
+            && lastPaint.theme === theme
+            && lastPaint.cellW === cellW
+            && lastPaint.cellH === cellH
+            && lastPaint.readiness === readiness
             && expectedTarget.width === pixelWidth
             && expectedTarget.height === pixelHeight) {
             return;
@@ -162,11 +167,11 @@ export const GlyphSurface = React.memo(function GlyphSurface({
             if (target.height !== pixelHeight) target.height = pixelHeight;
             if (state.painter.ready) state.painter.paint(frame, state.atlas);
             else state.backend.paintWebStill(target, frame, state.atlas);
-            lastStaticPaintRef.current = typeof scene === 'function' ? null : {
-                state, target, scene, width, height, pixelWidth, pixelHeight, dpr, theme, cellW, cellH, readiness,
-            };
+            lastPaintRef.current = canReuseStaticFrame ? {
+                state, target, scene, seconds, digitSeconds, width, height, pixelWidth, pixelHeight, dpr, theme, cellW, cellH, readiness,
+            } : null;
         } else {
-            lastStaticPaintRef.current = null;
+            lastPaintRef.current = null;
         }
         canvas.style.visibility = target === canvas ? 'visible' : 'hidden';
         staticCanvas.style.visibility = target === staticCanvas ? 'visible' : 'hidden';
@@ -177,7 +182,7 @@ export const GlyphSurface = React.memo(function GlyphSurface({
             onReadyRef.current?.(readiness);
         }
         onPaintRef.current?.();
-    }, [cellH, cellW, copyLastWebFrame, dpr, height, pixelHeight, pixelWidth, readiness, sample, scene, theme, width]);
+    }, [cellH, cellW, copyLastWebFrame, dpr, height, motion, pixelHeight, pixelWidth, readiness, sample, scene, theme, width]);
     React.useImperativeHandle(drawAtRef, () => readiness ? paint : (() => {}), [paint, readiness]);
     useGlyphClock(motion, readiness, paint, warmWhenHidden, viewport, digitCadence);
 

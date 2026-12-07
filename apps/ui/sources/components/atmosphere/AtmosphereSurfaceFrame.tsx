@@ -138,8 +138,14 @@ function SurfacePlanet(props: Readonly<{ surface: AtmosphereSurface; atmosphere:
     const project = typeof props.surface === 'object' && 'project' in props.surface;
     const { width, height } = geometry.rect;
     const drawHeight = project ? Math.min(geometry.band, height) : height;
+    const pane = React.useMemo(() => ({ width, height }), [width, height]);
+    const hero = React.useMemo(
+        () => (geometry.band > 0
+            ? { composerTop: 2 * geometry.focus.y - geometry.band, aboveBottom: geometry.band, nextTop: null }
+            : null),
+        [geometry.band, geometry.focus.y],
+    );
     if (drawHeight <= 0 || width <= 0) return null;
-    const pane = { width, height };
     const look = {
         intensity: atmosphere.planet.intensity, digits: atmosphere.planet.digits, phone,
         theme: theme.dark ? 'dark' as const : 'light' as const, reducedMotion: atmosphere.reducedMotion,
@@ -148,7 +154,7 @@ function SurfacePlanet(props: Readonly<{ surface: AtmosphereSurface; atmosphere:
         style={{ position: 'absolute', left: origin.x, top: origin.y, width, height: drawHeight, borderRadius: props.radius, overflow: 'hidden' }}>
         {project ? <ProjectBandPlanet {...look} pane={origin.frame ?? pane} origin={origin} height={drawHeight} sending={sending} /> : (
             <HomePlanet {...look} pane={pane}
-                hero={geometry.band > 0 ? { composerTop: 2 * geometry.focus.y - geometry.band, aboveBottom: geometry.band, nextTop: null } : null}
+                hero={hero}
                 hidden={sending} onHidden={sending ? atmosphereStageStore.finishSendDissolve : undefined} leave={sending ? 'climb' : 'fade'} />
         )}
     </View>;

@@ -54,6 +54,7 @@ import { isVoiceSetupFailed, readVoiceSetupNextStep } from './voiceSetupPresenta
 import { resolveVoiceSetupHeardPhrase } from './voiceSetupHeardPhrase';
 import { VoiceSetupTryPhrase } from './VoiceSetupTryPhrase';
 import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 const voiceProviderRegistry = createDefaultVoiceProviderRegistry();
 
@@ -228,13 +229,20 @@ export const VoiceSetupBlockProjection = React.memo(function VoiceSetupBlockProj
     const { messages } = useVoiceSetupConversationMessages(conversation);
     const complete = React.useMemo(() => hasRetainedVoiceInputAndReply(messages), [messages]);
     const [panelOpen, setPanelOpen] = React.useState(false);
-    const presentation = props.presentation ?? { panelOpen, setPanelOpen };
+    const presentation = React.useMemo(
+        () => props.presentation ?? { panelOpen, setPanelOpen },
+        [props.presentation, panelOpen],
+    );
+    const layoutPresented = useLayoutPresentationActive();
     // Saved dismissals settle first; a failed Home read retains the owner's visible default layout.
     const dismissalSettled = homeLayout.hasSnapshot || homeLayout.status !== 'loading';
     const active = voiceEnabled && dismissalSettled && !dismissed && (!complete || presentation.panelOpen);
     React.useLayoutEffect(() => { if (!active) props.publish(null); }, [active, props.publish]);
     React.useLayoutEffect(() => () => props.publish(null), [props.publish]);
-    if (!active) return null;
+    // Pause live readiness/agent projection while the hosting surface is hidden behind another
+    // route (e.g. Search or a pushed Session), retaining the last-published tile so returning
+    // to Home never flashes empty.
+    if (!active || (!layoutPresented && !presentation.panelOpen)) return null;
     return props.shared
         ? <VoiceSetupSharedProjection {...props} shared={props.shared} presentation={presentation} />
         : <VoiceSetupOwnedProjection {...props} presentation={presentation} />;
@@ -245,15 +253,15 @@ type VoiceSetupProjectionProps = VoiceSetupBlockInput & Readonly<{
     publish: (item: SetupBlockItem | null) => void;
 }>;
 
-function VoiceSetupOwnedProjection(props: VoiceSetupProjectionProps) {
+const VoiceSetupOwnedProjection = React.memo(function VoiceSetupOwnedProjection(props: VoiceSetupProjectionProps) {
     const item = useOwnedVoiceSetupBlock(props, props.presentation);
     return <VoiceSetupItemPublication item={item} publish={props.publish} />;
-}
+});
 
-function VoiceSetupSharedProjection(props: VoiceSetupProjectionProps & Readonly<{ shared: VoiceSetupSharedReadiness }>) {
+const VoiceSetupSharedProjection = React.memo(function VoiceSetupSharedProjection(props: VoiceSetupProjectionProps & Readonly<{ shared: VoiceSetupSharedReadiness }>) {
     const item = usePresentedVoiceSetupBlock(props, props.presentation, props.shared);
     return <VoiceSetupItemPublication item={item} publish={props.publish} />;
-}
+});
 
 function VoiceSetupItemPublication(props: Readonly<{ item: SetupBlockItem | null; publish: (item: SetupBlockItem | null) => void }>) {
     React.useLayoutEffect(() => { props.publish(props.item); }, [props.item, props.publish]);

@@ -30,19 +30,30 @@ export function useFeatureDecisions(
     const scopeKind = scope?.scopeKind ?? 'main_selection';
     const selection = useEffectiveServerSelection();
     const hasMainSelectionServerIds = selection.serverIds.length > 0;
-    const strategies = featureIds.map(featureId => resolveFeatureDecisionSnapshotStrategy({
-        featureId, settings, scopeKind, hasMainSelectionServerIds,
-    }));
-    const runtimeSnapshot = useServerFeaturesRuntimeSnapshot({ enabled: strategies.some(strategy => strategy.runtimeEnabled) });
+    const { runtimeEnabled, spawnEnabled, mainSelectionEnabled } = React.useMemo(() => {
+        let runtime = false;
+        let spawn = false;
+        let mainSelection = false;
+        for (const featureId of featureIds) {
+            const strategy = resolveFeatureDecisionSnapshotStrategy({
+                featureId, settings, scopeKind, hasMainSelectionServerIds,
+            });
+            if (strategy.runtimeEnabled) runtime = true;
+            if (strategy.spawnEnabled) spawn = true;
+            if (strategy.mainSelectionEnabled) mainSelection = true;
+        }
+        return { runtimeEnabled: runtime, spawnEnabled: spawn, mainSelectionEnabled: mainSelection };
+    }, [featureIds, settings, scopeKind, hasMainSelectionServerIds]);
+    const runtimeSnapshot = useServerFeaturesRuntimeSnapshot({ enabled: runtimeEnabled });
     const spawnServerId =
         scope && scope.scopeKind === 'spawn' && typeof scope.serverId === 'string'
             ? scope.serverId.trim()
             : '';
     const spawnSnapshot = useServerFeaturesSnapshotForServerId(spawnServerId, {
-        enabled: strategies.some(strategy => strategy.spawnEnabled),
+        enabled: spawnEnabled,
     });
     const mainSelectionSnapshot = useServerFeaturesMainSelectionSnapshot(selection.serverIds, {
-        enabled: strategies.some(strategy => strategy.mainSelectionEnabled),
+        enabled: mainSelectionEnabled,
     });
 
     return React.useMemo(() => Object.fromEntries(featureIds.map((featureId): readonly [FeatureId, FeatureDecision | null] => {
