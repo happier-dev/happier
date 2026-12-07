@@ -46,7 +46,7 @@ it.each((['plain', 'e2ee'] as const).flatMap(mode =>
     const machineKey = new Uint8Array(32).fill(57);
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null : {
         type: 'dataKey', machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey) } };
-    const resource = await createResourceDataKey({ credentials, mode });
+    const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
     const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
         : Buffer.from(encryptWithDataKey(value, resource.dataKey)).toString('base64');
     const originalArtifact = { id: environment.environment.contentArtifactId, ownerAccountId: 'owner', access: 'owner',

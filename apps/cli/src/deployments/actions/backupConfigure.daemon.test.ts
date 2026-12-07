@@ -38,7 +38,7 @@ it.each([
     const credentials = { token, encryption: mode === 'plain' ? null : {
         type: 'dataKey' as const, machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey),
     } };
-    const resource = await createResourceDataKey({ credentials, mode });
+    const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
     const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
         : encodeBase64(encryptWithDataKey(value, resource.dataKey));
     const created = new Map<string, ReturnType<typeof ArtifactJsonCreateHttpInputV1Schema.parse>>();

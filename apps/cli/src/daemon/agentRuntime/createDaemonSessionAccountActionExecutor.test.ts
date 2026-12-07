@@ -460,7 +460,7 @@ describe('daemon Session Account authority', () => {
     const serverHttpBaseUrl = 'https://alice-home.test';
     const credentials = { token: 'token', encryption: scenario === 'compact-e2ee-proposal'
       ? { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } : null };
-    const key = await createResourceDataKey({ credentials, mode: credentials.encryption ? 'e2ee' : 'plain' });
+    const key = await createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials, mode: credentials.encryption ? 'e2ee' : 'plain' });
     const crypto: SessionStoredContentCryptoContext = key.mode === 'plain' ? { mode: 'plain', ctx: null }
       : { mode: 'e2ee', ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' } };
     const content = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Clarify' }] };

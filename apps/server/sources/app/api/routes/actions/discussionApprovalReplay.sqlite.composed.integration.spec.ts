@@ -144,12 +144,12 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
         const credentials: StoredCredentials = { token: e2eeMcp
             ? await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' }) : personToken,
             encryption: e2eeMcp ? { type: 'dataKey', publicKey: contentKeys.publicKey, machineKey: contentKeys.secretKey } : null };
-        const sessionKey = await createResourceDataKey({ credentials, mode: accountMode });
+        const sessionKey = await createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials, mode: accountMode });
         const sessionCrypto = sessionKey.mode === 'plain' ? { mode: 'plain' as const, ctx: null }
             : { mode: 'e2ee' as const, ctx: { encryptionKey: sessionKey.dataKey, encryptionVariant: 'dataKey' as const } };
         const sessionDocument = (text: string) => sealSessionStoredContent({ ...sessionCrypto,
             payload: { v: 1, parts: [{ t: 'text', text }] } });
-        const discussionKey = await createResourceDataKey({ credentials, mode: accountMode });
+        const discussionKey = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials, mode: accountMode });
         const discussionCrypto = discussionKey.mode === 'plain' ? { mode: 'plain' as const, ctx: null }
             : { mode: 'e2ee' as const, ctx: { encryptionKey: discussionKey.dataKey, encryptionVariant: 'dataKey' as const } };
         const equality = (canonicalIntent: string) => discussionKey.mode === 'e2ee'
@@ -793,7 +793,7 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                         expect((await probe(admitted, differentTerminal)).statusCode).toBe(403);
                         expect((await probe(sign(fresh(), differentAccount.id))).statusCode).toBe(403);
                         const wrongKey = sign(fresh());
-                        const otherDiscussionKey = await createResourceDataKey({ credentials, mode: accountMode });
+                        const otherDiscussionKey = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials, mode: accountMode });
                         if (otherDiscussionKey.mode !== 'e2ee') throw new Error('Expected encrypted second Discussion');
                         const otherCrypto = { mode: 'e2ee' as const, ctx: { encryptionKey: otherDiscussionKey.dataKey, encryptionVariant: 'dataKey' as const } };
                         const otherDiscussion = await createDiscussion({ actorAccountId: account.id, authentication,

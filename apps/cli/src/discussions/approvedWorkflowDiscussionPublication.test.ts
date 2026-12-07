@@ -165,7 +165,7 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
   const runKeys = prepareWorkflowRunDataKeyV1({ accountId, encryption: accountEncryption, randomBytes: getRandomBytes });
   const sealMode = runKeys.runCrypto.mode === 'plain' ? { mode: 'plain' as const }
     : { mode: 'e2ee' as const, runDataKey: runKeys.runCrypto.runDataKey, randomBytes: getRandomBytes };
-  const resourceKey = await createResourceDataKey({ credentials, mode: witness.mode });
+  const resourceKey = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials, mode: witness.mode });
   const resourceCrypto = resourceKey.mode === 'plain' ? { mode: 'plain' as const, ctx: null }
     : { mode: 'e2ee' as const, ctx: { encryptionKey: resourceKey.dataKey, encryptionVariant: 'dataKey' as const } };
   const workflow = { runId: 'run', invocationRecordId: 'leaf', invocationAttempt: '0' };

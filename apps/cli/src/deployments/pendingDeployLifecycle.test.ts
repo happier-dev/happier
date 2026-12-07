@@ -45,7 +45,7 @@ it.each(['requestKey', 'actionOperationId', 'sourceIntent', 'sourceMethod', 'ser
         const machineKey = new Uint8Array(32).fill(71);
         const credentials = { token: 'fixture', encryption: { type: 'dataKey' as const,
             machineKey, publicKey: x25519.getPublicKey(machineKey) } };
-        const resource = await createResourceDataKey({ credentials, mode: 'e2ee' });
+        const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode: 'e2ee' });
         if (resource.mode !== 'e2ee') throw new Error('Expected encrypted fixture');
         const target = detail.targetLinks[0].targetLink;
         const operationId = 'pending-operation';

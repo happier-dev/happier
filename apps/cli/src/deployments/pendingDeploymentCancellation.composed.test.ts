@@ -84,7 +84,7 @@ async function exerciseCancellation(mode: 'plain' | 'e2ee', outcome: 'accepted' 
             return undefined;
         },
     });
-    const resource = await createResourceDataKey({ credentials: fixture.credentials, mode });
+    const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials: fixture.credentials, mode });
     dataEncryptionKey = resource.mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : resource.dataEncryptionKey;
     content = value => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
         : encodeBase64(encryptWithDataKey(value, resource.dataKey));

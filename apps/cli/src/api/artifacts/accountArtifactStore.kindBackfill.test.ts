@@ -12,7 +12,7 @@ describe('Account Artifact indexed exact selection', () => {
   it.each(['plain', 'e2ee'] as const)('keeps %s exact reads query-only with partial legacy membership and no unrelated bodies', async mode => {
     const credentials = { token: 'synthetic', encryption: mode === 'plain' ? null
       : { type: 'legacy' as const, secret: new Uint8Array(32).fill(17) } };
-    const resource = await createResourceDataKey({ credentials, mode });
+    const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
     const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
       : encodeBase64(encryptWithDataKey(value, resource.dataKey));
     const rows = Array.from({ length: 1201 }, (_, index) => ({

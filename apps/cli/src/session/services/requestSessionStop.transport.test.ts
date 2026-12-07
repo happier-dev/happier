@@ -826,7 +826,7 @@ describe('requestSessionStop machine transport', () => {
       const profileId = 'stop-lead-profile';
       const profile = ApprovalProfileArtifactV1Schema.parse({ kind: 'approval-profile.v1',
         profile: { name: 'Lead Session cleanup', approvalWaivedSurfaces: { 'session.stop': ['agent'] } } });
-      const key = await createResourceDataKey({ credentials, mode: 'e2ee' });
+      const key = await createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials, mode: 'e2ee' });
       if (key.mode !== 'e2ee') throw new Error('Expected encrypted profile fixture');
       const profileRow = { id: profileId, ownerAccountId: 'stop-owner', access: 'owner', encryptionMode: 'e2ee',
         header: encodeBase64(encryptWithDataKey(buildApprovalProfileArtifactHeaderV1(profile), key.dataKey)),

@@ -1056,7 +1056,7 @@ describe('Home Discussion resource transport', () => {
 
   it.each(['plain', 'e2ee'] as const)('keeps channel provenance inside the ordinary Discussion %s content envelope', async mode => {
     const caller = mode === 'plain' ? keyless : credentials;
-    const key = await createResourceDataKey({ credentials: caller, mode });
+    const key = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials: caller, mode });
     const crypto: SessionStoredContentCryptoContext = key.mode === 'plain' ? plain
       : { mode: 'e2ee', ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' } };
     const channelContent = { ...content, externalSource: { kind: 'channel' as const,
@@ -1086,7 +1086,7 @@ describe('Home Discussion resource transport', () => {
   });
 
   it.each(['plain', 'e2ee'] as const)('opens the latest-message %s envelope through the same resource codec as its title', async mode => {
-    const key = await createResourceDataKey({ credentials: mode === 'plain' ? keyless : credentials, mode });
+    const key = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials: mode === 'plain' ? keyless : credentials, mode });
     const crypto: SessionStoredContentCryptoContext = key.mode === 'plain' ? plain
       : { mode: 'e2ee', ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' } };
     const summary = wireSummary(crypto, key.dataEncryptionKey);
@@ -1100,7 +1100,7 @@ describe('Home Discussion resource transport', () => {
   });
 
   it.each(['plain', 'e2ee'] as const)('opens filtered first-message %s envelopes with the summary key and no per-thread reads', async mode => {
-    const key = await createResourceDataKey({ credentials: mode === 'plain' ? keyless : credentials, mode });
+    const key = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials: mode === 'plain' ? keyless : credentials, mode });
     const crypto: SessionStoredContentCryptoContext = key.mode === 'plain' ? plain
       : { mode: 'e2ee', ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' } };
     const summary = wireSummary(crypto, key.dataEncryptionKey);
@@ -1118,7 +1118,7 @@ describe('Home Discussion resource transport', () => {
   });
 
   it('keeps unavailable latest content null and incomplete without treating older omitted content as a failure', async () => {
-    const key = await createResourceDataKey({ credentials, mode: 'e2ee' });
+    const key = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials, mode: 'e2ee' });
     const crypto: SessionStoredContentCryptoContext = { mode: 'e2ee', ctx: { encryptionKey: key.dataKey!, encryptionVariant: 'dataKey' } };
     const summary = wireSummary();
     const mismatch = DiscussionSummaryV1Schema.parse({ ...summary, latestMessage: {
@@ -1134,7 +1134,7 @@ describe('Home Discussion resource transport', () => {
   });
 
   it.each(['plain', 'e2ee'] as const)('does not disclose newer latest-message %s content through an addressed Agent list or get', async mode => {
-    const key = await createResourceDataKey({ credentials: mode === 'plain' ? keyless : credentials, mode });
+    const key = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials: mode === 'plain' ? keyless : credentials, mode });
     const crypto: SessionStoredContentCryptoContext = key.mode === 'plain' ? plain
       : { mode: 'e2ee', ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' } };
     const summary = wireSummary(crypto, key.dataEncryptionKey);
@@ -1441,7 +1441,7 @@ describe('Home Discussion resource transport', () => {
   });
 
   it.each(['active', 'archived'])('recovers the original encrypted create key through authorized %s pages after a lost response', async state => {
-    const resource = await createResourceDataKey({ credentials, mode: 'e2ee' });
+    const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials, mode: 'e2ee' });
     if (resource.mode !== 'e2ee') throw new Error('Expected encrypted resource');
     const crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: resource.dataKey, encryptionVariant: 'dataKey' as const } };
     let submitted: unknown;
@@ -1466,7 +1466,7 @@ describe('Home Discussion resource transport', () => {
   });
 
   it('opens each list row with its own resource mode/key and keeps locked rows incomplete', async () => {
-    const resource = await createResourceDataKey({ credentials, mode: 'e2ee' });
+    const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials, mode: 'e2ee' });
     if (resource.mode !== 'e2ee') throw new Error('Expected encrypted resource');
     const crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: resource.dataKey, encryptionVariant: 'dataKey' as const } };
     axiosRequest.mockResolvedValueOnce({ status: 200, data: {
@@ -1532,7 +1532,7 @@ describe('Home Discussion resource transport', () => {
     { state: 'rotated binding', storedEnvelope: true, storedFingerprint: 'stale', expectedCensusReads: 1, expectedCommits: 1 },
     { state: 'current tuple', storedEnvelope: true, storedFingerprint: 'current', expectedCensusReads: 0, expectedCommits: 0 },
   ] as const)('repairs a $state only when a DEK holder opens the Discussion', async testCase => {
-    const resource = await createResourceDataKey({ credentials, mode: 'e2ee' });
+    const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials, mode: 'e2ee' });
     if (resource.mode !== 'e2ee') throw new Error('Expected encrypted resource');
     const crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: resource.dataKey, encryptionVariant: 'dataKey' as const } };
     const signing = tweetnacl.sign.keyPair();
@@ -1642,7 +1642,7 @@ describe('Home Discussion resource transport', () => {
 
   it.each(['discussion.invite', 'discussion.access.grants.set'] as const)(
     'preserves server-admitted %s when only local decryption material is unavailable', async actionId => {
-      const key = await createResourceDataKey({ credentials, mode: 'e2ee' });
+      const key = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials, mode: 'e2ee' });
       if (key.mode !== 'e2ee') throw new Error('Expected encrypted resource');
       const crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' as const } };
       const locked = wireSummary(crypto, key.dataEncryptionKey);
@@ -1672,7 +1672,7 @@ describe('Home Discussion resource transport', () => {
   );
 
   it('reports uncertainty after an accepted grant when the real census refuses server-unready encryption', async () => {
-    const key = await createResourceDataKey({ credentials, mode: 'e2ee' });
+    const key = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials, mode: 'e2ee' });
     if (key.mode !== 'e2ee') throw new Error('Expected encrypted resource');
     const crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' as const } };
     let changed = false;
@@ -1812,7 +1812,7 @@ describe('Home Discussion resource transport', () => {
   ]))('settles a second-opinion private draft through the real $mode approval decision (foreign origin: $foreignOrigin)', async ({ mode, foreignOrigin }) => {
     let stored: ApprovalRequestV2 | null = null;
     const accountCredentials = mode === 'plain' ? keyless : credentials;
-    const key = await createResourceDataKey({ credentials: accountCredentials, mode });
+    const key = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials: accountCredentials, mode });
     const crypto: SessionStoredContentCryptoContext = key.mode === 'plain' ? plain
       : { mode: 'e2ee', ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' } };
     const transport = axiosRequest.getMockImplementation()!;

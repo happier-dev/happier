@@ -112,7 +112,7 @@ describe('Channels to Discussion native acceptance', () => {
     ['plain', false, true, 'approve', false, true], ['e2ee', false, true, 'approve', false, true],
   ] as const)('composes mailbox-bound Email thread ingress, Discussion %s writer/reader and reply delivery (files=%s, approval=%s, decision=%s, generation update=%s, concurrent mail=%s)', async (mode, withFiles, requiresApproval, decision, replaceGeneration, concurrentMail = false) => {
     const caller = mode === 'plain' ? keyless : credentials;
-    const key = await createResourceDataKey({ credentials: caller, mode });
+    const key = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials: caller, mode });
     const crypto: SessionStoredContentCryptoContext = key.mode === 'plain' ? plain
       : { mode: 'e2ee', ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' } };
     // Discussion creation atomically commits its first message; an empty

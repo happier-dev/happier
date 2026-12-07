@@ -535,7 +535,7 @@ it.each(['current', 'full-key', 'missing-grant', 'keyless-basis', 'restoration',
             if (custody !== 'keyless-basis' && !keyHoldingAccount) return { encryptionMode: 'plain',
                 dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
                 header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent(body) };
-            const receiptKey = await createResourceDataKey({ mode: 'e2ee', credentials: authorCredentials });
+            const receiptKey = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', mode: 'e2ee', credentials: authorCredentials });
             if (receiptKey.mode !== 'e2ee') throw new Error('Expected the original author receipt key');
             return { encryptionMode: 'e2ee', dataEncryptionKey: receiptKey.dataEncryptionKey,
                 header: encodeBase64(encryptWithDataKey(header, receiptKey.dataKey), 'base64'),

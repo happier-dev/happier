@@ -590,7 +590,7 @@ describe('installed deployment storage and target composition', () => {
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
         const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
             : { type: 'legacy', secret: new Uint8Array(32).fill(23) } };
-        const key = await createResourceDataKey({ credentials, mode });
+        const key = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
         const encode = (value: unknown) => key.mode === 'plain' ? encodePlainArtifactStoredContent(value)
             : Buffer.from(encryptWithDataKey(value, key.dataKey)).toString('base64');
         let contentReads = 0;
@@ -4740,7 +4740,7 @@ describe('installed deployment storage and target composition', () => {
             const machineKey = new Uint8Array(32).fill(7);
             const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
                 : { type: 'dataKey', machineKey, publicKey: x25519.getPublicKey(machineKey) } };
-            const seededKey = await createResourceDataKey({ credentials, mode });
+            const seededKey = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
             const encode = (value: unknown) => seededKey.mode === 'plain' ? encodePlainArtifactStoredContent(value)
                 : Buffer.from(encryptWithDataKey(value, seededKey.dataKey)).toString('base64');
             const teammateSeed = new Uint8Array(32).fill(8);
@@ -5276,7 +5276,7 @@ describe('installed deployment storage and target composition', () => {
             const requesterCredentials: StoredCredentials = teamReceiptHistory ? { token: memberToken, encryption: null } : credentials;
             // Use the same production key/envelope facades as the Team promotion
             // boundary above; neither seed nor candidate bypasses its decoder.
-            const seededKey = await createResourceDataKey({ credentials, mode });
+            const seededKey = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
             const settingsContent = mode === 'plain' ? { t: 'plain' as const, v: {} }
                 : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
                     material: { type: 'dataKey', machineKey }, payload: {},

@@ -487,7 +487,7 @@ export function createDiscussionActionDeps(options: Readonly<{
           key = prepared.mode === 'plain' ? { mode: 'plain', dataKey: null, dataEncryptionKey: null }
             : { mode: 'e2ee', dataKey: prepared.dataKey, dataEncryptionKey: prepared.taskKey.wrappedDiscussionKey };
         } else key = await createResourceDataKey({
-          credentials: options.credentials, mode: currentness!.mode,
+          credentials: options.credentials, mode: currentness!.mode, suite: 'legacy', purpose: 'discussion',
           ...(ownerContentPublicKeyFingerprint ? { expectedContentPublicKeyFingerprint: ownerContentPublicKeyFingerprint } : {}),
         });
         const title = DiscussionTitleV1Schema.parse({ v: 1, title: args.title });

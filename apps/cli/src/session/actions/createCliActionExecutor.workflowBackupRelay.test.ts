@@ -184,7 +184,7 @@ function harness(
   let receipt: ApprovalRequestV2 | undefined;
   const receiptReads: string[] = [];
   const settingsContent = mode === 'e2ee' ? prepareAccountSettingsV2Content({ credentials, raw: {}, envelopeKind: 'encrypted' }) : null;
-  const dataKey = createResourceDataKey({ credentials, mode });
+  const dataKey = createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
   const receiverApproval = vi.fn(async () => ({ artifactId: 'receiver-ask' }));
   const receiverBackup = vi.fn(async () => cases['deployments.backups.run'].result);
   const receiverRestore = vi.fn(async () => cases['deployments.backups.restore'].result);

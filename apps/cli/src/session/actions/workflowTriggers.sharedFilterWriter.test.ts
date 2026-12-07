@@ -20,7 +20,7 @@ it.each(['plain', 'e2ee'] as const)('writes and re-saves a retained Workflow fil
   const machineKey = new Uint8Array(32).fill(43);
   const credentials = { token: 'author', encryption: { type: 'dataKey' as const,
     machineKey, publicKey: x25519.getPublicKey(machineKey) } };
-  const resource = await createResourceDataKey({ credentials, mode });
+  const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
   const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
     : encodeBase64(encryptWithDataKey(value, resource.dataKey));
   const artifactId = '11111111-1111-4111-8111-111111111111';

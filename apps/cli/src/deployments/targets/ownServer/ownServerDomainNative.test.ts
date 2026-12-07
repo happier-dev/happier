@@ -406,7 +406,7 @@ it.each([
                 ? { ...job.input, ...job.capture.content, expectedRevision: environment.environment.revision,
                     targetLinkId: link.id, expectedTargetLinkRevision: link.revision, requestKey: 'add' }
                 : { ...job.input, expectedRevision: environment.environment.revision, expectedDomainRevision: 3, requestKey: 'remove' } });
-        const resourceKey = await createResourceDataKey({ credentials: fixture.bob, mode: encryptionMode });
+        const resourceKey = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials: fixture.bob, mode: encryptionMode });
         const encode = (value: unknown) => resourceKey.mode === 'plain' ? encodePlainArtifactStoredContent(value)
             : encodeBase64(encryptWithDataKey(value, resourceKey.dataKey));
         const content = new Map<string, Readonly<{ kind: string; value: unknown }>>([

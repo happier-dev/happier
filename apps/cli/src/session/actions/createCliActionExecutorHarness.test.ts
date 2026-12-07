@@ -1236,7 +1236,7 @@ describe('createCliActionExecutorHarness', () => {
     { explicitTarget: true, mode: 'e2ee' }] as const)('observes requester-private recorded approval execution without treating approval alone as guest completion ($mode, explicit target: $explicitTarget)', async ({ explicitTarget, mode }) => {
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`;
     const credentials = { token, encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret: new Uint8Array(32).fill(17) } };
-    const resource = await createResourceDataKey({ credentials, mode });
+    const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
     const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
       : encodeBase64(encryptWithDataKey(value, resource.dataKey));
     let storedMode: 'plain' | 'e2ee' = mode;
@@ -1419,7 +1419,7 @@ describe('createCliActionExecutorHarness', () => {
     'withdraws an open guest approval when its containing operation is cancelled, preserving a claimed decision ($mode, $winner)', async ({ mode, winner }) => {
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`;
     const credentials = { token, encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret: new Uint8Array(32).fill(17) } };
-    const resource = await createResourceDataKey({ credentials, mode });
+    const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
     const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
       : encodeBase64(encryptWithDataKey(value, resource.dataKey));
     const expectedOrigin = { actionId: 'machines.agentIsolation.set', requestId: 'child-request', accountId: 'requester',

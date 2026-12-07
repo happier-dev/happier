@@ -33,7 +33,7 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'plain') {
   let afterHistory = () => {};
   const credentials = { token, encryption: initialMode === 'plain' ? null
     : { type: 'legacy' as const, secret: new Uint8Array(32).fill(17) } };
-  const resource = await createResourceDataKey({ credentials, mode: initialMode });
+  const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode: initialMode });
   const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
     : encodeBase64(encryptWithDataKey(value, resource.dataKey));
   const header = { kind: 'example.v1', title: 'Private document' };
@@ -50,9 +50,9 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'plain') {
     return revoked ? reply.code(401).send({ error: 'unauthorized' }) : { mode, updatedAt: 1 };
   });
   app.get('/v1/artifacts/document', async () => stored);
-  app.get('/v1/artifacts/document/revisions', async () => {
+  app.get('/v1/artifacts/document/revisions/1', async () => {
     afterHistory();
-    return { revisions: [{ bodyVersion: 1, body: stored.body, createdAt: 1, sizeBytes: stored.body.length }], retentionCount: 10 };
+    return { bodyVersion: 1, body: stored.body, createdAt: 1, sizeBytes: stored.body.length };
   });
   app.post('/v1/artifacts', async request => {
     storedWrites++;

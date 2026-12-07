@@ -192,7 +192,7 @@ it.each(([
       sessionId, machineId, caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
       actionId, requestId: 'original', actionRequestAttributionV1: {
         requestRef: 'original-person-input', requester: { serverId, accountId }, persona: { serverId, sessionId }, origin: null } } });
-  const resource = await createResourceDataKey({ credentials, mode });
+  const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
   const sealArtifact = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
     : encodeBase64(encryptWithDataKey(value, resource.dataKey));
   const initialArtifact = { id: 'approval', ownerAccountId: accountId, access: 'owner', encryptionMode: mode, publicAudience: 'none',

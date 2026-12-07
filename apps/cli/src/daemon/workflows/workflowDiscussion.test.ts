@@ -32,7 +32,7 @@ const features = FeaturesResponseSchema.parse({ features: { sessions: { enabled:
 async function fixture(mode: 'plain' | 'e2ee') {
   const credentials = { token: 'token', encryption: mode === 'plain' ? null
     : { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
-  const key = await createResourceDataKey({ credentials, mode });
+  const key = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials, mode });
   const crypto: SessionStoredContentCryptoContext = key.mode === 'plain' ? { mode: 'plain', ctx: null }
     : { mode: 'e2ee', ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' } };
   let latest = 3;

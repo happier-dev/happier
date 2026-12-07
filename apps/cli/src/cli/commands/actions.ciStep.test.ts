@@ -166,7 +166,7 @@ describe('emitted deployment CI step through the Actions command', () => {
         machineKey: account.secretKey } };
       await writeCredentialsDataKey({ publicKey: account.publicKey, machineKey: account.secretKey, token: credentials.token });
       // Seal the Environment exactly as an encrypted Account client stores it.
-      const resource = await createResourceDataKey({ credentials, mode: 'e2ee' });
+      const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode: 'e2ee' });
       if (resource.mode !== 'e2ee') throw new Error('Expected encrypted resource key');
       const seal = (value: unknown) => encodeBase64(encryptWithDataKey(value, resource.dataKey), 'base64');
       const output = captureConsoleLogAndMuteStdout();

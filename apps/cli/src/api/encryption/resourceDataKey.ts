@@ -48,19 +48,20 @@ export async function createResourceDataKey(params: Readonly<{
   credentials: ContentEncryption;
   mode: 'plain' | 'e2ee';
   expectedContentPublicKeyFingerprint?: string;
-  selfPurpose?: ResourceSelfPurpose;
+  suite: 'legacy' | 'self';
+  purpose: ResourceSelfPurpose;
 }>): Promise<ResourceDataKey> {
   if (params.mode === 'plain') return { mode: 'plain', dataKey: null, dataEncryptionKey: null };
   const { encryption } = requireEncryption(params.credentials);
-  const { selfPurpose, expectedContentPublicKeyFingerprint } = params;
+  const { suite, purpose, expectedContentPublicKeyFingerprint } = params;
   const lacksLegacyKey = encryption.type === 'rotatedContent' || encryption.type === 'legacy' && encryption.recoveryLocator !== undefined;
-  if (lacksLegacyKey && (!selfPurpose || expectedContentPublicKeyFingerprint !== undefined)) {
+  if (lacksLegacyKey && (suite === 'legacy' || expectedContentPublicKeyFingerprint !== undefined)) {
     throw new ResourceDataKeyUnavailableError();
   }
   const dataKey = getRandomBytes(32);
-  if (selfPurpose && expectedContentPublicKeyFingerprint === undefined) {
+  if (suite === 'self' && expectedContentPublicKeyFingerprint === undefined) {
     const envelope = withResourceContentRoot(encryption, contentRoot => sealEncryptedDataKeyEnvelopeV1({
-      suite: 'self', purpose: selfPurpose, dataKey, contentRoot, randomBytes: getRandomBytes,
+      suite, purpose, dataKey, contentRoot, randomBytes: getRandomBytes,
     }));
     return { mode: 'e2ee', dataKey, dataEncryptionKey: encodeBase64(envelope, 'base64') };
   }
@@ -71,11 +72,11 @@ export async function createResourceDataKey(params: Readonly<{
     && computeContentPublicKeyFingerprint(publicKey) !== expectedContentPublicKeyFingerprint) {
     throw new ResourceDataKeyUnavailableError();
   }
-  const envelope = selfPurpose
+  const envelope = suite === 'self'
     ? withResourceContentRoot(encryption, contentRoot => sealEncryptedDataKeyEnvelopeV1({
-      suite: 'self', purpose: selfPurpose, dataKey, contentRoot, randomBytes: getRandomBytes,
+      suite, purpose, dataKey, contentRoot, randomBytes: getRandomBytes,
     }))
-    : sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', dataKey, recipientPublicKey: publicKey, randomBytes: getRandomBytes });
+    : sealEncryptedDataKeyEnvelopeV1({ suite, purpose, dataKey, recipientPublicKey: publicKey, randomBytes: getRandomBytes });
   return { mode: 'e2ee', dataKey, dataEncryptionKey: encodeBase64(envelope, 'base64') };
 }
 

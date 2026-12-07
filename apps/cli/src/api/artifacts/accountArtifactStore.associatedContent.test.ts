@@ -12,8 +12,8 @@ it.each(['plain', 'e2ee'] as const)('uses the exact shared Artifact resource cod
     const machineKey = new Uint8Array(32).fill(37);
     const credentials = { token: 'recipient', encryption: { type: 'dataKey' as const,
         machineKey, publicKey: x25519.getPublicKey(machineKey) } };
-    const resource = await createResourceDataKey({ credentials, mode });
-    const other = await createResourceDataKey({ credentials, mode });
+    const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
+    const other = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
     const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
         : encodeBase64(encryptWithDataKey(value, resource.dataKey));
     let stored = { id: 'environment-content', ownerAccountId: 'team-owner', access: 'view', publicAudience: 'none',
@@ -49,7 +49,7 @@ it('fails inconsistent owner mode and missing recipient material before disclosi
     const machineKey = new Uint8Array(32).fill(39);
     const encrypted = { token: 'recipient', encryption: { type: 'dataKey' as const,
         machineKey, publicKey: x25519.getPublicKey(machineKey) } };
-    const resource = await createResourceDataKey({ credentials: encrypted, mode: 'e2ee' });
+    const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials: encrypted, mode: 'e2ee' });
     if (resource.mode !== 'e2ee') throw new Error('invalid fixture');
     const row = { id: 'environment-content', ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
         encryptionMode: 'e2ee', dataEncryptionKey: resource.dataEncryptionKey,

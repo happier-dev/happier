@@ -188,7 +188,7 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
 
     it.each([true, false])('reads shared Review content through the admitted Artifact codec (explicit Review scope: %s)', async scoped => {
         const credentials = { token: 'recipient-token', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(19) } };
-        const resource = await createResourceDataKey({ credentials, mode: 'e2ee' });
+        const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode: 'e2ee' });
         if (resource.mode !== 'e2ee') throw new Error('Expected encrypted resource fixture');
         const source: ReviewCommentV1 = { v: 1, id: 'shared-comment', reviewId: 'shared-review', accountId: 'owner',
             anchor: { kind: 'file', filePath: 'private.ts' }, snapshot: { kind: 'none', capturedAt: 1 }, body: 'private shared finding',

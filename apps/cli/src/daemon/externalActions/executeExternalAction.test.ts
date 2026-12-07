@@ -1139,7 +1139,7 @@ describe('executeExternalAction', () => {
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
     }, credentials: encodeRequesterCredentials(credentials), invocation, purpose: { kind: 'external_action' },
       installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
-    const resource = await createResourceDataKey({ credentials, mode: 'e2ee' });
+    const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode: 'e2ee' });
     if (resource.mode !== 'e2ee') throw new Error('Expected encrypted Account Artifact fixture');
     const encode = (value: unknown) => encodeBase64(encryptWithDataKey(value, resource.dataKey));
     const settings = prepareAccountSettingsV2Content({ credentials, raw: { actionsSettingsV1: { v: 1,

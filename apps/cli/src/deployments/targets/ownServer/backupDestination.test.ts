@@ -75,7 +75,7 @@ it.each([['plain', 's3', false, 'none'], ['e2ee', 's3', false, 'none'], ['plain'
             token: `header.${Buffer.from(JSON.stringify({ sub: 'daemon-owner', mode, destination })).toString('base64url')}.signature`,
             encryption: mode === 'plain' ? null : { type: 'dataKey', machineKey: daemonMachineKey,
                 publicKey: nacl.box.keyPair.fromSecretKey(daemonMachineKey).publicKey } } : credentials;
-        const key = await createResourceDataKey({ credentials, mode });
+        const key = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
         const seed = new Uint8Array(32).fill(51), keys = nacl.sign.keyPair.fromSeed(seed);
         vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
             installationId: 'controller-installation', publicKey: Buffer.from(keys.publicKey).toString('base64url'),

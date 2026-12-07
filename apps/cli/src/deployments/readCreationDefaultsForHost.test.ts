@@ -30,7 +30,7 @@ async function fixture(mode: 'plain' | 'e2ee') {
         } }), settingsVersion: 1, loadedAtMs: 1, scopeKey, settingsSecretsReadKeys: [] },
         isCurrent: async () => current });
     const payload = { projectSourceId: 'source', deploymentDefaults: { buildMachineId: 'project-build', retainPreviousDeployments: 0 } };
-    const resource = await createResourceDataKey({ credentials, mode });
+    const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
     const seal = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
         : encodeBase64(encryptWithDataKey(value, resource.dataKey));
     let artifact = { id: 'defaults', ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: mode,

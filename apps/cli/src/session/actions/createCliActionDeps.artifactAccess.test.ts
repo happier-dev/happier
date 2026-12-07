@@ -29,7 +29,7 @@ it.each([{ mode: 'plain', signed: false }, { mode: 'plain', signed: true }, { mo
   const machineKey = new Uint8Array(32).fill(13);
   const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
     : { type: 'dataKey', machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey) } };
-  const key = await createResourceDataKey({ credentials, mode });
+  const key = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
   const encode = (value: unknown) => key.mode === 'plain' ? encodePlainArtifactStoredContent(value)
     : encodeBase64(encryptWithDataKey(value, key.dataKey));
   const decode = (value: string): unknown => key.mode === 'plain' ? decodePlainArtifactStoredContent(value)

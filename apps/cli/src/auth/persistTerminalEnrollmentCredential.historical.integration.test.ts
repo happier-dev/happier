@@ -83,11 +83,11 @@ describe('managed enrollment historical custody', () => {
         .resolves.toBeNull();
       const { createResourceDataKey } = await import('@/api/encryption/resourceDataKey');
       const { openSessionDataEncryptionKey } = await import('@/api/client/openSessionDataEncryptionKey');
-      const session = await createResourceDataKey({ credentials: restored, mode: 'e2ee', selfPurpose: 'session' });
+      const session = await createResourceDataKey({ suite: 'self', purpose: 'session', credentials: restored, mode: 'e2ee' });
       if (session.mode !== 'e2ee') throw new Error('Current Session key was not created');
       expect(openSessionDataEncryptionKey({ credential: restored, encryptedDataEncryptionKeyBase64: session.dataEncryptionKey }))
         .toEqual(session.dataKey);
-      await expect(createResourceDataKey({ credentials: restored, mode: 'e2ee' }))
+      await expect(createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials: restored, mode: 'e2ee' }))
         .rejects.toMatchObject({ code: 'resource_encryption_material_unavailable' });
       const stored = JSON.parse(await readFile(configuration.privateKeyFile, 'utf8'));
       expect(stored).toEqual({

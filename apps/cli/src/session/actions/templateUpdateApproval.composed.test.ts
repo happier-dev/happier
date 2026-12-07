@@ -56,7 +56,7 @@ it.each(['plain', 'e2ee'] as const)('projects a supplied signed Session-agent or
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
   const credentials = { token, encryption: mode === 'plain' ? null : { type: 'dataKey' as const,
     machineKey, publicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey } };
-  const resource = await createResourceDataKey({ credentials, mode });
+  const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
   const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
     : encodeBase64(encryptWithDataKey(value, resource.dataKey));
   const features = registerAccountHomeHttp(app, { accountId, serverId: homeId, encryptionMode: mode });

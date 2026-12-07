@@ -289,7 +289,7 @@ describe('authored Environment creation through protected preparation and the ex
         const dataLink = createDeploymentTargetLinkHeaderV1({ id: 'source-data', environmentId: source.environment.id, role: 'data',
             source: { kind: 'plugin', contribution: { pluginId: 'example.data', localId: 'database' } },
             targetKind: 'database', machines: [], members: [] });
-        const resource = await createResourceDataKey({ credentials, mode });
+        const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
         const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
             : encodeBase64(encryptWithDataKey(value, resource.dataKey));
         const artifacts = new Map<string, Record<string, unknown>>();

@@ -382,7 +382,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const aliceContentKey = new Uint8Array(32).fill(17);
     const aliceCredentials: StoredCredentials = { token: aliceToken, encryption: { type: 'dataKey',
       machineKey: aliceContentKey, publicKey: libsodiumPublicKeyFromSecretKey(aliceContentKey) } };
-    const contentKey = await createResourceDataKey({ credentials: aliceCredentials, mode: 'e2ee' });
+    const contentKey = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials: aliceCredentials, mode: 'e2ee' });
     if (contentKey.mode !== 'e2ee') throw new Error('Expected encrypted fixture key');
     const target = { kind: 'machine' as const, machineId: 'executor-machine' };
     const updateInput = { artifactId, expectedRevision: { headerVersion: 1, bodyVersion: 1 },

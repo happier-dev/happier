@@ -113,7 +113,7 @@ describe('activatePendingInactiveSession', () => {
         nativeCredentials = upgraded;
       }
       if (!nativeCredentials.encryption) throw new Error('Expected installed encryption material');
-      const key = await createResourceDataKey({ credentials: nativeCredentials, mode: 'e2ee', selfPurpose: 'session' });
+      const key = await createResourceDataKey({ suite: 'self', purpose: 'session', credentials: nativeCredentials, mode: 'e2ee' });
       if (key.mode !== 'e2ee') throw new Error('Expected encrypted Session');
       const session = createSession(false);
       const target = { homeId: 'home', accountId, sessionId: session.id, machineId: session.machineId, installationId: 'original' };

@@ -1302,7 +1302,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
         const contributed = actionId === 'action.invoke';
         const credentials: StoredCredentials = { token: requesterToken, credentialProvenance: 'stored_session',
           encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(23) } };
-        const resource = await createResourceDataKey({ credentials, mode });
+        const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
         const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
           : encodeBase64(encryptWithDataKey(value, resource.dataKey), 'base64');
         const artifactRows = registerAccountArtifactRoutes(artifacts, 'bob', { encryptionMode: mode });

@@ -299,7 +299,7 @@ it.each(['plain', 'e2ee'] as const)('keeps %s Duplicate choices out of the Home 
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
         : { type: 'legacy', secret: new Uint8Array(32).fill(23) } };
-    const key = await createResourceDataKey({ credentials, mode });
+    const key = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
     const encode = (value: unknown) => key.mode === 'plain' ? encodePlainArtifactStoredContent(value)
         : encodeBase64(encryptWithDataKey(value, key.dataKey));
     let contentReads = 0;
@@ -381,7 +381,7 @@ it.each(['plain', 'e2ee'] as const)('keeps bindings behind their sole writer at 
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
         : { type: 'legacy', secret: new Uint8Array(32).fill(23) } };
-    const key = await createResourceDataKey({ credentials, mode });
+    const key = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
     const binding = createDeploymentSecretVariableBindingV1({ phase: 'runtime', name: 'TOKEN',
         resourceId: 'resource', resourceRevision: 1 });
     let previous = DeploymentEnvironmentContentV1Schema.parse({ ...detail.content, bindings: [] });
@@ -550,7 +550,7 @@ it.each(['plain', 'e2ee'] as const)('admits an ingress-only update against its r
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
         : { type: 'legacy', secret: new Uint8Array(32).fill(23) } };
-    const key = await createResourceDataKey({ credentials, mode });
+    const key = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
     const encode = (value: unknown) => key.mode === 'plain' ? encodePlainArtifactStoredContent(value)
         : encodeBase64(encryptWithDataKey(value, key.dataKey));
     vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -602,7 +602,7 @@ it.each(['plain', 'e2ee'] as const)('shares the admitted %s Environment and cont
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
         : { type: 'legacy', secret: new Uint8Array(32).fill(23) } };
-    const key = await createResourceDataKey({ credentials, mode });
+    const key = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
     const encode = (value: unknown) => key.mode === 'plain' ? encodePlainArtifactStoredContent(value)
         : encodeBase64(encryptWithDataKey(value, key.dataKey));
     const candidateArtifacts = new Map<string, ReturnType<typeof ArtifactJsonCreateHttpInputV1Schema.parse>>();

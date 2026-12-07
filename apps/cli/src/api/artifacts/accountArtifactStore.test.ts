@@ -154,7 +154,7 @@ describe('createAccountArtifactStore', () => {
     const machineKey = new Uint8Array(32).fill(13);
     const credentials = { token, encryption: mode === 'plain' ? null : { type: 'dataKey' as const, machineKey,
       publicKey: x25519.getPublicKey(machineKey) } };
-    const key = await createResourceDataKey({ credentials, mode });
+    const key = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
     const encode = (value: unknown) => key.mode === 'plain' ? encodePlainArtifactStoredContent(value)
       : Buffer.from(encryptWithDataKey(value, key.dataKey)).toString('base64');
     const rows = ['review-a', 'review-b'].map(id => ({ id, ownerAccountId: 'owner', access: 'owner' as const,
@@ -435,7 +435,7 @@ describe('createAccountArtifactStore', () => {
       [{ ...choices(created.artifactId)[2], input: { artifactId: created.artifactId, authority: 'present_user' } }],
     ]) expect(AccountNoticeArtifactBodyV1Schema.safeParse({ ...content, recoveryChoices }).success).toBe(false);
     mode = fromMode === 'plain' ? 'e2ee' : 'plain';
-    const key = await createResourceDataKey({ credentials: credentials(mode), mode });
+    const key = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials: credentials(mode), mode });
     const encode = (value: unknown) => key.mode === 'plain'
       ? encodePlainArtifactStoredContent(value) : encodeBase64(encryptWithDataKey(value, key.dataKey), 'base64');
     // Provenance-equivalent converted storage boundary: the canonical UI
@@ -696,7 +696,7 @@ describe('createAccountArtifactStore', () => {
     const credentials = mode === 'plain' ? { token: 'custodian', encryption: null }
       : { token: 'custodian', encryption: { type: 'dataKey' as const, machineKey,
         publicKey: x25519.getPublicKey(machineKey) } };
-    const resource = await createResourceDataKey({ credentials, mode });
+    const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
     const seal = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
       : encodeBase64(encryptWithDataKey(value, resource.dataKey), 'base64');
     const getAccountEncryptionMode = vi.fn(async () => { throw new Error('Must retain requester Account mode'); });
@@ -732,7 +732,7 @@ describe('createAccountArtifactStore', () => {
     const credentials = mode === 'plain' ? { token: 'custodian', encryption: null }
       : { token: 'custodian', encryption: { type: 'dataKey' as const, machineKey,
         publicKey: x25519.getPublicKey(machineKey) } };
-    const resource = await createResourceDataKey({ credentials, mode });
+    const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
     const seal = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
       : encodeBase64(encryptWithDataKey(value, resource.dataKey), 'base64');
     const getAccountEncryptionMode = vi.fn(async () => mode);
@@ -901,7 +901,7 @@ describe('createAccountArtifactStore', () => {
     const machineKey = new Uint8Array(randomBytes(32));
     const credentials = mode === 'plain' ? { token: 'token', encryption: null }
       : { token: 'token', encryption: { type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey) } };
-    const resource = await createResourceDataKey({ credentials, mode });
+    const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
     const seal = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
       : encodeBase64(encryptWithDataKey(value, resource.dataKey), 'base64');
     let currentMode: 'plain' | 'e2ee' = mode;
@@ -932,7 +932,7 @@ describe('createAccountArtifactStore', () => {
     const machineKey = new Uint8Array(randomBytes(32));
     const credentials = mode === 'plain' ? { token: 'token', encryption: null }
       : { token: 'token', encryption: { type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey) } };
-    const resource = await createResourceDataKey({ credentials, mode });
+    const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
     const seal = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
       : encodeBase64(encryptWithDataKey(value, resource.dataKey), 'base64');
     const getAccountEncryptionMode = vi.fn(async () => mode);
@@ -1034,7 +1034,7 @@ describe('createAccountArtifactStore', () => {
     const machineKey = new Uint8Array(randomBytes(32));
     const credentials = mode === 'plain' ? { token: 'token', encryption: null }
       : { token: 'token', encryption: { type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey) } };
-    const resource = await createResourceDataKey({ credentials, mode });
+    const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
     const seal = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
       : encodeBase64(encryptWithDataKey(value, resource.dataKey), 'base64');
     const envelope = { header: seal({ kind: 'plugin_ui_artifact.v1' }), body: seal({ body: 'verified archive' }),
@@ -1283,7 +1283,7 @@ describe('createAccountArtifactStore', () => {
     const machineKey = new Uint8Array(randomBytes(32));
     const credentials = { token: 'token', encryption: { type: 'dataKey' as const, machineKey,
       publicKey: x25519.getPublicKey(machineKey) } };
-    const resource = await createResourceDataKey({ credentials, mode });
+    const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
     const seal = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
       : encodeBase64(encryptWithDataKey(value, resource.dataKey), 'base64');
     const proposalRef = { kind: 'discussion' as const, discussion: { serverId: 'home', discussionId: 'discussion' }, messageId: 'proposal' };
@@ -1322,7 +1322,7 @@ describe('createAccountArtifactStore', () => {
     const machineKey = new Uint8Array(randomBytes(32));
     const credentials = { token: 'token', encryption: { type: 'dataKey' as const, machineKey,
       publicKey: x25519.getPublicKey(machineKey) } };
-    const resource = await createResourceDataKey({ credentials, mode: 'e2ee' });
+    const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode: 'e2ee' });
     if (resource.mode !== 'e2ee') throw new Error('Expected the encrypted key fixture');
     const seal = (value: unknown) => encodeBase64(encryptWithDataKey(value, resource.dataKey), 'base64');
     const proposalRef = { kind: 'discussion' as const, discussion: { serverId: 'home', discussionId: 'thread' }, messageId: 'proposal' };
@@ -1686,7 +1686,7 @@ describe('createAccountArtifactStore', () => {
     const machineKey = new Uint8Array(randomBytes(32));
     const credentials = mode === 'plain' ? { token: 'token', encryption: null }
       : { token: 'token', encryption: { type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey) } };
-    const resource = await createResourceDataKey({ credentials, mode });
+    const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
     const seal = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
       : encodeBase64(encryptWithDataKey(value, resource.dataKey), 'base64');
     const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => mode });
@@ -1816,7 +1816,7 @@ describe('createAccountArtifactStore', () => {
       publicAudience: 'none',
       header: mode === 'plain' ? encodePlainArtifactStoredContent(header) : encodeBase64(encryptWithDataKey(header, dataKey)),
       dataEncryptionKey: mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
-        : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'artifact', dataKey, recipientPublicKey: credentials.encryption!.publicKey, randomBytes })),
+        : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: credentials.encryption!.publicKey, randomBytes })),
       headerVersion: 2, bodyVersion: 3, seq: 4, createdAt: 1, updatedAt: 2 };
     // The actual server refuses a full Plain read before disclosing a readable
     // header when the stored body cannot be opened. Header projection is a
@@ -1852,7 +1852,7 @@ describe('createAccountArtifactStore', () => {
     const stored = { id: 'selected', ownerAccountId: 'owner', access: 'owner', encryptionMode: mode, publicAudience: 'none',
       header: mode === 'plain' ? encodePlainArtifactStoredContent(header) : encodeBase64(encryptWithDataKey(header, dataKey)),
       body: 'unreadable-body-envelope', dataEncryptionKey: mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
-        : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'artifact', dataKey, recipientPublicKey: credentials.encryption!.publicKey, randomBytes })),
+        : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: credentials.encryption!.publicKey, randomBytes })),
       headerVersion: 2, bodyVersion: 3, seq: 4, createdAt: 1, updatedAt: 2 };
     let storedBody: unknown = stored.body;
     let storedBodyVersion: unknown = stored.bodyVersion;
@@ -2044,7 +2044,7 @@ describe('createAccountArtifactStore', () => {
     const viewerSecret = randomBytes(32);
     const publicKey = x25519.getPublicKey(viewerSecret);
     const dataKey = randomBytes(32);
-    const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'artifact', dataKey, recipientPublicKey: publicKey, randomBytes }));
+    const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: publicKey, randomBytes }));
     const store = createAccountArtifactStore({ credentials: { token: 'token',
       encryption: { type: 'dataKey', publicKey, machineKey: viewerSecret } }, getAccountEncryptionMode: async () => 'e2ee' });
     const id = '11111111-1111-4111-8111-111111111111';
@@ -2930,7 +2930,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
       const machineKey = new Uint8Array(randomBytes(32));
       const credentials = mode === 'plain' ? { token: 'token', encryption: null }
         : { token: 'token', encryption: { type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey) } };
-      const resource = await createResourceDataKey({ credentials, mode });
+      const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
       const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
         : encodeBase64(encryptWithDataKey(value, resource.dataKey));
       const header = encode({ kind: 'document.v1', title: 'Unrelated document' });
@@ -3113,7 +3113,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     const publicKey = x25519.getPublicKey(secret);
     const dataKey = randomBytes(32);
     const dataEncryptionKey = mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
-      : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'artifact', dataKey, recipientPublicKey: publicKey, randomBytes }));
+      : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: publicKey, randomBytes }));
     const encode = (value: unknown) => mode === 'plain' ? encodePlainArtifactStoredContent(value)
       : encodeBase64(encryptWithDataKey(value, dataKey));
     const open = (value: string) => mode === 'plain' ? decodePlainArtifactStoredContent(value)
@@ -3211,7 +3211,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     const publicKey = x25519.getPublicKey(secret);
     const dataKey = randomBytes(32);
     const dataEncryptionKey = mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
-      : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'artifact', dataKey, recipientPublicKey: publicKey, randomBytes }));
+      : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: publicKey, randomBytes }));
     const encode = (value: unknown) => mode === 'plain' ? encodePlainArtifactStoredContent(value)
       : encodeBase64(encryptWithDataKey(value, dataKey));
     const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: mode === 'plain' ? null
@@ -3267,7 +3267,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     const publicKey = x25519.getPublicKey(secret);
     const dataKey = randomBytes(32);
     const dataEncryptionKey = mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
-      : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'artifact', dataKey, recipientPublicKey: publicKey, randomBytes }));
+      : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: publicKey, randomBytes }));
     const encode = (value: unknown) => mode === 'plain' ? encodePlainArtifactStoredContent(value)
       : encodeBase64(encryptWithDataKey(value, dataKey));
     const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: mode === 'plain' ? null
@@ -3396,7 +3396,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
       const signingSecret = randomBytes(32);
       const signingPublic = ed25519.getPublicKey(signingSecret);
       const contentPublic = x25519.getPublicKey(secret);
-      const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'artifact', dataKey, recipientPublicKey: contentPublic, randomBytes }));
+      const envelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: contentPublic, randomBytes }));
       const fingerprint = computeContentPublicKeyFingerprint(contentPublic);
       return { recipientAccountId: id, encryptedDataKey: envelope, recipientContentPublicKeyFingerprint: fingerprint,
         contentPublicKeyFingerprint: fingerprint, encryptedProvenanceDataKey: null, contentKey: { status: 'available' as const,
@@ -3848,8 +3848,8 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     const signingSecret = randomBytes(32);
     const signingPublic = ed25519.getPublicKey(signingSecret);
     const dataKey = randomBytes(32);
-    const callerEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'artifact', dataKey, recipientPublicKey: viewerPublic, randomBytes }));
-    const ownerEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'artifact', dataKey, recipientPublicKey: recipientPublic, randomBytes }));
+    const callerEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: viewerPublic, randomBytes }));
+    const ownerEnvelope = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: recipientPublic, randomBytes }));
     const fingerprint = computeContentPublicKeyFingerprint(recipientPublic);
     const encryption = { type: 'dataKey' as const, publicKey: viewerPublic, machineKey: viewerSecret };
     const store = createAccountArtifactStore({ ...(custody === 'credentialed' ? { credentials: { token: 'token', encryption } }

@@ -28,7 +28,7 @@ async function withHome(mode: 'plain' | 'e2ee', options: Readonly<{ supported?: 
     featureDecisions(): number; setAccountMode(mode: 'plain' | 'e2ee'): void }>) => Promise<void>) {
   const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
   const credentials = { token, encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret: new Uint8Array(32).fill(21) } };
-  const resource = await createResourceDataKey({ credentials, mode });
+  const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
   const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
     : encodeBase64(encryptWithDataKey(value, resource.dataKey));
   const rows = Array.from({ length: 1001 }, (_, index) => ({

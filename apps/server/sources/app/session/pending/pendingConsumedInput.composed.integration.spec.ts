@@ -113,7 +113,7 @@ describe('consumed ACP input → host turn → Pending', () => {
         const owner = await db.account.create({ data: createSignedAccountContentBinding(tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(accountSecret)).publicKey) });
         const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const credentials = { token, encryption: { type: 'legacy' as const, secret: accountSecret } };
-        const resource = await createResourceDataKey({ credentials, mode: 'e2ee' });
+        const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials, mode: 'e2ee' });
         if (resource.mode !== 'e2ee') throw new Error('Expected fixture E2EE resource');
         const sessionKey = resource.dataKey;
         const sealInput = (text: string, meta?: Record<string, unknown>) => encodeBase64(encrypt(sessionKey, 'dataKey', {
@@ -356,7 +356,7 @@ describe('consumed ACP input → host turn → Pending', () => {
             tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(accountSecret)).publicKey) });
         const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const credentials = { token, encryption: { type: 'legacy' as const, secret: accountSecret } };
-        const resource = await createResourceDataKey({ credentials, mode: 'e2ee' });
+        const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials, mode: 'e2ee' });
         if (resource.mode !== 'e2ee') throw new Error('Expected fixture E2EE resource');
         const sessionKey = resource.dataKey;
         const encryptionVariant = 'dataKey' as const;
@@ -392,7 +392,7 @@ describe('consumed ACP input → host turn → Pending', () => {
         };
         let client = createClient();
         expect(await client.claimCurrentSessionPublisherAuthorityForStartup()).toMatchObject({ status: 'claimed' });
-        const sourceResource = await createResourceDataKey({ credentials, mode: 'e2ee' });
+        const sourceResource = await createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials, mode: 'e2ee' });
         if (sourceResource.mode !== 'e2ee') throw new Error('Expected fixture E2EE source');
         const source = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), seq: scenario === 'busy-wake' ? 2 : 1,
             metadata: encodeBase64(encrypt(sourceResource.dataKey, 'dataKey', metadata)) } });

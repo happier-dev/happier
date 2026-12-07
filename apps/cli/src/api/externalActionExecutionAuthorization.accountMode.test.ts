@@ -45,7 +45,7 @@ it.each(['plain', 'e2ee'] as const)('opens owned deployment content with the ord
   const prepared = issued.authorization;
   if (!prepared.requesterHttpProjection) throw new Error('Expected admitted requester HTTP authority');
   const http = prepared.requesterHttpProjection;
-  const resource = await createResourceDataKey({ credentials, mode });
+  const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
   const seal = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
     : Buffer.from(encryptWithDataKey(value, resource.dataKey)).toString('base64');
   vi.spyOn(axios, 'get').mockImplementation(async (_url, config) => {

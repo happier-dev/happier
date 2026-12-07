@@ -62,7 +62,7 @@ it.each(['plain', 'e2ee'] as const)('sets, repeats, rotates, moves and turns off
         current.environment.projectSourceId = 'project';
         const rows = new Map<string, Record<string, unknown>>();
         const seed = async (id: string, kind: string, content: unknown) => {
-            const resource = await createResourceDataKey({ credentials, mode });
+            const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
             const encode = resource.mode === 'plain' ? encodePlainArtifactStoredContent
                 : (value: unknown) => encodeBase64(encryptWithDataKey(value, resource.dataKey), 'base64');
             rows.set(id, { id, ownerAccountId: 'account-cli-fixture', access: 'owner', publicAudience: 'none',

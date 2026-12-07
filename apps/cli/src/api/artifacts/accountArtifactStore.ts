@@ -294,7 +294,7 @@ function accountModeRefusal(code: 'artifact_account_mode_mismatch' | 'account_en
 }
 
 async function createCodec(params: Readonly<{
-  credentials: ContentEncryption; mode: ConnectedServiceAccountEncryptionMode;
+  credentials: ContentEncryption; mode: ConnectedServiceAccountEncryptionMode; purpose: 'artifact' | 'artifact-provenance';
 }>): Promise<Codec> {
   if (params.mode === 'plain') {
     return { mode: 'plain', dataKey: null, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -302,7 +302,7 @@ async function createCodec(params: Readonly<{
   }
   if (params.mode === 'unknown') throw accountModeRefusal('account_encryption_mode_unavailable');
   requireCredentials(params.credentials);
-  const resource = await createResourceDataKey({ credentials: params.credentials, mode: 'e2ee' });
+  const resource = await createResourceDataKey({ credentials: params.credentials, mode: 'e2ee', suite: 'legacy', purpose: params.purpose });
   if (resource.mode !== 'e2ee') throw new ArtifactEncryptionMaterialUnavailableError();
   const key = resource.dataKey;
   return {
@@ -759,7 +759,7 @@ export function createAccountArtifactStore(params: Readonly<{
         ...(input.restoredFromBodyVersion === undefined ? {} : { restoredFromBodyVersion: input.restoredFromBodyVersion }) } : undefined });
     if (!provenance) return { wire: {} };
     const codec = existing ?? await createCodec({ credentials: contentCredentials,
-      mode: contentCodec.mode });
+      mode: contentCodec.mode, purpose: 'artifact-provenance' });
     const metadata = ArtifactPrivateRevisionMetadataV1Schema.parse({ v: 1, artifactId: input.artifactId, bodyVersion: input.bodyVersion,
       provenance });
     let ownerEnvelope = codec.dataEncryptionKey;
@@ -1445,7 +1445,8 @@ export function createAccountArtifactStore(params: Readonly<{
       header: Readonly<Record<string, unknown>>; body: ArtifactBodyV1; signal?: AbortSignal;
     }>) => {
       content.signal?.throwIfAborted();
-      const codec = await createCodec({ credentials: contentCredentials, mode: await readAccountMode({ signal: content.signal }) });
+      const codec = await createCodec({ credentials: contentCredentials,
+        mode: await readAccountMode({ signal: content.signal }), purpose: 'artifact' });
       content.signal?.throwIfAborted();
       return { header: codec.encode(content.header), body: codec.encode({ body: content.body }),
         dataEncryptionKey: codec.dataEncryptionKey };
@@ -1724,7 +1725,7 @@ export function createAccountArtifactStore(params: Readonly<{
       if (input.memoryDecisionSource && typeof input.body !== 'string')
         throw Object.assign(new Error('memory_decision_source_unsupported'), { code: 'memory_decision_source_unsupported' });
       const mode = await readAccountMode({ signal: input.signal, authorizationHeaders: input.authorizationHeaders });
-      const codec = await createCodec({ credentials: contentCredentials, mode });
+      const codec = await createCodec({ credentials: contentCredentials, mode, purpose: 'artifact' });
       let artifactId: string;
       let idScope = input.idScope;
       if (input.header.kind === ACCOUNT_NOTICE_ARTIFACT_KIND_V1 || input.noticeAccountId !== undefined) {

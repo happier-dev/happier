@@ -30,7 +30,7 @@ function createE2eeCredentials() {
 }
 
 async function createRealApprovalCasServer(initialRequest: ApprovalRequest, credentials: ReturnType<typeof createE2eeCredentials>) {
-  const resource = await createResourceDataKey({ credentials, mode: 'e2ee' });
+  const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode: 'e2ee' });
   if (resource.mode !== 'e2ee') throw new Error('Missing encrypted fixture');
   const seal = (value: unknown) => encodeBase64(encryptWithDataKey(value, resource.dataKey), 'base64');
   const open = (value: string) => decryptWithDataKey(decodeBase64(value), resource.dataKey);
@@ -206,7 +206,7 @@ it('reads fresh encrypted approval decisions without invoking recipient repair',
   const machineKey = new Uint8Array(randomBytes(32));
   const credentials = { token: 'synthetic-token', encryption: { type: 'dataKey' as const,
     machineKey, publicKey: x25519.getPublicKey(machineKey) } };
-  const resource = await createResourceDataKey({ credentials, mode: 'e2ee' });
+  const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode: 'e2ee' });
   if (resource.mode !== 'e2ee') throw new Error('Missing encrypted fixture');
   const request = ApprovalRequestV1Schema.parse({ v: 1, actionId: 'session.title.set', status: 'open',
     summary: 'Change title', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'cli', sessionId: 'session' },

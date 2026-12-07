@@ -211,7 +211,7 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
     let requester: Awaited<ReturnType<typeof createDeploymentChildRequesterHarness>> | undefined;
     if (homeInventoryMode) {
         const mode = homeInventoryMode;
-        const key = await createResourceDataKey({ credentials, mode });
+        const key = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
         const encode = (value: unknown) => key.mode === 'plain' ? encodePlainArtifactStoredContent(value)
             : encodeBase64(encryptWithDataKey(value, key.dataKey));
         const failed = createDeploymentReceiptDetailV1({ deployment: receiptHeader({

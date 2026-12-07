@@ -1029,7 +1029,7 @@ describe('daemon Account Action Session caller context', () => {
     const contentKey = new Uint8Array(32).fill(17);
     const credentials: StoredCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
       encryption: mode === 'plain' ? null : { type: 'dataKey', machineKey: contentKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(contentKey).publicKey } };
-    const resource = await createResourceDataKey({ credentials, mode });
+    const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials, mode });
     const crypto = credentials.encryption ? createAccountScopedCryptoMaterialSnapshotV1({
       accountEncryptionMode: 'e2ee', material: credentials.encryption,
       ...(credentials.encryption.type === 'dataKey' ? { dataKeyPublicKey: credentials.encryption.publicKey } : {}) }) : null;

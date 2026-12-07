@@ -152,7 +152,7 @@ describe('session role prompt-plan context', () => {
     const credentials = { token: 'selected-role-token', encryption: mode === 'plain' ? null : {
       type: 'dataKey' as const, publicKey: x25519.getPublicKey(secret), machineKey: secret,
     } };
-    const key = await createResourceDataKey({ credentials, mode });
+    const key = await createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials, mode });
     const seal = (value: unknown) => key.mode === 'plain' ? encodePlainArtifactStoredContent(value)
       : encodeBase64(encryptWithDataKey(value, key.dataKey));
     let accountMode = mode;

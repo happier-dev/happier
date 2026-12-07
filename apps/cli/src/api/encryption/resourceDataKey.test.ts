@@ -14,7 +14,7 @@ describe('resource data key envelopes', () => {
   };
 
   it('creates a pre-ID SELF Session key and opens it through the ordinary Session reader', async () => {
-    const born = await createResourceDataKey({ credentials, mode: 'e2ee', selfPurpose: 'session' });
+    const born = await createResourceDataKey({ suite: 'self', purpose: 'session', credentials, mode: 'e2ee' });
     expect(born.mode).toBe('e2ee');
     if (born.mode !== 'e2ee') throw new Error('Expected encrypted Session');
     const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(born.dataEncryptionKey);
@@ -26,12 +26,12 @@ describe('resource data key envelopes', () => {
   });
 
   it('opens each independent resource key only for its actual recipient', async () => {
-    const first = await createResourceDataKey({ credentials, mode: 'e2ee',
+    const first = await createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials, mode: 'e2ee',
       expectedContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(libsodiumPublicKeyFromSecretKey(
         await deriveKey(credentials.encryption.secret, 'Happy EnCoder', ['content']),
       )),
     });
-    const second = await createResourceDataKey({ credentials, mode: 'e2ee' });
+    const second = await createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials, mode: 'e2ee' });
     expect(first.dataKey).not.toEqual(second.dataKey);
     await expect(openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: first.dataEncryptionKey }))
       .resolves.toEqual(first);
@@ -47,7 +47,7 @@ describe('resource data key envelopes', () => {
   it('keeps explicit plain resources keyless and rejects mode/envelope disagreement', async () => {
     const keyless = { token: 'plain', encryption: null };
     const plain = { mode: 'plain', dataKey: null, dataEncryptionKey: null };
-    await expect(createResourceDataKey({ credentials: keyless, mode: 'plain' })).resolves.toEqual(plain);
+    await expect(createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials: keyless, mode: 'plain' })).resolves.toEqual(plain);
     await expect(openResourceDataKey({ credentials: keyless, mode: 'plain', dataEncryptionKey: null }))
       .resolves.toEqual(plain);
     await expect(openResourceDataKey({ credentials, mode: 'plain', dataEncryptionKey: 'not-plain' }))
@@ -57,7 +57,7 @@ describe('resource data key envelopes', () => {
   });
 
   it('rejects a stale owner binding before creating a resource envelope', async () => {
-    await expect(createResourceDataKey({ credentials, mode: 'e2ee',
+    await expect(createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials, mode: 'e2ee',
       ...{ expectedContentPublicKeyFingerprint: 'a'.repeat(64) },
     })).rejects.toMatchObject({ code: 'resource_encryption_material_unavailable' });
   });

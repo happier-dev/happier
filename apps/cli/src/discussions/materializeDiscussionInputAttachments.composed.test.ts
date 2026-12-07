@@ -36,7 +36,7 @@ describe('Discussion source at actual provider preparation', () => {
   ] as const)('materializes only the original $mode $source question and ancestors independently on each Machine', async ({ mode, source }) => {
     const credentials = mode === 'plain' ? { token: 'fixture', encryption: null }
       : { token: 'fixture', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(3) } };
-    const key = await createResourceDataKey({ credentials, mode });
+    const key = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials, mode });
     const crypto: SessionStoredContentCryptoContext = key.mode === 'plain' ? { mode: 'plain', ctx: null }
       : { mode: 'e2ee', ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' } };
     const sessionIds = ['session-1', 'session-2'];

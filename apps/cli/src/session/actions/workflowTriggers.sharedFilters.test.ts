@@ -19,7 +19,7 @@ it.each(['plain', 'e2ee'] as const)('evaluates a shared filtered check with the 
   };
   const author = credentials(41);
   const actor = credentials(42);
-  const resource = await createResourceDataKey({ credentials: author, mode });
+  const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials: author, mode });
   const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
     : encodeBase64(encryptWithDataKey(value, resource.dataKey));
   const artifactId = '11111111-1111-4111-8111-111111111111';
@@ -31,7 +31,7 @@ it.each(['plain', 'e2ee'] as const)('evaluates a shared filtered check with the 
     const recipient = config?.headers?.Authorization === `Bearer ${actor.token}` ? actor : author;
     return { status: 200, data: { ...stored, access: recipient === author ? 'owner' : 'view',
       dataEncryptionKey: resource.mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
-        : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'workflow-run', dataKey: resource.dataKey,
+        : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey: resource.dataKey,
           recipientPublicKey: recipient.encryption.publicKey, randomBytes: getRandomBytes })) } };
   });
   const authorStore = createAccountArtifactStore({ credentials: author, getAccountEncryptionMode: async () => mode });

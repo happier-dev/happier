@@ -119,7 +119,7 @@ it.each([
     : { type: 'legacy', secret: new Uint8Array(32).fill(7) } };
   const draftAccountSettings = accountSettingsParse({ actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
     approvalWaivedSurfaces: { 'discussion.reply': ['agent'] } }) });
-  const key = await createResourceDataKey({ credentials, mode });
+  const key = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials, mode });
   const contentKeyFingerprint = credentials.encryption?.type === 'legacy'
     ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(computeContentPublicKeyFingerprint(
       libsodiumPublicKeyFromSecretKey(await deriveKey(credentials.encryption.secret, 'Happy EnCoder', ['content'])),

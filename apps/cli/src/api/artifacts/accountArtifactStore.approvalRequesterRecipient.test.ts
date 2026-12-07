@@ -43,7 +43,7 @@ async function fixture(mode: 'plain' | 'e2ee', recipientAccessAccountId: string 
   const credentials: StoredCredentials = { token: token('alice'), encryption: mode === 'plain' ? null : {
     type: 'dataKey', machineKey: ownerKey, publicKey: libsodiumPublicKeyFromSecretKey(ownerKey),
   } };
-  const resource = await createResourceDataKey({ credentials, mode });
+  const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
   const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
     : encodeBase64(encryptWithDataKey(value, resource.dataKey), 'base64');
   const actionId = 'session.title.set' as const;

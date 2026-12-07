@@ -92,7 +92,7 @@ async function fixture(run: (value: Readonly<{
         const publicKey = deriveBoxPublicKeyFromSeed(machineKey);
         const machineContentKey = new Uint8Array(randomBytes(32));
         const publishedMachineKey = mode === 'plain' ? MACHINE_PLAIN_DATA_KEY_MARKER
-            : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'machine', dataKey: machineContentKey, recipientPublicKey: publicKey,
+            : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineContentKey, recipientPublicKey: publicKey,
                 randomBytes: length => new Uint8Array(randomBytes(length)) }));
         const stored: StoredCredentials = { token, encryption: mode === 'plain' ? null
             : { type: 'dataKey', machineKey, publicKey } };
@@ -228,7 +228,7 @@ async function fixture(run: (value: Readonly<{
             // codec in both Account modes; no opener or retention mock.
             let content = storedArtifactContents.get(id);
             if (!content) {
-                const key = await createResourceDataKey({ credentials, mode });
+                const key = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
                 const encode = (value: unknown) => key.mode === 'plain' ? encodePlainArtifactStoredContent(value)
                     : encodeBase64(encryptWithDataKey(value, key.dataKey));
                 content = { dataEncryptionKey: key.mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : key.dataEncryptionKey,

@@ -54,7 +54,7 @@ it.each(([
         const machineKey = new Uint8Array(32).fill(37);
         const credentials = { token, encryption: encryptionMode === 'e2ee' ? { type: 'dataKey' as const,
             machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey) } : null, credentialProvenance: 'stored_session' as const };
-        const resource = await createResourceDataKey({ credentials, mode: encryptionMode });
+        const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode: encryptionMode });
         const detail = createDeploymentEnvironmentDetailV1();
         const environment = { ...detail.environment, serverId: 'srv_home', controllerMachineId: 'controller',
             owner: { kind: 'account' as const, accountId } };

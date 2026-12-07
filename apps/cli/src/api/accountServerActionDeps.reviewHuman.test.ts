@@ -54,7 +54,7 @@ describe('Review human CLI transport', () => {
         const machineKey = new Uint8Array(32).fill(37);
         const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
             : { type: 'dataKey', machineKey, publicKey: x25519.getPublicKey(machineKey) } };
-        const resource = await createResourceDataKey({ credentials, mode });
+        const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
         const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
             : encodeBase64(encryptWithDataKey(value, resource.dataKey));
         const seal = (value: unknown) => resource.mode === 'plain' ? { t: 'plain' as const, v: value }

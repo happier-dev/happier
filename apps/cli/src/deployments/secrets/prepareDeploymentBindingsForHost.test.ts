@@ -113,7 +113,7 @@ it.each([
     const machineKey = new Uint8Array(32).fill(47);
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null : {
         type: 'dataKey', machineKey, publicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey } };
-    const resource = await createResourceDataKey({ credentials, mode });
+    const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'saved-secret', credentials, mode });
     const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
         : encodeBase64(encryptWithDataKey(value, resource.dataKey));
     const serverHttpBaseUrl = 'https://home.test';
