@@ -9,7 +9,7 @@ import { EnvironmentVariableBindingV1Schema, type EnvironmentVariableBindingV1, 
 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { areDeploymentSourceLabelsEqualV1 as canonicalCompareSourceLabels } from '@happier-dev/protocol/deployments/deploymentSourceLabelV1';
 import { readDeploymentFailureRecoveryV1 as canonicalReadFailureRecovery } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
-import { formatSharedSavedSecretRefV1 as canonicalFormatSavedSecretRef } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { formatSharedSavedSecretRefV1 as canonicalFormatSavedSecretRef, parseSavedSecretRefV1 as canonicalParseSavedSecretRef } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { DeploymentPreviewProvenanceV1ProtocolSchema as canonicalProvenance, type DeploymentPreviewProvenanceV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import { DeploymentControllerAvailabilityV1ProtocolSchema as canonicalControllerAvailability, type DeploymentControllerAvailabilityV1 } from '@happier-dev/protocol/deployments/deploymentControllerAvailabilityV1';
@@ -80,3 +80,4 @@ export const readDeploymentFailureRecoveryV1: typeof canonicalReadFailureRecover
 
 /** Formats the shared opaque resource reference; it never accesses the secret itself. */
 export const formatSharedSavedSecretRefV1: typeof canonicalFormatSavedSecretRef = projectProtocolValue(canonicalFormatSavedSecretRef);
+export const parseSavedSecretRefV1: typeof canonicalParseSavedSecretRef = projectProtocolValue(canonicalParseSavedSecretRef);

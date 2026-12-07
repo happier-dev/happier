@@ -228,6 +228,7 @@ export {
     deploymentRevisionShortLabelV1,
     readDeploymentFailureRecoveryV1,
     formatSharedSavedSecretRefV1,
+    parseSavedSecretRefV1,
     ProtocolDeploymentDeploySemanticInputV1Schema,
     ProtocolDeploymentCorrelationV1Schema,
     ProtocolDeploymentVariableBindingV1Schema,

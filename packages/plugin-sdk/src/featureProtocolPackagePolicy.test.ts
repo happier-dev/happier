@@ -325,6 +325,7 @@ const FEATURE_PROTOCOL_PROTOCOL_IMPORT_ALLOWLIST = new Set([
     'deploymentRevisionShortLabelV1',
     'readDeploymentFailureRecoveryV1',
     'formatSharedSavedSecretRefV1',
+    'parseSavedSecretRefV1',
     'ProtocolDeploymentDeploySemanticInputV1Schema',
     'ProtocolDeploymentCorrelationV1Schema',
     'ProtocolDeploymentEnvironmentHeaderV1Schema',
@@ -1776,6 +1777,16 @@ describe('feature-protocol package policy', () => {
         });
         expect(() => assertFeatureProtocolPackageBoundary(source('ScmHostingRepositoryIdentityV1'))).not.toThrow();
         expect(() => assertFeatureProtocolPackageBoundary(source('PluginScmRegistrationApi'))).toThrow('PluginScmRegistrationApi');
+    });
+
+    it('admits portable Saved Secret reference parsing through the public SDK', () => {
+        expect(() => assertFeatureProtocolPackageBoundary({
+            ...featureProtocolFixture,
+            sources: {
+                ...featureProtocolFixture.sources,
+                'src/v1/savedSecret.ts': "import { parseSavedSecretRefV1 } from '@happier-dev/plugin-sdk/protocol';\nvoid parseSavedSecretRefV1;\n",
+            },
+        })).not.toThrow();
     });
 
     it('admits the canonical Agent target key schema without admitting Agent runtime services', () => {

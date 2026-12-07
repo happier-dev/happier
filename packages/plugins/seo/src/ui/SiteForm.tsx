@@ -2,8 +2,8 @@ import { useState } from 'react';
 import { Button, ErrorState, Heading, LoadingState, Row, Select, Stack, Text, TextField, Toggle,
   useExecutePluginAction, usePluginHostApi } from '@happier-dev/plugin-ui';
 import { SavedSecretChoiceList, type SavedSecretChoiceSelection } from '@happier-dev/plugin-ui/components';
-import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1,
-  SharedSavedSecretReferenceSelectionV1Schema } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { SharedSavedSecretReferenceSelectionV1Schema } from '@happier-dev/plugin-sdk';
+import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/plugin-sdk/protocol';
 import { gscServiceRef, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import type { Site } from '../sites.js';
 import { errorCode, errorMessage, useSeoRead } from './useSeoRead.js';

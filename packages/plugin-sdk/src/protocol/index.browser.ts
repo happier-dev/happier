@@ -248,6 +248,7 @@ export { isInternalTaskReferenceV1 } from './triageEntryRef.js';
 export { isOwnServerPreviewTargetV1 } from './deployment.js';
 export { isReadyDeploymentPreviewDomainV1 } from './deployment.js';
 export { isStrictPluginJsonValue } from './strictJsonValue.js';
+export { parseSavedSecretRefV1 } from './deployment.js';
 export { pluginJsonValuesEqual } from './protocolFacade.js';
 export { projectDeploymentPreviewPublicationStatusV1 } from './deployment.js';
 export { projectDeploymentPreviewStateV1 } from './deployment.js';

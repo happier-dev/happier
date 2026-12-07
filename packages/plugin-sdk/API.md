@@ -3065,6 +3065,7 @@
 | `./protocol` | `isPortableRelativePath` | value | any |
 | `./protocol` | `isReadyDeploymentPreviewDomainV1` | value | any |
 | `./protocol` | `isStrictPluginJsonValue` | value | any |
+| `./protocol` | `parseSavedSecretRefV1` | value | any |
 | `./protocol` | `pluginJsonValuesEqual` | value | any |
 | `./protocol` | `projectDeploymentPreviewPublicationStatusV1` | value | any |
 | `./protocol` | `projectDeploymentPreviewStateV1` | value | any |
