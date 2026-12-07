@@ -159,6 +159,12 @@ describe('Automation event V1 contracts', () => {
     });
   });
 
+  it('keeps managed controller unavailability typed and retryable in Event admission', () => {
+    expect(AutomationEventAdmitItemResultV1Schema.parse({
+      kind: 'blocked', reason: 'controller_unavailable', checkpointSafe: false,
+    })).toEqual({ kind: 'blocked', reason: 'controller_unavailable', checkpointSafe: false });
+  });
+
   it('uses one exact bounded Automation identity without rewriting its bytes', () => {
     const atLimit = 'a'.repeat(256);
 

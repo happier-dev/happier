@@ -172,6 +172,8 @@ export function registerAutomationEventRoutes(
 
             return await reply.send(await resolvedDependencies.admitEvent({
                 accountId: publisher.requesterOperation?.accountId ?? request.userId,
+                io: app.machineDaemonPresence,
+                forwardRpcForUser: app.forwardRpcForUser,
                 caller: {
                     ...(publisher.requesterOperation ? { materializationAccountId: publisher.requesterOperation.custodianAccountId } : {}),
                     pluginId: request.body.caller.pluginId,

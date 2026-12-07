@@ -70,6 +70,8 @@ import {
     type LightSqliteHarness,
 } from "@/testkit/lightSqliteHarness";
 import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
+import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 
 import {
     AutomationEventAdmissionError,
@@ -894,6 +896,8 @@ async function admitAutomationEventV1Raw(params: Readonly<{
     caller: Parameters<typeof admitAutomationEventV1Impl>[0]["caller"] & Readonly<{ occurrenceId: string }>;
     input: unknown;
     hostEvidence?: unknown;
+    io?: Parameters<typeof admitAutomationEventV1Impl>[0]['io'];
+    forwardRpcForUser?: Parameters<typeof admitAutomationEventV1Impl>[0]['forwardRpcForUser'];
 }>) {
     const hostEvidence = AutomationEventAdmitHostEvidenceV1Schema.parse(
         params.hostEvidence ?? await plainHostEvidence(),
@@ -901,6 +905,8 @@ async function admitAutomationEventV1Raw(params: Readonly<{
     const response = await admitAutomationEventV1Impl({
         accountId: params.accountId,
         caller: params.caller,
+        ...(params.io ? { io: params.io } : {}),
+        ...(params.forwardRpcForUser ? { forwardRpcForUser: params.forwardRpcForUser } : {}),
         request: hostEvidence.t === "encrypted"
             ? {
                 v: 1,
@@ -1086,6 +1092,11 @@ describe("Automation Event admission", () => {
             () => db.automationRun.deleteMany(),
             () => db.automationAssignment.deleteMany(),
             () => db.automation.deleteMany(),
+            () => db.managedMachinePreset.deleteMany(),
+            () => db.machinePoolMember.deleteMany(),
+            () => db.machinePool.deleteMany(),
+            () => db.teamMembership.deleteMany(),
+            () => db.team.deleteMany(),
             () => db.session.deleteMany(),
             () => db.pluginWebhookDelivery.deleteMany(),
             () => db.pluginWebhookEndpoint.deleteMany(),
@@ -2525,6 +2536,86 @@ describe("Automation Event admission", () => {
         expect((admitted.results[0] as { runId: string }).runId)
             .toBe((admitted.results[1] as { runId: string }).runId);
         expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(1);
+    });
+
+    it("admits an encrypted Event through a delegated Team pool while its source Machine is offline", async () => {
+        await seed();
+        const { e2ee } = await configureE2eeEventAutomation();
+        const ownerId = `event-pool-owner-${randomUUID()}`;
+        await db.account.create({ data: { id: ownerId, encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Encrypted Event pool' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: ownerId, role: 'admin' },
+            { teamId: team.id, accountId: ACCOUNT_ID, role: 'member' },
+        ] });
+        const controller = await db.machine.create({ data: {
+            id: `event-pool-controller-${randomUUID()}`, accountId: ownerId,
+            metadata: encodePlainMachineStoredContent({}),
+            dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+            installationId: randomUUID(), installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            pluginMaterializationRevision: BigInt(1),
+        } });
+        const poolId = randomUUID();
+        await db.machinePool.create({ data: { id: poolId, accountId: ownerId, teamId: team.id,
+            name: storedPlainPrivateLabel('Encrypted Event pool'),
+            members: { create: { machineId: controller.id, priorityTier: 0 } },
+        } });
+        const preset = await db.managedMachinePreset.create({ data: {
+            homeId: SERVER_IDENTITY_ID, teamId: team.id, teamAcquireDelegated: true, name: 'Pool',
+            launch: { contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: 'Pool',
+                launch: { provider: { pluginId: 'fixture.machine', localId: 'sandbox' },
+                    schemaVersion: 1, name: 'Pool', choices: {} },
+            } }, recipients: [], controllerPoolId: poolId },
+        } });
+        const workflow = createAutomationWorkflowRecipeFixture({ templateVersion: 1,
+            directory: '/repo', prompt: 'Handle encrypted Event' });
+        if (workflow.workflow.t !== 'plain') throw new Error('Expected plain Workflow fixture');
+        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+            ...workflow,
+            workflow: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                kind: 'automation_template_payload', material: e2ee.snapshot.material,
+                payload: workflow.workflow.v,
+                randomBytes: (length) => Uint8Array.from({ length }, (_, index) => index + 31),
+            }) },
+            presetTarget: { homeId: SERVER_IDENTITY_ID, presetId: preset.id },
+        });
+        if (recipe.kind !== 'available') throw new Error('Expected encrypted pool Workflow recipe');
+        await db.automation.update({ where: { id: AUTOMATION_ID }, data: {
+            templateCiphertext: recipe.serialized, targetType: null,
+        } });
+        const io = { in: () => ({ fetchSockets: async () => [{ data: {
+            clientType: 'machine-scoped', userId: ownerId, machineId: controller.id,
+        } }] }) } as Parameters<typeof admitAutomationEventV1Impl>[0]['io'];
+        const event = input({ occurrenceId: 'encrypted-pool-delivery' });
+        const admitted = await admitAutomationEventV1Raw({
+            accountId: ACCOUNT_ID, caller, input: event,
+            hostEvidence: encryptedHostEvidence({ event, snapshot: e2ee.snapshot,
+                accountCurrentness: e2ee.accountCurrentness }),
+            io,
+            forwardRpcForUser: (async () => { throw new Error('No repository locality request expected'); }) as NonNullable<Parameters<typeof admitAutomationEventV1Impl>[0]['forwardRpcForUser']>,
+        });
+        expect(admitted.results).toMatchObject([{ kind: 'admitted' }]);
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: AUTOMATION_ID } });
+        expect(run).toMatchObject({ accountId: ACCOUNT_ID,
+            admittedPresetPlacement: { kind: 'controller', homeId: SERVER_IDENTITY_ID, presetId: preset.id,
+                controllerMachineId: controller.id, controllerInstallationId: controller.installationId },
+        });
+        const retryEvent = input({ occurrenceId: 'encrypted-pool-retry' });
+        const retryHostEvidence = encryptedHostEvidence({ event: retryEvent, snapshot: e2ee.snapshot,
+            accountCurrentness: e2ee.accountCurrentness });
+        const offline = await admitAutomationEventV1Raw({
+            accountId: ACCOUNT_ID, caller, input: retryEvent, hostEvidence: retryHostEvidence,
+            io: { in: () => ({ fetchSockets: async () => [] }) } as typeof io,
+            forwardRpcForUser: (async () => { throw new Error('No repository locality request expected'); }) as NonNullable<Parameters<typeof admitAutomationEventV1Impl>[0]['forwardRpcForUser']>,
+        });
+        expect(offline.results).toMatchObject([{ kind: 'blocked', reason: 'controller_unavailable', checkpointSafe: false }]);
+        expect(await db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).toBe(1);
+        const retried = await admitAutomationEventV1Raw({
+            accountId: ACCOUNT_ID, caller, input: retryEvent, hostEvidence: retryHostEvidence, io,
+            forwardRpcForUser: (async () => { throw new Error('No repository locality request expected'); }) as NonNullable<Parameters<typeof admitAutomationEventV1Impl>[0]['forwardRpcForUser']>,
+        });
+        expect(retried.results).toMatchObject([{ kind: 'admitted' }]);
+        expect(await db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).toBe(2);
     });
 
     it("refuses one encrypted occurrence claimed twice with disagreeing evidence before writing any Run", async () => {

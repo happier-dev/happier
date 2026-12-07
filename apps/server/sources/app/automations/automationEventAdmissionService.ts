@@ -54,6 +54,10 @@ import {
     type AutomationRunAdmissionIneligibleReason,
 } from "./automationRunAdmissionService";
 import { isHomeMonitorTrigger } from '@/app/workers/homeMonitorStorage';
+import { ManagedRefusalCodeV1Schema } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
+import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
+import type { Fastify } from '@/app/api/types';
+import { resolveAutomationPresetPoolSelections, type AutomationPresetPoolSelection } from './automationPresetPoolSelection';
 
 function encodeExecutionTriggerEvidence(evidence: AutomationRunPluginEventTriggerEvidenceV1): string {
     return createCanonicalJsonSigningInput(AutomationStoredContentEnvelopeV1Schema.parse({ t: "plain", v: evidence }));
@@ -238,7 +242,7 @@ function occurrenceLookupKey(automationId: string, occurrenceKey: string): strin
     return JSON.stringify([automationId, occurrenceKey]);
 }
 
-function blocked(reason: "temporarilyUnavailable" | "occurrenceConflict" | "noEnabledAssignment"):
+function blocked(reason: Extract<AutomationEventAdmitItemResultV1, { kind: 'blocked' }>['reason']):
     AutomationEventAdmitItemResultV1 {
     return { kind: "blocked", reason, checkpointSafe: false };
 }
@@ -268,6 +272,8 @@ function ineligibleAdmissionResult(
     if (reason === "triggerRevisionMismatch") return refresh("definitionStale");
     if (reason === "triggerKindMismatch") return refresh("observationTargetChanged");
     if (reason === "noEnabledAssignment") return blocked("noEnabledAssignment");
+    const managedReason = ManagedRefusalCodeV1Schema.safeParse(reason);
+    if (managedReason.success) return blocked(managedReason.data);
     if (reason === "definitionInvalid") return skipped("occurrenceRejected");
     if (reason === "observationOnly") return { kind: "observed", checkpointSafe: true };
     // Missing or disabled definitions are terminal for this observation and
@@ -501,6 +507,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
     caller: AutomationEventAdmissionCallerV1;
     hostEvidence: Extract<AutomationEventAdmitHostEvidenceV1, Readonly<{ t: "encrypted" }>>;
     serverIdentityId: string;
+    presetPoolSelections: ReadonlyMap<string, AutomationPresetPoolSelection>;
 }>): Promise<AutomationEventAdmitHttpResultV1> {
     return await rejoinAutomationOccurrenceInsertRace(() => inTx(async (tx) => {
         let callerVersion: string;
@@ -826,6 +833,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
         const admissions = await admitAutomationRunsTx({
             tx,
             accountId: params.accountId,
+            presetPoolSelections: params.presetPoolSelections,
             preloadedTriggers,
             knownAbsentOccurrences: true,
             admissions: candidates.map((candidate) => ({
@@ -877,6 +885,8 @@ export async function admitAutomationEventV1(params: Readonly<{
     accountId: string;
     caller: AutomationEventAdmissionCallerV1;
     request: unknown;
+    io?: MachineDaemonPresenceSocketServer;
+    forwardRpcForUser?: Fastify['forwardRpcForUser'];
 }>): Promise<AutomationEventAdmitHttpResultV1> {
     const admission = AutomationEventAdmitHttpRequestV1Schema.parse(params.request);
     if (isHomeMonitorTransitionEventV1('input' in admission ? admission.input.eventRef : admission.hostEvidence.eventRef)) {
@@ -884,15 +894,47 @@ export async function admitAutomationEventV1(params: Readonly<{
     }
     const serverIdentityId = await getOrCreateServerIdentityId(process.env);
     if (!("input" in admission)) {
+        const presetPoolSelections = params.io && params.forwardRpcForUser ? await resolveAutomationPresetPoolSelections({
+            accountId: params.accountId,
+            requests: admission.hostEvidence.definitions.map((definition) => ({
+                automationId: definition.automationId,
+                requestKey: definition.occurrenceKey,
+            })),
+            io: params.io,
+            forwardRpcForUser: params.forwardRpcForUser,
+        }) : new Map<string, AutomationPresetPoolSelection>();
         return await admitEncryptedAutomationEventV1({
             accountId: params.accountId,
             caller: params.caller,
             hostEvidence: admission.hostEvidence,
             serverIdentityId,
+            presetPoolSelections,
         });
     }
     const hostEvidence = admission.hostEvidence;
     const input = admission.input;
+    const groups = groupDefinitions(input);
+    const occurrenceByGroupKey = new Map(groups.map((group) => {
+        const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
+            eventRef: input.eventRef,
+            sourceSelectorId: group.definition.sourceSelectorId,
+            occurrenceId: input.occurrenceId,
+            occurredAt: input.occurredAt,
+            payload: input.payload,
+        });
+        return [group.key, { evidence, occurrenceKey: deriveAutomationOccurrenceKeyV1({
+            triggerId: group.definition.triggerId, evidence,
+        }) }] as const;
+    }));
+    const presetPoolSelections = params.io && params.forwardRpcForUser ? await resolveAutomationPresetPoolSelections({
+        accountId: params.accountId,
+        requests: groups.map((group) => ({
+            automationId: group.definition.automationId,
+            requestKey: occurrenceByGroupKey.get(group.key)!.occurrenceKey,
+        })),
+        io: params.io,
+        forwardRpcForUser: params.forwardRpcForUser,
+    }) : new Map<string, AutomationPresetPoolSelection>();
 
     return await rejoinAutomationOccurrenceInsertRace(() => inTx(async (tx) => {
         let callerVersion: string;
@@ -920,26 +962,7 @@ export async function admitAutomationEventV1(params: Readonly<{
             input.definitions.length,
         ).fill(undefined);
         const candidates: Candidate[] = [];
-        const groups = groupDefinitions(input);
         const missingGroups: DefinitionGroup[] = [];
-        const occurrenceByGroupKey = new Map<string, Readonly<{
-            evidence: AutomationPluginEventOccurrenceEvidenceV1;
-            occurrenceKey: AutomationOccurrenceKeyV1;
-        }>>();
-        for (const group of groups) {
-            const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
-                eventRef: input.eventRef,
-                sourceSelectorId: group.definition.sourceSelectorId,
-                occurrenceId: input.occurrenceId,
-                occurredAt: input.occurredAt,
-                payload: input.payload,
-            });
-            const occurrenceKey = deriveAutomationOccurrenceKeyV1({
-                triggerId: group.definition.triggerId,
-                evidence,
-            });
-            occurrenceByGroupKey.set(group.key, { evidence, occurrenceKey });
-        }
         const existingOccurrences = await findAutomationOccurrencesTx({
             tx,
             accountId: params.accountId,
@@ -1310,6 +1333,7 @@ export async function admitAutomationEventV1(params: Readonly<{
         const admissions = await admitAutomationRunsTx({
             tx,
             accountId: params.accountId,
+            presetPoolSelections,
             preloadedTriggers,
             knownAbsentOccurrences: true,
             admissions: candidates.map((candidate) => ({
