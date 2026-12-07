@@ -31,7 +31,7 @@ type DiscussionComposerSnapshot = Readonly<{
 }>;
 
 const NO_THREAD_ACCESS_REFUSAL = Object.freeze({ accessRevoked: false, sourceRefused: false });
-const EMPTY_COMPOSER_SNAPSHOT = Object.freeze({ thread: null, mutations: {}, ...NO_THREAD_ACCESS_REFUSAL });
+const EMPTY_COMPOSER_SNAPSHOT: DiscussionComposerSnapshot = Object.freeze({ thread: null, mutations: {}, ...NO_THREAD_ACCESS_REFUSAL });
 
 /** A mounted composer reads its thread and posts. Detail surfaces also need the collection refusal fallback. */
 export function useDiscussionComposerSnapshot(repository: DiscussionRepository, discussionId: string | null, includeAccessState = false): DiscussionComposerSnapshot {

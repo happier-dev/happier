@@ -66,15 +66,15 @@ export function useDiscussionListSearch(input: Readonly<{
             ? [row.anchor.doc.ref.artifactId] : []))] : [], [searching, visible.items, scope.serverId]);
     // Artifact headers already opened for this exact Account/Home are sufficient. No source body read.
     const storage = getStorage();
-    const readDocTitles = useShallow(() => {
+    const selectDocTitles = useShallow((storeState: ReturnType<typeof storage.getState>) => {
         if (docIds.length === 0) return EMPTY_DOC_TITLES;
-        const state = storage.getState();
-        const inScope = areServerAccountScopesEqual(state.profileScope, scope);
+        const inScope = areServerAccountScopesEqual(storeState.profileScope, scope);
         return docIds.map(id => {
-            const artifact = inScope ? state.artifacts[id] : undefined;
+            const artifact = inScope ? storeState.artifacts[id] : undefined;
             return artifact?.isDecrypted === true && !artifact.draft ? artifact.title : null;
         });
     });
+    const readDocTitles = React.useCallback(() => selectDocTitles(storage.getState()), [selectDocTitles, storage]);
     const docTitles = React.useSyncExternalStore(docIds.length ? storage.subscribe : noSearchSubscription, readDocTitles, readDocTitles);
     // The native Task owner reads the authorized Task list once for all requested ids.
     const taskEntries = React.useMemo(() => searching ? visible.items.flatMap(row =>
