@@ -55,14 +55,19 @@ export type RetentionRule = Readonly<{
 const RETENTION_RULE_FACTORIES = Object.freeze({
     sessions: (table?: LimitTable): RetentionRule => retainByAccountTier('sessions', 'sessionRetentionDays', table, policy => {
         const domain = resolveEffectiveRetentionDomains(policy).sessions;
-        return domain.mode === 'delete_inactive' ? domain.inactivityDays : null;
+        return domain.mode === 'keep_forever' ? null : domain.inactivityDays;
     }, ({ days, sessionWhere }) => {
         let afterSessionId: string | undefined;
         return async ({ policy, batchSize, dryRun, maxDeletesPerRulePerRun, now }) => {
+            const { mode } = policy.domains.sessions;
+            if (mode === 'keep_forever') return { id: 'sessions', deleted: 0 };
             const cutoff = new Date(now.getTime() - days * 86_400_000);
             const result = await runSessionRetentionRule({
-                cutoff, batchSize, dryRun: dryRun || (table !== undefined && !isSessionRetentionEnforcing(policy, now)),
+                cutoff, batchSize, mode, dryRun: dryRun || !isSessionRetentionEnforcing(policy, now),
                 afterSessionId, maxDeletesPerRulePerRun, sessionWhere, now,
+                notice: policy.startsAt === undefined ? null : {
+                    mode, startsAt: policy.startsAt, noticeDays: policy.noticeDays!, retentionDays: days,
+                },
             });
             afterSessionId = result.nextSessionId ?? undefined;
             return { id: 'sessions', ...result };

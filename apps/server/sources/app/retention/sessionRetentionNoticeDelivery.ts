@@ -1,0 +1,75 @@
+import { db } from '@/storage/db';
+import type { Tx } from '@/storage/inTx';
+import type { InactiveSessionRetentionPolicy } from './config/retentionPolicyTypes';
+
+export type SessionRetentionNoticeIdentity = Readonly<{
+    mode: InactiveSessionRetentionPolicy['mode'];
+    startsAt: number;
+    noticeDays: number;
+    retentionDays: number;
+}>;
+
+const DAY_MS = 86_400_000;
+const KEY_PREFIX = 'retention.session-notice.v1:';
+
+function noticeKey(accountId: string): string {
+    return `${KEY_PREFIX}${accountId}`;
+}
+
+function policyVersion(identity: SessionRetentionNoticeIdentity): string {
+    return JSON.stringify([identity.mode, identity.startsAt, identity.noticeDays, identity.retentionDays]);
+}
+
+type StoredNotice = Readonly<{ policyVersion: string; firstServedAt: number }>;
+
+function parseNotice(value: string): StoredNotice | null {
+    try {
+        const parsed: unknown = JSON.parse(value);
+        if (typeof parsed !== 'object' || parsed === null) return null;
+        const candidate = parsed as Record<string, unknown>;
+        if (typeof candidate.policyVersion !== 'string' || typeof candidate.firstServedAt !== 'number'
+            || !Number.isSafeInteger(candidate.firstServedAt) || candidate.firstServedAt <= 0) return null;
+        return { policyVersion: candidate.policyVersion, firstServedAt: candidate.firstServedAt };
+    } catch {
+        return null;
+    }
+}
+
+/** A successful notice response starts the Account's window once for this policy version. */
+export async function recordDeliveredSessionRetentionNotice(
+    identity: SessionRetentionNoticeIdentity,
+    accountId: string,
+    servedAt: Date,
+): Promise<void> {
+    const key = noticeKey(accountId);
+    const version = policyVersion(identity);
+    const existing = await db.simpleCache.findUnique({ where: { key }, select: { value: true } });
+    if (existing && parseNotice(existing.value)?.policyVersion === version) return;
+    const value = JSON.stringify({ policyVersion: version, firstServedAt: servedAt.getTime() } satisfies StoredNotice);
+    await db.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
+}
+
+export async function readElapsedSessionRetentionNoticeAccounts(
+    identity: SessionRetentionNoticeIdentity,
+    accountIds: readonly string[],
+    now: Date,
+): Promise<ReadonlySet<string>> {
+    if (accountIds.length === 0) return new Set();
+    const keys = new Map(accountIds.map(id => [noticeKey(id), id]));
+    const rows = await db.simpleCache.findMany({ where: { key: { in: [...keys.keys()] } }, select: { key: true, value: true } });
+    const version = policyVersion(identity);
+    const elapsed = new Set<string>();
+    for (const row of rows) {
+        const stored = parseNotice(row.value);
+        if (stored?.policyVersion === version
+            && now.getTime() >= stored.firstServedAt + identity.noticeDays * DAY_MS) {
+            elapsed.add(keys.get(row.key)!);
+        }
+    }
+    return elapsed;
+}
+
+/** Remove the Account-scoped notice receipt in the Account erasure transaction. */
+export async function eraseSessionRetentionNoticeInTx(tx: Tx, accountId: string): Promise<void> {
+    await tx.simpleCache.deleteMany({ where: { key: noticeKey(accountId) } });
+}

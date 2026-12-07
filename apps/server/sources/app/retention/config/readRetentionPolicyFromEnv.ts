@@ -1,5 +1,6 @@
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { type ServerConfigEntry } from '@happier-dev/protocol/serverConfig/serverConfigEntry';
+import { INACTIVE_SESSION_RETENTION_MODES } from '@happier-dev/protocol/retention/serverRetentionPolicyV2';
 
 import type {
     DeleteOlderThanRetentionPolicy,
@@ -74,13 +75,14 @@ function readAgePolicy(params: {
 }
 
 function readSessionPolicy(params: { env: NodeJS.ProcessEnv; modeKey: string; durationKey: string }): SessionRetentionPolicy {
-    const mode = String(params.env[params.modeKey] ?? '').trim().toLowerCase();
-    if (!mode || mode === 'keep_forever') return KEEP_FOREVER_POLICY;
-    if (mode !== 'delete_inactive') {
-        throw new RetentionPolicyEnvError(params.modeKey, 'invalid', `${params.modeKey} must be keep_forever or delete_inactive`);
+    const value = String(params.env[params.modeKey] ?? '').trim().toLowerCase();
+    if (!value || value === 'keep_forever') return KEEP_FOREVER_POLICY;
+    const mode = INACTIVE_SESSION_RETENTION_MODES.find(candidate => candidate === value);
+    if (!mode) {
+        throw new RetentionPolicyEnvError(params.modeKey, 'invalid', `${params.modeKey} must be one of keep_forever, ${INACTIVE_SESSION_RETENTION_MODES.join(', ')}`);
     }
     return Object.freeze({
-        mode: 'delete_inactive',
+        mode,
         inactivityDays: parsePositiveInt({
             env: params.env,
             key: params.durationKey,
@@ -126,9 +128,16 @@ export function readRetentionPolicyFromEnv(env: NodeJS.ProcessEnv): RetentionPol
  * own by the registry, but a deleting mode also needs its days, so the whole prospective overlay is
  * read once with the strict reader. `null` when it reads; otherwise the first key it refused.
  */
-export function findRetentionPolicyEnvProblem(env: NodeJS.ProcessEnv): Readonly<{ key: string; reason: 'required' | 'invalid' }> | null {
+export function findRetentionPolicyEnvProblem(
+    env: NodeJS.ProcessEnv,
+    startsAtSavedAt?: Date,
+): Readonly<{ key: string; reason: 'required' | 'invalid' }> | null {
     try {
-        readRetentionPolicyFromEnv(env);
+        const policy = readRetentionPolicyFromEnv(env);
+        if (startsAtSavedAt && policy.startsAt !== undefined
+            && policy.startsAt < startsAtSavedAt.getTime() + policy.noticeDays! * 86_400_000) {
+            return { key: CONFIG.HAPPIER_SERVER_RETENTION__STARTS_AT.key, reason: 'invalid' };
+        }
         return null;
     } catch (error) {
         if (error instanceof RetentionPolicyEnvError) return { key: error.key, reason: error.reason };

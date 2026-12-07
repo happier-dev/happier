@@ -1,6 +1,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { activityCache } from '@/app/presence/sessionCache';
+import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
+import { runRetentionSweep } from '@/app/retention/runtime/runRetentionSweep';
+import { recordDeliveredSessionRetentionNotice } from '@/app/retention/sessionRetentionNoticeDelivery';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
@@ -41,9 +44,101 @@ describe('sessionRetentionRule', () => {
             () => db.accountChange.deleteMany(),
             () => db.usageReport.deleteMany(),
             () => db.sessionMessage.deleteMany(),
+            () => db.simpleCache.deleteMany({ where: { key: { startsWith: 'retention.session-notice.v1:' } } }),
             () => db.session.deleteMany(),
             () => db.account.deleteMany(),
         ]);
+    });
+
+    it('waits for the Account notice window, then deletes only eligible unpinned Sessions', async () => {
+        const env = {
+            HAPPIER_SERVER_RETENTION__ENABLED: 'true',
+            HAPPIER_SERVER_RETENTION__DRY_RUN: 'false',
+            HAPPIER_SERVER_RETENTION__SESSIONS__MODE: 'delete_inactive',
+            HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS: '30',
+            HAPPIER_SERVER_RETENTION__STARTS_AT: '2026-07-01T00:00:00.000Z',
+            HAPPIER_SERVER_RETENTION__NOTICE_DAYS: '30',
+        };
+        const policy = readRetentionPolicyFromEnv(env);
+        const activity = new Date('2026-04-01T00:00:00.000Z');
+        await db.account.create({ data: { id: 'owner' } });
+        for (const id of ['noticed', 'pinned']) {
+            await db.session.create({ data: {
+                id, tag: id, accountId: 'owner', metadata: '{}', updatedAt: activity, lastActiveAt: activity,
+            } });
+        }
+        await db.sessionPin.create({ data: { sessionId: 'pinned', accountId: 'owner' } });
+        const identity = { mode: 'delete_inactive' as const, startsAt: Date.parse(env.HAPPIER_SERVER_RETENTION__STARTS_AT),
+            noticeDays: 30, retentionDays: 30 };
+        await recordDeliveredSessionRetentionNotice(identity, 'owner', new Date('2026-07-15T00:00:00.000Z'));
+        await runRetentionSweep({ policy, env, now: new Date('2026-08-13T23:59:59.999Z') });
+        expect(await db.session.count({ where: { id: { in: ['noticed', 'pinned'] } } })).toBe(2);
+
+        await recordDeliveredSessionRetentionNotice(identity, 'owner', new Date('2026-08-13T23:59:59.999Z'));
+        await runRetentionSweep({ policy, env, now: new Date('2026-08-14T00:00:00.000Z') });
+        expect(await db.session.findUnique({ where: { id: 'noticed' } })).toBeNull();
+        expect(await db.session.findUnique({ where: { id: 'pinned' } })).not.toBeNull();
+    });
+
+    it('restarts the window when the retention policy changes', async () => {
+        const env = {
+            HAPPIER_SERVER_RETENTION__ENABLED: 'true', HAPPIER_SERVER_RETENTION__DRY_RUN: 'false',
+            HAPPIER_SERVER_RETENTION__SESSIONS__MODE: 'delete_inactive',
+            HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS: '30',
+            HAPPIER_SERVER_RETENTION__STARTS_AT: '2026-07-01T00:00:00.000Z',
+            HAPPIER_SERVER_RETENTION__NOTICE_DAYS: '30',
+        };
+        await db.account.create({ data: { id: 'owner' } });
+        await db.session.create({ data: {
+            id: 's1', tag: 's1', accountId: 'owner', metadata: '{}',
+            updatedAt: new Date('2026-04-01T00:00:00.000Z'), lastActiveAt: new Date('2026-04-01T00:00:00.000Z'),
+        } });
+        const oldIdentity = { mode: 'delete_inactive' as const, startsAt: Date.parse(env.HAPPIER_SERVER_RETENTION__STARTS_AT),
+            noticeDays: 30, retentionDays: 60 };
+        await recordDeliveredSessionRetentionNotice(oldIdentity, 'owner', new Date('2026-07-01T00:00:00.000Z'));
+        const now = new Date('2026-08-14T00:00:00.000Z');
+        await runRetentionSweep({ policy: readRetentionPolicyFromEnv(env), env, now });
+        expect(await db.session.findUnique({ where: { id: 's1' } })).not.toBeNull();
+        await recordDeliveredSessionRetentionNotice({ ...oldIdentity, retentionDays: 30 }, 'owner', now);
+        await runRetentionSweep({ policy: readRetentionPolicyFromEnv(env), env, now });
+        expect(await db.session.findUnique({ where: { id: 's1' } })).not.toBeNull();
+    });
+
+    it.each([
+        ['unset', undefined],
+        ['already reached', '2026-07-01T00:00:00.000Z'],
+    ])('does not hard-delete inactive sessions without delivered notice when the start is %s', async (_label, startsAt) => {
+        const env = {
+            HAPPIER_SERVER_RETENTION__ENABLED: 'true',
+            HAPPIER_SERVER_RETENTION__SESSIONS__MODE: 'delete_inactive',
+            HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS: '30',
+            HAPPIER_SERVER_RETENTION__STARTS_AT: startsAt,
+        };
+        const policy = readRetentionPolicyFromEnv(env);
+        const now = new Date('2026-07-01T00:00:00.000Z');
+        const activity = new Date('2026-04-01T00:00:00.000Z');
+        await db.account.create({ data: { id: 'owner' } });
+        await db.session.create({
+            data: { id: 's1', tag: 's1', accountId: 'owner', metadata: '{}', updatedAt: activity, lastActiveAt: activity },
+        });
+        await db.session.create({
+            data: {
+                id: 'retained', tag: 'retained', accountId: 'owner', metadata: '{}',
+                currentStorageState: 'machine_only', cloudCopyLeftAt: activity, updatedAt: activity, lastActiveAt: activity,
+            },
+        });
+        await db.sessionMessage.create({
+            data: { sessionId: 's1', seq: 1, content: { t: 'plain', v: { role: 'user', text: 'hello' } } },
+        });
+        if (startsAt) {
+            const beforeStart = new Date(now.getTime() - 1);
+            await runRetentionSweep({ policy, env, now: beforeStart });
+            expect(await db.session.findUnique({ where: { id: 's1' } })).not.toBeNull();
+        }
+        await runRetentionSweep({ policy, env, now });
+        expect(await db.session.findUnique({ where: { id: 's1' } })).not.toBeNull();
+        expect(await db.session.findUnique({ where: { id: 'retained' } })).not.toBeNull();
+        expect(await db.sessionMessage.count({ where: { sessionId: 's1' } })).toBe(1);
     });
 
     it('removes stale cloud content and preserves the Session record', async () => {
@@ -88,9 +183,21 @@ describe('sessionRetentionRule', () => {
                 accountId: 'u2',
             },
         });
+        await db.sessionTurn.create({
+            data: { sessionId: 's1', turnId: 'turn', status: 'completed', startedAt: 1n, updatedAt: 2n, terminalAt: 2n },
+        });
+        await db.publicSessionShare.create({
+            data: { sessionId: 's1', createdByUserId: 'owner', tokenHash: new Uint8Array(32), encryptedDataKey: null },
+        });
 
         const { pruneInactiveSessionsOnce } = await import('./sessionRetentionRule');
+        await recordDeliveredSessionRetentionNotice(
+            { mode: 'remove_cloud_copy', startsAt: 1, noticeDays: 7, retentionDays: 30 },
+            'owner', new Date('2026-01-01T00:00:00.000Z'),
+        );
         const result = await pruneInactiveSessionsOnce({
+            mode: 'remove_cloud_copy',
+            notice: { mode: 'remove_cloud_copy', startsAt: 1, noticeDays: 7, retentionDays: 30 },
             cutoff: new Date('2027-02-01T00:00:00.000Z'),
             batchSize: 10,
             dryRun: false,
@@ -99,6 +206,9 @@ describe('sessionRetentionRule', () => {
         expect(result.deleted).toBe(1);
         expect(await db.session.findUnique({ where: { id: 's1' } })).toMatchObject({ currentStorageState: 'machine_only', cloudCopyLeftAt: expect.any(Date) });
         expect(await db.sessionMessage.count({ where: { sessionId: 's1' } })).toBe(0);
+        expect(await db.sessionTurn.count({ where: { sessionId: 's1' } })).toBe(0);
+        expect(await db.sessionGrant.count({ where: { sessionId: 's1' } })).toBe(0);
+        expect(await db.publicSessionShare.count({ where: { sessionId: 's1' } })).toBe(0);
         expect(await db.usageReport.count({ where: { sessionId: 's1' } })).toBe(0);
         expect(await db.accountChange.findUnique({
             where: {
@@ -132,7 +242,7 @@ describe('sessionRetentionRule', () => {
                 tag: 'retention-active-cache',
                 accountId: 'owner',
                 metadata: '{}',
-                active: true,
+                active: false,
                 lastActiveAt: new Date('2025-01-01T00:00:00.000Z'),
                 updatedAt: new Date('2025-01-01T00:00:00.000Z'),
             },
@@ -142,6 +252,8 @@ describe('sessionRetentionRule', () => {
 
         const { pruneInactiveSessionsOnce } = await import('./sessionRetentionRule');
         const result = await pruneInactiveSessionsOnce({
+            mode: 'delete_inactive',
+            notice: null,
             cutoff: new Date('2027-02-01T00:00:00.000Z'),
             batchSize: 10,
             dryRun: false,
@@ -171,6 +283,8 @@ describe('sessionRetentionRule', () => {
 
         const { pruneInactiveSessionsOnce } = await import('./sessionRetentionRule');
         const result = await pruneInactiveSessionsOnce({
+            mode: 'remove_cloud_copy',
+            notice: null,
             cutoff: new Date('2027-02-01T00:00:00.000Z'),
             batchSize: 10,
             dryRun: false,
@@ -199,6 +313,8 @@ describe('sessionRetentionRule', () => {
 
         const { runSessionRetentionRule } = await import('./sessionRetentionRule');
         const result = await runSessionRetentionRule({
+            mode: 'delete_inactive',
+            notice: null,
             cutoff: new Date('2026-01-01T00:00:00.000Z'),
             batchSize: 1,
             dryRun: true,

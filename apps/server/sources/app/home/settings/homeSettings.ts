@@ -10,6 +10,7 @@ import { acquireAccountChangePublicationLocksInTx, beforeAccountChangePublicatio
 import { recordHomeAdministrationEventInTx, type HomeAdministrationActor } from "@/app/home/audit/homeAdministrationEvents";
 import { homeAuthenticationPolicyConfigValues } from "@/app/home/governance/homeAuthenticationPolicyEnv";
 import { findRetentionPolicyEnvProblem } from "@/app/retention/config/readRetentionPolicyFromEnv";
+import { SESSION_RETENTION_MODE_KEY } from "@/app/retention/config/retentionDomains";
 import { publishHomeGovernanceChangedInTx } from "@/app/home/governance/governanceChanges";
 import { authorizeHomeGovernanceMutationInTx } from "@/app/home/governance/homeCapabilities";
 import { projectHomeGovernancePolicyRow, type HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
@@ -39,6 +40,7 @@ import { refreshAuthDiagnosticsLogsFlag } from "./authDiagnosticsFlag";
  * unreadable ciphertext is reported for that key alone. Writes are compare-and-set on `revision`.
  */
 export const HOME_SETTINGS_ID = "home";
+const RETENTION_POLICY_CONTRACT_VERSION_KEY = "__retentionPolicyContractVersion";
 
 type SealedSecrets = Readonly<Record<string, string>>;
 
@@ -95,7 +97,12 @@ type HomeSettingsRow = Readonly<{ revision: number; values: unknown; encryptedSe
 
 function toRecord(row: HomeSettingsRow | null): HomeSettingsRecord {
     if (!row) return EMPTY_RECORD;
-    return { revision: row.revision, values: readJsonObject(row.values), sealedSecrets: parseSealedSecrets(row.encryptedSecrets) };
+    const values = readJsonObject(row.values);
+    // Home values written before the delivered-notice contract cannot authorize hard deletion.
+    if (values[RETENTION_POLICY_CONTRACT_VERSION_KEY] !== 1 && values[SESSION_RETENTION_MODE_KEY] === "delete_inactive") {
+        values[SESSION_RETENTION_MODE_KEY] = "remove_cloud_copy";
+    }
+    return { revision: row.revision, values, sealedSecrets: parseSealedSecrets(row.encryptedSecrets) };
 }
 
 const ROW_SELECT = { revision: true, values: true, encryptedSecrets: true } as const;
@@ -509,8 +516,11 @@ export async function setHomeSettingsInTx(
     // The retention reader is strict (a deleting mode needs its days): refuse a write that would
     // leave the Home's retention policy unreadable, rather than break every sweep and `/v1/features`.
     if (changes.some((change) => registry[change.key]?.family?.startsWith("retention") === true)) {
-        const problem = findRetentionPolicyEnvProblem(buildHomeConfigEnv(process.env, values, registry));
+        const startsAtSavedAt = changes.some(change => change.key === "HAPPIER_SERVER_RETENTION__STARTS_AT" && change.to !== null)
+            ? new Date() : undefined;
+        const problem = findRetentionPolicyEnvProblem(buildHomeConfigEnv(process.env, values, registry), startsAtSavedAt);
         if (problem) return { status: "invalid", key: problem.key, reason: problem.reason === "required" ? "required" : "invalid_type" };
+        values[RETENTION_POLICY_CONTRACT_VERSION_KEY] = 1;
     }
 
     const data = { values: values as object, encryptedSecrets: encodeSealedSecrets(sealed) };

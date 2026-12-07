@@ -48,6 +48,49 @@ afterEach(async () => {
 });
 
 describe("Home settings owner", () => {
+    it("reads legacy unversioned hard deletion as cloud-copy removal until the owner re-saves it", async () => {
+        const owner = await createAccount("owner");
+        await db.homeSettings.create({ data: { id: "home", revision: 1, values: {
+            HAPPIER_SERVER_RETENTION__SESSIONS__MODE: "delete_inactive",
+            HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS: 30,
+        } } });
+        const legacy = await inTx(tx => readHomeSettingsInTx(tx));
+        expect(legacy.values.HAPPIER_SERVER_RETENTION__SESSIONS__MODE).toBe("remove_cloud_copy");
+        const projected = await inTx(tx => readHomeSettingsProjectionInTx(tx, { actorAccountId: owner }));
+        expect(projected.status).toBe("ok");
+        if (projected.status === "ok") {
+            expect(projected.projection.entries.find(entry => entry.key === "HAPPIER_SERVER_RETENTION__SESSIONS__MODE")?.value)
+                .toBe("remove_cloud_copy");
+        }
+        const saved = await setHomeSettings({ actorAccountId: owner, write: { expectedRevision: 1, values: {
+            HAPPIER_SERVER_RETENTION__SESSIONS__MODE: "delete_inactive",
+        } } });
+        expect(saved).toMatchObject({ status: "applied", projection: { revision: 2 } });
+        const stored = await db.homeSettings.findUniqueOrThrow({ where: { id: "home" } });
+        expect((stored.values as Record<string, unknown>).HAPPIER_SERVER_RETENTION__SESSIONS__MODE).toBe("delete_inactive");
+        expect((stored.values as Record<string, unknown>).__retentionPolicyContractVersion).toBe(1);
+        expect((await inTx(tx => readHomeSettingsInTx(tx))).values.HAPPIER_SERVER_RETENTION__SESSIONS__MODE).toBe("delete_inactive");
+    });
+
+    it("refuses a retention start saved before the full notice window", async () => {
+        const owner = await createAccount("owner");
+        const tooSoon = await setHomeSettings({
+            actorAccountId: owner,
+            write: { expectedRevision: 0, values: {
+                HAPPIER_SERVER_RETENTION__STARTS_AT: new Date(Date.now() + 29 * 86_400_000).toISOString(),
+            } },
+        });
+        expect(tooSoon).toMatchObject({ status: "invalid", key: "HAPPIER_SERVER_RETENTION__STARTS_AT" });
+        expect(await db.homeSettings.findUnique({ where: { id: "home" } })).toBeNull();
+        const valid = await setHomeSettings({
+            actorAccountId: owner,
+            write: { expectedRevision: 0, values: {
+                HAPPIER_SERVER_RETENTION__STARTS_AT: new Date(Date.now() + 31 * 86_400_000).toISOString(),
+            } },
+        });
+        expect(valid).toMatchObject({ status: "applied", projection: { revision: 1 } });
+    });
+
     it("publishes an owner-set Home name to other devices without borrowing the Account Service name", async () => {
         const owner = await createAccount("owner");
         const viewer = await createAccount("admin");

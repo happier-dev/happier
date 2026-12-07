@@ -34,6 +34,7 @@ describe('tool-output retention through the shared sweep', () => {
         }
         const env = {
             HAPPIER_SERVER_RETENTION__ENABLED: 'true',
+            HAPPIER_SERVER_RETENTION__DRY_RUN: 'false',
             HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__MODE: 'delete_older_than',
             HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__DAYS: '30',
             HAPPIER_SERVER_RETENTION__BATCH_SIZE: '1',

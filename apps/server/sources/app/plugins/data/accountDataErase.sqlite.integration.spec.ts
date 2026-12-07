@@ -26,6 +26,7 @@ import {
 } from "@/app/plugins/data/collections/contracts";
 import { buildPluginCollectionIndexValues } from "./collections/mutation";
 import { deleteAccountForErasure } from "./accountDataErase";
+import { recordDeliveredSessionRetentionNotice } from "@/app/retention/sessionRetentionNoticeDelivery";
 import {
     buildPluginAccountStoragePhysicalKey,
     buildPluginDeclarativeSettingsPhysicalKey,
@@ -371,6 +372,18 @@ describe("plugin Account data erasure", () => {
         expect(await count()).toBe(0);
         await inTx(tx => settleHostedUsageBucketInTx(tx, { ...key, reservedDelta: 3, settledDelta: 2 }));
         expect(await count()).toBe(0);
+    });
+
+    it("removes a delivered retention notice when its Account is erased", async () => {
+        const accountId = "erase-with-retention-notice";
+        await createPlainAccount(accountId);
+        await recordDeliveredSessionRetentionNotice({
+            mode: "delete_inactive", startsAt: Date.now() - 86_400_000, noticeDays: 30, retentionDays: 60,
+        }, accountId, new Date());
+        const key = `retention.session-notice.v1:${accountId}`;
+        expect(await db.simpleCache.findUnique({ where: { key } })).not.toBeNull();
+        expect(await deleteAccountForErasure({ accountId })).toEqual({ status: "deleted" });
+        expect(await db.simpleCache.findUnique({ where: { key } })).toBeNull();
     });
 
     it("reports account-not-found through the real Account-first erasure fence", async () => {

@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { vi } from "vitest";
 
 type RouteMethod = "GET" | "POST" | "PATCH" | "DELETE" | "PUT" | "HEAD" | "OPTIONS";
@@ -183,8 +184,10 @@ export function createReplyStub() {
         sent: false,
         statusCode: 200,
         headers: {} as Record<string, string>,
+        raw: new EventEmitter(),
         send: vi.fn((payload: any) => {
             reply.sent = true;
+            reply.raw.emit('finish');
             return payload;
         }),
         code: vi.fn((statusCode: number) => {

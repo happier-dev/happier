@@ -30,7 +30,15 @@ their environment keys, and defaults.
 
 The session rule is intentionally conservative.
 
-When `HAPPIER_SERVER_RETENTION__SESSIONS__MODE=delete_inactive`, the 0.3 server removes the cloud copy of an eligible session. The session stays in the owner's list. A session with an existing external transcript link can open from its originating machine while that machine and the local transcript are available. Shared access ends when the cloud copy is removed. The rule checks that:
+Set `HAPPIER_SERVER_RETENTION__SESSIONS__MODE` to choose what happens to eligible inactive sessions.
+
+- `keep_forever` is the default. The inactivity rule keeps sessions and their content.
+- `delete_inactive` permanently deletes the session and its stored content from the server. The session disappears from the owner's list. This includes eligible rows kept by earlier cloud-copy removal.
+- `remove_cloud_copy` is available in 0.3 and is intended for Happier Cloud. It removes the cloud transcript, turns, and shares, and leaves the session in the owner's list as machine-only. A session with an external transcript link can still open from its originating machine while the machine and local transcript are available.
+
+A stored Home `delete_inactive` setting without a retention policy contract version is read as `remove_cloud_copy`. To enable hard deletion under the new notice contract, save `delete_inactive` again in Home settings; this stamps the version and starts a new notice window.
+
+Cloud-copy removal applies to hosted sessions with a cloud copy. For both finite policies, the rule checks that:
 
 - the session `updatedAt` is older than the configured cutoff
 - the session `lastActiveAt` is older than the configured cutoff
@@ -149,10 +157,10 @@ HAPPIER_SERVER_RETENTION__DRY_RUN=1
   - wall-time budget shared by the complete sweep
   - default: `10000` (10 seconds)
 - `HAPPIER_SERVER_RETENTION__DRY_RUN`
-  - `1` or unset: log what would be deleted without deleting it
-  - `0`: apply eligible deletions
-- `HAPPIER_SERVER_RETENTION__STARTS_AT` is the earliest time the session and subagent rules can remove data in 0.3. Set it to an ISO 8601 timestamp with a timezone.
-- `HAPPIER_SERVER_RETENTION__NOTICE_DAYS` sets how many days before a session leaves it appears in the notice. The default is seven.
+  - `true` (default): preview what the sweep would remove without applying the cleanup
+  - `false`: apply eligible cleanup
+- `HAPPIER_SERVER_RETENTION__STARTS_AT` sets the earliest time for session and subagent retention. If unset, those rules remain preview-only. Use an ISO 8601 timestamp with a timezone.
+- `HAPPIER_SERVER_RETENTION__NOTICE_DAYS` sets the session notice window. The default is 30 days. A session cannot be removed until that window has elapsed since its Account first received the notice for the current policy. An Account that never receives the notice keeps its sessions.
 
 The retention worker reads these values at server startup, runs one sweep immediately, then continues
 on the configured interval. Restart the server after changing retention configuration. Within a
@@ -176,12 +184,7 @@ HAPPIER_SERVER_RETENTION__SESSIONS__MODE=delete_inactive
 HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS=30
 ```
 
-Supported session modes:
-
-- `keep_forever`
-- `delete_inactive`
-
-`HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS` must be a positive integer and is required when the mode is `delete_inactive`.
+`HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS` must be a positive integer for either `delete_inactive` or `remove_cloud_copy`.
 
 ## Age-based domain policy env vars
 
@@ -221,10 +224,10 @@ HAPPIER_SERVER_RETENTION__ACCOUNT_CHANGES__DAYS=30
 Start conservatively:
 
 1. Enable only the rules you actually need.
-2. Preview the sweep with `HAPPIER_SERVER_RETENTION__DRY_RUN=1`. This is the default in 0.3 development.
+2. Set `HAPPIER_SERVER_RETENTION__DRY_RUN=true` to preview the sweep.
 3. Begin with session retention and one or two short-lived operational domains such as auth requests or access logs.
 4. Review the server logs to confirm the expected records would be deleted.
-5. Set `DRY_RUN=0` after the dry-run output matches your intended policy.
+5. Set `STARTS_AT` and then `DRY_RUN=false` after the dry-run output matches your intended policy. Session deletion waits for each Account's notice window.
 
 For many self-hosted setups, a good first production policy is:
 
@@ -261,9 +264,9 @@ Today that information is exposed in:
 - saved server rows
 
 Clients first read the unauthenticated `GET /v2/retention-policy` endpoint. It returns a complete array
-of effective domains. Older servers fall back to `GET /v1/features`, under
+of effective domains, including the cloud-copy removal policy. Clients reading older servers use `GET /v1/features`, under
 `capabilities.server.retention`; that legacy response is explicitly treated as partial because v1
-cannot represent message-level or usage-event policies. This keeps independently upgraded servers
+cannot represent cloud-copy removal, message-level, or usage-event policies. This keeps independently upgraded servers
 parseable by released strict v1 clients.
 
 ## Operational notes

@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import type { InactiveSessionRetentionPolicy } from './config/retentionPolicyTypes';
 
 export type RetentionSessionWhere = Prisma.SessionWhereInput;
 
@@ -10,13 +11,17 @@ export function cloudTranscriptSessionWhere() {
     } satisfies RetentionSessionWhere;
 }
 
-export function retentionEligibleSessionWhere(cutoff: Date, tierWhere?: RetentionSessionWhere): RetentionSessionWhere {
+export function retentionEligibleSessionWhere(
+    cutoff: Date,
+    mode: InactiveSessionRetentionPolicy['mode'],
+    tierWhere?: RetentionSessionWhere,
+): RetentionSessionWhere {
     return {
         active: false,
         updatedAt: { lt: cutoff },
         lastActiveAt: { lt: cutoff },
         sessionPins: { none: {} },
-        ...cloudTranscriptSessionWhere(),
+        ...(mode === 'remove_cloud_copy' ? cloudTranscriptSessionWhere() : {}),
         ...(tierWhere ? { AND: [tierWhere] } : {}),
     };
 }

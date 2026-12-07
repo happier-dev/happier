@@ -6,6 +6,27 @@ import { retentionPolicyToPublicPolicy } from './retentionPolicyToPublicPolicy';
 import { retentionPolicyToCapabilities } from './retentionPolicyToCapabilities';
 
 describe('retention/readRetentionPolicyFromEnv', () => {
+    it('defaults to previewing session retention without a scheduled start', () => {
+        expect(readRetentionPolicyFromEnv({})).toMatchObject({
+            dryRun: true,
+            noticeDays: 30,
+            domains: { sessions: { mode: 'keep_forever' } },
+        });
+        expect(readRetentionPolicyFromEnv({}).startsAt).toBeUndefined();
+        expect(readRetentionPolicyFromEnv({ HAPPIER_SERVER_RETENTION__DRY_RUN: 'true' }).dryRun).toBe(true);
+    });
+
+    it('accepts cloud-copy removal as a distinct finite session policy', () => {
+        const env = {
+            HAPPIER_SERVER_RETENTION__ENABLED: 'true',
+            HAPPIER_SERVER_RETENTION__SESSIONS__MODE: 'remove_cloud_copy',
+        };
+        expect(() => readRetentionPolicyFromEnv(env)).toThrow('HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS');
+        const policy = readRetentionPolicyFromEnv({ ...env, HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS: '30' });
+        expect(policy.domains.sessions).toEqual({ mode: 'remove_cloud_copy', inactivityDays: 30 });
+        expect(retentionPolicyToCapabilities(policy).sessions).toEqual({ mode: 'keep_forever' });
+    });
+
 
     it('exposes operator tool-output retention through the existing public policy', () => {
         const policy = readRetentionPolicyFromEnv({
@@ -73,7 +94,7 @@ describe('retention/readRetentionPolicyFromEnv', () => {
             enabled: false,
             intervalMs: 60 * 60 * 1000,
             batchSize: 500,
-            dryRun: false,
+            dryRun: true,
             maxDeletesPerRulePerRun: 100_000,
             sweepTimeBudgetMs: 10_000,
             maxCandidatesPerRulePerRun: 10_000,
@@ -95,7 +116,7 @@ describe('retention/readRetentionPolicyFromEnv', () => {
             enabled: false,
             intervalMs: 60 * 60 * 1000,
             batchSize: 500,
-            dryRun: false,
+            dryRun: true,
             maxDeletesPerRulePerRun: 100_000,
             sweepTimeBudgetMs: 10_000,
             maxCandidatesPerRulePerRun: 10_000,

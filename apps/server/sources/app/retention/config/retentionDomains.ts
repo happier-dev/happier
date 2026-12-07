@@ -33,12 +33,14 @@ function ageConfig(envName: string, defaultPolicy: RetentionAgePolicy = { mode: 
     };
 }
 
+export const SESSION_RETENTION_MODE_KEY = 'HAPPIER_SERVER_RETENTION__SESSIONS__MODE';
+
 const RETENTION_DOMAIN_DEFINITIONS = Object.freeze({
     sessions: {
         id: 'sessions',
         policyConfig: {
             kind: 'inactive',
-            modeKey: 'HAPPIER_SERVER_RETENTION__SESSIONS__MODE',
+            modeKey: SESSION_RETENTION_MODE_KEY,
             durationKey: 'HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS',
         },
     },

@@ -15,6 +15,7 @@ import { cloudTranscriptSessionWhere, retentionEligibleSessionWhere } from '@/ap
 import { resolveRetentionNoticeRule, RETENTION_DAY_MS } from '@/app/retention/retentionNotice';
 import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCatalog';
 import { db } from '@/storage/db';
+import { recordDeliveredSessionRetentionNotice } from '@/app/retention/sessionRetentionNoticeDelivery';
 
 import type { Fastify } from '../../types';
 import { createV2SessionOwnerRowSelect, mapV2SessionOwnerRow } from '@/app/session/listing/rows';
@@ -33,7 +34,8 @@ const PAGE_QUERY = z.optional(z.object({
 
 async function readNoticeRule(accountId: string, now: Date, env: NodeJS.ProcessEnv) {
     const policy = readRetentionPolicyFromEnv(env);
-    if (!policy.enabled || policy.startsAt === undefined) return null;
+    const { mode } = policy.domains.sessions;
+    if (!policy.enabled || policy.dryRun || mode === 'keep_forever') return null;
     const table = resolveLimitTable(env);
     if (!table.ok) return null;
     const entitlement = await inReadSnapshot(tx => readAccountPlanEntitlementInTx(tx, accountId, table, now));
@@ -42,7 +44,7 @@ async function readNoticeRule(accountId: string, now: Date, env: NodeJS.ProcessE
     const graceEndsAt = resolved.graceEndsAt?.getTime() ?? null;
     const remainingGrace = graceEndsAt === null ? null : graceEndsAt - now.getTime();
     const noticeDays = policy.noticeDays!;
-    return resolveRetentionNoticeRule({
+    const rule = resolveRetentionNoticeRule({
         policy,
         now,
         graceEndsAt: graceEndsAt ?? resolved.previousGraceEndsAt?.getTime(),
@@ -50,6 +52,7 @@ async function readNoticeRule(accountId: string, now: Date, env: NodeJS.ProcessE
             ? table.base.sessionRetentionDays
             : resolved.limits.sessionRetentionDays,
     });
+    return rule && policy.startsAt !== undefined ? { rule, mode, startsAt: policy.startsAt } : null;
 }
 
 function latestActivityMs(updatedAt: Date, lastActiveAt: Date) {
@@ -77,15 +80,16 @@ export function registerSessionLeavingRoutes(app: Fastify) {
     }, async (request, reply) => {
         const now = new Date();
         const userId = request.userId;
-        const rule = await readNoticeRule(request.userId, now, await readRequestHomeEnv(request));
-        if (!rule) return reply.code(404).send({ error: 'Retention notice unavailable' });
+        const notice = await readNoticeRule(request.userId, now, await readRequestHomeEnv(request));
+        if (!notice) return reply.code(404).send({ error: 'Retention notice unavailable' });
+        const { rule, mode, startsAt } = notice;
 
         const { limit = 50, cursor } = request.query ?? {};
         const afterId = cursor ? decodeV2SessionListCursorV1(cursor) : null;
         if (cursor && !afterId) return reply.code(400).send({ error: 'Invalid cursor format' });
 
         const cutoff = new Date(now.getTime() + (rule.noticeDays - rule.retentionDays) * RETENTION_DAY_MS + 1);
-        const where = { accountId: userId, ...retentionEligibleSessionWhere(cutoff) };
+        const where = { accountId: userId, ...retentionEligibleSessionWhere(cutoff, mode) };
         const [totals, rows] = await Promise.all([
             db.session.aggregate({ where, _count: true, _max: { updatedAt: true, lastActiveAt: true } }),
             db.session.findMany({
@@ -97,6 +101,12 @@ export function registerSessionLeavingRoutes(app: Fastify) {
         ]);
         const { updatedAt, lastActiveAt } = totals._max;
         const page = rows.slice(0, limit);
+        reply.raw.once('finish', () => {
+            void recordDeliveredSessionRetentionNotice(
+                { mode, startsAt, noticeDays: rule.noticeDays, retentionDays: rule.retentionDays },
+                userId, new Date(),
+            ).catch(() => request.log.warn('Session retention notice delivery could not be recorded'));
+        });
         return reply.send({
             rule,
             count: totals._count,
@@ -132,7 +142,7 @@ export function registerSessionLeavingRoutes(app: Fastify) {
         },
     }, async (request, reply) => {
         const now = new Date();
-        const rule = await readNoticeRule(request.userId, now, await readRequestHomeEnv(request));
+        const rule = (await readNoticeRule(request.userId, now, await readRequestHomeEnv(request)))?.rule ?? null;
         const windowStartMs = now.getTime() - SUMMARY_WINDOW_DAYS * RETENTION_DAY_MS;
         const olderThan = rule ? new Date(now.getTime() - rule.retentionDays * RETENTION_DAY_MS) : null;
         const rows = await db.session.findMany({

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
+import { recordDeliveredSessionRetentionNotice } from '@/app/retention/sessionRetentionNoticeDelivery';
 import { runRetentionSweep } from '@/app/retention/runtime/runRetentionSweep';
 import { db, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -16,8 +17,9 @@ const tier = (id: string, toolOutputRetentionDays: number) => ({
 });
 const env = {
     HAPPIER_SERVER_RETENTION__ENABLED: 'true',
+    HAPPIER_SERVER_RETENTION__DRY_RUN: 'false',
     HAPPIER_SERVER_RETENTION__STARTS_AT: daysAgo(1).toISOString(),
-    HAPPIER_SERVER_RETENTION__SESSIONS__MODE: 'delete_inactive',
+    HAPPIER_SERVER_RETENTION__SESSIONS__MODE: 'remove_cloud_copy',
     HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS: '60',
     HAPPIER_SERVER_RETENTION__SESSION_SIDECHAIN_MESSAGES__MODE: 'delete_older_than',
     HAPPIER_SERVER_RETENTION__SESSION_SIDECHAIN_MESSAGES__DAYS: '7',
@@ -72,12 +74,21 @@ describe('plan retention through the production sweep', () => {
             currentStorageState: 'hosted', lastActiveAt: daysAgo(100), updatedAt: daysAgo(100),
         } });
         await db.sessionMessage.create({ data: { sessionId: unpinned.id, seq: 1, content } });
+        await recordDeliveredSessionRetentionNotice({
+            mode: 'remove_cloud_copy', startsAt: new Date(env.HAPPIER_SERVER_RETENTION__STARTS_AT).getTime(),
+            noticeDays: 30, retentionDays: 60,
+        }, free.account.id, daysAgo(31));
 
-        const preview = await runRetentionSweep({ policy: readRetentionPolicyFromEnv(env), env, now });
+        const previewEnv = { ...env, HAPPIER_SERVER_RETENTION__DRY_RUN: 'true' };
+        const preview = await runRetentionSweep({ policy: readRetentionPolicyFromEnv(previewEnv), env: previewEnv, now });
         expect(preview.byRule).toMatchObject({ sessions: 1, sessionSidechainMessages: 1, toolOutputs: 4 });
+        expect(await db.session.findUniqueOrThrow({ where: { id: unpinned.id } })).toMatchObject({
+            currentStorageState: 'hosted', cloudCopyLeftAt: null,
+        });
+        expect(await db.sessionMessage.count({ where: { sessionId: unpinned.id } })).toBe(1);
+        expect(await db.sessionMessage.findUnique({ where: { id: sidechain.id } })).not.toBeNull();
         expect(await db.sessionMessage.count({ where: { id: { in: rows.map(row => row.expired.id) }, toolOutputExpiredAfterDays: null } })).toBe(4);
-        const enforcing = { ...env, HAPPIER_SERVER_RETENTION__DRY_RUN: 'false' };
-        const swept = await runRetentionSweep({ policy: readRetentionPolicyFromEnv(enforcing), env: enforcing, now });
+        const swept = await runRetentionSweep({ policy: readRetentionPolicyFromEnv(env), env, now });
         expect(swept.byRule).toMatchObject({ sessions: 1, sessionSidechainMessages: 1, toolOutputs: 4 });
         expect(await db.session.findUniqueOrThrow({ where: { id: unpinned.id } })).toMatchObject({
             currentStorageState: 'machine_only', cloudCopyLeftAt: now,

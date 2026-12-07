@@ -14,6 +14,7 @@ import { eraseAccountSupporterProfileInTx } from '@/app/supporter/supporterPerks
 import { clearAccountPlanAddOnsInTx } from '@/app/plans/accountPlanAddOns';
 import { clearProviderPlanCandidatesInTx } from '@/app/billing/providerPlanCandidates';
 import { eraseBackupVaultForAccount } from '@/app/backupVault/lifecycle';
+import { eraseSessionRetentionNoticeInTx } from '@/app/retention/sessionRetentionNoticeDelivery';
 import { anonymizeAccountDailyCostsInTx } from '@/app/economics/operatorCosts';
 import { clearManagedServerEnrollmentsInTx } from '@/app/plans/accountPlanEntitlement';
 import { readMachineAccessKeySessionBindingsByMachineInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
@@ -1120,6 +1121,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             await clearManagedServerEnrollmentsInTx(publicationTx, deletedAccountId);
             await publicationTx.hostedUsageBucket.deleteMany({ where: { ownerKind: 'account', ownerId: deletedAccountId } });
             await anonymizeAccountDailyCostsInTx(publicationTx, deletedAccountId);
+            await eraseSessionRetentionNoticeInTx(publicationTx, deletedAccountId);
             await publicationTx.simpleCache.deleteMany({ where: { key: pendingKey } });
             await publicationTx.account.delete({ where: { id: deletedAccountId } });
             await refreshTeamCredentialUsageCountersInTx(publicationTx, {
