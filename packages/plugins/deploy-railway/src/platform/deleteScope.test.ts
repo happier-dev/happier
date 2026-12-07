@@ -54,10 +54,12 @@ function withVendor(
   })();
 }
 
-it('offers scope create, Delete preview and Delete to plugin Action callers', () => {
+it('offers scope create, Delete preview and Delete to UI and plugin Action callers', () => {
   for (const scope of ['environment', 'project']) {
     for (const operation of ['create', 'delete-preview', 'delete']) {
-      expect(plugin.manifest.contributes.actions?.find(action => action.id === `${scope}-${operation}`)?.surfaces).toContain('plugin');
+      const surfaces = plugin.manifest.contributes.actions?.find(action => action.id === `${scope}-${operation}`)?.surfaces;
+      expect(surfaces).toContain('plugin');
+      expect(surfaces).toContain('ui');
     }
   }
 });

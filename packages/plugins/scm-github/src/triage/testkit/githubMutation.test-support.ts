@@ -117,6 +117,7 @@ export function previewStatusTransport(options: Readonly<{
     state: 'success', description: 'Preview removed', target_url: null,
   } : null;
   let pullRequestReads = 0;
+  let statusReads = 0;
   const transport = createStubGithubTransport({
     executeAction: async (actionId, input) => {
       const request = input as Readonly<Record<string, unknown>>;
@@ -242,10 +243,11 @@ export function previewStatusTransport(options: Readonly<{
       if (request.method === 'GET' && path === PULL_REQUEST_PATH) {
         if (options.previewReadDenied) return json({ message: 'Forbidden' }, 403);
         pullRequestReads += 1;
-        const headSha = options.advanceHeadAfterRead && pullRequestReads > 1 ? ADVANCED_HEAD : options.headSha;
+        const headSha = options.advanceHeadAfterRead && (pullRequestReads > 1 || statusReads > 0) ? ADVANCED_HEAD : options.headSha;
         return json({ ...pullRequestBody({ state: options.pullRequestState ?? 'closed', ...(headSha ? { headSha } : {}) }), id: Number(options.providerPullRequestId ?? pullRequestId) });
       }
       if (request.method === 'GET' && path === `${REPOSITORY_PATH}/commits/${OBSERVED_HEAD}/statuses`) {
+        statusReads += 1;
         if (options.publicationReadDenied) return json({ message: 'Resource not accessible by integration' }, 403);
         if (options.publicationReadFailure === 'transport') throw new Error('Provider unavailable');
         if (options.publicationReadFailure === 'malformed') return json({ invalid: true });

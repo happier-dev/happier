@@ -301,11 +301,22 @@ async function captureCreated(body: RecordValue, projectId: string, branchId: st
     // A URI already preserves the selected password. Roles-only responses need
     // separately reviewed custody, never an invented connection string.
     if (password !== undefined) rolePassword = { role: input.role, ...await save(password, input.rolePasswordLabel) };
-    for (const name of ['DATABASE_URL', 'DIRECT_URL'] as const) {
-      const value = connections[name];
-      if (value === undefined) continue;
+    const connectionNames = (['DATABASE_URL', 'DIRECT_URL'] as const).filter(name => connections[name] !== undefined);
+    if (connectionNames.length > 0) {
       context.signal.throwIfAborted();
-      refs[name] = await save(value, input.labels[name]);
+      const settled = await Promise.allSettled(connectionNames.map(name => save(connections[name]!, input.labels[name])));
+      let firstError: unknown;
+      let hasError = false;
+      for (let index = 0; index < connectionNames.length; index += 1) {
+        const name = connectionNames[index]!;
+        const outcome = settled[index]!;
+        if (outcome.status === 'fulfilled') refs[name] = outcome.value;
+        else if (!hasError) {
+          hasError = true;
+          firstError = outcome.reason;
+        }
+      }
+      if (hasError) throw firstError;
     }
   } catch (error) {
     code = context.signal.aborted ? 'cancelled' : isPluginError(error) ? error.code : 'plugin_secret_custody_unavailable';

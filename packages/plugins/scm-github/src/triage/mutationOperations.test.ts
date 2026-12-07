@@ -188,6 +188,8 @@ describe('GitHub preview-status registered Action', () => {
     expect(readRecordedJsonBody(sent[0]!)).toHaveProperty('context', expect.stringMatching(/^happier\/preview\/[0-9a-f]+$/u));
     expect(sent[0]!.headers['X-GitHub-Api-Version']).toBe('2026-03-10');
     expect(stub.materializeCount()).toBeGreaterThan(0);
+    const prReads = stub.requests.filter(request => request.method === 'GET' && /\/pulls\/\d+$/u.test(new URL(request.url).pathname));
+    expect(prReads).toHaveLength(1);
   });
 
   it.each([

@@ -218,21 +218,37 @@ async function save(input: Scope & Operands<'connections-save'>, context: Contex
   const migration = candidates.filter(value => value.mode === 'session');
   if (application.length !== 1 || migration.length !== 1) return { status: 'unavailable', code: 'connection_modes_unavailable', resource: target, connections };
   const endpoints = { DATABASE_URL: application[0], DIRECT_URL: migration[0] };
-  for (const name of ['DATABASE_URL', 'DIRECT_URL'] as const) {
-    if (connections[name]) continue;
+  const pendingNames = (['DATABASE_URL', 'DIRECT_URL'] as const).filter(name => !connections[name]);
+  const audience = {
+    ...(input.audience.accountGrants ? { accountGrants: [...input.audience.accountGrants] } : {}),
+    ...(input.audience.teamGrants ? { teamGrants: [...input.audience.teamGrants] } : {}),
+    ...(input.audience.groupGrants ? { groupGrants: [...input.audience.groupGrants] } : {}),
+  };
+  const settled = await Promise.allSettled(pendingNames.map(async name => {
+    const bytes = new TextEncoder().encode(uri(endpoints[name], password));
     try {
-      connections[name] = await context.services.secrets.saveShared(input.id, { label: input.secrets[name].label,
-        bytes: new TextEncoder().encode(uri(endpoints[name], password)), audience: {
-          ...(input.audience.accountGrants ? { accountGrants: [...input.audience.accountGrants] } : {}),
-          ...(input.audience.teamGrants ? { teamGrants: [...input.audience.teamGrants] } : {}),
-          ...(input.audience.groupGrants ? { groupGrants: [...input.audience.groupGrants] } : {}),
-        } }, { signal: context.signal });
-    } catch (error) {
-      // Existing completed refs remain authoritative even if cancellation or
-      // custody/storage failure interrupts the second independent save.
-      return withActionFailureDiagnostic(output(isPluginError(error) ? error.code : context.signal.aborted ? 'operation_cancelled' : 'deployment_unavailable'),
-        { phase: 'deployment.supabase.secret.save', causeKind: 'native_failure', error });
+      return await context.services.secrets!.saveShared(input.id, { label: input.secrets[name].label,
+        bytes, audience }, { signal: context.signal });
+    } finally {
+      bytes.fill(0);
     }
+  }));
+  let firstError: unknown;
+  let hasError = false;
+  for (let index = 0; index < pendingNames.length; index += 1) {
+    const name = pendingNames[index]!;
+    const outcome = settled[index]!;
+    if (outcome.status === 'fulfilled') connections[name] = outcome.value;
+    else if (!hasError) {
+      hasError = true;
+      firstError = outcome.reason;
+    }
+  }
+  if (hasError) {
+    // Existing completed refs remain authoritative even if cancellation or
+    // custody/storage failure interrupts an independent save.
+    return withActionFailureDiagnostic(output(isPluginError(firstError) ? firstError.code : context.signal.aborted ? 'operation_cancelled' : 'deployment_unavailable'),
+      { phase: 'deployment.supabase.secret.save', causeKind: 'native_failure', error: firstError });
   }
   return output();
 }

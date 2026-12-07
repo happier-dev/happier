@@ -865,4 +865,64 @@ describe('activated Neon managed data target', () => {
       expect(await pending).toMatchObject({ status: 'provisioned', providerProjectId: 'project-a', branchId: 'br-a', recovered: true });
     } finally { await h.kit.dispose(); }
   });
+
+  it('saves DATABASE_URL and DIRECT_URL concurrently during project provisioning capture', async () => {
+    const started: string[] = [];
+    const resolvers: Array<() => void> = [];
+    const http = createPluginHttpFixture({ async request(request) {
+      if (request.url.includes('/organizations/')) return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ id: 'org-example', plan: 'launch' })) };
+      if (request.url.includes('/regions?')) return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ regions: [{ region_id: project.region_id, name: 'US East' }] })) };
+      if (request.method === 'POST' && request.url.endsWith('/projects')) {
+        return { status: 201, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+          project,
+          branch: mainBranch,
+          endpoints: [endpoint('ep-1', mainBranch.id)],
+          operations: [],
+          connection_uris: [
+            {
+              connection_uri: 'postgresql://owner:secret@ep-pooler.example.neon.tech/neondb',
+              connection_parameters: { database: 'neondb', role: 'owner', host: 'ep-direct.example.neon.tech', pooler_host: 'ep-pooler.example.neon.tech' },
+            },
+            {
+              connection_uri: 'postgresql://owner:secret@ep-direct.example.neon.tech/neondb',
+              connection_parameters: { database: 'neondb', role: 'owner', host: 'ep-direct.example.neon.tech', pooler_host: 'ep-pooler.example.neon.tech' },
+            },
+          ],
+        })) };
+      }
+      throw new Error(`Unexpected Neon request: ${request.method} ${request.url}`);
+    } });
+    const secrets: SecretsService = {
+      async saveShared(_id, input) {
+        started.push(input.label);
+        await new Promise<void>(resolve => { resolvers.push(resolve); });
+        return { ref: `saved:${input.label}`, resourceRevision: 1 };
+      },
+      async readSavedSecret() { throw new Error('Unexpected secret read'); },
+      async get() { throw new Error('Unexpected secret read'); },
+      async set() { throw new Error('Unexpected secret write'); },
+      async delete() { throw new Error('Unexpected secret deletion'); },
+      async status() { return { state: 'missing', revision: '0' }; },
+    };
+    const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http, secrets } });
+    try {
+      const pending = kit.invokeAction('projects-provision', {
+        ...base, ...createPair, name: 'Concurrent Save', regionId: project.region_id, requestKey: 'concurrent-save',
+      });
+      await new Promise<void>(resolve => setTimeout(resolve, 20));
+      expect(started).toEqual([createPair.labels.DATABASE_URL, createPair.labels.DIRECT_URL]);
+      for (const resolve of resolvers) resolve();
+      const result = await pending;
+      expect(result).toMatchObject({
+        status: 'provisioned',
+        connectionSave: {
+          status: 'complete',
+          connections: {
+            DATABASE_URL: { ref: `saved:${createPair.labels.DATABASE_URL}`, resourceRevision: 1 },
+            DIRECT_URL: { ref: `saved:${createPair.labels.DIRECT_URL}`, resourceRevision: 1 },
+          },
+        },
+      });
+    } finally { await kit.dispose(); }
+  });
 });

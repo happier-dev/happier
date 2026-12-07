@@ -550,4 +550,48 @@ describe('activated Supabase managed data target', () => {
       expect(h.requests.slice(-3).every(request => request.url === 'https://api.supabase.com/v1/projects/parent-ref')).toBe(true);
     } finally { await h.kit.dispose(); }
   });
+
+  it('saves DATABASE_URL and DIRECT_URL concurrently in connections-save', async () => {
+    const started: string[] = [];
+    const resolvers: Array<() => void> = [];
+    const http = createPluginHttpFixture({ async request(request) {
+      if (request.url.endsWith('/config/database/pooler')) {
+        return {
+          status: 200,
+          headers: {},
+          body: new TextEncoder().encode(JSON.stringify([
+            { db_host: 'pooler.supabase.com', db_port: 6543, db_user: 'postgres.ref', db_name: 'postgres', pool_mode: 'transaction' },
+            { db_host: 'direct.supabase.com', db_port: 5432, db_user: 'postgres.ref', db_name: 'postgres', pool_mode: 'session' },
+          ])),
+        };
+      }
+      throw new Error(`Unexpected Supabase request: ${request.method} ${request.url}`);
+    } });
+    const secrets: SecretsService = {
+      async saveShared(_id, input) {
+        started.push(input.label);
+        await new Promise<void>(resolve => { resolvers.push(resolve); });
+        return { ref: `saved:${input.label}`, resourceRevision: 1 };
+      },
+      async readSavedSecret() { return 'private:p@ss/word'; },
+      async get() { throw new Error('Unexpected direct secret read'); },
+      async set() { throw new Error('Unexpected direct secret write'); },
+      async delete() { throw new Error('Unexpected secret deletion'); },
+      async status() { return { state: 'missing', revision: '0' }; },
+    };
+    const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http, secrets } });
+    try {
+      const pending = kit.invokeAction('connections-save', { ...linked, ...pair });
+      await new Promise<void>(resolve => setTimeout(resolve, 20));
+      expect(started).toEqual([pair.secrets.DATABASE_URL.label, pair.secrets.DIRECT_URL.label]);
+      for (const resolve of resolvers) resolve();
+      expect(await pending).toMatchObject({
+        status: 'complete',
+        connections: {
+          DATABASE_URL: { ref: `saved:${pair.secrets.DATABASE_URL.label}`, resourceRevision: 1 },
+          DIRECT_URL: { ref: `saved:${pair.secrets.DIRECT_URL.label}`, resourceRevision: 1 },
+        },
+      });
+    } finally { await kit.dispose(); }
+  });
 });

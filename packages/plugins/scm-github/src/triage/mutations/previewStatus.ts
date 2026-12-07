@@ -108,6 +108,13 @@ export async function publishGithubPullRequestPreviewStatus(input: Publication &
   localRef: GithubTriageEntryLocalRefV1; route: GithubRepositoryRouteV1; templateTargetLinkId: string; pullRequestId: string;
 }>, dependencies: GithubGetDependenciesV1): Promise<GithubPullRequestPreviewStatusResultV1> {
   const repositories = createGithubRepositoryReader({ client: dependencies.client, now: dependencies.now });
+  const context = previewContext(input.templateEnvironmentId, input.templateTargetLinkId);
+  const read = () => readLatestStatus({ ...input, sha: input.expectedHeadSha, context }, dependencies);
+  const before = await read();
+  if (!before.ok) return { kind: 'failed', failure: before.failure };
+  dependencies.signal.throwIfAborted();
+  // D7 owns the provider head fact. Admit its exact value once immediately before the write;
+  // do not re-read deployment authority or invalidate an already admitted publication after sending.
   const current = await readGithubPullRequest(input.localRef, input.route, repositories, dependencies);
   if (current.observation.kind !== 'present' || current.facts === null) return { kind: 'failed',
     failure: current.observation.kind === 'unresolved' ? toTriageFailure(current.observation.failure)
@@ -115,11 +122,6 @@ export async function publishGithubPullRequestPreviewStatus(input: Publication &
   if (current.facts.pullRequestId !== input.pullRequestId) return { kind: 'refused', reason: 'preview_context_changed' };
   if (current.facts.headRevision !== input.expectedHeadSha) return { kind: 'refused', reason: 'head_advanced' };
   if (input.status !== 'removed' && current.facts.state !== 'open') return { kind: 'refused', reason: 'state_changed' };
-  const context = previewContext(input.templateEnvironmentId, input.templateTargetLinkId);
-  const read = () => readLatestStatus({ ...input, sha: input.expectedHeadSha, context }, dependencies);
-  const before = await read();
-  if (!before.ok) return { kind: 'failed', failure: before.failure };
-  dependencies.signal.throwIfAborted();
   const fact = publicationFact(input);
   const matches = (value: Status | null) => matchesStatus(value, input, context);
   const applied = (observed: Status): GithubPullRequestPreviewStatusResultV1 => ({ kind: 'applied', publication: {
@@ -127,12 +129,6 @@ export async function publishGithubPullRequestPreviewStatus(input: Publication &
     targetLinkId: input.targetLinkId, deploymentId: input.deploymentId, expectedHeadSha: input.expectedHeadSha,
     status: input.status, targetUrl: input.targetUrl, context, providerStatusId: observed.id,
   } });
-  // D7 owns the provider head fact. Admit its exact value immediately before the write;
-  // do not re-read deployment authority or invalidate an already admitted publication after sending.
-  const latest = await readGithubPullRequest(input.localRef, input.route, repositories, dependencies);
-  if (latest.facts?.headRevision !== input.expectedHeadSha) return { kind: 'refused', reason: 'head_advanced' };
-  if (latest.facts.pullRequestId !== input.pullRequestId) return { kind: 'refused', reason: 'preview_context_changed' };
-  if (latest.facts.state !== current.facts.state) return { kind: 'refused', reason: 'state_changed' };
   // Explicit retry first observes the current owned fact; a matching status needs no duplicate write.
   if (before.status !== null && matches(before.status)) return applied(before.status);
   const settlement = await settleAtMostOnceProviderWrite<StatusDispatch, Status, TriageSourceFailureV1>({
