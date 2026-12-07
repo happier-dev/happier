@@ -116,6 +116,7 @@ export async function resolveSpawnChildEnvironment(params: {
   const sanitizedAuthEnv = sanitizeEnvVarRecord(authEnv);
 
   let resolvedProfileEnvironment = params.profileEnvironmentVariables;
+  let resolvedProfileId: string | undefined;
   if (params.options.profileId) {
     try {
       if (!params.accountSettings || !params.credentials || !params.options.backendTarget) {
@@ -126,7 +127,11 @@ export async function resolveSpawnChildEnvironment(params: {
         query: params.options.profileId,
         customProfiles: readProfilesFromAccountSettings(params.accountSettings).customProfiles,
       });
-      if (profile.id !== params.options.profileId) throw new Error('The saved session profile is unavailable.');
+      // resolveProfileForBackendTarget matches by id or by display name
+      // (case-insensitive); a name that resolves is accepted, and the
+      // resolved profile id is recorded below so session metadata keeps
+      // the canonical id. Unknown/ambiguous names still fail closed here.
+      resolvedProfileId = profile.id;
       const overlay = await buildProfileEnvOverlay({
         backendTarget: params.options.backendTarget,
         profile,
@@ -165,7 +170,7 @@ export async function resolveSpawnChildEnvironment(params: {
 
   const sessionProfileEnv: Record<string, string> = {};
   if (params.options.profileId !== undefined) {
-    sessionProfileEnv.HAPPIER_SESSION_PROFILE_ID = params.options.profileId;
+    sessionProfileEnv.HAPPIER_SESSION_PROFILE_ID = resolvedProfileId ?? params.options.profileId;
   }
 
   const expandedProfileEnv = expandEnvironmentVariables(
