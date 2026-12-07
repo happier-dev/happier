@@ -718,6 +718,7 @@ it.skipIf(process.platform === 'win32')('bounds docker ps and network ls spawns 
     receipt.deployment.targetLinkId = link.id;
     receipt.content.teardown = {
         reason: 'manual',
+        targetLinkRevision: link.revision,
         machines: [{ machineId: 'machine-a', installationId: 'installation-a' }],
         resources: [{ id: environment.environment.id, kind: 'workload', machineId: 'machine-a', ownership: 'owned', disposition: 'remove' }],
         proofs: [],
@@ -779,6 +780,7 @@ it.skipIf(process.platform === 'win32')('bounds docker ps and network ls spawns 
                 contentHeaderVersion: receipt.deployment.contentHeaderVersion,
                 contentBodyVersion: receipt.deployment.contentBodyVersion },
         });
+        if (job.kind !== 'teardown') throw new Error('Expected teardown child job');
         const outcome = await teardown.executeNative(job, {});
         expect(outcome).toMatchObject({ kind: 'proved' });
         expect(await docker.readContainerIds(identity.projectName)).toEqual([]);
