@@ -186,7 +186,9 @@ export function resolvePublicProfileFieldDependencies(input: PublicProfileLayout
       for (const field of pathDependencies(path) ?? []) used.add(field);
     };
     if (widget.presentation.kind === 'usage') for (const field of usageDependencies(widget.presentation).fields) used.add(field);
-    else {
+    else if (widget.presentation.kind === 'store_published') {
+      // Published Store listings are already public catalog items with no private usage-field dependencies.
+    } else {
       const pending = [widget.presentation.document.root];
       while (pending.length) {
         const node = pending.pop()!;
@@ -276,6 +278,7 @@ function projectAdmittedLayout(layout: PublicProfileLayoutV1,
   policy: PublicProfilePolicyV1): PublicProfileViewV1['layout'] {
   const projectWidget = (widget: Extract<PublicProfileLayoutV1['items'][number], { kind: 'widget' }>) => {
     if (widget.presentation.kind === 'usage') return permittedUsage(widget.presentation, policy) ? widget : null;
+    if (widget.presentation.kind === 'store_published') return widget;
     const root = compileNode(widget.presentation.document.root, safe, policy);
     return root ? { ...widget, presentation: { kind: 'declarative' as const, document: { version: 1 as const, root } } } : null;
   };

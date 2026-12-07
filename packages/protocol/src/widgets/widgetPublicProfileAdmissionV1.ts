@@ -1,5 +1,9 @@
 import type { JsonValue } from '../json/strictJsonValue.js';
-import { readBuiltinUsagePublicPresentationDescriptorV1, BuiltinUsagePublicPresentationV1Schema } from './builtinWidgetDescriptorV1.js';
+import {
+    readBuiltinPublicPresentationDescriptorV1,
+    BuiltinStorePublishedPublicPresentationV1Schema,
+    BuiltinUsagePublicPresentationV1Schema,
+} from './builtinWidgetDescriptorV1.js';
 import type { WidgetInputDescriptorV1 } from './widgetInputAdmissionV1.js';
 import type { WidgetDefinitionRefV1, WidgetInstanceV1, WidgetSurfaceRefV1 } from './widgetInstanceV1.js';
 import { WidgetPublicSnapshotPresentationV1Schema } from './widgetPublicSnapshotV1.js';
@@ -19,7 +23,7 @@ export function isPublicProfileWidgetSurfaceV1(surface: WidgetSurfaceRefV1): boo
 export function projectWidgetPublicProfileDescriptorV1<T extends WidgetInputDescriptorV1>(definition: WidgetDefinitionRefV1, descriptor: T): T | null {
     const builtinId = builtinPublicId(definition, descriptor);
     if (builtinId) {
-        const publicDescriptor = readBuiltinUsagePublicPresentationDescriptorV1(builtinId);
+        const publicDescriptor = readBuiltinPublicPresentationDescriptorV1(builtinId);
         if (!publicDescriptor) return null;
         const schema = publicDescriptor.inputSchema;
         return { ...descriptor, sessionInputPath: undefined, connectedAccountPurposeBindings: undefined,
@@ -66,7 +70,11 @@ export function resolveWidgetPublicProfileInputsV1(instance: WidgetInstanceV1, d
         .some(([path, binding]) => !fields.has(path) || binding.kind !== 'value')) return denied('widget_public_profile_input_forbidden');
     const input = Object.fromEntries(Object.entries(instance.bindings).flatMap(([path, binding]) => binding.kind === 'value' ? [[path, binding.value]] : []));
     const builtinId = builtinPublicId(instance.definition, descriptor);
-    const parsed = builtinId ? BuiltinUsagePublicPresentationV1Schema.safeParse({ kind: 'usage', widgetId: builtinId, inputs: input }) : null;
+    const parsed = builtinId === 'store_published'
+        ? BuiltinStorePublishedPublicPresentationV1Schema.safeParse({ kind: 'store_published', widgetId: 'store_published', inputs: input })
+        : builtinId
+            ? BuiltinUsagePublicPresentationV1Schema.safeParse({ kind: 'usage', widgetId: builtinId, inputs: input })
+            : null;
     if (parsed && !parsed.success) return denied('widget_public_profile_input_forbidden');
     return { status: 'ready' as const, input: parsed?.success ? parsed.data.inputs : input };
 }
@@ -77,6 +85,9 @@ export function resolveWidgetPublicSnapshotPresentationV1(instance: WidgetInstan
     const result = resolveWidgetPublicProfileInputsV1(instance, descriptor, groupBindings);
     if (result.status !== 'ready') return null;
     const builtinId = builtinPublicId(instance.definition, descriptor);
+    if (builtinId === 'store_published') {
+        return BuiltinStorePublishedPublicPresentationV1Schema.parse({ kind: 'store_published', widgetId: 'store_published', inputs: result.input });
+    }
     if (builtinId) return BuiltinUsagePublicPresentationV1Schema.parse({ kind: 'usage', widgetId: builtinId, inputs: result.input });
     const presentation = descriptor.publicPresentation
         ?? (instance.definition.kind === 'inline' ? instance.definition.definition.publicPresentation : undefined);

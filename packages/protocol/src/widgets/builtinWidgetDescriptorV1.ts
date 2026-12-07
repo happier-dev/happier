@@ -43,11 +43,15 @@ export type HomeBuiltinWidgetIdV1 = (typeof HOME_BUILTIN_WIDGET_IDS_V1)[number];
 /** One saved Check, drawn by the Check owners (D32 key flows and every other kind). */
 export const HEALTH_BUILTIN_WIDGET_IDS_V1 = ['service_check'] as const;
 export type HealthBuiltinWidgetIdV1 = (typeof HEALTH_BUILTIN_WIDGET_IDS_V1)[number];
+/** Creator's published Community Store listings, admitted onto public profiles through widgetPublicProfileAdmissionV1. */
+export const STORE_BUILTIN_WIDGET_IDS_V1 = ['store_published'] as const;
+export type StoreBuiltinWidgetIdV1 = (typeof STORE_BUILTIN_WIDGET_IDS_V1)[number];
 export type BuiltinWidgetIdV1 = SessionBuiltinWidgetIdV1 | ProjectBuiltinWidgetIdV1 | UsageBuiltinWidgetIdV1 | MachineBuiltinWidgetIdV1 | HomeBuiltinWidgetIdV1
-    | HealthBuiltinWidgetIdV1;
+    | HealthBuiltinWidgetIdV1 | StoreBuiltinWidgetIdV1;
 /** Saved executable declarations accept only identities owned by this catalog. */
 export const BuiltinWidgetIdV1Schema = z.enum([...SESSION_COMPANION_BUILTIN_ITEM_IDS, ...PROJECT_BUILTIN_WIDGET_IDS_V1,
-    ...USAGE_BUILTIN_WIDGET_IDS_V1, ...MACHINE_BUILTIN_WIDGET_IDS_V1, ...HOME_BUILTIN_WIDGET_IDS_V1, ...HEALTH_BUILTIN_WIDGET_IDS_V1]);
+    ...USAGE_BUILTIN_WIDGET_IDS_V1, ...MACHINE_BUILTIN_WIDGET_IDS_V1, ...HOME_BUILTIN_WIDGET_IDS_V1, ...HEALTH_BUILTIN_WIDGET_IDS_V1,
+    ...STORE_BUILTIN_WIDGET_IDS_V1]);
 
 /** Copied public presentation declarations, not a second catalog or disclosure-policy owner. */
 function usagePublicPresentation(id: UsageBuiltinWidgetIdV1) {
@@ -86,6 +90,18 @@ export const BuiltinUsagePublicPresentationV1Schema = lazyDefinition(() => z.uni
     return declaration ? [declaration] : [];
 })));
 export type BuiltinUsagePublicPresentationV1 = z.infer<typeof BuiltinUsagePublicPresentationV1Schema>;
+/** Closed public presentation for the creator's Published in Store widget (no private inputs). */
+export const BuiltinStorePublishedPublicPresentationV1Schema = lazyDefinition(() => z.strictObject({
+    kind: z.literal('store_published'),
+    widgetId: z.literal('store_published'),
+    inputs: z.strictObject({}),
+}));
+export type BuiltinStorePublishedPublicPresentationV1 = z.infer<typeof BuiltinStorePublishedPublicPresentationV1Schema>;
+export const BuiltinPublicPresentationV1Schema = lazyDefinition(() => z.union([
+    BuiltinUsagePublicPresentationV1Schema,
+    BuiltinStorePublishedPublicPresentationV1Schema,
+]));
+export type BuiltinPublicPresentationV1 = z.infer<typeof BuiltinPublicPresentationV1Schema>;
 
 /**
  * Missing default Overview only: render without writing, then retain the whole layout on its first edit.
@@ -170,6 +186,7 @@ const nativeMetadata = {
     machine_cleanup_suggestion: { title: 'Suggestion', titleKey: 'machines.widgets.machine_cleanup_suggestion', descriptionKey: 'machines.widgets.body.purpose.machine_cleanup_suggestion', icon: 'sparkle' },
     your_home: { title: 'Your Home', titleKey: 'homeWidgets.yourHomeTitle', descriptionKey: 'homeWidgets.yourHomeDescription', icon: 'house' },
     service_check: { title: 'Check', titleKey: 'projects.deployments.monitoring.widgetTitle', descriptionKey: 'projects.deployments.monitoring.widgetDescription', icon: 'pulse' },
+    store_published: { title: 'Published in Store', titleKey: 'capabilities.store.publishedInStore', icon: 'storefront' },
 } as const;
 
 /** Gallery/default block titles and input schemas use the same declaration that admits the copy. */
@@ -179,6 +196,18 @@ export function readBuiltinUsagePublicPresentationDescriptorV1(widgetId: string)
     return id && declaration ? { ...nativeMetadata[id], widgetId: id,
         inputSchema: PluginJsonSchemaV2Schema.parse(zodSchemaToJsonSchemaObject(declaration.shape.inputs, { target: 'draft-7' })),
     } : null;
+}
+
+/** Canonical public-profile presentation descriptor for all admitted built-in widgets (Usage + Published in Store). */
+export function readBuiltinPublicPresentationDescriptorV1(widgetId: string) {
+    if (widgetId === 'store_published') {
+        return {
+            ...nativeMetadata.store_published,
+            widgetId: 'store_published' as const,
+            inputSchema: PluginJsonSchemaV2Schema.parse(zodSchemaToJsonSchemaObject(z.strictObject({}), { target: 'draft-7' })),
+        };
+    }
+    return readBuiltinUsagePublicPresentationDescriptorV1(widgetId);
 }
 
 const inputs: InputHints = { fields: [{ path: 'session', title: 'Session', prompt: 'Which session?', description: 'The session it shows; it reads that session where it runs.', widget: 'select', inputType: { hostType: 'session' }, required: true, optionsSourceId: 'sessions' }] };
@@ -349,6 +378,10 @@ export const BUILTIN_WIDGET_DESCRIPTORS_V1 = lazyDefinition(() => Object.freeze(
     ...serviceCheckInputs, ...nativeMetadata[id], definition: { kind: 'builtin' as const, id },
     // A glance at one Check (state, latest value, recent bars): a card, never a page-wide block.
     sizeDeclaration: { sizes: ['small', 'medium', 'wide'], defaultSize: 'medium' } satisfies WidgetSizeDeclarationV1,
+    key: `builtin:${id}`, target: 'app', homeDefault: 'available', availability: 'available',
+})), ...STORE_BUILTIN_WIDGET_IDS_V1.map((id): NativeDescriptor => Object.freeze({
+    ...nativeMetadata[id], definition: { kind: 'builtin' as const, id },
+    sizeDeclaration: { sizes: ['medium', 'wide', 'full'], defaultSize: 'full' } satisfies WidgetSizeDeclarationV1,
     key: `builtin:${id}`, target: 'app', homeDefault: 'available', availability: 'available',
 }))]));
 export type BuiltinWidgetDescriptorV1 = NativeDescriptor;

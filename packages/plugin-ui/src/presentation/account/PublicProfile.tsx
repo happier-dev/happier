@@ -605,7 +605,9 @@ function PublicProfileBlock(
   const body = props.widget.presentation.kind === 'usage'
     ? props.usage ? <PublicProfileUsageBody presentation={props.widget.presentation} models={props.usageModels} records={props.usageRecords}
       host={props.usage} width={props.coldWidthPx} figures={figures} testID={`${props.testID}-usage-${props.widget.id}`} /> : null
-    : props.projection.renderDeclarative(props.widget.presentation.document.root, theme, props.labels.inert);
+    : props.widget.presentation.kind === 'store_published'
+      ? null
+      : props.projection.renderDeclarative(props.widget.presentation.document.root, theme, props.labels.inert);
   const shownBody = onlyYou ? <>
     <View style={styles.quieted}>{body}</View>
     {props.owner?.renderHiddenNote?.(props.widget.id)}

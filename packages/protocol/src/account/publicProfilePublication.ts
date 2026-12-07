@@ -5,7 +5,7 @@ import { ScmCredentialFreeRepositorySelectorV1Schema } from '../scm/repositoryCl
 import { WidgetSnapshotDocumentV1Schema } from '../sessions/board/declarative/snapshot.js';
 import { WidgetGridSizeV1Schema, WidgetGroupWidthV1Schema } from '../widgets/widgetPresentationV1.js';
 import { PublicProfileLayoutV1Schema } from '../widgets/widgetPublicSnapshotV1.js';
-import { BuiltinUsagePublicPresentationV1Schema } from '../widgets/builtinWidgetDescriptorV1.js';
+import { BuiltinPublicPresentationV1Schema } from '../widgets/builtinWidgetDescriptorV1.js';
 import { WidgetInstanceV1Schema } from '../widgets/widgetInstanceV1.js';
 import { PublicProfileAtmosphereV1Schema, PublicProfilePreparedAtmosphereV1Schema } from './publicProfileAtmosphere.js';
 import { PublicProfileIdentityV1Schema, PublicProfileLinkV1Schema,
@@ -40,7 +40,7 @@ const id = z.string().check(z.minLength(1));
 const frameStyle = z.enum(['card', 'plain']);
 export const PublicProfileViewWidgetV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('widget'), id,
   size: WidgetGridSizeV1Schema, frameStyle, title: WidgetInstanceV1Schema.shape.displayName,
-  presentation: z.union([z.strictObject({ kind: z.literal('declarative'), document: WidgetSnapshotDocumentV1Schema }), BuiltinUsagePublicPresentationV1Schema]),
+  presentation: z.union([z.strictObject({ kind: z.literal('declarative'), document: WidgetSnapshotDocumentV1Schema }), BuiltinPublicPresentationV1Schema]),
 }));
 export const PublicProfileViewLayoutV1Schema = lazyZodSchema(() => z.strictObject({ v: z.literal(1),
   items: z.array(z.discriminatedUnion('kind', [PublicProfileViewWidgetV1Schema,
