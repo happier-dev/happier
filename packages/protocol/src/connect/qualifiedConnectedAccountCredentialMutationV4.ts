@@ -61,6 +61,22 @@ export const QualifiedConnectedAccountCredentialMutationV4Schema = lazyZodSchema
   QualifiedConnectedAccountCredentialUpdateV4Schema,
 ]));
 
+/** Only the selected Account re-seal uses the released ciphertext as its first revision fence. */
+export const QualifiedConnectedAccountCredentialResealV4Schema = lazyZodSchema(() => z.strictObject({
+  ref: QualifiedConnectedAccountCredentialMutationCommonV4Shape.ref,
+  authenticationModeId: ModeIdZodSchema,
+  content: StoredJsonContentEnvelopeSchema,
+  metadata: QualifiedConnectedAccountCredentialMetadataV4Schema,
+  expectedCredentialRevision: z.null(),
+  expectedConfigurationRevision: z.nullable(RevisionSchema),
+  expectedLegacyCiphertext: z.string().check(z.minLength(1)),
+}));
+
+export const QualifiedConnectedAccountCredentialWriteV4Schema = lazyZodSchema(() => z.union([
+  QualifiedConnectedAccountCredentialMutationV4Schema,
+  QualifiedConnectedAccountCredentialResealV4Schema,
+]));
+
 export const QualifiedConnectedAccountCredentialMutationSuccessV4Schema =
   lazyZodSchema(() => z.strictObject({
     success: z.literal(true),

@@ -145,6 +145,7 @@ export {
   QualifiedConnectedAccountCredentialCreateV4Schema,
   QualifiedConnectedAccountCredentialUpdateV4Schema,
   QualifiedConnectedAccountCredentialMutationV4Schema,
+  QualifiedConnectedAccountCredentialWriteV4Schema,
   QualifiedConnectedAccountCredentialMutationSuccessV4Schema,
 } from './qualifiedConnectedAccountCredentialMutationV4.js';
 

@@ -1,3 +1,4 @@
+import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { type ConnectedAccountDirectExportProjectionV1, ConnectedAccountDirectExportProjectionV1Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { randomBytes } from "node:crypto";
 import { humanizeConnectedServiceIdentity, resolveConnectedAccountPrimaryNameV1 } from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
@@ -480,6 +481,7 @@ export type QualifiedCredentialCreateMutationParams =
     QualifiedCredentialMutationCommonParams & Readonly<{
         expectedCredentialRevision: null;
         expectedConfigurationRevision?: never;
+        expectedLegacyCiphertext?: never;
         initialConfiguration?: Readonly<{
             expectedConfigurationRevision: null;
             replacementContentEnvelope: StoredJsonContentEnvelope;
@@ -490,12 +492,21 @@ export type QualifiedCredentialUpdateMutationParams =
     QualifiedCredentialMutationCommonParams & Readonly<{
         expectedCredentialRevision: string;
         expectedConfigurationRevision: string | null;
+        expectedLegacyCiphertext?: never;
         initialConfiguration?: never;
     }>;
 
+type QualifiedCredentialResealMutationParams = QualifiedCredentialMutationCommonParams & Readonly<{
+    expectedCredentialRevision: null;
+    expectedConfigurationRevision: string | null;
+    expectedLegacyCiphertext: string;
+    initialConfiguration?: never;
+}>;
+
 export type QualifiedCredentialMutationParams =
     | QualifiedCredentialCreateMutationParams
-    | QualifiedCredentialUpdateMutationParams;
+    | QualifiedCredentialUpdateMutationParams
+    | QualifiedCredentialResealMutationParams;
 
 export type PreparedQualifiedConnectedServiceCredentialCreate = Readonly<{
     params: QualifiedCredentialCreateMutationParams;
@@ -864,7 +875,8 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
     accountEncryptionTransitionMode?: "plain" | "e2ee",
 ): Promise<QualifiedConnectedServiceCredentialMutationResult> {
     const recheckAdmission = await acquireAccountCredentialSourceTeamAdmissionInTx(tx, { accountId: params.accountId, intent: 'exclusive' });
-    if (params.expectedCredentialRevision === null) {
+    const resealingLegacy = params.expectedLegacyCiphertext !== undefined;
+    if (params.expectedCredentialRevision === null && !resealingLegacy) {
         if (params.expectedConfigurationRevision !== undefined) {
             throw new Error(
                 "A qualified Connected Account credential create cannot fence an existing configuration",
@@ -885,6 +897,10 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
     const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, 'exclusive');
     if (fence.status !== 'ready') return { status: 'storage_mode_mismatch' };
     const accountMode = accountEncryptionTransitionMode ?? fence.account.currentness.encryptionMode;
+    if (resealingLegacy && (!pqcWriterActivationEnabled || accountEncryptionTransitionMode
+        || accountMode !== 'e2ee' || fence.account.accountScopedWriteV2At === null)) {
+        return { status: 'revision_required' };
+    }
     if (!isEnvelopeModeCompatible(accountMode, params.content)
         || (
             params.initialConfiguration
@@ -904,14 +920,22 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
     }
 
     const current = await readCurrentByQualifiedRef(tx, params.accountId, params.ref);
-    const currentCredentialRevision = current
-        ? resolveQualifiedConnectedAccountCredentialRevision({
-            rowId: current.id,
-            metadata: current.metadata,
-        })
+    const currentProjection = current
+        ? resolveQualifiedConnectedAccountStoredMetadata({ rowId: current.id, metadata: current.metadata })
         : null;
+    const currentCredentialRevision = currentProjection?.credentialRevision ?? null;
     const currentConfigurationRevision = current?.configurationRevision ?? null;
-    if (current && currentCredentialRevision === null) {
+    if (resealingLegacy) {
+        const previous = current && (currentProjection?.format === 'legacy_v2' || currentProjection?.format === 'legacy_v3')
+            ? decodeQualifiedConnectedServiceCredentialRowContent({
+                accountId: params.accountId, ref: params.ref, row: current, isV4: false,
+            })
+            : null;
+        if (previous?.t !== 'encrypted' || previous.c !== params.expectedLegacyCiphertext) {
+            return { status: 'superseded', reason: 'credential_revision_mismatch',
+                credentialRevision: currentCredentialRevision, configurationRevision: currentConfigurationRevision };
+        }
+    } else if (current && currentCredentialRevision === null) {
         return { status: "revision_required" };
     }
     if (
@@ -938,7 +962,7 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
             configurationRevision: currentConfigurationRevision,
         };
     }
-    if (params.expectedCredentialRevision !== null
+    if ((params.expectedCredentialRevision !== null || resealingLegacy)
         && params.expectedConfigurationRevision !== currentConfigurationRevision) {
         return {
             status: "superseded",
@@ -965,12 +989,6 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
             };
         }
     }
-    const currentProjection = current
-        ? resolveQualifiedConnectedAccountStoredMetadata({
-            rowId: current.id,
-            metadata: current.metadata,
-        })
-        : null;
     // One record per key (F2): once a credential's key is held by Saved Secret
     // records, no writer (Action edit, daemon reconnect, promotion) may swap or
     // drop that set; the new key rotates the held record. Omitting the set
@@ -984,7 +1002,7 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
     const metadataSettlement =
         settleQualifiedConnectedAccountCredentialMetadata({
             current: currentProjection?.presentation,
-            incoming: params.metadata,
+            incoming: resealingLegacy && currentProjection ? currentProjection.presentation : params.metadata,
             allowProviderIdentityChange:
                 params.reconnect?.allowProviderIdentityChange === true,
             preserveAuthenticationProvenance: params.refreshLeaseOwnerId !== undefined,
@@ -994,7 +1012,7 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
     }
 
     const effectivePreparedCreate = !current
-        && params.expectedCredentialRevision === null
+        && params.expectedCredentialRevision === null && !resealingLegacy
         ? preparedCreate ?? prepareQualifiedConnectedAccountCredentialCreate({
             accountId: params.accountId,
             ref: params.ref,
@@ -1239,6 +1257,13 @@ function canonicalizeQualifiedCredentialMutation(
             ? { legacyExpiresAt: params.legacyExpiresAt }
             : {}),
     };
+    if (params.expectedLegacyCiphertext !== undefined) {
+        return {
+            ...canonicalBase, expectedCredentialRevision: null,
+            expectedConfigurationRevision: params.expectedConfigurationRevision,
+            expectedLegacyCiphertext: params.expectedLegacyCiphertext,
+        };
+    }
     return params.expectedCredentialRevision === null
         ? {
             ...canonicalBase,
@@ -1286,7 +1311,7 @@ export async function prepareQualifiedConnectedServiceCredentialCreate(
         return { status: "authentication_mode_mismatch" };
     }
     const canonicalParams = canonicalizeQualifiedCredentialMutation(params);
-    if (canonicalParams.expectedCredentialRevision !== null) {
+    if (canonicalParams.expectedCredentialRevision !== null || canonicalParams.expectedLegacyCiphertext !== undefined) {
         throw new Error(
             "Qualified Connected Account create preparation requires null credential CAS",
         );
@@ -1434,7 +1459,7 @@ export async function mutateQualifiedConnectedServiceCredential(
     ) {
         return { status: "authentication_mode_mismatch" };
     }
-    if (params.expectedCredentialRevision === null) {
+    if (params.expectedCredentialRevision === null && params.expectedLegacyCiphertext === undefined) {
         const preparation =
             await prepareQualifiedConnectedServiceCredentialCreate(params);
         if (preparation.status === "storage_mode_mismatch") {
@@ -2199,7 +2224,8 @@ function withQualifiedCredentialHealthForStoredFormat(params: Readonly<{
     }
     if (isConnectedServiceCredentialMetadataV3(params.metadata)) {
         return withCredentialHealth(
-            normalizeConnectedServiceCredentialMetadataV3(params.metadata),
+            { ...normalizeConnectedServiceCredentialMetadataV3(params.metadata),
+                ...(params.assignedCredentialRevision ? { credentialRevision: params.assignedCredentialRevision } : {}) },
             params.health,
         );
     }
@@ -2253,7 +2279,7 @@ async function readQualifiedCredentialHealthMutationInTx(
     }
     const assigningRevision = canonical.expectedCredentialRevision === null
         && projection.revisionSemantics === "legacy_unfenced";
-    if (assigningRevision && (projection.format !== "legacy_v2" || current.authenticationModeId === null
+    if (assigningRevision && ((!pqcWriterActivationEnabled || (projection.format !== "legacy_v2" && projection.format !== "legacy_v3"))
         || accountModeResult.accountMode !== "e2ee" || !accountModeResult.accountScopedWriteV2At
         || canonical.health.status !== "needs_reauth" || !canonical.health.reconnectRequired)) {
         return { status: "revision_required" };

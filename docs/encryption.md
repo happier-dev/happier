@@ -3244,13 +3244,16 @@ credential revisions still match and the stored ciphertext uses the current
 domain framing. It publishes one completion fact on the Account witness.
 After recovery rotation, the selected job borrows the admitted current root
 and reads the existing authenticated recovery history only when a selected
-value cannot be opened with current material. A credential that cannot be
-upgraded stays intact and outstanding for the existing Reconnect action. The
-health mutation compares the credential and configuration revisions. A released
-encrypted credential with no revision can receive its first revision in that
-mutation when the stored ciphertext and configuration basis match on an Account
-that has switched to v2 writes. The mutation preserves the credential ciphertext
-and provider identity. Ordinary KV opens preserve the observed revision.
+value cannot be opened with current material. On its first pass, the job
+replaces an openable released credential and assigns its first revision in one
+mutation. The Home compares the exact predecessor ciphertext and configuration
+basis under the Account write fence. A credential that cannot be upgraded
+keeps its ciphertext and provider identity. The job records Reconnect through
+the existing health mutation before reporting the remaining work. For a released
+credential with no revision, that health mutation also checks the exact stored
+ciphertext and assigns the first revision. The writer activation switch and the
+Account's v2 write policy must both be active. Ordinary KV opens preserve the
+observed revision.
 
 CLI Account-scoped crypto takes current and predecessor material from stored
 custody through one resolver. A rotated recovery key derives the current root.

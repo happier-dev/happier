@@ -31,7 +31,8 @@ export async function runSelectedAccountReseal(
         for (const root of history?.predecessorContentRoots ?? []) root.fill(0);
     };
     try {
-        await withActionAccountRequestSignal(account, undefined, async signal => {
+        await withActionAccountRequestSignal(account, undefined, async operationSignal => {
+            const signal = operationSignal ?? new AbortController().signal;
             const { credentials } = account;
             if (!isLegacyAuthCredentials(credentials) || credentials.custody === 'historical') return;
             const currentness = await account.readBorrowedAccountEncryptionCurrentness(signal);
@@ -78,6 +79,45 @@ export async function runSelectedAccountReseal(
                 headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json' },
                 body: JSON.stringify(body),
             });
+            const persistence = createUiConnectedAccountCredentialPersistence(account, signal);
+            const revisions: AccountScopedResealCompletionRequest['credentials'] = [];
+            let credentialUnreadable = false;
+            for (const ref of refs) {
+                const outcome = await persistence.reconcileCredentialMutation(ref, async credential => {
+                    if (credential === null || credential.content.t === 'plain') return { status: 'absent' } as const;
+                    const basis = { ref, expectedConfigurationRevision: credential.configurationRevision };
+                    const fence = credential.revisionSemantics === 'legacy_unfenced'
+                        ? { expectedCredentialRevision: null, expectedLegacyCiphertext: credential.content.c }
+                        : { expectedCredentialRevision: credential.credentialRevision };
+                    const current = openConnectedServiceCredentialCiphertext({ material: policy.material, ciphertext: credential.content.c });
+                    if (current?.format === 'account_scoped_v2' && credential.revisionSemantics === 'revisioned'
+                        && credential.authenticationModeId !== null) {
+                        return { status: 'current', revision: credential.credentialRevision } as const;
+                    }
+                    const previous = current || credential.authenticationModeId === null ? null : await readHistory();
+                    const opened = current ?? (previous && openAccountScopedPredecessorCiphertext({
+                        kind: 'connected_service_credential', ciphertext: credential.content.c,
+                    }, previous));
+                    if (!opened || credential.authenticationModeId === null) {
+                        if (credential.revisionSemantics === 'legacy_unfenced'
+                            || credential.health?.status !== 'needs_reauth' || !credential.health.reconnectRequired) {
+                            await persistence.mutateCredentialHealth({ ...basis, ...fence,
+                                health: { ...credential.health, v: 1, status: 'needs_reauth', reconnectRequired: true },
+                            });
+                        }
+                        return { status: 'unreadable' } as const;
+                    }
+                    const applied = await persistence.mutateCredential({
+                        ...basis, ...fence, authenticationModeId: credential.authenticationModeId,
+                        metadata: credential.metadata,
+                        content: { t: 'encrypted', c: sealConnectedServiceCredentialCiphertext({ ...policy, payload: opened.value }) },
+                    });
+                    return { status: 'current', revision: applied.credentialRevision } as const;
+                });
+                if (outcome.status === 'current') revisions.push({ ref, revision: outcome.revision });
+                if (outcome.status === 'unreadable') credentialUnreadable = true;
+            }
+
             const remoteAlerts = createRemoteAlertPolicyWriteback({ request, credentials });
             const settingsVersion = await writeAccountSettingsV2FromSnapshot({
                 request, credentials, baseline: await fetchSettingsV2Content({ request, credentials }),
@@ -96,48 +136,6 @@ export async function runSelectedAccountReseal(
                 },
             });
             if (settingsVersion === null) throw new Error('account_scoped_reseal_settings_conflict');
-
-            const persistence = createUiConnectedAccountCredentialPersistence(account, signal);
-            const revisions: AccountScopedResealCompletionRequest['credentials'] = [];
-            let credentialUnreadable = false;
-            for (const ref of refs) {
-                const outcome = await persistence.reconcileCredentialMutation(ref, async credential => {
-                    if (credential === null || credential.content.t === 'plain') return { status: 'absent' } as const;
-                    const health = { ...credential.health, v: 1 as const, status: 'needs_reauth' as const, reconnectRequired: true };
-                    const basis = { ref, expectedConfigurationRevision: credential.configurationRevision };
-                    if (credential.revisionSemantics === 'legacy_unfenced') {
-                        await persistence.mutateCredentialHealth({ ...basis, health,
-                            expectedCredentialRevision: null, expectedLegacyCiphertext: credential.content.c,
-                        });
-                        return { status: 'unreadable' } as const;
-                    }
-                    const current = openConnectedServiceCredentialCiphertext({ material: policy.material, ciphertext: credential.content.c });
-                    if (current?.format === 'account_scoped_v2') {
-                        return { status: 'current', revision: credential.credentialRevision } as const;
-                    }
-                    const previous = current ? null : await readHistory();
-                    const opened = current ?? (previous && openAccountScopedPredecessorCiphertext({
-                        kind: 'connected_service_credential', ciphertext: credential.content.c,
-                    }, previous));
-                    if (!opened || credential.authenticationModeId === null) {
-                        if (!opened && fingerprint && !previous) throw new Error('account_scoped_reseal_history_unavailable');
-                        if (credential.health?.status !== 'needs_reauth' || !credential.health.reconnectRequired) {
-                            await persistence.mutateCredentialHealth({ ...basis, health,
-                                expectedCredentialRevision: credential.credentialRevision,
-                            });
-                        }
-                        return { status: 'unreadable' } as const;
-                    }
-                    const applied = await persistence.mutateCredential({
-                        ...basis, authenticationModeId: credential.authenticationModeId,
-                        expectedCredentialRevision: credential.credentialRevision, metadata: credential.metadata,
-                        content: { t: 'encrypted', c: sealConnectedServiceCredentialCiphertext({ ...policy, payload: opened.value }) },
-                    });
-                    return { status: 'current', revision: applied.credentialRevision } as const;
-                });
-                if (outcome.status === 'current') revisions.push({ ref, revision: outcome.revision });
-                if (outcome.status === 'unreadable') credentialUnreadable = true;
-            }
 
             if (credentialUnreadable) throw new Error('account_scoped_reseal_credential_unreadable');
 

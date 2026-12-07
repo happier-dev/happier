@@ -1,6 +1,6 @@
 import { createConnectedAccountCredentialSettlement, parseConnectedAccountConfigurationRecordContent } from '@happier-dev/cli-common/connectedAccounts';
 import { QualifiedConnectedAccountCredentialMutationSuccessV4Schema,
-    QualifiedConnectedAccountConfigurationPatchV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema,
+    QualifiedConnectedAccountConfigurationPatchV4Schema, QualifiedConnectedAccountCredentialWriteV4Schema,
     type QualifiedConnectedAccountCredentialHealthPatchV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -45,7 +45,7 @@ export function createUiConnectedAccountCredentialPersistence(account: LazyActio
         if (Object.keys(parsed.secretRefs).length) throw new Error('connected_account_configuration_invalid');
         return parsed;
     };
-    const mutateCredential = async (mutation: ReturnType<typeof QualifiedConnectedAccountCredentialMutationV4Schema.parse>) => {
+    const mutateCredential = async (mutation: ReturnType<typeof QualifiedConnectedAccountCredentialWriteV4Schema.parse>) => {
         const response = await request('/v4/connect/qualified/credential', 'POST', mutation);
         if (!response.ok) await throwConnectedServiceApiError(response);
         return QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(await response.json());

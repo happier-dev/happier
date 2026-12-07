@@ -4,7 +4,7 @@ import { ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_HTTP_HEADER, ACCOUNT_SETTINGS_REMO
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { QualifiedConnectedAccountCredentialHealthPatchV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { QualifiedConnectedAccountCredentialHealthPatchV4Schema, QualifiedConnectedAccountCredentialWriteV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { openAccountScopedBlobCiphertext, resolveAccountContentSecretKey, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
 import { Encryption } from '@/sync/encryption/encryption';
@@ -78,9 +78,14 @@ it.each([
     { predecessorFormat: 'released raw Settings', unreadableCredential: false },
     { predecessorFormat: 'outgoing C2', unreadableCredential: true },
     { predecessorFormat: 'outgoing C2', unreadableCredential: true, legacyUnfenced: true },
+    { predecessorFormat: 'outgoing C2', unreadableCredential: false, legacyUnfenced: true },
+    { predecessorFormat: 'current C2', unreadableCredential: true, missingHistory: true },
+    { predecessorFormat: 'outgoing C2', unreadableCredential: true, legacyUnfenced: true, missingMode: true },
 ] as const)('resumes selected re-seal for $predecessorFormat (unreadable credential: $unreadableCredential)', async scenario => {
     const { predecessorFormat, unreadableCredential } = scenario;
     const legacyUnfenced = 'legacyUnfenced' in scenario;
+    const missingHistory = 'missingHistory' in scenario;
+    const authenticationModeId = 'missingMode' in scenario ? null : 'manual';
     const original = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
     const outgoing = { type: 'legacy', secret: original, contentRoot: deriveAccountContentRootV2(original) } as const;
     const secret = new Uint8Array(32).fill(19);
@@ -95,7 +100,7 @@ it.each([
     const ciphertext = predecessorFormat === 'released raw Settings'
         ? 'ogECAwQFBgcICQoLDA0ODxAREhMUFRYXpaOeso2+fVt2pYSto8FEj4v2/XsrX5YZV2jWDQRTUAs='
         : sealAccountScopedBlobCiphertext({
-            kind: 'account_settings', material: outgoing, payload: document, ...writePolicy,
+            kind: 'account_settings', material: missingHistory ? current : outgoing, payload: document, ...writePolicy,
             randomBytes: length => new Uint8Array(length).fill(23),
         });
     const ref = { service: { pluginId: 'happier', localId: 'mcp-sign-in' }, accountId: 'credential-a' };
@@ -118,6 +123,7 @@ it.each([
             readSelected: async borrowedRoot => {
                 trace.push('history');
                 expect(borrowedRoot).toEqual(root);
+                if (missingHistory) return null;
                 return { legacyContentKey: resolveAccountContentSecretKey(outgoing),
                     predecessorContentRoots: [outgoing.contentRoot.slice()], legacySecretboxKey: original.slice() };
             },
@@ -154,15 +160,16 @@ it.each([
                 if (init?.method !== 'POST') {
                     trace.push('credential-read');
                     return Response.json(QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
-                        ref, authenticationModeId: 'manual',
+                        ref, authenticationModeId,
                         revisionSemantics: legacyUnfenced ? 'legacy_unfenced' : 'revisioned',
                         credentialRevision: legacyUnfenced ? null : previousRevision,
                         configurationRevision: null, content: { t: 'encrypted', c: credentialCiphertext }, metadata: { scopes: [] },
                     }));
                 }
                 trace.push('credential-replace');
-                const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse(JSON.parse(String(init.body)));
-                expect(mutation).toMatchObject({ ref, expectedCredentialRevision: previousRevision,
+                const mutation = JSON.parse(String(init.body)) as ReturnType<typeof QualifiedConnectedAccountCredentialWriteV4Schema.parse>;
+                expect(mutation).toMatchObject({ ref, expectedCredentialRevision: legacyUnfenced ? null : previousRevision,
+                    ...(legacyUnfenced ? { expectedLegacyCiphertext: credentialCiphertext } : {}),
                     authenticationModeId: 'manual', metadata: { scopes: [] } });
                 if (mutation.content.t !== 'encrypted') throw new Error('Expected encrypted credential');
                 expect(openAccountScopedBlobCiphertext({ kind: 'connected_service_credential', material: current, ciphertext: mutation.content.c }))
@@ -190,10 +197,14 @@ it.each([
         const attempt = runSelectedAccountReseal({ serverId: homes.homes.target!.id, accountId }, [ref], encryption);
         if (unreadableCredential) {
             await expect(attempt).rejects.toThrow('account_scoped_reseal_credential_unreadable');
-            expect(trace).toEqual(['read', 'history', 'replace', 'credential-read', 'credential-reconnect']);
+            expect(trace).toEqual(missingHistory
+                ? ['credential-read', 'history', 'credential-reconnect', 'read']
+                : authenticationModeId === null
+                    ? ['credential-read', 'credential-reconnect', 'read', 'history', 'replace']
+                    : ['credential-read', 'history', 'credential-reconnect', 'read', 'replace']);
         } else {
             await attempt;
-            expect(trace).toEqual(['read', 'history', 'replace', 'credential-read', 'credential-replace', 'complete']);
+            expect(trace).toEqual(['credential-read', 'history', 'credential-replace', 'read', 'replace', 'complete']);
         }
     } finally {
         encryption.retireAccountMaterial();
