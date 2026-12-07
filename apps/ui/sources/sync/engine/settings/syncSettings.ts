@@ -167,16 +167,16 @@ export function requireOneShotAccountSettingsMutationApplied<T>(
     result: OneShotAccountSettingsMutationResult<T>,
 ): Extract<OneShotAccountSettingsMutationResult<T>, Readonly<{ status: 'applied' }>> {
     if (result.status === 'applied') return result;
+    const code = result.status === 'conflict'
+        ? 'account_settings_mutation_conflict'
+        : result.status === 'invalid'
+            ? 'account_settings_mutation_invalid'
+            : 'account_settings_mutation_outcome_unknown';
     throw Object.assign(
-        new Error(`Account Settings mutation did not settle: ${result.status}`),
-        {
-            code: result.status === 'conflict'
-                ? 'account_settings_mutation_conflict'
-                : result.status === 'invalid'
-                    ? 'account_settings_mutation_invalid'
-                    : 'account_settings_mutation_outcome_unknown',
-            result,
-        },
+        new Error(`Account Settings mutation did not settle: ${result.status}`, {
+            cause: { ok: false, errorCode: code, error: code },
+        }),
+        { code, result },
     );
 }
 

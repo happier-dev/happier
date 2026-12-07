@@ -5,6 +5,7 @@ import { useSettingActionWriter } from '@/components/settings/catalog/useSetting
 import { presentActionTurnedOffNoticeIfOff } from '@/sync/ops/actions/actionTurnedOffNotice';
 import { requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { Modal } from '@/modal';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { EXTERNAL_SESSIONS_SETTINGS } from './externalSessionsSettings';
 
@@ -22,7 +23,7 @@ export function useRestartFollowSetting(confirmedEnabled: boolean) {
         const mutation = { desired: enabled, completion: Promise.resolve() };
         active.current = mutation;
         mutation.completion = (async () => {
-            let failed = false;
+            let failureMessage: string | null = null;
             try {
                 let attempted = enabled;
                 for (;;) {
@@ -34,14 +35,16 @@ export function useRestartFollowSetting(confirmedEnabled: boolean) {
                     if (mutation.desired === attempted) return;
                     attempted = mutation.desired;
                 }
-            } catch {
-                failed = write.isCurrent(EXTERNAL_SESSIONS_SETTINGS.settings.keepFollowingAfterRestart);
+            } catch (error) {
+                if (write.isCurrent(EXTERNAL_SESSIONS_SETTINGS.settings.keepFollowingAfterRestart)) {
+                    failureMessage = resolveActionExecutionErrorMessage(error, t('externalSessions.settingsRestoreUpdateFailed'), { closedCodesOnly: true });
+                }
             } finally {
                 active.current = null;
                 setDesired(null);
             }
             // The switch already shows the saved value when the alert says the change failed.
-            if (failed) await Modal.alertAsync(t('common.error'), t('externalSessions.settingsRestoreUpdateFailed'));
+            if (failureMessage) await Modal.alertAsync(t('common.error'), failureMessage);
         })();
         return mutation.completion;
     }, [write]);

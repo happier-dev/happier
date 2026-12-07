@@ -51,6 +51,7 @@ import { createSessionBoardDetailsTab } from "@/components/sessions/panes/detail
 import { isSessionBoardVisibleInDetails } from "@/components/sessions/board/sessionBoardDetailsVisibility";
 import { useSessionExecutionRunsSupported } from "@/hooks/server/useSessionExecutionRunsSupported";
 import { Modal } from "@/modal";
+import { resolveActionExecutionErrorMessage } from "@/sync/ops/actions/resolveActionExecutionFailureMessage";
 import { COMPOSER_SETTLED_APPROVAL_PRESENTATIONS, TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS } from "@/components/tools/shell/approvals/transcriptSettledApprovalPresentations";
 import { useWorkspaceRefs, storage, useStorage, useEnabledAutomationsCountForSession, useComposerApprovalArtifactsForSession, useEndpointConnectivity, useIsDataReady, useLocalSetting, useTranscriptApprovalArtifactsForSession, useSessionPendingMessages, useSessionSelector, useSessionTranscriptCommittedPresence, useSessionTranscriptIds, useSessionVisibleReadSeq, useServerScopedMachineLabel, useSetting, useSyncError } from "@/sync/domains/state/storage";
 import type { SessionRouteHydrationState } from "@/sync/domains/session/sessionRouteHydrationState";
@@ -2410,14 +2411,14 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
                 }
                 if (!result.ok) {
                     if (!finishControlSwitchAttempt(attemptId)) return;
-                    Modal.alert(t('common.error'), t('errors.failedToSwitchControl'));
+                    Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(result, t('errors.failedToSwitchControl'), { closedCodesOnly: true }));
                     return;
                 }
                 finishControlSwitchAttempt(attemptId);
-            } catch {
+            } catch (error) {
                 if (!finishControlSwitchAttempt(attemptId)) return;
                 if (cancellation.signal.aborted) return;
-                Modal.alert(t('common.error'), t('errors.failedToSwitchControl'));
+                Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(error, t('errors.failedToSwitchControl'), { closedCodesOnly: true }));
             } finally {
                 cancellation.dispose();
                 if (controlSwitchCallerRef.current === caller) controlSwitchCallerRef.current = null;

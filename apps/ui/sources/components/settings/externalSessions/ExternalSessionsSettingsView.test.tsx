@@ -1054,7 +1054,7 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         const confirmed = rejectLatest ? true : latest;
         await waitForHomeGovernance(() => expect(toggle().props.value).toBe(confirmed));
         expect(effectBoundary.accountSettings.externalSessionsSettingsV1).toMatchObject({ keepPassivelyFollowingAfterRestart: confirmed });
-        if (rejectLatest) expect(modalMock.spies.alertAsync).toHaveBeenCalledExactlyOnceWith('common.error', 'externalSessions.settingsRestoreUpdateFailed');
+        if (rejectLatest) expect(modalMock.spies.alertAsync).toHaveBeenCalledExactlyOnceWith('common.error', 'errors.tryAgain');
         await flushHookEffects();
         expect(settingsPosts).toHaveBeenCalledTimes(latest ? 1 : 2);
         await screen.unmount();
@@ -1128,7 +1128,7 @@ describe('ExternalSessionsSettingsView passive shell', () => {
 
         await waitForHomeGovernance(() => expect(modalMock.spies.alertAsync).toHaveBeenCalledWith(
             'common.error',
-            'externalSessions.settingsRestoreUpdateFailed',
+            'errors.tryAgain',
         ));
         expect(screen.findRow('settings-external-sessions-restore-item')?.props.disabled).not.toBe(true);
         const recoveredToggle = screen.findRow('settings-external-sessions-restore-item')
@@ -1161,7 +1161,7 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         await act(async () => { toggle().props.onValueChange(true); });
         await waitForHomeGovernance(() => expect(modalMock.spies.alertAsync).toHaveBeenCalledWith(
             'common.error',
-            'externalSessions.settingsRestoreUpdateFailed',
+            'errors.tryAgain',
         ));
         // The alert says the change failed, so the switch behind it already shows what is saved.
         await waitForHomeGovernance(() => expect(toggle().props.value).toBe(false));

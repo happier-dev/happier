@@ -520,6 +520,21 @@ describe('SessionView (control switch timeout)', () => {
     expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'errors.failedToSwitchControl');
   });
 
+  it('explains why the Account refused switching remote control', async () => {
+    const screen = await renderSessionView();
+    await act(async () => shellStorage.setState({ settings: { ...shellStorage.getState().settings,
+      actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'session.control.switch': { disabledSurfaces: ['ui'] } } }),
+    } }));
+    await act(async () => getChatListProps().onRequestSwitchToRemote());
+
+    await vi.waitFor(() => expect(modalAlertSpy).toHaveBeenCalledWith(
+      'common.error', 'actionConfirmations.turnedOffUnnamedMessage',
+    ));
+    expect(getChatListProps().controlSwitchTo).toBeNull();
+    expect(switchReply).not.toHaveBeenCalled();
+    await screen.unmount();
+  });
+
   it('cancels a retained hidden Session observation and permits switching again when presented', async () => {
     vi.stubEnv('EXPO_PUBLIC_HAPPIER_CONTROL_SWITCH_UI_TIMEOUT_MS', '0');
     let release: (() => void) | undefined;
