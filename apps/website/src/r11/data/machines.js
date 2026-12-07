@@ -875,7 +875,7 @@ export default {
       id: 'lazy-start',
       eyebrow: 'CLOUD SANDBOXES ON DEMAND',
       title: 'A cloud sandbox costs nothing until you press Send',
-      lede: 'Picking a cloud sandbox reserves nothing while you write. Press Send and it is created, set up and handed your project, ready for the agent; archive the session and it is deleted.',
+      lede: 'Picking a cloud sandbox reserves nothing while you write. Choose a repository and branch in Code, then press Send: Happier creates the sandbox, prepares a separate worktree and runs the preset’s setup. Archive the session to delete the sandbox.',
       html: lazyStartHTML(),
       mount: mountLazyStart,
     },
@@ -967,7 +967,7 @@ export default {
           label: 'Project files & modes',
           icon: 'folder',
           title: 'Choose how your files reach the sandbox: copy once, Git clone or sync',
-          text: 'Set how files reach the sandbox once on a preset, then change it for one session or workflow from the line under the composer. A kept sandbox holds on to the agent’s earlier edits between turns until you ask to replace them.',
+          text: 'Choose a saved Project, repository and branch in Code when starting a session on a cloud Machine. A connected GitHub account or Home or Team App installation can supply the repository; Copy once carries a local folder when you need its uncommitted edits. Presets still set the default file mode for recurring work.',
           pic: {
             ...FILESPLACE_OPEN,
             alt: 'Preset Project files mode picker with Copy once, Git clone, and opt-in sync options.',

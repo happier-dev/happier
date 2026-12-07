@@ -16751,6 +16751,15 @@ Team workload authority uses the Team's grant, independently of any member's
 personal Machine grant. Pools retain their separate ownership and audience
 contract.
 
+For retained native repository clones in 0.3 development, a bound Machine
+report may carry a signed, keyed resource-identity commitment. Home compares
+that non-content proof only within the same controller and provider to refuse
+reuse when two requester rows name one underlying resource; the native resource
+ID stays with the controller. An older or mixed-version report without the
+commitment cannot authorize retained-clone reuse until the resource is rebound.
+It can still use a fresh Session checkout. A new report that omits the proof
+clears any earlier commitment for that row.
+
 Guest publication and recipient-envelope work follow the same controller
 ancestry. Permission does not supply encrypted key material: an E2EE guest still
 requires its own current recipient envelope, and a plain Account is not given

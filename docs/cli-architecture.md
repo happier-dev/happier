@@ -1591,6 +1591,25 @@ These internal development-source contracts do not establish that agent-free
 Project Open is available; its accepted-ref, setup and client integration are
 separate required parts of that flow.
 
+For Session Code on a managed cloud target, the authored Git choice carries an
+explicit hosting repository and branch. Project Open prepares the checkout on
+the admitted target, without requiring the requester's original Machine to be
+online. The native Machine owner supplies a retained repository root only for a
+requester-owned resource whose identity is safe to reuse; older opaque resource
+reports use a fresh Session clone until rebound. The SCM Git owner fetches a
+verified retained clone and creates a separate worktree for each Session by
+default. A finite repository-presence result can prefer a machine within a pool
+tier, but does not authorize checkout or credentials. A selected Home or Team
+GitHub App repository stays bound to its exact installation and repository IDs;
+the server grants a repository-restricted token through the credential-free
+target Git transport, never through the guest environment.
+
+Archiving a managed sandbox Session wakes its daemon to reopen the exact guest
+target. The SCM owner removes only that Session's clean worktree after current
+Session and Project use is excluded, and retains its branch. Dirty, occupied or
+uncertain checkouts stay in place. Ordinary Machine checkouts without managed
+sandbox identity keep their existing SCM retention behavior.
+
 In 0.3 development, Project Open target admission uses
 `server/serverProfiles.ts#isServerProfileHomeIdentity` to relate a daemon's local
 profile id to the caller's qualified Home identity. An alternate identity requires
