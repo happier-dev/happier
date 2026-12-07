@@ -5,6 +5,7 @@ import { basename, isAbsolute, join, relative } from 'node:path';
 import { writeAtomicJsonFile } from '@happier-dev/plugin-sdk/fs';
 
 const GEMINI_CHAT_SESSION_FILE_HEAD_BYTES = 16_384;
+const SCAN_CONCURRENCY_LIMIT = 16;
 
 export type GeminiChatSessionFileMatch = Readonly<{
   filePath: string;
@@ -27,6 +28,11 @@ function readRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
     : null;
+}
+
+function isOutsideRoot(root: string, candidate: string): boolean {
+  const child = relative(root, candidate);
+  return child === '..' || child.startsWith('../') || child.startsWith('..\\') || isAbsolute(child);
 }
 
 export function resolveGeminiDirForEnv(env: Readonly<Record<string, string | undefined>>): string {
@@ -67,32 +73,52 @@ export async function listGeminiChatSessionFiles(geminiDir: string, signal?: Abo
     if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return [];
     throw error;
   });
-  const files: GeminiChatSessionFileMatch[] = [];
-  for (const project of projects) {
-    signal?.throwIfAborted();
-    if (!project.isDirectory()) continue;
-    const chats = join(tmpDir, project.name, 'chats');
-    const entries = await readdir(chats, { withFileTypes: true }).catch((error: unknown) => {
-      if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return [];
-      throw error;
-    });
-    for (const entry of entries) {
+  const projectDirs = projects.filter(project => project.isDirectory());
+  const perProject = new Array<GeminiChatSessionFileMatch[]>(projectDirs.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(SCAN_CONCURRENCY_LIMIT, projectDirs.length);
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    while (nextIndex < projectDirs.length) {
       signal?.throwIfAborted();
-      if (!entry.isFile() || !isGeminiChatSessionFileName(entry.name)) continue;
-      const filePath = await realpath(join(chats, entry.name));
-      const child = relative(tmpDir, filePath);
-      if (child === '..' || child.startsWith('../') || child.startsWith('..\\') || isAbsolute(child)) {
+      const idx = nextIndex++;
+      const project = projectDirs[idx]!;
+      const chats = join(tmpDir, project.name, 'chats');
+      const entries = await readdir(chats, { withFileTypes: true }).catch((error: unknown) => {
+        if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') return [];
+        throw error;
+      });
+      const matched: string[] = [];
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i]!;
+        if (!entry.isSymbolicLink() && entry.isFile() && isGeminiChatSessionFileName(entry.name)) {
+          matched.push(entry.name);
+        }
+      }
+      if (matched.length === 0) {
+        perProject[idx] = [];
+        continue;
+      }
+      signal?.throwIfAborted();
+      const canonicalChats = await realpath(chats);
+      if (isOutsideRoot(tmpDir, canonicalChats)) {
         throw new Error('Gemini session file is outside the native history root');
       }
-      files.push({ filePath, projectSlug: project.name });
+      perProject[idx] = matched.map(name => ({ filePath: join(canonicalChats, name), projectSlug: project.name }));
     }
+  }));
+  const files: GeminiChatSessionFileMatch[] = [];
+  for (let i = 0; i < perProject.length; i += 1) {
+    const batch = perProject[i];
+    if (batch) for (let j = 0; j < batch.length; j += 1) files.push(batch[j]!);
   }
   return files.sort((a, b) => a.filePath < b.filePath ? -1 : a.filePath > b.filePath ? 1 : 0);
 }
 
 export function geminiChatSessionFileNameMatchesSessionId(fileName: string, sessionId: string): boolean {
+  if (!isGeminiChatSessionFileName(fileName)) return false;
   const shortId = sessionId.slice(0, 8);
-  return isGeminiChatSessionFileName(fileName) && fileName.endsWith(`-${shortId}.jsonl`);
+  const stem = fileName.replace(/\.jsonl?$/i, '');
+  return stem.endsWith(`-${shortId}`);
 }
 
 export async function readGeminiChatSessionFileSessionId(filePath: string): Promise<string | null> {
@@ -100,7 +126,7 @@ export async function readGeminiChatSessionFileSessionId(filePath: string): Prom
   try {
     const handle = await open(filePath, 'r');
     try {
-      const buffer = Buffer.alloc(GEMINI_CHAT_SESSION_FILE_HEAD_BYTES);
+      const buffer = Buffer.allocUnsafe(GEMINI_CHAT_SESSION_FILE_HEAD_BYTES);
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
       head = buffer.subarray(0, bytesRead).toString('utf8');
     } finally {
@@ -112,10 +138,16 @@ export async function readGeminiChatSessionFileSessionId(filePath: string): Prom
   const firstLine = head.split('\n', 1)[0]?.trim();
   if (!firstLine) return null;
   try {
-    return asNonEmptyString(readRecord(JSON.parse(firstLine))?.sessionId);
+    const parsed = readRecord(JSON.parse(firstLine));
+    if (parsed) return asNonEmptyString(parsed.sessionId);
   } catch {
-    return null;
+    // Legacy pretty-printed or large single-line .json may not complete on line 1
+    if (filePath.toLowerCase().endsWith('.json') && !/"(?:schemaVersion|version)"\s*:/.test(head)) {
+      const match = head.match(/"sessionId"\s*:\s*"([^"\\]+)"/);
+      if (match?.[1]) return asNonEmptyString(match[1]);
+    }
   }
+  return null;
 }
 
 export async function findGeminiChatSessionFile(params: Readonly<{

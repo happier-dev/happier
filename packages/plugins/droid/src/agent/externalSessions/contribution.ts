@@ -1,15 +1,42 @@
-import { createExternalSessionContentSearchControl, ExternalSessionContentSearchYield, searchExternalSessionContent,
+import { stat } from 'node:fs/promises';
+import { createExternalSessionContentSearchControl, ExternalSessionContentSearchYield,
+  prefilterExternalSessionContentPaths, searchExternalSessionContent,
   type ExternalSessionContentSearchPageProgress } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { getAgentExternalSessionsInvocationFailure, createAgentExternalSessionsProducerOverflowFailure,
   type AgentExternalSessionCandidate, type AgentExternalSessionsContribution, type AgentExternalSessionsInvocationBounds,
   type AgentExternalSessionsResult, type AgentExternalSessionsListCandidatesResult, type AgentExternalSessionSource,
   type AgentExternalSessionsTranscriptPage, type AgentExternalSessionsReadAfterTranscriptResult,
+  type AgentExternalSessionTranscriptItem,
 } from '@happier-dev/plugin-sdk/sessions/external';
-import { authorizeDroidFile, DroidReadError, droidInventory, resolveDroidSource, type DroidSource } from './source.js';
-import { decode, digest, encode, index, readDroidTranscript, record, type DroidTranscript } from './transcript.js';
+import { authorizeDroidFile, DroidReadError, droidInventory, resolveCanonicalDroidRoots,
+  resolveDroidSource, type DroidSource } from './source.js';
+import { decode, digest, encode, fileIdentityFromStat, index, readDroidSessionHeader,
+  readDroidTranscript, readDroidTranscriptDelta, record, type DroidSessionHeader, type DroidTranscript } from './transcript.js';
+
+const CONCURRENCY_LIMIT = 16;
 
 function ok<T>(value: T): AgentExternalSessionsResult<T> { return { ok: true, value }; }
 function byteLength(value: unknown): number { return Buffer.byteLength(JSON.stringify(value)); }
+
+async function mapBounded<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, idx: number) => Promise<R>,
+  signal: AbortSignal,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const workers = Math.min(limit, items.length);
+  await Promise.all(Array.from({ length: workers }, async () => {
+    while (next < items.length) {
+      signal.throwIfAborted();
+      const idx = next++;
+      results[idx] = await fn(items[idx]!, idx);
+    }
+  }));
+  return results;
+}
+
 async function guard<T>(request: AgentExternalSessionsInvocationBounds, operation: () => Promise<AgentExternalSessionsResult<T>>): Promise<AgentExternalSessionsResult<T>> {
   const stopped = getAgentExternalSessionsInvocationFailure(request);
   if (stopped) return stopped;
@@ -23,6 +50,7 @@ async function guard<T>(request: AgentExternalSessionsInvocationBounds, operatio
     return { ok: false, code: 'source_unreachable', message: 'Droid native session storage is unreadable.', retryable: true };
   }
 }
+
 type SearchCursor = {
   v: 1; root: string; query: string; target: string; after: string; partial: boolean; supported: number; unsupported: number;
   pending?: { file: string; digest: string; progress: ExternalSessionContentSearchPageProgress };
@@ -55,56 +83,180 @@ function readSearchCursor(raw: string | undefined, root: string, query: string, 
   }
   return cursor;
 }
-type TranscriptCursor = { v: 1; file: string; session: string; identity: string; size: number; digest: string; count: number; selection: string; position: number; direction: string };
-function selection(snapshot: DroidTranscript, count: number): string { return digest(JSON.stringify(snapshot.items.slice(0, count).map(item => item.id))); }
-function transcriptCursor(file: string, snapshot: DroidTranscript, position: number, direction: string, count = snapshot.items.length): TranscriptCursor {
-  return { v: 1, file, session: snapshot.sessionId, identity: snapshot.identity, size: snapshot.bytes.length,
-    digest: snapshot.digest, count, selection: selection(snapshot, count), position, direction };
+
+type TranscriptCursor = {
+  v: 1; file: string; session: string; identity: string;
+  size: number; digest: string; count: number; selection: string; position: number; direction: string;
+  // Fast-path idle & incremental append metadata
+  mtimeNs?: string; ctimeNs?: string; partial?: boolean; atEnd?: boolean;
+  leafId?: string | null;
+  headWitnessDigest?: string; tailWitnessOffset?: number; tailWitnessDigest?: string;
+  // Baseline prefix anchor carried across consecutive incremental appends
+  baseSize?: number; baseDigest?: string; baseCount?: number; baseSelection?: string;
+  lastItemId?: string;
+};
+
+function selection(items: readonly AgentExternalSessionTranscriptItem[], count: number): string {
+  const ids = new Array<string>(count);
+  for (let i = 0; i < count; i += 1) ids[i] = items[i]!.id;
+  return digest(JSON.stringify(ids));
 }
-function readTranscriptCursor(raw: string, file: string, snapshot: DroidTranscript): TranscriptCursor {
+
+function transcriptCursor(
+  file: string,
+  snapshot: DroidTranscript,
+  position: number,
+  direction: string,
+  count = snapshot.items.length,
+  precomputedSelection?: string,
+): TranscriptCursor {
+  const sel = precomputedSelection ?? selection(snapshot.items, count);
+  const atEnd = count === snapshot.items.length;
+  return {
+    v: 1, file, session: snapshot.sessionId, identity: snapshot.identity,
+    size: snapshot.size, digest: snapshot.digest, count, selection: sel, position, direction,
+    mtimeNs: snapshot.mtimeNs, ctimeNs: snapshot.ctimeNs, partial: snapshot.partial, atEnd,
+    leafId: snapshot.leafId,
+    headWitnessDigest: snapshot.headWitnessDigest,
+    tailWitnessOffset: snapshot.tailWitnessOffset,
+    tailWitnessDigest: snapshot.tailWitnessDigest,
+    baseSize: snapshot.size, baseDigest: snapshot.digest, baseCount: count, baseSelection: sel,
+    ...(count > 0 ? { lastItemId: snapshot.items[count - 1]!.id } : {}),
+  };
+}
+
+function readTranscriptCursor(raw: string, expectedSessionId: string, expectedFile?: string): TranscriptCursor {
   const value = decode(raw);
-  if (value.v !== 1 || value.file !== file || value.session !== snapshot.sessionId || typeof value.identity !== 'string'
+  if (value.v !== 1 || typeof value.file !== 'string' || (expectedFile !== undefined && value.file !== expectedFile)
+    || value.session !== expectedSessionId || typeof value.identity !== 'string'
     || !index(value.size) || typeof value.digest !== 'string' || !index(value.count) || typeof value.selection !== 'string'
-    || !index(value.position) || typeof value.direction !== 'string') throw new DroidReadError('invalid_request', 'Invalid Droid transcript cursor.');
-  return { v: 1, file, session: snapshot.sessionId, identity: value.identity, size: value.size,
-    digest: value.digest, count: value.count, selection: value.selection, position: value.position, direction: value.direction };
+    || !index(value.position) || typeof value.direction !== 'string') {
+    throw new DroidReadError('invalid_request', 'Invalid Droid transcript cursor.');
+  }
+  return {
+    v: 1, file: value.file, session: expectedSessionId, identity: value.identity,
+    size: value.size, digest: value.digest, count: value.count, selection: value.selection,
+    position: value.position, direction: value.direction,
+    ...(typeof value.mtimeNs === 'string' ? { mtimeNs: value.mtimeNs } : {}),
+    ...(typeof value.ctimeNs === 'string' ? { ctimeNs: value.ctimeNs } : {}),
+    ...(typeof value.partial === 'boolean' ? { partial: value.partial } : {}),
+    ...(typeof value.atEnd === 'boolean' ? { atEnd: value.atEnd } : {}),
+    ...(value.leafId === null || typeof value.leafId === 'string' ? { leafId: value.leafId } : {}),
+    ...(typeof value.headWitnessDigest === 'string' ? { headWitnessDigest: value.headWitnessDigest } : {}),
+    ...(index(value.tailWitnessOffset) ? { tailWitnessOffset: value.tailWitnessOffset } : {}),
+    ...(typeof value.tailWitnessDigest === 'string' ? { tailWitnessDigest: value.tailWitnessDigest } : {}),
+    ...(index(value.baseSize) ? { baseSize: value.baseSize } : {}),
+    ...(typeof value.baseDigest === 'string' ? { baseDigest: value.baseDigest } : {}),
+    ...(index(value.baseCount) ? { baseCount: value.baseCount } : {}),
+    ...(typeof value.baseSelection === 'string' ? { baseSelection: value.baseSelection } : {}),
+    ...(typeof value.lastItemId === 'string' ? { lastItemId: value.lastItemId } : {}),
+  };
 }
-function candidate(snapshot: DroidTranscript, file: string): AgentExternalSessionCandidate {
-  return { remoteSessionId: snapshot.sessionId, updatedAtMs: snapshot.updatedAtMs,
+
+function candidateFromTranscript(snapshot: DroidTranscript, file: string): AgentExternalSessionCandidate {
+  return {
+    remoteSessionId: snapshot.sessionId, updatedAtMs: snapshot.updatedAtMs,
     ...(snapshot.createdAtMs === undefined ? {} : { createdAtMs: snapshot.createdAtMs }),
     ...(snapshot.cwd === undefined ? {} : { cwd: snapshot.cwd }),
     ...(snapshot.title === undefined ? {} : { title: snapshot.title }),
-    ...(!snapshot.partial ? { messageCount: snapshot.items.length } : {}), linkData: { sessionFilePath: file } };
+    ...(!snapshot.partial ? { messageCount: snapshot.items.length } : {}),
+    linkData: { sessionFilePath: file },
+  };
 }
-function diagnostics(snapshot: DroidTranscript) {
-  return snapshot.sourceDiagnostics
-    ?? (snapshot.partial ? [{ code: 'unsupported_native_record', severity: 'required' as const, count: 1, positions: [] }] : undefined);
+
+function candidateFromHeader(header: DroidSessionHeader, file: string): AgentExternalSessionCandidate {
+  return {
+    remoteSessionId: header.sessionId, updatedAtMs: header.updatedAtMs,
+    ...(header.cwd === undefined ? {} : { cwd: header.cwd }),
+    ...(header.title === undefined ? {} : { title: header.title }),
+    linkData: { sessionFilePath: file },
+  };
+}
+
+function diagnosticsFrom(partial: boolean, sourceDiagnostics?: DroidTranscript['sourceDiagnostics']) {
+  return sourceDiagnostics
+    ?? (partial ? [{ code: 'unsupported_native_record', severity: 'required' as const, count: 1, positions: [] }] : undefined);
+}
+
+/** O(P) byte-budget window sizing. Computes each item's JSON byte length ONCE
+ * instead of re-stringifying and re-hashing the whole page on every shrink step. */
+function selectItemsWithinByteBudget(
+  windowItems: readonly AgentExternalSessionTranscriptItem[],
+  fromEnd: boolean,
+  emptyEnvelopeBytes: number,
+  maxSerializedBytes: number | undefined,
+): number {
+  if (maxSerializedBytes === undefined || windowItems.length === 0) return windowItems.length;
+  let used = emptyEnvelopeBytes;
+  let count = 0;
+  if (fromEnd) {
+    for (let i = windowItems.length - 1; i >= 0; i -= 1) {
+      const itemBytes = byteLength(windowItems[i]) + (count > 0 ? 1 : 0);
+      if (used + itemBytes > maxSerializedBytes) break;
+      used += itemBytes;
+      count += 1;
+    }
+  } else {
+    for (let i = 0; i < windowItems.length; i += 1) {
+      const itemBytes = byteLength(windowItems[i]) + (count > 0 ? 1 : 0);
+      if (used + itemBytes > maxSerializedBytes) break;
+      used += itemBytes;
+      count += 1;
+    }
+  }
+  return count;
 }
 
 export function createDroidExternalSessionsContribution(options: { env?: NodeJS.ProcessEnv } = {}): AgentExternalSessionsContribution {
   const sourceFor = (source: AgentExternalSessionSource) => resolveDroidSource(source, options.env ?? process.env);
-  async function locate(source: DroidSource, remoteSessionId: string, signal: AbortSignal, supplied?: unknown) {
+
+  async function locateFileOnly(source: DroidSource, remoteSessionId: string, signal: AbortSignal, supplied?: unknown): Promise<string> {
+    const roots = await resolveCanonicalDroidRoots(source);
     if (typeof supplied === 'string') {
-      const file = await authorizeDroidFile(source, supplied);
-      const snapshot = await readDroidTranscript(file, signal);
-      if (snapshot.sessionId !== remoteSessionId) throw new DroidReadError('source_invalid', 'Droid session identity does not match its transcript.');
-      return { file, snapshot };
+      return authorizeDroidFile(source, supplied, roots);
     }
     const inventory = await droidInventory(source, signal);
-    for (const path of inventory.files) {
-      const file = await authorizeDroidFile(source, path);
-      let snapshot: DroidTranscript;
-      try { snapshot = await readDroidTranscript(file, signal); }
-      catch (error) { if (error instanceof DroidReadError && error.code === 'unsupported') continue; throw error; }
-      if (snapshot.sessionId === remoteSessionId) return { file, snapshot };
+    // Bounded-concurrency 16KB head reads to match header.id === remoteSessionId
+    for (let start = 0; start < inventory.files.length; start += CONCURRENCY_LIMIT) {
+      const batch = inventory.files.slice(start, start + CONCURRENCY_LIMIT);
+      const checked = await mapBounded(batch, CONCURRENCY_LIMIT, async path => {
+        const file = await authorizeDroidFile(source, path, roots);
+        try {
+          const header = await readDroidSessionHeader(file, signal);
+          return header.sessionId === remoteSessionId ? file : null;
+        } catch (error) {
+          if (error instanceof DroidReadError && error.code === 'unsupported') return null;
+          throw error;
+        }
+      }, signal);
+      const match = checked.find((f): f is string => f !== null);
+      if (match) return match;
     }
     throw new DroidReadError('unsupported', 'No supported Droid native transcript matches this session.');
   }
+
+  async function locate(
+    source: DroidSource,
+    remoteSessionId: string,
+    signal: AbortSignal,
+    supplied?: unknown,
+    readOptions?: Readonly<{ prefixDigestAtBytes?: number }>,
+  ) {
+    const file = await locateFileOnly(source, remoteSessionId, signal, supplied);
+    const snapshot = await readDroidTranscript(file, signal, readOptions);
+    if (snapshot.sessionId !== remoteSessionId) {
+      throw new DroidReadError(typeof supplied === 'string' ? 'source_invalid' : 'unsupported',
+        'Droid session identity does not match its transcript.');
+    }
+    return { file, snapshot };
+  }
+
   async function resolveIdentity(request: Parameters<AgentExternalSessionsContribution['resolveLinkIdentity']>[0]) {
     const source = await sourceFor(request.source);
     const { file } = await locate(source, request.remoteSessionId, request.signal, request.linkData?.sessionFilePath ?? request.source.sessionFilePath);
     return ok({ source: { ...source, sessionFilePath: file }, remoteSessionId: request.remoteSessionId, linkData: { sessionFilePath: file } });
   }
+
   return {
     resolveSource(request) { return guard(request, async () => {
       const source = await sourceFor(request.source);
@@ -114,6 +266,7 @@ export function createDroidExternalSessionsContribution(options: { env?: NodeJS.
         resourceKey: `droid:transcripts:${digest(source.factoryDir)}`, changeObservation: 'watch_file_changes' as const,
         watchFileChanges: { files: [...inventory.files], topologyDirectories: [...inventory.topologyDirectories] } } });
     }); },
+
     listCandidates(request) { return guard(request, async () => {
       const source = await sourceFor(request.source);
       const query = request.searchTerm ?? '';
@@ -122,97 +275,359 @@ export function createDroidExternalSessionsContribution(options: { env?: NodeJS.
       const inventory = await droidInventory(source, request.signal);
       if (!inventory.available) throw new DroidReadError('source_unreachable', 'Droid native session roots are unavailable.');
       if (cursor.pending && !inventory.files.includes(cursor.pending.file)) throw new DroidReadError('unavailable', 'Droid content source disappeared.');
+
+      const roots = await resolveCanonicalDroidRoots(source);
       const candidates: AgentExternalSessionCandidate[] = [];
       const control = createExternalSessionContentSearchControl({ signal: request.signal, deadlineAtMs: request.scanDeadlineAtMs ?? request.deadlineAtMs });
       let hasMore = false;
       const files = inventory.files.filter(file => file > cursor.after);
-      for (const [fileIndex, path] of files.entries()) {
-        const file = await authorizeDroidFile(source, path);
-        let snapshot: DroidTranscript;
-        try { snapshot = await readDroidTranscript(file, request.signal); }
-        catch (error) {
-          if (!(error instanceof DroidReadError) || error.code !== 'unsupported') throw error;
-          cursor.unsupported += 1; cursor.partial = true; cursor.after = path;
+      const isContentSearch = target === 'content' && query.length > 0;
+      const lowerQuery = query.toLowerCase();
+
+      if (isContentSearch && !request.ripgrep) {
+        throw new Error('File content search requires host ripgrep.');
+      }
+
+      // Authorize files in bounded batches and prefilter once per batch when ripgrep is available
+      for (let batchStart = 0; batchStart < files.length; batchStart += CONCURRENCY_LIMIT) {
+        request.signal.throwIfAborted();
+        const batchPaths = files.slice(batchStart, batchStart + CONCURRENCY_LIMIT);
+        const authorized = await mapBounded(batchPaths, CONCURRENCY_LIMIT, path => authorizeDroidFile(source, path, roots), request.signal);
+
+        if (!isContentSearch) {
+          // Fast metadata mode: bounded 16KB head reads with concurrency-16 (0 full-file reads, 0 SHA-256, 0 ACP items)
+          const headers = await mapBounded(authorized, CONCURRENCY_LIMIT, async (file) => {
+            try { return { ok: true as const, header: await readDroidSessionHeader(file, request.signal) }; }
+            catch (error) {
+              if (error instanceof DroidReadError && error.code === 'unsupported') return { ok: false as const };
+              throw error;
+            }
+          }, request.signal);
+
+          let stoppedEarly = false;
+          for (let i = 0; i < batchPaths.length; i += 1) {
+            const path = batchPaths[i]!;
+            const file = authorized[i]!;
+            const entry = headers[i]!;
+            if (!entry.ok) {
+              cursor.unsupported += 1; cursor.partial = true; cursor.after = path;
+              continue;
+            }
+            const row = candidateFromHeader(entry.header, file);
+            if (!lowerQuery || `${row.title ?? ''}\n${row.cwd ?? ''}\n${row.remoteSessionId}`.toLowerCase().includes(lowerQuery)) {
+              candidates.push(row);
+            }
+            cursor.pending = undefined; cursor.after = path; cursor.supported += 1; cursor.partial ||= entry.header.headerPartial;
+            if (candidates.length >= request.maxItems) {
+              hasMore = batchStart + i < files.length - 1;
+              stoppedEarly = true;
+              break;
+            }
+          }
+          if (stoppedEarly) break;
           continue;
         }
-        if (cursor.pending && (cursor.pending.file !== path || cursor.pending.digest !== snapshot.digest)) {
-          throw new DroidReadError('unavailable', 'Droid transcript changed during content search.');
-        }
-        const row = candidate(snapshot, file);
-        if (target === 'content' && query) {
+
+        // Content search mode: prefilter entire batch ONCE via ripgrep (skipping full reads for non-matching files)
+        const admittedPaths = await prefilterExternalSessionContentPaths({
+          query,
+          paths: authorized,
+          ripgrep: request.ripgrep!,
+          signal: request.signal,
+        });
+
+        type BatchItem =
+          | { kind: 'unsupported' }
+          | { kind: 'skipped_v2'; headerPartial: boolean }
+          | { kind: 'transcript'; snapshot: DroidTranscript };
+
+        const decoded = await mapBounded<string, BatchItem>(authorized, CONCURRENCY_LIMIT, async (file, idx) => {
+          const path = batchPaths[idx]!;
+          const isPending = cursor.pending?.file === path;
+          const isAdmitted = isPending || admittedPaths === null || admittedPaths.has(file);
+          try {
+            if (!isAdmitted) {
+              const header = await readDroidSessionHeader(file, request.signal);
+              return { kind: 'skipped_v2', headerPartial: header.headerPartial };
+            }
+            const snapshot = await readDroidTranscript(file, request.signal);
+            return { kind: 'transcript', snapshot };
+          } catch (error) {
+            if (error instanceof DroidReadError && error.code === 'unsupported') return { kind: 'unsupported' };
+            throw error;
+          }
+        }, request.signal);
+
+        let stoppedEarly = false;
+        for (let i = 0; i < batchPaths.length; i += 1) {
+          const path = batchPaths[i]!;
+          const file = authorized[i]!;
+          const entry = decoded[i]!;
+          if (entry.kind === 'unsupported') {
+            cursor.unsupported += 1; cursor.partial = true; cursor.after = path;
+            continue;
+          }
+          if (entry.kind === 'skipped_v2') {
+            cursor.pending = undefined; cursor.after = path; cursor.supported += 1; cursor.partial ||= entry.headerPartial;
+            continue;
+          }
+          const snapshot = entry.snapshot;
+          if (cursor.pending && (cursor.pending.file !== path || cursor.pending.digest !== snapshot.digest)) {
+            throw new DroidReadError('unavailable', 'Droid transcript changed during content search.');
+          }
+          const row = candidateFromTranscript(snapshot, file);
           cursor.pending ??= { file: path, digest: snapshot.digest, progress: { complete: false, itemCount: 0, match: null } };
           const progress = cursor.pending.progress;
           try {
-            const found = await searchExternalSessionContent({ query, paths: [file], ripgrep: request.ripgrep, control,
-              pageProgress: progress, decode: async (matchText, rawCursor) => {
+            const found = await searchExternalSessionContent({
+              query, control, pageProgress: progress,
+              decode: async (matchText, rawCursor) => {
                 const end = rawCursor === undefined ? snapshot.items.length : Number(rawCursor);
                 if (!index(end) || end > snapshot.items.length) throw new DroidReadError('invalid_request', 'Invalid Droid content position.');
                 const item = snapshot.items[end - 1];
                 const snippet = item ? matchText(snapshot.texts[end - 1]!) : null;
-                return { records: item ? [{ id: item.id, ...(snippet === null ? {} : { snippet }) }] : [], partial: false,
-                  nextCursor: end > 1 ? String(end - 1) : null };
-              } });
+                return {
+                  records: item ? [{ id: item.id, ...(snippet === null ? {} : { snippet }) }] : [],
+                  partial: false,
+                  nextCursor: end > 1 ? String(end - 1) : null,
+                };
+              },
+            });
             if (found.match) candidates.push({ ...row, match: found.match });
           } catch (error) {
             if (!(error instanceof ExternalSessionContentSearchYield)) throw error;
-            hasMore = true; break;
+            hasMore = true; stoppedEarly = true; break;
           }
-        } else if (!query || `${row.title ?? ''}\n${row.cwd ?? ''}\n${row.remoteSessionId}`.toLowerCase().includes(query.toLowerCase())) candidates.push(row);
-        cursor.pending = undefined; cursor.after = path; cursor.supported += 1; cursor.partial ||= snapshot.partial;
-        if (candidates.length >= request.maxItems) { hasMore = fileIndex < files.length - 1; break; }
+          cursor.pending = undefined; cursor.after = path; cursor.supported += 1; cursor.partial ||= snapshot.partial;
+          if (candidates.length >= request.maxItems) {
+            hasMore = batchStart + i < files.length - 1;
+            stoppedEarly = true;
+            break;
+          }
+        }
+        if (stoppedEarly) break;
       }
+
       const coverage = cursor.supported === 0 && cursor.unsupported > 0 && !hasMore ? 'unsupported'
         : cursor.partial || hasMore ? 'partial' : 'complete';
       const value: AgentExternalSessionsListCandidatesResult = { candidates, nextCursor: hasMore ? encode(cursor) : null,
         searchIncomplete: cursor.partial || hasMore, ...(target === 'content' ? { contentCoverage: coverage } : {}) };
       return byteLength({ ok: true, value }) <= request.maxSerializedBytes ? ok(value) : createAgentExternalSessionsProducerOverflowFailure('Droid candidate result exceeds its caller byte budget.');
     }); },
+
     resolveLinkIdentity(request) { return guard(request, () => resolveIdentity(request)); },
     resolveLinkedIdentity(request) { return guard(request, () => resolveIdentity(request)); },
+
     pageTranscript(request) { return guard(request, async () => {
       const source = await sourceFor(request.source);
       const { file, snapshot } = await locate(source, request.remoteSessionId, request.signal, request.source.sessionFilePath);
-      const previous = request.cursor ? readTranscriptCursor(request.cursor, file, snapshot) : null;
+      const previous = request.cursor ? readTranscriptCursor(request.cursor, snapshot.sessionId, file) : null;
       if (previous && (previous.identity !== snapshot.identity || previous.digest !== snapshot.digest || previous.direction !== request.direction)) {
         throw new DroidReadError('unavailable', 'Droid transcript changed during paging.');
       }
       const position = previous?.position ?? (request.direction === 'older' ? snapshot.items.length : 0);
       if (position > snapshot.items.length) throw new DroidReadError('invalid_request', 'Droid transcript position is unavailable.');
-      let size = Math.min(request.maxItems, request.direction === 'older' ? position : snapshot.items.length - position);
-      while (true) {
-        const start = request.direction === 'older' ? position - size : position;
-        const end = start + size;
-        const next = request.direction === 'older' ? start : end;
-        const more = request.direction === 'older' ? next > 0 : next < snapshot.items.length;
-        const value: AgentExternalSessionsTranscriptPage = { items: snapshot.items.slice(start, end), hasMore: more,
+      const older = request.direction === 'older';
+      const maxCount = Math.min(request.maxItems, older ? position : snapshot.items.length - position);
+      const windowStart = older ? position - maxCount : position;
+      const windowEnd = windowStart + maxCount;
+      const windowItems = snapshot.items.slice(windowStart, windowEnd);
+      const pageDiag = diagnosticsFrom(snapshot.partial, snapshot.sourceDiagnostics);
+      const tailCursorStr = encode(transcriptCursor(file, snapshot, snapshot.items.length, 'tail'));
+
+      const buildPage = (count: number): AgentExternalSessionsTranscriptPage => {
+        const start = older ? position - count : position;
+        const end = start + count;
+        const next = older ? start : end;
+        const more = older ? next > 0 : next < snapshot.items.length;
+        return {
+          items: snapshot.items.slice(start, end),
+          hasMore: more,
           nextCursor: more ? encode(transcriptCursor(file, snapshot, next, request.direction)) : null,
-          tailCursor: encode(transcriptCursor(file, snapshot, snapshot.items.length, 'tail')), diagnostics: diagnostics(snapshot) };
-        if (byteLength({ ok: true, value }) <= request.maxSerializedBytes) return ok(value);
+          tailCursor: tailCursorStr,
+          diagnostics: pageDiag,
+        };
+      };
+
+      // O(P) sizing: first test if full window fits or estimate envelope with worst-case nextCursor
+      let size = maxCount;
+      if (request.maxSerializedBytes !== undefined && maxCount > 0) {
+        const probeNextCursor = encode(transcriptCursor(file, snapshot, older ? Math.max(0, position - 1) : Math.min(snapshot.items.length, position + 1), request.direction, snapshot.items.length, snapshot.digest));
+        const emptyWithNextBytes = byteLength({
+          ok: true,
+          value: { items: [], hasMore: true, nextCursor: probeNextCursor, tailCursor: tailCursorStr, diagnostics: pageDiag },
+        });
+        const fitCount = selectItemsWithinByteBudget(windowItems, older, emptyWithNextBytes, request.maxSerializedBytes);
+        // If all items might fit with hasMore=false, try maxCount; otherwise start at max(1, fitCount)
+        size = fitCount >= maxCount ? maxCount : Math.max(1, fitCount);
+      }
+
+      while (true) {
+        const value = buildPage(size);
+        if (request.maxSerializedBytes === undefined || byteLength({ ok: true, value }) <= request.maxSerializedBytes) return ok(value);
         if (size <= 1) return createAgentExternalSessionsProducerOverflowFailure('Droid transcript item exceeds its caller byte budget.');
         size -= 1;
       }
     }); },
+
     readAfterTranscript(request) { return guard<AgentExternalSessionsReadAfterTranscriptResult>(request, async () => {
       const source = await sourceFor(request.source);
-      let located: Awaited<ReturnType<typeof locate>>;
-      try { located = await locate(source, request.remoteSessionId, request.signal, request.source.sessionFilePath); }
-      catch (error) { if (error instanceof DroidReadError && error.code === 'source_unreachable') return ok({ outcome: 'source_unavailable' as const }); throw error; }
-      const { file, snapshot } = located;
-      const previous = readTranscriptCursor(request.cursor, file, snapshot);
+      const roots = await resolveCanonicalDroidRoots(source);
+      const previous = readTranscriptCursor(request.cursor, request.remoteSessionId);
       if (previous.direction !== 'tail') throw new DroidReadError('invalid_request', 'Droid read-after requires a tail cursor.');
-      if (previous.identity !== snapshot.identity || previous.size > snapshot.bytes.length
-        || digest(snapshot.bytes.subarray(0, previous.size)) !== previous.digest || previous.count > snapshot.items.length
-        || selection(snapshot, previous.count) !== previous.selection) return ok({ outcome: 'source_replaced' as const });
-      if (previous.count === snapshot.items.length) return snapshot.partial && previous.size !== snapshot.bytes.length
-        ? ok({ outcome: 'read_failed' as const, diagnostics: diagnostics(snapshot) })
-        : ok({ outcome: 'already_current' as const });
-      let size = Math.min(request.maxItems, snapshot.items.length - previous.count);
-      while (true) {
-        const count = previous.count + size;
-        const value: AgentExternalSessionsReadAfterTranscriptResult = { outcome: 'advanced', items: snapshot.items.slice(previous.count, count),
+
+      // Authorize file without reading it yet
+      let file: string;
+      try {
+        const candidatePath = typeof request.source.sessionFilePath === 'string'
+          ? request.source.sessionFilePath
+          : previous.file;
+        file = await authorizeDroidFile(source, candidatePath, roots);
+      } catch (error) {
+        if (error instanceof DroidReadError && error.code === 'source_unreachable') return ok({ outcome: 'source_unavailable' as const });
+        throw error;
+      }
+      if (previous.file !== file) throw new DroidReadError('invalid_request', 'Invalid Droid transcript cursor.');
+
+      // 1. O(1) Idle fast-path via stat(bigint): 0 bytes read, 0 SHA-256!
+      const info = await stat(file, { bigint: true });
+      const currentIdentity = fileIdentityFromStat(info);
+      if (previous.atEnd === true
+        && previous.partial === false
+        && previous.identity === currentIdentity
+        && BigInt(previous.size) === info.size
+        && previous.mtimeNs !== undefined && previous.mtimeNs === info.mtimeNs.toString()
+        && previous.ctimeNs !== undefined && previous.ctimeNs === info.ctimeNs.toString()) {
+        return ok({ outcome: 'already_current' as const });
+      }
+
+      // 2. O(deltaBytes) Incremental append fast-path when file grew monotonically from tail
+      if (previous.atEnd === true
+        && previous.identity === currentIdentity
+        && Number(info.size) > previous.size
+        && previous.leafId !== undefined
+        && previous.headWitnessDigest !== undefined
+        && previous.tailWitnessOffset !== undefined
+        && previous.tailWitnessDigest !== undefined) {
+        const delta = await readDroidTranscriptDelta(file, {
+          previousSize: previous.size,
+          previousLeafId: previous.leafId,
+          headWitnessDigest: previous.headWitnessDigest,
+          tailWitnessOffset: previous.tailWitnessOffset,
+          tailWitnessDigest: previous.tailWitnessDigest,
+          expectedIdentity: previous.identity,
+          signal: request.signal,
+        });
+        if (delta.kind === 'delta') {
+          const combinedPartial = Boolean(previous.partial) || delta.partial;
+          const deltaDiag = diagnosticsFrom(combinedPartial, delta.sourceDiagnostics);
+          if (delta.items.length === 0) {
+            return combinedPartial
+              ? ok({ outcome: 'read_failed' as const, diagnostics: deltaDiag })
+              : ok({ outcome: 'already_current' as const });
+          }
+          const maxTake = Math.min(request.maxItems, delta.items.length);
+          const windowItems = delta.items.slice(0, maxTake);
+          const makeDeltaCursor = (take: number): TranscriptCursor => {
+            const totalCount = previous.count + take;
+            const reachedEnd = take === delta.items.length;
+            return {
+              v: 1, file, session: previous.session, identity: delta.identity,
+              size: delta.size, digest: previous.digest, count: totalCount,
+              selection: previous.selection, position: totalCount, direction: 'tail',
+              mtimeNs: delta.mtimeNs, ctimeNs: delta.ctimeNs, partial: combinedPartial, atEnd: reachedEnd,
+              leafId: reachedEnd ? delta.leafId : undefined,
+              headWitnessDigest: previous.headWitnessDigest,
+              tailWitnessOffset: delta.tailWitnessOffset,
+              tailWitnessDigest: delta.tailWitnessDigest,
+              baseSize: previous.baseSize ?? previous.size,
+              baseDigest: previous.baseDigest ?? previous.digest,
+              baseCount: previous.baseCount ?? previous.count,
+              baseSelection: previous.baseSelection ?? previous.selection,
+              lastItemId: delta.items[take - 1]!.id,
+            };
+          };
+          const buildDelta = (take: number): AgentExternalSessionsReadAfterTranscriptResult => ({
+            outcome: 'advanced',
+            items: delta.items.slice(0, take),
+            nextCursor: encode(makeDeltaCursor(take)),
+            boundary: delta.items[take - 1]!.id,
+            hasMore: take < delta.items.length,
+            diagnostics: deltaDiag,
+          });
+
+          let size = maxTake;
+          if (request.maxSerializedBytes !== undefined && maxTake > 0) {
+            const probeCursor = encode(makeDeltaCursor(maxTake));
+            const emptyBytes = byteLength({
+              ok: true,
+              value: { outcome: 'advanced', items: [], nextCursor: probeCursor, boundary: delta.items[maxTake - 1]!.id, hasMore: true, diagnostics: deltaDiag },
+            });
+            const fitCount = selectItemsWithinByteBudget(windowItems, false, emptyBytes, request.maxSerializedBytes);
+            size = Math.max(1, Math.min(maxTake, fitCount));
+          }
+          while (true) {
+            const value = buildDelta(size);
+            if (request.maxSerializedBytes === undefined || byteLength({ ok: true, value }) <= request.maxSerializedBytes) return ok(value);
+            if (size <= 1) return createAgentExternalSessionsProducerOverflowFailure('Droid transcript item exceeds its caller byte budget.');
+            size -= 1;
+          }
+        }
+      }
+
+      // 3. Full single-pass replay fallback (forks, rewrites, hasMore continuation, legacy cursor)
+      const checkBaseSize = previous.baseSize ?? previous.size;
+      const checkBaseDigest = previous.baseDigest ?? previous.digest;
+      const checkBaseCount = previous.baseCount ?? previous.count;
+      const checkBaseSelection = previous.baseSelection ?? previous.selection;
+
+      const snapshot = await readDroidTranscript(file, request.signal, { prefixDigestAtBytes: checkBaseSize });
+      if (snapshot.sessionId !== request.remoteSessionId) {
+        throw new DroidReadError('source_invalid', 'Droid session identity does not match its transcript.');
+      }
+
+      if (previous.identity !== snapshot.identity
+        || previous.size > snapshot.size
+        || snapshot.prefixDigest !== checkBaseDigest
+        || previous.count > snapshot.items.length
+        || selection(snapshot.items, checkBaseCount) !== checkBaseSelection
+        || (previous.lastItemId !== undefined && previous.count > 0 && snapshot.items[previous.count - 1]?.id !== previous.lastItemId)) {
+        return ok({ outcome: 'source_replaced' as const });
+      }
+      if (previous.count === snapshot.items.length) {
+        return snapshot.partial && previous.size !== snapshot.size
+          ? ok({ outcome: 'read_failed' as const, diagnostics: diagnosticsFrom(snapshot.partial, snapshot.sourceDiagnostics) })
+          : ok({ outcome: 'already_current' as const });
+      }
+
+      const maxTake = Math.min(request.maxItems, snapshot.items.length - previous.count);
+      const windowItems = snapshot.items.slice(previous.count, previous.count + maxTake);
+      const diag = diagnosticsFrom(snapshot.partial, snapshot.sourceDiagnostics);
+      const buildAdvanced = (take: number): AgentExternalSessionsReadAfterTranscriptResult => {
+        const count = previous.count + take;
+        return {
+          outcome: 'advanced',
+          items: snapshot.items.slice(previous.count, count),
           nextCursor: encode(transcriptCursor(file, snapshot, count, 'tail', count)),
-          boundary: snapshot.items[count - 1]!.id, hasMore: count < snapshot.items.length, diagnostics: diagnostics(snapshot) };
-        if (byteLength({ ok: true, value }) <= request.maxSerializedBytes) return ok(value);
+          boundary: snapshot.items[count - 1]!.id,
+          hasMore: count < snapshot.items.length,
+          diagnostics: diag,
+        };
+      };
+
+      let size = maxTake;
+      if (request.maxSerializedBytes !== undefined && maxTake > 0) {
+        const probeCursor = encode(transcriptCursor(file, snapshot, previous.count + maxTake, 'tail', previous.count + maxTake, snapshot.digest));
+        const emptyBytes = byteLength({
+          ok: true,
+          value: { outcome: 'advanced', items: [], nextCursor: probeCursor, boundary: snapshot.items[previous.count + maxTake - 1]!.id, hasMore: true, diagnostics: diag },
+        });
+        const fitCount = selectItemsWithinByteBudget(windowItems, false, emptyBytes, request.maxSerializedBytes);
+        size = Math.max(1, Math.min(maxTake, fitCount));
+      }
+      while (true) {
+        const value = buildAdvanced(size);
+        if (request.maxSerializedBytes === undefined || byteLength({ ok: true, value }) <= request.maxSerializedBytes) return ok(value);
         if (size <= 1) return createAgentExternalSessionsProducerOverflowFailure('Droid transcript item exceeds its caller byte budget.');
         size -= 1;
       }
