@@ -6,6 +6,13 @@ import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { openDeploymentBackupDestinationForHost } from './backupDestination';
+import { createDeploymentBackupActionForHost } from '../../actions/backups';
+import { createVaultRepositoryPasswordCustody } from '../../backups/vaultRepositoryPassword';
+import { configuration as cliConfiguration, reloadConfiguration } from '@/configuration';
+import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 
 it('opens a saved path-addressed S3 destination from a cold admitted runtime', async () => {
     // Recorded #100 shape: configuration and all three role bindings exist,
@@ -51,11 +58,18 @@ it('opens a saved path-addressed S3 destination from a cold admitted runtime', a
             context: { runtimeAccountId: 'c12345678901234567891' },
             vaultHost: { credentials: { token, encryption: null, credentialProvenance: 'api_token' },
                 serverHttpBaseUrl: 'https://home.example.test' } })).rejects.toMatchObject({ code: 'backup_required' });
-        vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({
-            endpoint: 'https://s3.us-east-005.backblazeb2.com', region: 'us-east-005', bucket: 'vault-fixture',
-            prefix: 'accounts/c12345678901234567890/vault', accessKeyId: 'scoped-id', secretAccessKey: 'scoped-secret',
-            expiresAt: new Date(Date.now() + 3_600_000).toISOString(), usageBytes: 0, storageBytes: 100,
-        })));
+        const accountId = 'c12345678901234567890';
+        const requestedBytes: number[] = [];
+        let verifiedEmail = true;
+        vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (_url, init) => {
+            requestedBytes.push(JSON.parse(String(init?.body)).requestedBytes);
+            if (!verifiedEmail) return Response.json({ error: 'vault_verified_email_required' }, { status: 409 });
+            return Response.json({
+                endpoint: 'https://s3.us-east-005.backblazeb2.com', region: 'us-east-005', bucket: 'vault-fixture',
+                prefix: 'accounts/c12345678901234567890/vault', accessKeyId: 'scoped-id', secretAccessKey: 'scoped-secret',
+                expiresAt: new Date(Date.now() + 3_600_000).toISOString(), usageBytes: 0, storageBytes: 100,
+            });
+        }));
         try {
             await expect(openDeploymentBackupDestinationForHost({ ...request, configuration: vault,
                 context: { runtimeAccountId: 'c12345678901234567890' },
@@ -63,6 +77,47 @@ it('opens a saved path-addressed S3 destination from a cold admitted runtime', a
                     serverHttpBaseUrl: 'https://home.example.test' }, materializeVaultPassword: false }))
                 .resolves.toMatchObject({ repository: 's3:https://s3.us-east-005.backblazeb2.com/vault-fixture/accounts/c12345678901234567890/vault/restore',
                     credentialBindings: [] });
+            await withTempDir('backup-vault-admission-', async homeDir => {
+                const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+                try {
+                    env.patch({ HAPPIER_HOME_DIR: homeDir });
+                    reloadConfiguration();
+                    const installationId = readOrCreateInstallationIdentitySync().installationId;
+                    const backupRequest = { ...request, configuration: vault, createVaultPassword: true,
+                        vaultHost: { credentials: { token, encryption: null, credentialProvenance: 'api_token' as const },
+                            serverHttpBaseUrl: 'https://home.example.test' } };
+                    const actionId = DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1;
+                    const context = { runtimeAccountId: accountId, operationAcceptance: { actionId, operationId: 'run', accept() {} } };
+                    const execute = createDeploymentBackupActionForHost({ serverId: 'home', machineId: 'machine',
+                        assertCurrent: async () => {},
+                        backup: async ({ context }) => {
+                            await openDeploymentBackupDestinationForHost({ ...backupRequest, context });
+                            throw new Error('Expected the Vault admission to refuse');
+                        },
+                    });
+                    const run = () => execute(actionId, { serverId: 'home', machineId: 'machine', installationId,
+                        environmentId: 'environment', targetLinkId: 'runtime', deploymentId: 'deployment',
+                        configRevision: 1, expectedRevision: 1 }, context);
+                    requestedBytes.length = 0;
+                    const blocked = await run();
+                    expect(requestedBytes).toEqual([0]);
+                    expect(blocked).toMatchObject({ ok: false, errorCode: 'vault_recovery_confirmation_required',
+                        details: { remedy: expect.stringContaining('happier auth vault-recovery export') } });
+
+                    const custody = createVaultRepositoryPasswordCustody({ homeDir, keyFile: cliConfiguration.deviceLocalSecretKeyFile });
+                    await custody.confirmRecovery(accountId, await custody.exportRecovery(accountId));
+                    await expect(openDeploymentBackupDestinationForHost({ ...backupRequest, context }))
+                        .resolves.toMatchObject({ repository: expect.stringContaining('/vault/restore') });
+                    expect(requestedBytes).toEqual([0, 1]);
+
+                    verifiedEmail = false;
+                    await expect(run()).resolves.toMatchObject({ ok: false, errorCode: 'vault_verified_email_required',
+                        details: { remedy: expect.stringMatching(/verif.*email/i) } });
+                } finally {
+                    env.restore();
+                    reloadConfiguration();
+                }
+            });
         } finally { vi.unstubAllGlobals(); }
     } finally { await runtime.dispose(); }
 });

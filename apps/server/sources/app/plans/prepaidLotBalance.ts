@@ -7,6 +7,9 @@ export interface PrepaidMovement {
     orderId?: string | null;
 }
 
+type Lot = { remaining: number; expiresAt: Date };
+type LotQueue = { lots: Lot[]; next: number };
+
 function expiryFor(purchasedAt: Date): Date {
     const start = purchasedAt < ROLLOUT ? ROLLOUT : purchasedAt;
     const year = start.getUTCFullYear() + 1;
@@ -18,22 +21,33 @@ function expiryFor(purchasedAt: Date): Date {
 
 /** Oldest unspent grant expires first; a reversal tied to an order only revokes that order. */
 export function prepaidLotBalance(entries: readonly PrepaidMovement[], now: Date): number {
-    const lots: { remaining: number; expiresAt: Date; orderId: string | null }[] = [];
+    const all: LotQueue = { lots: [], next: 0 };
+    const byOrder = new Map<string, LotQueue>();
     for (const entry of [...entries].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()
         || Number(b.amount > 0) - Number(a.amount > 0))) {
         if (entry.amount > 0) {
-            lots.push({ remaining: entry.amount, expiresAt: expiryFor(entry.createdAt), orderId: entry.orderId ?? null });
+            const lot = { remaining: entry.amount, expiresAt: expiryFor(entry.createdAt) };
+            all.lots.push(lot);
+            if (entry.orderId) {
+                const order = byOrder.get(entry.orderId) ?? { lots: [], next: 0 };
+                order.lots.push(lot);
+                byOrder.set(entry.orderId, order);
+            }
             continue;
         }
+        const queue = entry.orderId ? byOrder.get(entry.orderId) : all;
+        if (!queue) continue;
         let debit = -entry.amount;
-        for (const lot of lots) {
-            if (debit === 0) break;
-            if (lot.expiresAt <= entry.createdAt) continue;
-            if (entry.orderId && entry.orderId !== lot.orderId) continue;
+        while (debit > 0 && queue.next < queue.lots.length) {
+            const lot = queue.lots[queue.next]!;
+            if (lot.remaining === 0 || lot.expiresAt <= entry.createdAt) {
+                queue.next++;
+                continue;
+            }
             const used = Math.min(debit, lot.remaining);
             lot.remaining -= used;
             debit -= used;
         }
     }
-    return lots.reduce((sum, lot) => sum + (lot.expiresAt > now ? lot.remaining : 0), 0);
+    return all.lots.reduce((sum, lot) => sum + (lot.expiresAt > now ? lot.remaining : 0), 0);
 }

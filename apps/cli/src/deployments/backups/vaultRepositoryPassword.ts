@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { z } from 'zod/mini';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isAccountIdForStorageKey } from '@happier-dev/protocol/auth/accountIdForStorageKey';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { constantTimeEqualUtf8, publishPrivateBearerFileIfAbsent, readPrivateBearerFile, replacePrivateBearerFile } from '@/daemon/privateBearerFile';
@@ -44,15 +45,16 @@ export function createVaultRepositoryPasswordCustody(input: Readonly<{ homeDir: 
       if (!password) throw new Error('backup_vault_recovery_required');
       return password.password;
     },
-    async readForRepository(accountId: string, repositoryExists: boolean): Promise<string> {
+    async readForRepository(accountId: string, repositoryExists: () => Promise<boolean>): Promise<string> {
       const current = await readExisting(accountId);
-      if (current) {
-        if (repositoryExists || current.stored.recoveryConfirmed) return current.password;
-        throw new Error('backup_vault_recovery_confirmation_required');
+      if (current?.stored.recoveryConfirmed) return current.password;
+      if (await repositoryExists()) {
+        if (current) return current.password;
+        throw new Error('backup_vault_recovery_required');
       }
-      if (repositoryExists) throw new Error('backup_vault_recovery_required');
-      await this.readOrCreate(accountId);
-      throw new Error('backup_vault_recovery_confirmation_required');
+      if (!current) await this.readOrCreate(accountId);
+      throw new PluginError({ code: 'vault_recovery_confirmation_required',
+        message: 'vault_recovery_confirmation_required', retryable: false });
     },
     async readOrCreate(accountId: string): Promise<string> {
       const current = await readExisting(accountId);

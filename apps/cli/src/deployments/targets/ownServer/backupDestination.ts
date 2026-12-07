@@ -94,9 +94,14 @@ export async function openDeploymentBackupDestinationForHost(input: Readonly<{
     if (!descriptor) return refuse('backup_required', 'deployment.backup.destination.descriptor');
     const requester = isBackupVaultDestinationRefV1(ref) && input.vaultHost
         ? vaultRequester({ context: input.context, vaultHost: input.vaultHost }) : undefined;
-    const vaultAccess = requester
-        ? await readBackupVaultAccessForHost({ ...requester,
-            requestedBytes: input.createVaultPassword ? 1 : 0, signal: input.signal }) : undefined;
+    const custody = requester ? createVaultRepositoryPasswordCustody({ homeDir: cliConfiguration.happyHomeDir,
+        keyFile: cliConfiguration.deviceLocalSecretKeyFile }) : undefined;
+    const openVault = requester ? (requestedBytes: number) =>
+        readBackupVaultAccessForHost({ ...requester, requestedBytes, signal: input.signal }) : undefined;
+    const admittedPassword = requester && custody && openVault && input.createVaultPassword
+        ? await custody.readForRepository(requester.accountId, async () => (await openVault(0)).usageBytes > 0)
+        : undefined;
+    const vaultAccess = await openVault?.(input.createVaultPassword ? 1 : 0);
     if (isBackupVaultDestinationRefV1(ref) && !vaultAccess) return refuse('backup_required');
     const action = descriptor.definition.actions.open;
     await registry.activateContributionsOnDemand([{ ...action, family: 'actions' }]);
@@ -120,13 +125,8 @@ export async function openDeploymentBackupDestinationForHost(input: Readonly<{
         || opened.data.credentialBindings.some(binding =>
             !configuration.credentialBindings.some(configured =>
                 environmentSecretBindingIdentityV1(configured) === environmentSecretBindingIdentityV1(binding)))) return refuse('backup_required');
-    const backupVaultCredentials = requester && vaultAccess && input.materializeVaultPassword !== false ? {
-        repositoryPassword: await (input.createVaultPassword
-            ? createVaultRepositoryPasswordCustody({ homeDir: cliConfiguration.happyHomeDir,
-                keyFile: cliConfiguration.deviceLocalSecretKeyFile }).readForRepository(
-                    requester.accountId, vaultAccess.usageBytes > 0)
-            : createVaultRepositoryPasswordCustody({ homeDir: cliConfiguration.happyHomeDir,
-                keyFile: cliConfiguration.deviceLocalSecretKeyFile }).read(requester.accountId)),
+    const backupVaultCredentials = requester && custody && vaultAccess && input.materializeVaultPassword !== false ? {
+        repositoryPassword: admittedPassword ?? await custody.read(requester.accountId),
         accessKeyId: vaultAccess.accessKeyId, secretAccessKey: vaultAccess.secretAccessKey,
         ...(!input.createVaultPassword ? { readOnly: true as const } : {}),
     } : undefined;
