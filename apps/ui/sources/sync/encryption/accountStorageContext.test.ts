@@ -256,6 +256,17 @@ describe('Account storage currentness failure fidelity', () => {
             expect(error).toMatchObject({ code: 'account_storage_currentness_unavailable', reason: 'unsupported' });
             expect(error.cause).toBeInstanceOf(HappyError);
             expect(error.cause).toMatchObject({ status: 404, kind: 'config', code: 'account-encryption-currentness-unavailable' });
+            // A direct reader that sees the raw refusal classifies it through the same owner.
+            expect(classifyAccountStorageReadFailure(error.cause)).toBe('unsupported');
+        });
+    });
+
+    it('keeps a temporary currentness outage retryable as unreachable, never as missing encryption material', async () => {
+        await withCurrentnessHome({ status: 503, body: { error: 'unavailable' } }, async request => {
+            const error = await captureCurrentnessFailure(resolveAccountStorageContext({ token }, { encryption: null, request, usage: 'identity' }));
+            expect(error).toMatchObject({ code: 'account_storage_currentness_unavailable', reason: 'unreachable' });
+            expect(error.cause).toMatchObject({ status: 503, canTryAgain: true, code: 'account-encryption-currentness-unavailable' });
+            expect(classifyAccountStorageReadFailure(error.cause)).toBe('unreachable');
         });
     });
 
@@ -274,6 +285,7 @@ describe('Account storage currentness failure fidelity', () => {
             expect(error).toMatchObject({ code: 'account_storage_currentness_unavailable', reason: 'encryption-material-unavailable' });
             expect(error.cause).toBeInstanceOf(HappyError);
             expect(error.cause).toMatchObject({ status: 200, kind: 'server', code: 'account-encryption-currentness-unavailable' });
+            expect(classifyAccountStorageReadFailure(error.cause)).toBe('encryption-material-unavailable');
         });
     });
 
@@ -288,6 +300,7 @@ describe('Account storage currentness failure fidelity', () => {
             expect(error.cause).toBeInstanceOf(AccountEncryptionCurrentnessReadinessError);
             expect(error.cause).toMatchObject({ status: 400, code: 'account-encryption-currentness-unavailable',
                 recipientEnvelopeReadiness: body.recipientEnvelopeReadiness });
+            expect(classifyAccountStorageReadFailure(error.cause)).toBe('encryption-material-unavailable');
         });
     });
 

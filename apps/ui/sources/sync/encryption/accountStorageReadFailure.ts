@@ -1,5 +1,6 @@
 import { core } from 'zod/mini';
 
+import { AccountEncryptionCurrentnessReadinessError } from '@/sync/api/account/accountEncryptionCurrentnessReadinessError';
 import { HappyError } from '@/utils/errors/errors';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/sync-client';
 
@@ -33,12 +34,27 @@ function authorizationDenialReason(error: unknown): 'unauthorized' | 'forbidden'
     return error.status === 401 ? 'unauthorized' : error.status === 403 ? 'forbidden' : null;
 }
 
+/**
+ * The currentness reader writes one code for four facts. Only an unreachable or busy Home is retryable offline;
+ * a readiness refusal or incomplete answer means this device cannot open the Account's data, and a Home without
+ * the route cannot answer at all.
+ */
+function classifyAccountEncryptionCurrentnessRefusal(error: HappyError): AccountStorageCurrentnessUnavailableReason {
+    if (error instanceof AccountEncryptionCurrentnessReadinessError) return 'encryption-material-unavailable';
+    if (error.status === 404 && error.kind === 'config') return 'unsupported';
+    if (error.status === 200 && error.kind === 'server') return 'encryption-material-unavailable';
+    return 'unreachable';
+}
+
 /** Private catalog readers share the Account admission boundary, not an offline fallback. */
 export function classifyAccountStorageReadFailure(error: unknown, signal?: AbortSignal): AccountStorageReadFailureReason {
     if (signal?.aborted) return 'cancelled';
     if (error instanceof AccountStorageCurrentnessUnavailableError) return error.reason;
     const denial = authorizationDenialReason(error);
     if (denial) return denial;
+    if (error instanceof HappyError && error.code === 'account-encryption-currentness-unavailable') {
+        return classifyAccountEncryptionCurrentnessRefusal(error);
+    }
     const code = error !== null && typeof error === 'object' && 'code' in error ? error.code
         : error instanceof Error ? error.message : undefined;
     switch (code) {

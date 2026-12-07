@@ -102,6 +102,14 @@ describe('notification catalog loader currentness fidelity', () => {
         home.answer(scope.serverId, 'GET /v1/account/encryption/currentness', answer);
         await refreshNotificationChannelCatalog(scope);
         expect(getNotificationChannelCatalogValue(scope)).toMatchObject({ status: 'unavailable', reason, stale: true, channels: [] });
+        if (reason === 'unauthorized') {
+            // The canonical request retires the rejected stored token (real credential withdrawal);
+            // re-admission needs this device's credential back, as after signing in again.
+            expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId: scope.serverId })).toBeNull();
+            const token = home.findByServerUrl(serverUrl)?.token;
+            if (!token) throw new Error('Expected this Home device-credential boundary');
+            expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: scope.serverId }, { token })).toBe(true);
+        }
 
         home.answer(scope.serverId, 'GET /v1/account/encryption/currentness', {
             body: createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 7 }),
