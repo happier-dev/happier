@@ -14,6 +14,7 @@ import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotFor
 export async function createTeamCredentialNativeProviderSourceFixture(input: Readonly<{
   catalogModels?: NonNullable<Parameters<typeof createManagedRunLaunchFixture>[0]>['catalogModels'];
   experimental?: boolean;
+  onSourceRead?: (count: number) => void;
 }> = {}) {
   const controller = createPluginReloadController();
   const fixture = await createManagedRunLaunchFixture({ controller, catalogModels: input.catalogModels, experimental: input.experimental });
@@ -60,7 +61,10 @@ export async function createTeamCredentialNativeProviderSourceFixture(input: Rea
       if (!lease) throw new Error('Expected current runtime');
       return lease;
     }, resolveAddresses: async () => { dnsReads++; return ['1.1.1.1']; },
-    teamCredentialNativeSource: { controllerAccountId: 'controller-account', readResource: async () => { sourceReads++; return resource; } },
+    teamCredentialNativeSource: { controllerAccountId: 'controller-account', readResource: async () => {
+      input.onSourceRead?.(++sourceReads);
+      return resource;
+    } },
     modelSettingsMutation: async (): Promise<never> => { throw new Error('Unexpected mutation'); } });
   const request = { machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey, sourceCatalog: true as const,
     refreshPolicy: 'current_only' as const, providerConnection: { connectionId,

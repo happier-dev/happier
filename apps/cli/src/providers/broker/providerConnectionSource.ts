@@ -4,7 +4,7 @@ import { resolveProviderSecretBindingIdV1 } from '@happier-dev/protocol/provider
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AgentProviderCredentialTransport } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ProviderCredentialTransportV1, ProviderErrorV1, ProviderWireProtocol, ProviderSettingsV1 } from '@happier-dev/protocol';
-import { readProviderSettingsForCli } from '@/providers/settings/read';
+import { createProviderCatalogAdmissionError, readProviderSettingsForCli } from '@/providers/settings/read';
 import { prepareProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
 import type {
   TeamCredentialBrokerPlacementV1,
@@ -27,7 +27,7 @@ import {
   type ProviderCredentialPlaintextResultForSpawn,
   type ProviderProbeHostCredentialReference,
 } from '@/providers/spawn/credentials';
-import { resolveRuntimeProviderCredential } from '@/providers/spawn/runtimeCredential';
+import { providerSavedSecretAdmissionError, resolveRuntimeProviderCredential } from '@/providers/spawn/runtimeCredential';
 import type { TeamCredentialBrokerSourceOpenInput, TeamCredentialBrokerOpenedSource, TeamCredentialBrokerSourceOpenFailureReason } from './teamCredentialBrokerSourceOwner';
 import { preserveBrokerSourceHealthFailure } from './sourceFailure';
 import { resolveProviderConnectionBrokerDownstreamUrl } from './providerConnectionBrokerApplication';
@@ -378,7 +378,9 @@ export async function resolveAdmittedProviderConnectionSourceSnapshot(input: Rea
   }));
   const catalog = await prepareProviderConnectionsCatalogForCli({ expectedScopeKey: input.expectedScopeKey,
     operationContext: input.operationContext, signal: input.signal });
-  if (catalog.status !== 'ready') return fail('provider_authorization_changed', input.source, input.machineId);
+  if (catalog.status !== 'ready') return { ok: false, error: createProviderCatalogAdmissionError(catalog, {
+    connectionId: input.source.connectionId, machineId: input.machineId,
+  }) };
   const current = input.getAccountSettingsSnapshot();
   if (!current || current.scopeKey !== input.expectedScopeKey || input.signal?.aborted) {
     return fail('provider_authorization_changed', input.source, input.machineId);
@@ -402,7 +404,9 @@ export async function resolveAdmittedProviderConnectionSourceSnapshot(input: Rea
       ...(input.signal ? { signal: input.signal } : {}),
     });
   } catch (error) {
-    return fail('provider_secret_missing', input.source, input.machineId, error);
+    return { ok: false, error: providerSavedSecretAdmissionError(error, {
+      connectionId: input.source.connectionId, machineId: input.machineId,
+    }) };
   }
   return resolveFrom(admitted);
 }
@@ -657,7 +661,7 @@ export function createProviderConnectionBrokerSourceOpen(input: Readonly<{
         ? captured.providerConnectionsCatalog
         : await prepareProviderConnectionsCatalogForCli({ expectedScopeKey: captured.scopeKey, signal: request.signal });
       const accountSnapshot = input.getAccountSettingsSnapshot();
-      if (catalog.status !== 'ready') return unavailable('provider_catalog_unavailable');
+      if (catalog.status !== 'ready') throw createProviderCatalogAdmissionError(catalog);
       if (accountSnapshot?.scopeKey !== captured.scopeKey) return unavailable('account_snapshot_unavailable');
       const dnsEvidenceByEndpointUrl = await input.collectDnsEvidence({
         source: request.source,

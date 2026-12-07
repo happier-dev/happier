@@ -1,13 +1,14 @@
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, FeaturesResponseSchema,
-  ProviderConnectionIdSchema, ProviderContributionV1Schema, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
+  ProviderConnectionIdSchema, ProviderConnectionSecurityFingerprintV1Schema, ProviderContributionV1Schema, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests,
   setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { resolveAdmittedProviderConnectionSourceSnapshot } from '../broker/providerConnectionSource';
 import { createProviderOperationLifetime, ProviderOperationAbandonedError } from '../operationLifetime';
 import { admitRuntimeProviderSavedSecret, resolveRuntimeProviderCredential, providerSavedSecretAdmissionError } from './runtimeCredential';
 
@@ -126,8 +127,24 @@ it.each([
 
   const result = await admitRuntimeProviderSavedSecret(admission);
 
-  expect(result).toMatchObject({ ok: false, error: { ...createProviderErrorV1(code, { connectionId: admission.connection.connectionId,
-    machineId: 'machine' }), savedSecretReason } });
+  const expected = { ok: false, error: { ...createProviderErrorV1(code, { connectionId: admission.connection.connectionId,
+    machineId: 'machine' }), savedSecretReason } };
+  expect(result).toMatchObject(expected);
+
+  const source = await resolveAdmittedProviderConnectionSourceSnapshot({
+    source: { v: 1, kind: 'provider_connection', connectionId: admission.connection.connectionId,
+      connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse('connection-security:v2:fixture'),
+      credentialSlotId: 'apiKey' },
+    machineId: 'machine',
+    expectedScopeKey: admission.snapshot.scopeKey,
+    operationContext: admission.operationContext!,
+    getAccountSettingsSnapshot: admission.getAccountSettingsSnapshot,
+    registry: { providersByContributionKey: new Map() },
+    dnsEvidenceByEndpointUrl: new Map(),
+  });
+
+  expect(source).toMatchObject(expected);
+  expect(JSON.stringify(source)).not.toContain(ref);
   expect(JSON.stringify(result)).not.toContain('bob-private-key');
   expect(getActiveAccountSettingsSnapshot()).toBe(alice);
 });

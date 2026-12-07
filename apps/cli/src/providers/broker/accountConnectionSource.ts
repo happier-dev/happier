@@ -3,7 +3,7 @@ import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributio
 import { createProviderManagedRuntimeBindingFingerprintV1 } from '@happier-dev/protocol/providers/contributions';
 import type { SignedProviderBrokerRouteGrantV2 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import type { DaemonProviderModelProjectionRequestV1, DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc/providers';
-import { readProviderSettingsForCli } from '@/providers/settings/read';
+import { createProviderCatalogAdmissionError, readProviderSettingsForCli } from '@/providers/settings/read';
 import { prepareProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
 import { resolveProviderConnectionForMachine, resolveProviderConnectionSecurityFingerprintMatch } from '@/providers/registry';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -67,7 +67,7 @@ export function createAccountConnectionManagedConsumerSourceOpen(input: AccountC
     if (signal.aborted || !await input.admitConsumer(payload, signal)) return null;
     const catalog = captured.providerConnectionsCatalog?.status === 'ready'
       ? captured.providerConnectionsCatalog : await prepareProviderConnectionsCatalogForCli({ expectedScopeKey: scopeKey });
-    if (catalog.status !== 'ready') return null;
+    if (catalog.status !== 'ready') return preserveBrokerSourceHealthFailure(createProviderCatalogAdmissionError(catalog));
     const readSource = async () => await input.withRegistry(async registry => {
       const snapshot = input.getAccountSettingsSnapshot();
       if (!snapshot || snapshot.scopeKey !== scopeKey || snapshot.scopeKey !== input.expectedAccountSettingsScopeKey) return null;

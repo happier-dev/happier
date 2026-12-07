@@ -160,7 +160,8 @@ export function createTeamCredentialNativeSourceServices(input: Readonly<{
       const current = await readResource(request, signal);
       if (!current || !pluginJsonValuesEqual(current, resource) || signal.aborted) return unavailable();
       const currentCatalog = await input.projectSourceModels(sourceRequest(request), signal);
-      if (currentCatalog.status !== 'success' || !pluginJsonValuesEqual(
+      if (currentCatalog.status !== 'success') return currentCatalog;
+      if (!pluginJsonValuesEqual(
         projection.groups.map(group => [group.connectionId, group.sourceRevision]),
         currentCatalog.groups.map(group => [group.connectionId, group.sourceRevision]),
       )) return unavailable();

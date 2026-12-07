@@ -18,7 +18,7 @@ import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/inv
 import type { ManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
 
 describe('personal hub source admission', () => {
-  it.each(['connectionSecurity', 'managedBinding', 'unchanged', 'legacyConnectionSecurity', 'sourceCurrentness', 'homeLiveness', 'gatewayRefusal', 'providerHeaderCollision'] as const)('checks captured %s before projecting or acquiring the current hub', async (changedFact) => {
+  it.each(['connectionSecurity', 'managedBinding', 'catalogScopeRetired', 'unchanged', 'legacyConnectionSecurity', 'sourceCurrentness', 'homeLiveness', 'gatewayRefusal', 'providerHeaderCollision'] as const)('checks captured %s before projecting or acquiring the current hub', async (changedFact) => {
     const base = createBrokerProviderRegistry();
     const providersByContributionKey = new Map([...base.providersByContributionKey].map(([key, contribution]) => [key, {
       ...contribution, definition: ProviderContributionV1Schema.parse({ ...contribution.definition,
@@ -129,7 +129,8 @@ describe('personal hub source admission', () => {
           throw Object.assign(new Error('private registry transport detail'), { failureCause });
         }
         return await read(registry);
-      }, getAccountSettingsSnapshot: () => snapshot,
+      }, getAccountSettingsSnapshot: () => changedFact === 'catalogScopeRetired'
+        ? { ...snapshot, providerConnectionsCatalog: undefined } : snapshot,
       resolveBindingIntent: async ({ purpose, target }) => {
         if (changedFact === 'gatewayRefusal') return { purpose, target };
         throw new Error('No purpose is declared');
@@ -188,6 +189,11 @@ describe('personal hub source admission', () => {
         homeUnavailable = false;
         await expect(opened.revalidate()).resolves.toBe(true);
         await opened.cleanup();
+      } else if (changedFact === 'catalogScopeRetired') {
+        await expect(open({ authority, signal: new AbortController().signal })).rejects.toMatchObject({
+          failure: { reasonCode: 'provider_authorization_changed',
+            failureCause: { phase: 'providers.catalog', errorCode: 'scope-retired' } },
+        });
       } else if (changedFact === 'sourceCurrentness') {
         await expect(open({ authority, signal: new AbortController().signal })).rejects.toMatchObject({
           failure: { reasonCode: 'source_unavailable', sourceOpenFailureReason: 'source_currentness_unknown', failureCause },
@@ -195,7 +201,9 @@ describe('personal hub source admission', () => {
       } else {
         expect(await open({ authority, signal: new AbortController().signal })).toBeNull();
       }
-      expect(projectionReads).toBe(changedFact === 'connectionSecurity' || changedFact === 'managedBinding' ? 0 : 1);
+      expect(projectionReads).toBe(
+        ['connectionSecurity', 'managedBinding', 'catalogScopeRetired'].includes(changedFact) ? 0 : 1,
+      );
       expect(capturedManagedBinding).not.toContain(authorized.record.deployment.implementationIdentity.pluginId);
     } finally { await managed.dispose(); }
   });

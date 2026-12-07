@@ -138,6 +138,17 @@ it('projects private native source tickets through the real source catalog and r
   } finally { await fixture.cleanup(); }
 });
 
+it('preserves the Provider refusal from the final native source catalog projection', async () => {
+  const fixture = await createTeamCredentialNativeProviderSourceFixture({
+    onSourceRead: count => { if (count === 2) fixture.setProvidersEnabled(false); },
+  });
+  try {
+    await expect(fixture.services.projectModels(fixture.request)).resolves.toMatchObject({
+      status: 'error', error: { code: 'provider_feature_disabled' },
+    });
+  } finally { await fixture.cleanup(); }
+});
+
 it('keeps native metadata Home and DNS boundary reads independent of the number of offered models', async () => {
   const observe = async (count: number) => {
     const fixture = await createTeamCredentialNativeProviderSourceFixture({ catalogModels:

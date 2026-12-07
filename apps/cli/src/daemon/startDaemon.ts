@@ -338,7 +338,7 @@ import {
 import { createRequesterTeamCredentialDirectMaterialClient } from './connectedServices/directMaterial/teamCredentialDirectMaterialClient';
 import { reconcileTeamCredentialNativeHomeCredentials } from './connectedServices/stateSharing/reconcileTeamCredentialNativeHomeCredentials';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
-import { readProviderSettingsForCli } from '@/providers/settings/read';
+import { createProviderCatalogAdmissionError, readProviderSettingsForCli } from '@/providers/settings/read';
 import { prepareProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import type { ProviderBrokerApplicationBindingV1, ProviderBrokerRelayApplicationBindingV1 } from '@happier-dev/protocol';
@@ -2460,7 +2460,7 @@ export async function startDaemon(
           async resolveProviderSource(source, signal) {
             const expectedScopeKey = resolveAccountSettingsScopeKey(credentials);
             const catalog = await prepareProviderConnectionsCatalogForCli({ expectedScopeKey, signal });
-            if (catalog.status !== 'ready') throw createProviderErrorV1('provider_catalog_unavailable');
+            if (catalog.status !== 'ready') throw createProviderCatalogAdmissionError(catalog);
             const accountSnapshot = getActiveAccountSettingsSnapshot();
             if (!accountSnapshot) throw createProviderErrorV1('provider_authorization_changed');
             const lease = await acquireAuthoritativePluginRuntimeRegistryLease({

@@ -38,6 +38,7 @@ import {
   materializeProviderConnectionDirectCredential,
   isProviderConnectionDirectSourceCurrent,
   materializeProviderConnectionBrokerSource,
+  resolveAdmittedProviderConnectionSourceSnapshot,
   resolveProviderConnectionBrokerSource,
   resolveProviderConnectionDirectSourceSnapshot,
   type ProviderConnectionRegistryReader,
@@ -298,6 +299,42 @@ describe('Provider Connection Team broker source', () => {
         endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' },
       signal: new AbortController().signal,
     })).rejects.toMatchObject({ failure: { reasonCode: 'provider_secret_missing' } });
+  });
+
+  it('carries retired catalog scope through native and Direct Team Provider source admission', async () => {
+    const settings = accountSettings();
+    if (!settings.scopeKey) throw new Error('Expected Provider account scope');
+    const source = resourceSource(settings);
+    await expect(resolveAdmittedProviderConnectionSourceSnapshot({
+      source, machineId: 'machine-a', expectedScopeKey: settings.scopeKey,
+      getAccountSettingsSnapshot: () => settings,
+      registry, dnsEvidenceByEndpointUrl,
+    })).resolves.toMatchObject({ ok: false, error: {
+      code: 'provider_authorization_changed',
+      failureCause: { phase: 'providers.catalog', errorCode: 'scope-retired' },
+    } });
+  });
+
+  it('carries retired catalog scope through a Team broker source refusal', async () => {
+    const settings = accountSettings();
+    const source = resourceSource(settings);
+    const open = createProviderConnectionBrokerSourceOpen({ machineId: 'machine-a',
+      readResource: async () => ({ teamId: 'team-a', source, enabled: true, revision: 2,
+        brokerPlacement: { kind: 'machine', machineId: 'machine-a' } }),
+      withRegistry: async read => read(registry),
+      getAccountSettingsSnapshot: () => ({ ...settings, providerConnectionsCatalog: undefined }),
+      collectDnsEvidence: async () => dnsEvidenceByEndpointUrl,
+      openProviderConnectionTransport: async () => { throw new Error('Retired catalog must not open a gateway'); },
+    });
+    await expect(open({ source, resourceId: 'resource-a', resourceRevision: 2, brokerMachineId: 'machine-a',
+      operation: { kind: 'resource_test', actorAccountId: 'member', requestId: 'request' },
+      application: { agentTargetKey: 'agent:happier.agent.codex/codex',
+        implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
+        endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' },
+      signal: new AbortController().signal,
+    })).rejects.toMatchObject({ failure: { reasonCode: 'provider_authorization_changed',
+      failureCause: { phase: 'providers.catalog', errorCode: 'scope-retired' },
+    } });
   });
 
   it.each(['registry', 'transport'] as const)('retains a %s transport cause when establishing a broker source', async boundary => {
