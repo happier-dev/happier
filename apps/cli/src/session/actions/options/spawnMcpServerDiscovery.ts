@@ -61,8 +61,8 @@ export async function previewSpawnMcpServers(params: Readonly<{
   env?: NodeJS.ProcessEnv;
 }>): Promise<DaemonMcpServersPreviewResponse & Readonly<{ items?: readonly unknown[] }>> {
   const machineId = normalizeActionOptionString(params.machineId);
-  const directory = normalizeActionOptionString(params.directory);
-  if (!machineId || !directory) {
+  const directory = params.directory;
+  if (!machineId || !directory.trim()) {
     return { ok: false, errorCode: 'invalid_request', error: 'invalid_request' };
   }
 

@@ -813,7 +813,7 @@ describe('createCliActionDeps session controls', () => {
       agentId: 'claude',
       backendTargetKey: 'agent:claude',
       machineId: 'machine-local',
-      path: '/repo',
+      path: '/repo ',
       limit: 200,
     }) as { ok?: boolean; managed?: readonly Record<string, unknown>[]; detected?: readonly Record<string, unknown>[] } | undefined;
 
@@ -836,7 +836,7 @@ describe('createCliActionDeps session controls', () => {
       scopeKind: 'providerProject',
     });
     expect(mocks.detectProviderMcpServers).toHaveBeenCalledWith({
-      directory: '/repo',
+      directory: '/repo ',
       providers: undefined,
       env: process.env,
     });

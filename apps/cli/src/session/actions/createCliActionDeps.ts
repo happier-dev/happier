@@ -189,10 +189,12 @@ function notSupported(): never {
   throw new Error('action_not_supported_in_cli');
 }
 
+function readNonblankString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim().length > 0 ? value : null;
+}
+
 function normalizeString(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
+  return readNonblankString(value)?.trim() ?? null;
 }
 
 function buildPermissionEscalationDeniedResult(decision: Extract<
@@ -743,16 +745,8 @@ export function createCliActionDeps(params: Readonly<{
   };
 
   const resolveCurrentSessionValue = async (key: 'path' | 'host' | 'machineId'): Promise<string | null> => {
-    const rawValue = params.rawSession?.[key];
-    if (typeof rawValue === 'string' && rawValue.trim().length > 0) {
-      return rawValue.trim();
-    }
-
-    const metadata = await readCurrentSessionMetadata();
-    const metadataValue = metadata?.[key];
-    return typeof metadataValue === 'string' && metadataValue.trim().length > 0
-      ? metadataValue.trim()
-      : null;
+    const read = key === 'path' ? readNonblankString : normalizeString;
+    return read(params.rawSession?.[key]) ?? read((await readCurrentSessionMetadata())?.[key]);
   };
 
   const resolveTransportForSession = async (
@@ -1655,7 +1649,7 @@ export function createCliActionDeps(params: Readonly<{
       }
       const currentMachine = await readCurrentMachineControlIdentity();
       const resolvedMachineId = normalizeString(machineId) ?? currentMachine.machineId;
-      const resolvedDirectory = normalizeString(directory) ?? normalizeString(path) ?? await resolveCurrentSessionValue('path') ?? process.cwd();
+      const resolvedDirectory = readNonblankString(directory) ?? readNonblankString(path) ?? await resolveCurrentSessionValue('path') ?? process.cwd();
       if (!resolvedMachineId) {
         return { ok: false, errorCode: 'invalid_request', error: 'invalid_request' };
       }

@@ -4,6 +4,8 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
   DaemonMcpServersDetectRequestSchema,
   DaemonMcpServersPreviewRequestSchema,
+  normalizeLiteralFileSystemPath,
+  resolveLegacyDetectedMcpWorkspaceRootV1,
   type DaemonMcpServersPreviewResponse,
   DaemonMcpServersTestRequestSchema,
   type DaemonMcpServersTestErrorCode,
@@ -12,6 +14,7 @@ import {
   type DaemonMcpServersTestRequest,
   type DaemonMcpServersTestResponse,
   type McpServerBindingV1,
+  type McpDetectedProviderV1,
   type McpServerCatalogEntryV1,
   type McpServersSettingsV1,
   type ResolveEffectiveServersV1Result,
@@ -245,9 +248,28 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
         });
 
         const warnings: DaemonMcpServersDetectWarningV1[] = [...detected.warnings];
+        const omittedProviders = new Set<McpDetectedProviderV1>();
+        const servers = parsed.data.supportsExplicitWorkspaceRoot === true
+          ? [...detected.servers]
+          : detected.servers.filter(({ provider, source }) => {
+              if (source.kind !== 'project' || source.workspaceRoot === undefined) return true;
+              const legacyRoot = resolveLegacyDetectedMcpWorkspaceRootV1(source.path);
+              if (legacyRoot && normalizeLiteralFileSystemPath(legacyRoot) === normalizeLiteralFileSystemPath(source.workspaceRoot)) {
+                return true;
+              }
+              omittedProviders.add(provider);
+              return false;
+            });
+        for (const provider of omittedProviders) {
+          warnings.push({
+            provider,
+            code: 'unsupported',
+            detail: 'Update the Happier app to import all detected project MCP servers with their workspace scopes.',
+          });
+        }
         return {
           ok: true,
-          servers: [...detected.servers],
+          servers,
           ...(warnings.length > 0 ? { warnings } : {}),
         };
       } catch (error) {
