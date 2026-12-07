@@ -112,6 +112,10 @@ function FindingsGroup({ target, request }: Readonly<{
   const [recordKey, select] = React.useState<string | null>(null);
   const [hidden, setHidden] = React.useState<ReadonlySet<string>>(() => new Set());
   const { execution, refresh, demandError } = useFindingAction(listAction, target, request);
+  const parsed = React.useMemo(
+    () => (execution.status === 'success' ? DatabaseFindingsListResultV1Schema.safeParse(execution.result) : null),
+    [execution],
+  );
   if (demandError) return <Failure details={demandError.details} retry={refresh} />;
   if (execution.status === 'idle' || execution.status === 'pending') {
     return <Text tone="secondary">{t('plugins.database.insights.sourceLoading', 'Loading findings…')}</Text>;
@@ -119,8 +123,7 @@ function FindingsGroup({ target, request }: Readonly<{
   if (execution.status !== 'success') {
     return <Action.Failure execution={execution} onRetry={refresh} retryLabel={t('plugins.database.retry', 'Try again')} />;
   }
-  const parsed = DatabaseFindingsListResultV1Schema.safeParse(execution.result);
-  if (!parsed.success) return <Failure retry={refresh} />;
+  if (!parsed?.success) return <Failure retry={refresh} />;
   if (!parsed.data.ok) return <Failure details={failureDetails(parsed.data)} retry={refresh} />;
   const { observation } = parsed.data;
   const findings = parsed.data.findings.filter(finding => !finding.dismissalKey || !hidden.has(finding.dismissalKey));
@@ -166,6 +169,10 @@ function NativeFinding({ target, request, recordKey, relation, dismissalKey, onD
   const { execution, refresh, demandError } = useFindingAction(readAction, target, selectedRequest, recordKey);
   const dismiss = useExecutePluginAction(dismissAction);
   const [dismissError, setDismissError] = React.useState<string | PluginActionExecution | null>(null);
+  const parsed = React.useMemo(
+    () => (execution.status === 'success' ? DatabaseFindingReadResultV1Schema.safeParse(execution.result) : null),
+    [execution],
+  );
   if (demandError) return <Failure details={demandError.details} retry={refresh} />;
   if (execution.status === 'idle' || execution.status === 'pending') {
     return <Text tone="secondary">{t('plugins.database.insights.sourceLoading', 'Loading findings…')}</Text>;
@@ -173,8 +180,7 @@ function NativeFinding({ target, request, recordKey, relation, dismissalKey, onD
   if (execution.status !== 'success') {
     return <Action.Failure execution={execution} onRetry={refresh} retryLabel={t('plugins.database.retry', 'Try again')} />;
   }
-  const parsed = DatabaseFindingReadResultV1Schema.safeParse(execution.result);
-  if (!parsed.success) return <Failure retry={refresh} />;
+  if (!parsed?.success) return <Failure retry={refresh} />;
   if (!parsed.data.ok) return <Failure details={failureDetails(parsed.data)} retry={refresh} />;
   const { finding } = parsed.data;
   const shape = finding.normalizedShape ? displayDatabaseStatementShape(finding.normalizedShape) : finding.omittedTextReason;

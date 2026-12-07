@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { createCanonicalJsonSigningInput, isRecord, PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginAccountCollectionForDefinition } from '@happier-dev/plugin-sdk/collections';
-import type { StorageScopeService } from '@happier-dev/plugin-sdk/storage';
+import type { StorageScopeService, StorageService } from '@happier-dev/plugin-sdk/storage';
 import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { defineProtocolNumber, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import {
@@ -43,7 +43,7 @@ function targetKey(target: DatabaseManualTargetV1): string {
 }
 
 export async function migrateManualDatabaseTargets(options: Readonly<{
-    storage: Pick<StorageScopeService, 'list' | 'get' | 'delete'>;
+    storage: Pick<StorageScopeService, 'list' | 'get' | 'delete'> & Partial<Pick<StorageService['daemon'], 'getMany'>>;
     collection: Pick<PluginAccountCollectionForDefinition<typeof databaseConnections>, 'get' | 'put'>;
     identity: DatabaseManualIdentity;
     signal?: AbortSignal;
@@ -54,8 +54,12 @@ export async function migrateManualDatabaseTargets(options: Readonly<{
     let migrated = 0;
     do {
         const page = await storage.list({ prefix: manualTargetsPrefix, cursor, signal });
-        for (const { key } of page.items) {
-            const raw = await storage.get(key, { signal });
+        const pageValues = storage.getMany && page.items.length > 0
+            ? await storage.getMany(page.items.map(({ key }) => key), { signal })
+            : undefined;
+        for (let index = 0; index < page.items.length; index += 1) {
+            const { key } = page.items[index]!;
+            const raw = pageValues ? pageValues[index] ?? null : await storage.get(key, { signal });
             if (raw === null) continue;
             const record = parseRecord(raw);
             if (!record || targetKey(record.target) !== key) {

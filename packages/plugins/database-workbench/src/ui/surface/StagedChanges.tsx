@@ -20,7 +20,7 @@ import {
 import { projectPluginActionRejectionV1, useHostDatabaseWorkbench } from '@happier-dev/plugin-ui/hostApi';
 import { useDatabaseAccess, useStructure, useWorkbenchDraft, useWorkbenchInstance } from '../hooks.js';
 import type { WorkbenchApplyOutcome, WorkbenchConflictReloadFailure, WorkbenchReview } from '../models.js';
-import { projectColumn } from '../projections.js';
+import { projectRelationColumns } from '../projections.js';
 import { presentCell } from './cells.js';
 import { isIdentifierColumn } from './grid.js';
 import { translateUnverifiedServerNotice } from './connectionCopy.js';
@@ -192,9 +192,11 @@ function ReviewGroup(
   const { translate } = props;
   const { relationStructure } = useStructure(props.group.relation);
   const identifiers = React.useMemo(() => new Set(
-    relationStructure?.columns
-      .filter((column) => isIdentifierColumn(projectColumn(column, relationStructure)))
-      .map((column) => column.name),
+    relationStructure
+      ? projectRelationColumns(relationStructure.columns, relationStructure)
+          .filter((column) => isIdentifierColumn(column))
+          .map((column) => column.name)
+      : undefined,
   ), [relationStructure]);
   return (
     <ItemGroup

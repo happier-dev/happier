@@ -46,6 +46,7 @@ import {
   useWorkbenchDraft,
   useWorkbenchInstance,
   useWorkbenchLocation,
+  useWorkbenchStagedCell,
 } from '../hooks.js';
 import type { WorkbenchChange, WorkbenchLocation } from '../models.js';
 import { CellText, presentCell } from './cells.js';
@@ -53,7 +54,7 @@ import { gridRowKey, isIdentifierColumn, namingColumnIndex, useGridAnatomy } fro
 import { NewRow } from './NewRow.js';
 import { RelationHeader } from './RelationHeader.js';
 import { RowFilters } from './RowFilters.js';
-import { RowsExport } from './RowsExport.js';
+import { RowsExportSelectionBar, RowsExportTrigger, useRowsExportController } from './RowsExport.js';
 import { formatCount } from './sizes.js';
 import { databaseWriteAccessReason } from './databaseAccessCopy.js';
 import { useWorkbenchReadRecovery, workbenchReadRefusalCode } from './readRecovery.js';
@@ -66,32 +67,17 @@ const NO_UNIQUE: readonly string[] = [];
 const NO_INCOMING: readonly DatabaseIncomingForeignKeyV1[] = Object.freeze([]);
 
 
-function StagedCell(
+const StagedCell = React.memo(function StagedCell(
   props: Readonly<{
+    reviewKey: string;
     row: PageRow;
     column: PageColumn;
     index: number;
     translate: PluginTranslate;
   }>,
 ) {
-  const state = useWorkbenchCellState(props.row.rowKey, props.column.name);
-  const instance = useWorkbenchInstance();
+  const { state, staged } = useWorkbenchStagedCell(props.reviewKey, props.row.rowKey, props.column.name);
   if (state.kind === 'edited' || state.kind === 'inserted') {
-    const location = instance.local.get('location');
-    const held = location.relation
-      ? instance.drafts.get(
-          instance.draftKey({
-            targetKey: location.targetKey,
-            relation: location.relation,
-            rowKey: props.row.rowKey,
-          }),
-        )
-      : undefined;
-    const staged =
-      held && held.change.kind !== 'delete'
-        ? held.change.values.find((value) => value.column === props.column.name)
-            ?.value
-        : undefined;
     const cell: DatabaseCellV1 | undefined =
       staged?.kind === 'value' ? staged.cell : undefined;
     return (
@@ -119,7 +105,7 @@ function StagedCell(
       />
     );
   return <CellText cell={cell} translate={props.translate} identifier={isIdentifierColumn(props.column)} />;
-}
+});
 
 /** The row pane: every column, so nothing the table drops is out of reach; editable cells stage locally. */
 function RowDetail(
@@ -347,7 +333,12 @@ function firstPerTable(incoming: readonly DatabaseIncomingForeignKeyV1[]): reado
 function ReferencedBy(props: Readonly<{ rowKey: string; incoming: readonly DatabaseIncomingForeignKeyV1[]; tools: ValueTools }>) {
   const translate = usePluginTranslation();
   if (props.incoming.length === 0) return null;
-  const tables = props.incoming.map((reference) => `${reference.source.schema}.${reference.source.name}`);
+  const counts = new Map<string, number>();
+  const tables = props.incoming.map((reference) => {
+    const table = `${reference.source.schema}.${reference.source.name}`;
+    counts.set(table, (counts.get(table) ?? 0) + 1);
+    return table;
+  });
   return (
     <ItemGroup title={translate('plugins.database.row.referencedBy', 'Referenced by')}>
       {props.incoming.map((reference, index) => (
@@ -357,7 +348,7 @@ function ReferencedBy(props: Readonly<{ rowKey: string; incoming: readonly Datab
           identifier
           icon={<Icon name="table" tone="secondary" />}
           // Two references from one table say which columns each follows.
-          {...(tables.indexOf(tables[index]!) !== tables.lastIndexOf(tables[index]!)
+          {...((counts.get(tables[index]!) ?? 0) > 1
             ? { subtitle: translate('plugins.database.row.referencedVia', 'by {columns}', { columns: reference.sourceColumns.join(', ') }) }
             : {})}
           showChevron
@@ -542,15 +533,28 @@ export function RelationData(
     setEditCell(null);
     setOpenKey(key);
   }, []);
+  const rowsByKey = React.useMemo(() => new Map(page.rows.map(row => [row.rowKey, row] as const)), [page.rows]);
+  const columnIndexByName = React.useMemo(() => {
+    const map = new Map<string, number>();
+    for (let index = 0; index < page.columns.length; index += 1) {
+      const name = page.columns[index]!.name;
+      if (!map.has(name)) map.set(name, index);
+    }
+    return map;
+  }, [page.columns]);
+  const reviewKey = React.useMemo(
+    () => instance.reviewKey({ targetKey: location.targetKey, relation: props.relation }),
+    [instance, location.targetKey, props.relation],
+  );
   const editSelectedCell = React.useCallback(({ rowKey, columnKey }: CollectionTableCell) => {
     if (!page.capabilities.edit) return false;
-    const row = page.rows.find(candidate => candidate.rowKey === rowKey);
-    const index = columnKey === null ? 0 : page.columns.findIndex(column => column.name === columnKey);
+    const row = rowsByKey.get(rowKey);
+    const index = columnKey === null ? 0 : (columnIndexByName.get(columnKey) ?? -1);
     if (row?.identity === undefined || !isTextEditorCell(page.columns[index], row.cells[index])) return false;
     setEditCell({ rowKey, columnKey });
     setOpenKey(rowKey);
     return true;
-  }, [page.capabilities.edit, page.columns, page.rows]);
+  }, [page.capabilities.edit, page.columns, rowsByKey, columnIndexByName]);
   const columnWidths = useWorkbenchColumnWidths(props.relation);
   const widthMap = React.useMemo(() => {
     const widths = new Map<string | null, number>();
@@ -569,8 +573,8 @@ export function RelationData(
   >([]);
   React.useEffect(() => { setPrevious(pages => pages.length ? [] : pages); }, [location.conditions]);
   const renderCell = React.useCallback((row: PageRow, column: PageColumn, index: number) => (
-    <StagedCell row={row} column={column} index={index} translate={translate} />
-  ), [translate]);
+    <StagedCell reviewKey={reviewKey} row={row} column={column} index={index} translate={translate} />
+  ), [reviewKey, translate]);
   const anatomy = useGridAnatomy<PageRow, PageColumn>(page.columns, translate, renderCell, true,
     { rows: page.rows, uniqueColumns: page.uniqueColumns ?? NO_UNIQUE }, 'database-data-row');
   const tools = React.useMemo<ValueTools>(() => ({
@@ -598,6 +602,7 @@ export function RelationData(
     scopeKey: `${props.relation.schema}.${props.relation.name}:${location.page.offset}`,
     rows: 'collection',
   });
+  const exportController = useRowsExportController();
   const sortKey = location.sort[0];
   const sort = React.useMemo(
     () => ({
@@ -653,12 +658,12 @@ export function RelationData(
     );
   }
   const open = openKey
-    ? page.rows.find((row) => row.rowKey === openKey)
+    ? rowsByKey.get(openKey)
     : undefined;
   const closeRow = () => openRow(null);
   // Pushed (a phone) or in the host pane, the band names the row; beside the table the pane names it itself.
   const detailHeader = (key: string) => {
-    const row = page.rows.find((candidate) => candidate.rowKey === key);
+    const row = rowsByKey.get(key);
     if (!row) return { title: key };
     const { title, subtitle } = rowIdentity(row, page.columns, page.uniqueColumns ?? NO_UNIQUE, props.relation, translate);
     return { title, subtitle };
@@ -733,8 +738,6 @@ export function RelationData(
     </Row>
   );
   return (
-    <RowsExport page={page} selection={selection} filtered={location.conditions !== undefined}>
-    {({ trigger, selectionBar }) => (
     <Collection
       testID="database-data"
       accessibilityLabel={props.relation.name}
@@ -782,12 +785,22 @@ export function RelationData(
                 <NewRow key={JSON.stringify([location.targetKey, props.relation])}
                   columns={page.insertColumns} targetKey={location.targetKey} relation={props.relation} />
               ) : null}
-              {trigger}
+              <RowsExportTrigger
+                controller={exportController}
+                page={page}
+                selection={selection}
+                filtered={location.conditions !== undefined}
+              />
             </Row>
           }
         />
       }
-      footer={<Stack gap="small">{selectionBar}{footer}</Stack>}
+      footer={
+        <Stack gap="small">
+          <RowsExportSelectionBar controller={exportController} page={page} />
+          {footer}
+        </Stack>
+      }
       // Below a phone's widest page (430 px less its gutters) and in a narrow Session details pane, a row reads as a
       // named record with its values in one line (lab dbBrowse/gridp); wider, the grid scrolls sideways.
       minListWidth={400}
@@ -813,7 +826,5 @@ export function RelationData(
         ) : null
       }
     />
-    )}
-    </RowsExport>
   );
 }

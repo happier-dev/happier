@@ -7,7 +7,7 @@ import type {
     DatabaseStatsReadV1,
     DatabaseTargetsListInputV1,
 } from '@happier-dev/plugin-sdk/database';
-import type { WorkbenchInstance } from './workbench.js';
+import { cellStateFromDraft, draftKeyFromReviewKey, type WorkbenchInstance } from './workbench.js';
 import type { WorkbenchChange, WorkbenchLocation, WorkbenchStatementsObservation } from './models.js';
 import { projectWorkbenchStatus, useResource, useTargetCatalogue } from './resourceHooks.js';
 import type { CodeEditorProps, CodeEditorSelectionRange } from '@happier-dev/plugin-ui/components';
@@ -365,7 +365,23 @@ export function useWorkbenchCellState(rowKey: string, column: string) {
     const subscribe = useCallback((listener: () => void) => instance.drafts.subscribeRow(key, listener), [instance, key]);
     const get = useCallback(() => instance.drafts.get(key), [instance, key]);
     const row = useSyncExternalStore(subscribe, get, get);
-    return useMemo(() => instance.cellState(rowKey, column), [instance, row, rowKey, column, key]);
+    return useMemo(() => cellStateFromDraft(row, column), [row, column]);
+}
+
+/** Subscribes a table cell directly to its row draft without per-cell location listeners or redundant key serialization. */
+export function useWorkbenchStagedCell(reviewKey: string, rowKey: string, column: string) {
+    const instance = useWorkbenchInstance();
+    const key = useMemo(() => draftKeyFromReviewKey(reviewKey, rowKey), [reviewKey, rowKey]);
+    const subscribe = useCallback((listener: () => void) => instance.drafts.subscribeRow(key, listener), [instance, key]);
+    const get = useCallback(() => instance.drafts.get(key), [instance, key]);
+    const row = useSyncExternalStore(subscribe, get, get);
+    return useMemo(() => {
+        const state = cellStateFromDraft(row, column);
+        const staged = (state.kind === 'edited' || state.kind === 'inserted') && row && row.change.kind !== 'delete'
+            ? row.change.values.find(value => value.column === column)?.value
+            : undefined;
+        return { state, staged };
+    }, [row, column]);
 }
 
 /** Statements, tables or indexes: one read per open or Refresh. Unavailable is an answer, not a failure. */

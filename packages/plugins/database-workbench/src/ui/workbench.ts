@@ -44,7 +44,21 @@ export { workbenchTargetKey } from '../targetIdentity.js';
 type ReviewScope = Pick<WorkbenchChange, 'targetKey' | 'relation'>;
 type DraftRow = ReviewScope & Pick<WorkbenchChange, 'rowKey'>;
 const reviewKey = ({ targetKey, relation }: ReviewScope) => key([targetKey, relation.database, relation.schema, relation.name]);
-const draftKey = (row: DraftRow) => key([reviewKey(row), row.rowKey]);
+export const draftKeyFromReviewKey = (scopeKey: string, rowKey: string) => key([scopeKey, rowKey]);
+const draftKey = (row: DraftRow) => draftKeyFromReviewKey(reviewKey(row), row.rowKey);
+
+const UNCHANGED_CELL_STATE: WorkbenchCellState = Object.freeze({ kind: 'unchanged' });
+const REMOVED_CELL_STATE: WorkbenchCellState = Object.freeze({ kind: 'removed' });
+const INSERTED_CELL_STATE: WorkbenchCellState = Object.freeze({ kind: 'inserted' });
+
+/** Derive one cell's staged state directly from an already-read row draft with zero serialization. */
+export function cellStateFromDraft(held: WorkbenchChange | undefined, column: string): WorkbenchCellState {
+    if (!held) return UNCHANGED_CELL_STATE;
+    if (held.change.kind === 'delete') return REMOVED_CELL_STATE;
+    if (held.change.kind === 'insert') return INSERTED_CELL_STATE;
+    if (!held.change.values.some(value => value.column === column)) return UNCHANGED_CELL_STATE;
+    return { kind: 'edited', old: held.change.original.find(value => value.column === column)?.value };
+}
 type ResourceScope = Readonly<{ kind: 'rows' | 'structure'; relation: DatabaseRelationV1 }>
     | Readonly<{ kind: 'access' }>
     | Readonly<{ kind: 'stats'; group: DatabaseStatsReadV1['group'] }>;
@@ -165,8 +179,14 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
             if (!result.completeness.complete || result.rows.length > 1) return recordReloadFailure({ kind: 'incomplete' });
             if (!loaded) return recordReloadFailure({ kind: 'missing' });
             const original: DatabaseNamedCellV1[] = [];
+            const columnIndexByName = new Map<string, number>();
+            for (let index = 0; index < result.columns.length; index += 1) {
+                const name = result.columns[index]!.name;
+                if (!columnIndexByName.has(name)) columnIndexByName.set(name, index);
+            }
             for (const column of columns) {
-                const value = loaded.cells[result.columns.findIndex(loadedColumn => loadedColumn.name === column)];
+                const columnIndex = columnIndexByName.get(column);
+                const value = columnIndex === undefined ? undefined : loaded.cells[columnIndex];
                 if (!value || value.type === 'partial') return recordReloadFailure({ kind: 'incomplete' });
                 original.push({ column, value });
             }
@@ -175,24 +195,25 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
         },
         cellState(rowKey: string, column: string): WorkbenchCellState {
             const location = local.get('location');
-            if (!location.relation) return { kind: 'unchanged' };
+            if (!location.relation) return UNCHANGED_CELL_STATE;
             const held = drafts.get(draftKey({ targetKey: location.targetKey, relation: location.relation, rowKey }));
-            if (!held) return { kind: 'unchanged' };
-            if (held.change.kind === 'delete') return { kind: 'removed' };
-            if (held.change.kind === 'insert') return { kind: 'inserted' };
-            return held.change.values.some(value => value.column === column)
-                ? { kind: 'edited', old: held.change.original.find(value => value.column === column)?.value }
-                : { kind: 'unchanged' };
+            return cellStateFromDraft(held, column);
         },
         review(selected: readonly WorkbenchChange[]): { groups: WorkbenchReview; input: JsonValue } {
             const first = selected[0];
             if (!first) return { groups: [], input: null };
             const rows = selected.map(held => {
                 const change = held.change;
+                if (change.kind === 'delete') {
+                    return { rowKey: held.rowKey, label: held.label, kind: change.kind,
+                        changes: change.key.map(cell => ({ column: cell.column, old: cell.value })) };
+                }
+                const originalByColumn = change.kind === 'update'
+                    ? new Map(change.original.map(cell => [cell.column, cell.value] as const))
+                    : undefined;
                 return { rowKey: held.rowKey, label: held.label, kind: change.kind,
-                    changes: change.kind === 'delete' ? change.key.map(cell => ({ column: cell.column, old: cell.value }))
-                        : change.values.map(value => ({ column: value.column, new: value.value,
-                            ...(change.kind === 'update' ? { old: change.original.find(cell => cell.column === value.column)?.value } : {}) })) };
+                    changes: change.values.map(value => ({ column: value.column, new: value.value,
+                        ...(originalByColumn ? { old: originalByColumn.get(value.column) } : {}) })) };
             });
             return { groups: [{ relation: first.relation, rows }],
                 input: projectStagedApplyInput(target(first.targetKey).target, first.relation, selected) };
@@ -285,25 +306,33 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
                 if (page.status === 'rejected') throw page.reason;
                 const result = success(page.value, 'rows.read').result;
                 const projected = projectRelationPage(result, metadata.data);
+                const rowsByKey = new Map(projected.rows.map(row => [row.rowKey, row] as const));
+                const columnNames = result.columns.map(column => column.name);
+                const columnIndexByName = new Map<string, number>();
+                for (let index = 0; index < columnNames.length; index += 1) {
+                    const name = columnNames[index]!;
+                    if (!columnIndexByName.has(name)) columnIndexByName.set(name, index);
+                }
+                const foreignKeysByName = new Map(metadata.data.foreignKeys.map(fk => [fk.name, fk] as const));
                 const capability = metadata.data.capabilities.find(item => item.operation === 'edits.apply');
                 const available = capability?.available === true;
                 return { ...projected, insertColumns: metadata.data.columns, page: { offset: location.page.offset, limit: location.page.rows, approxTotal: result.estimate ?? null,
                     hasNext: !result.completeness.complete && result.completeness.continuation?.kind === 'keyset' || !result.completeness.complete && result.completeness.continuation?.kind === 'offset' },
                     sort: location.sort, conditions: location.conditions,
                     foreignKey(rowKey: string, constraintName: string) {
-                        const row = projected.rows.find(candidate => candidate.rowKey === rowKey);
-                        const foreignKey = metadata.data!.foreignKeys.find(candidate => candidate.name === constraintName);
+                        const row = rowsByKey.get(rowKey);
+                        const foreignKey = foreignKeysByName.get(constraintName);
                         if (!row || !foreignKey) return { status: 'unavailable' as const, reason: 'missing_key' as const };
-                        return foreignKeyNavigation(local.get('location'), foreignKey, result.columns.map(column => column.name), row.cells);
+                        return foreignKeyNavigation(local.get('location'), foreignKey, columnNames, row.cells);
                     },
                     incomingForeignKeys: metadata.data.incomingForeignKeys ?? [],
                     // The columns whose value alone tells rows apart: a whole-table unique index on that one column.
                     uniqueColumns: metadata.data.indexes.flatMap(index => index.unique && !index.primary && index.predicate === undefined
                         && index.columns.length === 1 && index.columns[0]!.kind === 'column' ? [index.columns[0]!.column] : []),
                     incomingForeignKey(rowKey: string, reference: DatabaseIncomingForeignKeyV1) {
-                        const row = projected.rows.find(candidate => candidate.rowKey === rowKey);
+                        const row = rowsByKey.get(rowKey);
                         if (!row) return { status: 'unavailable' as const, reason: 'missing_key' as const };
-                        return incomingForeignKeyNavigation(local.get('location'), reference, result.columns.map(column => column.name), row.cells);
+                        return incomingForeignKeyNavigation(local.get('location'), reference, columnNames, row.cells);
                     },
                     exportInput(rowKeys: readonly string[], format: 'csv' | 'json') {
                         const selected = new Set(rowKeys);
@@ -315,13 +344,14 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
                         ...(capability?.available === false ? { reason: capability.reason } : {}) },
                     cellValue: readCell,
                     inspectJson(rowKey: string, column: string) {
-                        const row = projected.rows.find(candidate => candidate.rowKey === rowKey);
-                        const cell = row?.cells[result.columns.findIndex(candidate => candidate.name === column)];
+                        const row = rowsByKey.get(rowKey);
+                        const columnIndex = columnIndexByName.get(column);
+                        const cell = row && columnIndex !== undefined ? row.cells[columnIndex] : undefined;
                         if (!cell) throw new Error('Select a loaded cell first');
                         return inspectJsonCell(cell, range => readCell(rowKey, column, range));
                     } };
                 async function readCell(rowKey: string, column: string, range: Parameters<import('./models.js').WorkbenchCellRead>[2]): Promise<DatabaseCellResultV1> {
-                    const row = projected.rows.find(candidate => candidate.rowKey === rowKey);
+                    const row = rowsByKey.get(rowKey);
                     if (!row?.identity) throw new Error('This result has no row identity for value inspection');
                     const cell = resource(key(['cell', location.targetKey, relation, row.identity.key, column, range]), async () => {
                         const value = success(await client.operation({ operation: 'cell.read', target: target(location.targetKey).target,

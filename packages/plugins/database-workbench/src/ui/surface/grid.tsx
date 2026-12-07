@@ -4,6 +4,7 @@ import type { PluginTranslate } from '@happier-dev/plugin-ui';
 import type { CollectionAnatomy, CollectionField } from '@happier-dev/plugin-ui/components';
 import type { projectColumn } from '../projections.js';
 import { presentCell } from './cells.js';
+import { countLabel } from './sizes.js';
 
 export type GridColumn = Pick<ReturnType<typeof projectColumn>, 'name' | 'typeLabel' | 'kind'>
     & Partial<Pick<ReturnType<typeof projectColumn>, 'primaryKey' | 'foreignKey' | 'identifierLabel'>>;
@@ -43,12 +44,87 @@ function gridColumnWidth(column: GridColumn, longestValue: number): number {
     return Math.ceil(Math.max(header, Math.min(bounds.max, Math.max(bounds.min, values))));
 }
 
+function measureColumnWidth<Row extends GridRow>(
+    column: GridColumn,
+    index: number,
+    rows: readonly Row[],
+    translate: PluginTranslate,
+): number {
+    const bounds = KIND_WIDTH[column.kind];
+    const header = Math.max(column.name.length, column.typeLabel.length) * CHARACTER_WIDTH + HEADER_SORT_ROOM;
+    if (header >= bounds.max) return Math.ceil(header);
+    const identifier = isIdentifierColumn(column);
+    const charWidth = identifier ? IDENTIFIER_CHARACTER_WIDTH : CHARACTER_WIDTH;
+    const floorChars = Math.floor(Math.max(header, bounds.min) / charWidth);
+    const saturationChars = Math.ceil(bounds.max / charWidth);
+    let bestLength = floorChars;
+    let emptyTextLength: number | undefined;
+    for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+        const cell = rows[rowIndex]!.cells[index];
+        if (!cell) continue;
+        let len: number;
+        switch (cell.type) {
+            case 'null':
+                len = 4;
+                break;
+            case 'boolean':
+                len = cell.value ? 4 : 5;
+                break;
+            case 'text':
+                if (cell.value.length === 0) {
+                    emptyTextLength ??= translate('plugins.database.cell.empty', 'empty').length;
+                    len = emptyTextLength;
+                } else {
+                    len = cell.value.length;
+                }
+                break;
+            case 'integer': {
+                const rawLen = cell.value.length;
+                if (identifier) {
+                    len = rawLen;
+                } else {
+                    const maxFormattedLen = rawLen <= 3 ? rawLen : rawLen + Math.floor(rawLen / 3);
+                    if (maxFormattedLen <= bestLength) continue;
+                    len = countLabel(cell.value).length;
+                }
+                break;
+            }
+            case 'decimal':
+            case 'json':
+            case 'temporal':
+                len = cell.value.length;
+                break;
+            case 'float':
+                len = String(cell.value).length;
+                break;
+            case 'partial':
+                len = cell.valueType === 'binary'
+                    ? presentCell(cell, translate, { identifier }).text.length
+                    : cell.value.length;
+                break;
+            case 'binary':
+                len = presentCell(cell, translate, { identifier }).text.length;
+                break;
+        }
+        if (len > bestLength) {
+            bestLength = len;
+            if (bestLength >= saturationChars) break;
+        }
+    }
+    return gridColumnWidth(column, bestLength);
+}
+
 /**
  * The column that names a row (lab dbBrowse/gridp "label column"): a text column a unique index covers, so its value
  * tells rows apart. -1 where none does; the row's key names it then.
  */
 export function namingColumnIndex(columns: readonly GridColumn[], uniqueColumns: readonly string[]): number {
-    return columns.findIndex(column => column.kind === 'text' && uniqueColumns.includes(column.name));
+    if (uniqueColumns.length === 0) return -1;
+    if (uniqueColumns.length <= 4) {
+        return columns.findIndex(column => column.kind === 'text' && uniqueColumns.includes(column.name));
+    }
+    const uniqueSet = new Set(uniqueColumns);
+    return columns.findIndex(column => column.kind === 'text' && uniqueSet.has(column.name));
 }
 
 const NO_UNIQUE: readonly string[] = [];
@@ -65,20 +141,18 @@ export function useGridAnatomy<Row extends GridRow, Column extends GridColumn = 
     /** Names each row for tests and perf journeys: `<prefix>:<rowKey>`. */
     testIDPrefix?: string): CollectionAnatomy<Row> {
     const { rows, uniqueColumns = NO_UNIQUE } = content;
-    // The longest value each column shows on screen, in characters, as the table draws it.
-    const longest = React.useMemo(() => columns.map((column, index) => {
-        const identifier = isIdentifierColumn(column);
-        let length = 0;
-        for (const row of rows) length = Math.max(length, presentCell(row.cells[index], translate, { identifier }).text.length);
-        return length;
-    }), [columns, rows, translate]);
+    // Measure only until a column hits its kind's upper width bound; header-dominated columns scan 0 rows.
+    const columnWidths = React.useMemo(
+        () => columns.map((column, index) => measureColumnWidth(column, index, rows, translate)),
+        [columns, rows, translate],
+    );
     return React.useMemo(() => {
         const [lead, ...rest] = columns;
         const named = namingColumnIndex(columns, uniqueColumns);
         const leadTitle = (row: Row) => presentCell(row.cells[0], translate, { identifier: isIdentifierColumn(lead) }).text;
         const namedTitle = (row: Row) => named > 0 && row.cells[named]?.type === 'text' ? presentCell(row.cells[named], translate).text : null;
         const fields: CollectionField<Row>[] = rest.map((column, index) => ({
-            key: column.name, title: column.name, subtitle: column.typeLabel, minWidth: gridColumnWidth(column, longest[index + 1] ?? 0), priority: rest.length - index,
+            key: column.name, title: column.name, subtitle: column.typeLabel, minWidth: columnWidths[index + 1] ?? gridColumnWidth(column, 0), priority: rest.length - index,
             align: column.kind === 'number' ? 'end' as const : 'start' as const, sortable,
             render: (row: Row) => renderCell(row, column, index + 1),
         }));
@@ -88,7 +162,7 @@ export function useGridAnatomy<Row extends GridRow, Column extends GridColumn = 
             loadingGlyph: false,
             ...(testIDPrefix === undefined ? {} : { testID: (row: Row) => `${testIDPrefix}:${row.rowKey}` }),
             columnsOverflow: 'scroll',
-            ...(lead ? { titleMinWidth: gridColumnWidth(lead, longest[0] ?? 0), titleSubtitle: lead.typeLabel } : {}),
+            ...(lead ? { titleMinWidth: columnWidths[0] ?? gridColumnWidth(lead, 0), titleSubtitle: lead.typeLabel } : {}),
             title: leadTitle,
             // Narrow (phone), the row is a record named by the value that tells rows apart, not by its key (lab
             // dbBrowse/gridp "INV-2026-04812"); the table keeps the key as its first column.
@@ -109,5 +183,5 @@ export function useGridAnatomy<Row extends GridRow, Column extends GridColumn = 
             accessibilityLabel: row => [namedTitle(row), leadTitle(row)].filter(Boolean).join(', '),
             columnTitles: { title: lead ? lead.name : '' },
         } satisfies CollectionAnatomy<Row>;
-    }, [columns, translate, renderCell, sortable, uniqueColumns, longest, testIDPrefix]);
+    }, [columns, translate, renderCell, sortable, uniqueColumns, columnWidths, testIDPrefix]);
 }

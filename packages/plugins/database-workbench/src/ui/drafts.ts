@@ -1,6 +1,7 @@
 /** Row proposals stay in this workbench instance until an explicit successful settlement. */
 export function createStagedEdits<T>(groupOf: (change: T) => string = () => '') {
     const rows = new Map<string, { group: string; change: T }>();
+    const groupEntries = new Map<string, Map<string, T>>();
     const groupSnapshots = new Map<string, readonly T[]>();
     const empty: readonly T[] = [];
     const groupListeners = new Map<string, Set<() => void>>();
@@ -14,10 +15,9 @@ export function createStagedEdits<T>(groupOf: (change: T) => string = () => '') 
         return () => { subscriptions.delete(listener); if (!subscriptions.size) listeners.delete(key); };
     }
     function publish(keys: readonly string[], groups: Set<string>) {
-        const snapshots = new Map([...groups].map(group => [group, [] as T[]] as const));
-        for (const { group, change } of rows.values()) snapshots.get(group)?.push(change);
-        for (const [group, changes] of snapshots) {
-            if (changes.length) groupSnapshots.set(group, changes);
+        for (const group of groups) {
+            const entries = groupEntries.get(group);
+            if (entries && entries.size > 0) groupSnapshots.set(group, [...entries.values()]);
             else groupSnapshots.delete(group);
         }
         const dirty = rows.size > 0;
@@ -35,6 +35,11 @@ export function createStagedEdits<T>(groupOf: (change: T) => string = () => '') 
             const held = rows.get(key);
             if (!held) continue;
             rows.delete(key);
+            const entries = groupEntries.get(held.group);
+            if (entries) {
+                entries.delete(key);
+                if (entries.size === 0) groupEntries.delete(held.group);
+            }
             removed.push(key);
             groups.add(held.group);
         }
@@ -48,6 +53,16 @@ export function createStagedEdits<T>(groupOf: (change: T) => string = () => '') 
             const held = rows.get(key);
             if (held && Object.is(held.change, change)) return;
             const group = groupOf(change);
+            if (held && held.group !== group) {
+                const previousEntries = groupEntries.get(held.group);
+                if (previousEntries) {
+                    previousEntries.delete(key);
+                    if (previousEntries.size === 0) groupEntries.delete(held.group);
+                }
+            }
+            let entries = groupEntries.get(group);
+            if (!entries) { entries = new Map(); groupEntries.set(group, entries); }
+            entries.set(key, change);
             rows.set(key, { group, change });
             publish([key], new Set(held ? [group, held.group] : [group]));
         },
