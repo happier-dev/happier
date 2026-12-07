@@ -816,9 +816,7 @@ function PoolWhyPopover(
 }
 
 const EMPTY_COMPARISON: PluginUiResourceSnapshot = Object.freeze({ freshness: 'unknown', pending: 'idle', subscription: 'ended' });
-const comparisonOrder = (strategy: string) => strategy === 'manual' ? -1 : strategy === 'expiry_first' ? 1 : 0;
-const COMPARISON_STRATEGIES = [...ConnectedServiceAuthGroupStrategyV1Schema.options]
-  .sort((left, right) => comparisonOrder(left) - comparisonOrder(right));
+const COMPARISON_STRATEGIES = ConnectedServiceAuthGroupStrategyV1Schema.options;
 
 function readComparisonResponse(snapshot: PluginUiResourceSnapshot) {
   if (isUsageQueryResourceAuthorityLost(snapshot) || !snapshot.value) return null;

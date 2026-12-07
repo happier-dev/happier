@@ -12,6 +12,7 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { PENDING_INPUT_PROTOCOL_VERSION_V4 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { PENDING_RESET_STARTS_READ_BATCH_PATH, PendingRequestedActionV1Schema, PendingResetStartsReadBatchInputV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { ConnectedServiceAuthGroupStrategyV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { ConnectedServicePoolSelectionGetRequestV1Schema, type ConnectedServicePoolSelectionV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { getPreferredLanguage, preloadTranslationsForSettings, setPreferredLanguageFromSettings, t } from '@/text';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
@@ -1784,6 +1785,7 @@ it("lists a pool in the selector's own order and builds the why detail from its 
   const strategyControl = screen.findAllByType(DropdownMenu).find(node => node.props.testID === `${comparison}.strategy`)!;
   await invokePlanCommand(t('usage.board.plans.whyRule'));
   expect(strategyControl.props.open).toBe(true);
+  expect(strategyControl.props.items.map(({ id }: { id: string }) => id)).toEqual([...ConnectedServiceAuthGroupStrategyV1Schema.options]);
   await invokePlanCommand(getPoolStrategyPresentation('priority').label);
   await expect.poll(() => screen.findHostByTestId(`${comparison}.candidate.work`) !== null).toBe(true);
   const momentControl = screen.findAllByType(DropdownMenu).find(node => node.props.testID === `${comparison}.moment`)!;
