@@ -3,6 +3,7 @@ import {
   ConnectedServiceAuthGroupPolicyV1Schema,
   isConnectedServiceQuotaObservationFresh,
   isConnectedServiceCredentialHealthStatusUsable,
+  type ConnectedServiceAuthGroupMemberStateV1,
   type ConnectedServiceCredentialHealthStatusV1,
   type ProviderAccountSubscriptionV1,
   type ConnectedServiceAuthGroupPolicyV1 as ProtocolConnectedServiceAuthGroupPolicyV1,
@@ -66,7 +67,7 @@ export type ConnectedServiceAuthGroupQuotaSnapshot = Readonly<{
   creditsAvailable?: boolean;
 }>;
 
-export type ConnectedServiceAuthGroupMemberRuntimeState = Readonly<{
+export type ConnectedServiceAuthGroupMemberRuntimeState = Readonly<Pick<ConnectedServiceAuthGroupMemberStateV1, 'lastObservedPlanType'> & {
   subscription?: ProviderAccountSubscriptionV1;
   credentialHealthStatus?: ConnectedServiceCredentialHealthStatusV1 | null;
   cooldownStartedAtMs?: number | null;
