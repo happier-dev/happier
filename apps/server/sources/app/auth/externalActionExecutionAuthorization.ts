@@ -659,17 +659,16 @@ async function hasLinkGrantForDeploymentReadCarrierInTx(
  * root admission and Domain owners rather than controller Machine `manage` custody. */
 function isDeploymentDomainMaintenanceAction(input: ExternalActionExecutionMachineAdmissionInput): boolean {
     if (input.actionId !== 'deployments.domains.add') return false;
-    let admission: ExternalActionExecutionAuthorizationBindingV1['deploymentNativeAdmission'];
     try {
-        admission = input.envelope
+        const admission = input.envelope
             ? projectExternalActionDeploymentNativeEnvelopeAdmissionV1({ actionId: input.actionId, envelope: input.envelope })
             : input.executionBinding?.actionId === input.actionId ? input.executionBinding.deploymentNativeAdmission : undefined;
+        return isDeploymentDomainNativeAdmissionV1(admission)
+            && admission.actionId === 'deployments.domains.add'
+            && admission.maintenanceSource !== undefined;
     } catch {
         return false;
     }
-    return isDeploymentDomainNativeAdmissionV1(admission)
-        && admission.actionId === 'deployments.domains.add'
-        && admission.maintenanceSource !== undefined;
 }
 
 async function resolveExternalActionExecutionMachineAccessInTx(
@@ -5997,20 +5996,23 @@ type VerifiedWorkspaceSyncSource = VerifiedExternalActionExecutionRequest & Read
     sourceMachineAdmission: Extract<MachineAdmission, { kind: 'admitted' }>;
 }>;
 
-const WORKSPACE_SYNC_PREFETCH_SELECT = withMachineContentSelect({
-    ...MACHINE_ACCESS_FACTS_SELECT,
-    installationPublicKey: true,
-    managedResource: {
-        select: {
-            ...managedWorkspaceSyncStorageSelect(),
-            controllerMachineId: true,
-            controllerInstallationId: true,
-            observation: true,
+// Machine Access can reach this module before its facts select is initialized.
+function workspaceSyncPrefetchSelect() {
+    return withMachineContentSelect({
+        ...MACHINE_ACCESS_FACTS_SELECT,
+        installationPublicKey: true,
+        managedResource: {
+            select: {
+                ...managedWorkspaceSyncStorageSelect(),
+                controllerMachineId: true,
+                controllerInstallationId: true,
+                observation: true,
+            },
         },
-    },
-} as const);
+    } as const);
+}
 
-export type PrefetchedWorkspaceSyncMachineRow = Prisma.MachineGetPayload<{ select: typeof WORKSPACE_SYNC_PREFETCH_SELECT }>;
+export type PrefetchedWorkspaceSyncMachineRow = Prisma.MachineGetPayload<{ select: ReturnType<typeof workspaceSyncPrefetchSelect> }>;
 export type WorkspaceSyncPrefetchedMachines = ReadonlyMap<string, PrefetchedWorkspaceSyncMachineRow | null>;
 
 /** Loads all Machines involved in one workspace-sync admission in a batched findMany (+ controller closure if managed). */
@@ -6019,10 +6021,11 @@ export async function prefetchWorkspaceSyncMachines(
 ): Promise<Map<string, PrefetchedWorkspaceSyncMachineRow | null>> {
     const result = new Map<string, PrefetchedWorkspaceSyncMachineRow | null>();
     let pending = [...new Set(machineIds.filter((id): id is string => typeof id === 'string' && id.length > 0))];
+    const select = workspaceSyncPrefetchSelect();
     while (pending.length > 0) {
         const rows = await db.machine.findMany({
             where: { id: { in: pending } },
-            select: WORKSPACE_SYNC_PREFETCH_SELECT,
+            select,
         }).then(decodeMachineStoredContent);
         const found = new Map(rows.map(row => [row.id, row]));
         const nextControllers: string[] = [];
@@ -6052,7 +6055,7 @@ async function readPrefetchedOrDbMachine(
     prefetchedMachines?: WorkspaceSyncPrefetchedMachines,
 ): Promise<PrefetchedWorkspaceSyncMachineRow | null> {
     if (prefetchedMachines?.has(machineId)) return prefetchedMachines.get(machineId) ?? null;
-    return db.machine.findUnique({ where: { id: machineId }, select: WORKSPACE_SYNC_PREFETCH_SELECT }).then(decodeMachineStoredContent);
+    return db.machine.findUnique({ where: { id: machineId }, select: workspaceSyncPrefetchSelect() }).then(decodeMachineStoredContent);
 }
 
 /** The installed writer proves transport; only this issuer/currentness owner proves the retained handoff root. */
