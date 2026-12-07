@@ -58,6 +58,13 @@ describe('plugin installation manifest contracts', () => {
         c: true,
       },
     })).toBe('{"a":{"c":true,"d":null},"b":2}');
+    // Array-index keys sort numerically first, other keys lexicographically, __proto__ omitted.
+    const withIndices = JSON.parse('{"b":1,"10":"ten","2":"two","0":"zero","01":"padded","__proto__":{"x":1},"a":[1,null,"😀"]}');
+    expect(stringifyPluginInstallationManifestCanonicalJsonV1(withIndices))
+      .toBe('{"0":"zero","2":"two","10":"ten","01":"padded","a":[1,null,"😀"],"b":1}');
+    expect(stringifyPluginInstallationManifestCanonicalJsonV1([undefined, -0, Number.POSITIVE_INFINITY, () => {}]))
+      .toBe('[null,0,null,null]');
+    expect(stringifyPluginInstallationManifestCanonicalJsonV1(undefined)).toBe('null');
   });
 
   it('shares the exact manifest fragment emitted for a signed Collection claim', async () => {

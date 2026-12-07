@@ -77,6 +77,13 @@ type RegisteredSyncPerformanceTelemetryLifecycleHook = Readonly<{
     hook: () => void;
 }>;
 
+type MutableTelemetryFieldStat = {
+    sum: number;
+    min: number;
+    max: number;
+    last: number;
+};
+
 type MutableTelemetryEvent = {
     name: string;
     count: number;
@@ -86,7 +93,7 @@ type MutableTelemetryEvent = {
     slowCount: number;
     durationBuckets: Record<string, number>;
     fields: Record<string, number>;
-    fieldStats: Record<string, SyncPerformanceTelemetryFieldStat>;
+    fieldStats: Record<string, MutableTelemetryFieldStat>;
 };
 
 const DEFAULT_SLOW_THRESHOLD_MS = 50;
@@ -122,16 +129,6 @@ function normalizePositiveNumber(value: unknown, fallback: number): number {
     return typeof value === 'number' && Number.isFinite(value) && value > 0
         ? Math.trunc(value)
         : fallback;
-}
-
-function sanitizeFields(fields: SyncPerformanceTelemetryFields | undefined): Record<string, number> {
-    const out: Record<string, number> = {};
-    if (!fields) return out;
-    for (const [key, value] of Object.entries(fields)) {
-        if (typeof value !== 'number' || !Number.isFinite(value)) continue;
-        out[key] = value;
-    }
-    return out;
 }
 
 function getDurationBucketKey(durationMs: number): string {
@@ -348,6 +345,7 @@ export class SyncPerformanceTelemetry {
     }
 
     count(name: string, fields?: SyncPerformanceTelemetryFields): void {
+        if (!this.enabled) return;
         this.recordDuration(name, 0, fields);
     }
 
@@ -358,10 +356,13 @@ export class SyncPerformanceTelemetry {
 
     recordDuration(name: string, durationMs: number, fields?: SyncPerformanceTelemetryFields): void {
         if (!this.enabled) return;
-        const trimmedName = name.trim();
+        const trimmedName = name.length > 0
+            && name.charCodeAt(0) > 32
+            && name.charCodeAt(name.length - 1) > 32
+            ? name
+            : name.trim();
         if (!trimmedName) return;
         const safeDuration = Math.max(0, Number.isFinite(durationMs) ? durationMs : 0);
-        const sanitizedFields = sanitizeFields(fields);
         const existing = this.events.get(trimmedName);
         const event = existing ?? {
             name: trimmedName,
@@ -377,29 +378,34 @@ export class SyncPerformanceTelemetry {
 
         event.count += 1;
         event.totalMs += safeDuration;
-        event.minMs = Math.min(event.minMs, safeDuration);
-        event.maxMs = Math.max(event.maxMs, safeDuration);
+        if (safeDuration < event.minMs) event.minMs = safeDuration;
+        if (safeDuration > event.maxMs) event.maxMs = safeDuration;
         if (safeDuration >= this.slowThresholdMs) {
             event.slowCount += 1;
         }
         const durationBucketKey = getDurationBucketKey(safeDuration);
         event.durationBuckets[durationBucketKey] = (event.durationBuckets[durationBucketKey] ?? 0) + 1;
-        for (const [field, value] of Object.entries(sanitizedFields)) {
-            event.fields[field] = (event.fields[field] ?? 0) + value;
-            const existingStat = event.fieldStats[field];
-            event.fieldStats[field] = existingStat
-                ? {
-                    sum: existingStat.sum + value,
-                    min: Math.min(existingStat.min, value),
-                    max: Math.max(existingStat.max, value),
-                    last: value,
+        if (fields) {
+            for (const field in fields) {
+                if (!Object.hasOwn(fields, field)) continue;
+                const value = fields[field];
+                if (typeof value !== 'number' || !Number.isFinite(value)) continue;
+                event.fields[field] = (event.fields[field] ?? 0) + value;
+                const existingStat = event.fieldStats[field];
+                if (existingStat) {
+                    existingStat.sum += value;
+                    if (value < existingStat.min) existingStat.min = value;
+                    if (value > existingStat.max) existingStat.max = value;
+                    existingStat.last = value;
+                } else {
+                    event.fieldStats[field] = {
+                        sum: value,
+                        min: value,
+                        max: value,
+                        last: value,
+                    };
                 }
-                : {
-                    sum: value,
-                    min: value,
-                    max: value,
-                    last: value,
-                };
+            }
         }
         if (!existing) {
             this.events.set(trimmedName, event);

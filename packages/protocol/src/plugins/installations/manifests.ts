@@ -34,6 +34,112 @@ function isJsonRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+function isArrayIndexKey(key: string): boolean {
+  const len = key.length;
+  if (len === 0 || len > 10) return false;
+  const first = key.charCodeAt(0);
+  if (first === 48) return len === 1;
+  if (first < 49 || first > 57) return false;
+  for (let i = 1; i < len; i += 1) {
+    const code = key.charCodeAt(i);
+    if (code < 48 || code > 57) return false;
+  }
+  const parsed = Number(key);
+  return parsed >= 0 && parsed <= 0xfffffffe;
+}
+
+function decodedCanonicalRecordKeys(value: Record<string, unknown>): string[] {
+  // Enumeration puts array-index keys first (numeric ascending), then other keys
+  // lexicographically, omitting __proto__ — matching V8 OrdinaryOwnPropertyKeys on
+  // a lexicographically inserted plain object without allocating an intermediate copy.
+  const rawKeys = Object.keys(value);
+  if (rawKeys.length <= 1) {
+    return rawKeys.length === 1 && rawKeys[0] !== '__proto__' ? rawKeys : [];
+  }
+  let hasIndexKey = false;
+  let hasProto = false;
+  for (let i = 0; i < rawKeys.length; i += 1) {
+    const key = rawKeys[i]!;
+    if (key === '__proto__') {
+      hasProto = true;
+    } else {
+      const first = key.charCodeAt(0);
+      if (first >= 48 && first <= 57 && isArrayIndexKey(key)) {
+        hasIndexKey = true;
+      }
+    }
+  }
+  if (!hasIndexKey && !hasProto) {
+    return rawKeys.sort();
+  }
+  const indexKeys: string[] = [];
+  const otherKeys: string[] = [];
+  for (let i = 0; i < rawKeys.length; i += 1) {
+    const key = rawKeys[i]!;
+    if (key === '__proto__') continue;
+    if (hasIndexKey && isArrayIndexKey(key)) indexKeys.push(key);
+    else otherKeys.push(key);
+  }
+  if (indexKeys.length > 1) indexKeys.sort((a, b) => Number(a) - Number(b));
+  if (otherKeys.length > 1) otherKeys.sort();
+  return indexKeys.length === 0 ? otherKeys : indexKeys.concat(otherKeys);
+}
+
+function isCanonicalJsonPresent(value: unknown): boolean {
+  if (value === null) return true;
+  const kind = typeof value;
+  return kind === 'string' || kind === 'boolean' || kind === 'number' || kind === 'object';
+}
+
+function appendCanonicalJsonValue(value: unknown, out: string[]): boolean {
+  if (value === null) {
+    out.push('null');
+    return true;
+  }
+  const kind = typeof value;
+  if (kind === 'string') {
+    out.push(JSON.stringify(value));
+    return true;
+  }
+  if (kind === 'boolean') {
+    out.push(value ? 'true' : 'false');
+    return true;
+  }
+  if (kind === 'number') {
+    out.push(Number.isFinite(value as number) ? String(value) : 'null');
+    return true;
+  }
+  if (Array.isArray(value)) {
+    out.push('[');
+    for (let i = 0; i < value.length; i += 1) {
+      if (i > 0) out.push(',');
+      if (!appendCanonicalJsonValue(value[i], out)) {
+        out.push('null');
+      }
+    }
+    out.push(']');
+    return true;
+  }
+  if (kind === 'object') {
+    const record = value as Record<string, unknown>;
+    const keys = decodedCanonicalRecordKeys(record);
+    out.push('{');
+    let first = true;
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i]!;
+      const child = record[key];
+      if (!isCanonicalJsonPresent(child)) continue;
+      if (!first) out.push(',');
+      first = false;
+      out.push(`${JSON.stringify(key)}:`);
+      appendCanonicalJsonValue(child, out);
+    }
+    out.push('}');
+    return true;
+  }
+  return false;
+}
+
 function normalizeCanonicalJsonValue(value: unknown): unknown {
   if (value === null) return null;
   if (typeof value === 'string' || typeof value === 'boolean') return value;
@@ -46,7 +152,7 @@ function normalizeCanonicalJsonValue(value: unknown): unknown {
   }
   if (isJsonRecord(value)) {
     const output: Record<string, unknown> = {};
-    for (const key of Object.keys(value).sort()) {
+    for (const key of decodedCanonicalRecordKeys(value)) {
       const normalized = normalizeCanonicalJsonValue(value[key]);
       if (typeof normalized !== 'undefined') output[key] = normalized;
     }
@@ -56,19 +162,15 @@ function normalizeCanonicalJsonValue(value: unknown): unknown {
 }
 
 export function stringifyPluginInstallationManifestCanonicalJsonV1(value: unknown): string {
-  return JSON.stringify(normalizeCanonicalJsonValue(value) ?? null);
+  const out: string[] = [];
+  if (!appendCanonicalJsonValue(value, out)) return 'null';
+  return out.join('');
 }
 
 type ClaimManifestObserver = (manifest: object) => Readonly<{
   write: (chunk: string) => void;
   finish: (normalizedManifest: unknown) => void;
 }>;
-
-function decodedCanonicalRecordKeys(value: Record<string, unknown>): string[] {
-  // Enumeration puts array-index keys first, just as on the normalized object.
-  return Object.keys(Object.fromEntries(Object.keys(value).sort()
-    .filter(key => key !== '__proto__').map(key => [key, null])));
-}
 
 /**
  * Emits the same canonical bytes, yielding between batch items and sections of

@@ -90,9 +90,13 @@ export function createAgentCliHostResolutionEnvironment(params: Readonly<{
     processEnv?: NodeJS.ProcessEnv;
     happyHomeDir?: string;
 }> = {}): NodeJS.ProcessEnv {
+    const baseEnv = params.processEnv ?? sessionProcessEnvironment();
+    if (!params.happyHomeDir || baseEnv.HAPPIER_HOME_DIR === params.happyHomeDir) {
+        return baseEnv;
+    }
     return {
-        ...(params.processEnv ?? sessionProcessEnvironment()),
-        ...(params.happyHomeDir ? { HAPPIER_HOME_DIR: params.happyHomeDir } : {}),
+        ...baseEnv,
+        HAPPIER_HOME_DIR: params.happyHomeDir,
     };
 }
 

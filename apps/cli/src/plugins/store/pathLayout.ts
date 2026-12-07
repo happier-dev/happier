@@ -9,7 +9,27 @@ export function resolveLegacyPluginGenerationRoot(happyHomeDir: string): string 
   return join(happyHomeDir, 'plugins', 'plugins', 'generations');
 }
 
+const MAX_CACHED_PATH_LAYOUTS = 32;
+const cachedPathLayouts = new Map<string, PluginStorePaths>();
+
+function buildPathLayoutCacheKey(happyHomeDir: string, env: NodeJS.ProcessEnv): string {
+  // Include every env input read by resolveManagedToolsRoot / resolveHomeDirFromEnvironment.
+  return JSON.stringify([
+    process.platform,
+    happyHomeDir,
+    env.HAPPIER_MANAGED_TOOLS_ROOT ?? null,
+    env.HAPPIER_FIRST_PARTY_INSTALL_HOME ?? null,
+    env.HAPPIER_STACK_CLI_HOME_DIR ?? null,
+    env.HOME ?? null,
+    env.USERPROFILE ?? null,
+  ]);
+}
+
 export function resolvePluginStorePathLayout(happyHomeDir: string, env: NodeJS.ProcessEnv = process.env): PluginStorePaths {
+  const cacheKey = buildPathLayoutCacheKey(happyHomeDir, env);
+  const cached = cachedPathLayouts.get(cacheKey);
+  if (cached) return cached;
+
   const rootDir = join(happyHomeDir, 'plugins', 'plugins');
   const stateDir = join(rootDir, 'state');
   const toolsRoot = resolveManagedToolsRoot({ ...env, HAPPIER_HOME_DIR: happyHomeDir });
@@ -21,7 +41,7 @@ export function resolvePluginStorePathLayout(happyHomeDir: string, env: NodeJS.P
   const generationsDir = externalToolsRoot
     ? join(toolsRoot, 'plugins', storeId)
     : resolveLegacyPluginGenerationRoot(happyHomeDir);
-  return Object.freeze({
+  const layout: PluginStorePaths = Object.freeze({
     happyHomeDir,
     rootDir,
     stateDir,
@@ -38,5 +58,11 @@ export function resolvePluginStorePathLayout(happyHomeDir: string, env: NodeJS.P
     secretsDir: join(rootDir, 'secrets'),
     settingsDir: join(rootDir, 'settings'),
   });
+  if (cachedPathLayouts.size >= MAX_CACHED_PATH_LAYOUTS) {
+    const oldestKey = cachedPathLayouts.keys().next().value;
+    if (oldestKey !== undefined) cachedPathLayouts.delete(oldestKey);
+  }
+  cachedPathLayouts.set(cacheKey, layout);
+  return layout;
 }
 

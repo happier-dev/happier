@@ -243,6 +243,27 @@ const installedPackagesByRuntimeRegistry = new WeakMap<
     ResolvedExecutablePluginRuntimeRegistry,
     Promise<readonly PluginCatalogEntry[]>
 >();
+/**
+ * Brand assets are immutable for a given runtime registry; derive and serialize
+ * them once per registry instead of re-sorting all targets and re-stringifying
+ * on every describe RPC.
+ */
+const brandAssetsByRuntimeRegistry = new WeakMap<
+    ResolvedExecutablePluginRuntimeRegistry,
+    Readonly<{
+        assets: Readonly<Record<string, PluginProjectionBrandAssetV2>>;
+        serialized: string;
+    }>
+>();
+/**
+ * Declarative projection models depend only on the immutable registry, its
+ * occurrence ids, and the evaluated catalog policy — reuse them across locales,
+ * client host runtimes, and execution-origin updates for the same registry.
+ */
+const declarativeModelsByRuntimeRegistry = new WeakMap<
+    ResolvedExecutablePluginRuntimeRegistry,
+    Map<string, Readonly<Record<string, import('@/plugins/runtime/invocation/services/declarativeModel').StablePluginDeclarativeModel>>>
+>();
 
 export function invalidateDaemonContributionRegistryProjectionCache(): void {
     // Invalidate future manifests without discarding pages already advertised.
@@ -460,10 +481,33 @@ export function projectResourceRequesterContext(context?: RpcHandlerContext) {
     });
 }
 
+function projectTargetActivationFactsForCacheKey(
+    facts: ProjectionLease['targetActivationFacts'],
+): unknown {
+    if (!facts) return null;
+    // Project only the fields adaptTargetActivationFacts actually consumes; omit
+    // occurredAtMs when a healthy target has no diagnostics so clock ticks never
+    // trigger spurious full-projection rebuilds.
+    return facts.map((fact) => ({
+        pluginId: fact.pluginId,
+        pluginVersion: fact.pluginVersion,
+        source: fact.source,
+        occurrenceId: fact.occurrenceId,
+        host: fact.host,
+        platform: fact.platform,
+        status: fact.status,
+        diagnostics: fact.diagnostics,
+        ...(fact.diagnostics.length > 0 || fact.status === 'unavailable'
+            ? { occurredAtMs: fact.occurredAtMs }
+            : {}),
+    }));
+}
+
 function createProjectionCacheKeyParts(input: ProjectionOutputContext & Readonly<{
     generation: number;
     registryCacheToken: string;
     brandAssetsByPluginId: Readonly<Record<string, PluginProjectionBrandAssetV2>>;
+    brandAssetsSerialized?: string;
     pluginExecutionOriginsByPluginId: Readonly<Record<string, PluginMachineExecutionOriginV1>>;
     pluginFinalPolicyCurrentRuntimesById?: ReadonlyMap<string, PluginFinalPolicyCurrentRuntime>;
     targetActivationFacts?: ProjectionLease['targetActivationFacts'];
@@ -481,10 +525,15 @@ function createProjectionCacheKeyParts(input: ProjectionOutputContext & Readonly
         pluginFinalPolicyCurrentRuntimes: execution && input.pluginFinalPolicyCurrentRuntimesById
             ? [...input.pluginFinalPolicyCurrentRuntimesById.entries()].sort(([left], [right]) => left.localeCompare(right))
             : [],
-        targetActivationFacts: execution ? input.targetActivationFacts ?? null : null,
+        targetActivationFacts: execution ? projectTargetActivationFactsForCacheKey(input.targetActivationFacts) : null,
         pluginDiagnosticsByPluginId: execution ? input.pluginDiagnosticsByPluginId ?? null : null,
     };
-    return Object.fromEntries(Object.entries(parts).map(([name, value]) => [name, JSON.stringify(value)]));
+    return Object.fromEntries(Object.entries(parts).map(([name, value]) => [
+        name,
+        name === 'brandAssetsByPluginId' && (full || admission) && input.brandAssetsSerialized !== undefined
+            ? input.brandAssetsSerialized
+            : JSON.stringify(value),
+    ]));
 }
 
 /**
@@ -863,9 +912,16 @@ function isHostPresentedActionInvocationAvailable(
 function readCurrentPluginBrandAssetsForProjection(input: Readonly<{
     registry: ResolvedContributionRegistry;
     runtimeRegistry: ResolvedExecutablePluginRuntimeRegistry | null;
-}>): Readonly<Record<string, PluginProjectionBrandAssetV2>> {
-    const readBrandAsset = input.runtimeRegistry?.getPluginBrandAsset;
-    if (!readBrandAsset) return Object.freeze({});
+}>): Readonly<{
+    assets: Readonly<Record<string, PluginProjectionBrandAssetV2>>;
+    serialized: string;
+}> {
+    const runtimeRegistry = input.runtimeRegistry;
+    const readBrandAsset = runtimeRegistry?.getPluginBrandAsset;
+    if (!runtimeRegistry || !readBrandAsset) return Object.freeze({ assets: Object.freeze({}), serialized: '{}' });
+
+    const cached = brandAssetsByRuntimeRegistry.get(runtimeRegistry);
+    if (cached) return cached;
 
     const assetsByPluginId: Record<string, PluginProjectionBrandAssetV2> = {};
     const pluginIds = [...new Set(input.registry.activationTargets.map((target) => target.pluginId))]
@@ -874,7 +930,10 @@ function readCurrentPluginBrandAssetsForProjection(input: Readonly<{
         const asset = readBrandAsset(pluginId);
         if (asset !== undefined) assetsByPluginId[pluginId] = asset;
     }
-    return Object.freeze(assetsByPluginId);
+    const assets = Object.freeze(assetsByPluginId);
+    const entry = Object.freeze({ assets, serialized: JSON.stringify(assets) });
+    brandAssetsByRuntimeRegistry.set(runtimeRegistry, entry);
+    return entry;
 }
 
 async function resolveProjectionHostRuntime(
@@ -1456,16 +1515,21 @@ async function withProjectionBuild<T>(
                 targetActivationFacts: lease.runtimeRegistry?.targetActivationFacts ?? lease.targetActivationFacts,
                 pluginDiagnosticsByPluginId: lease.runtimeRegistry?.pluginDiagnosticsByPluginId ?? lease.pluginDiagnosticsByPluginId,
             };
+            const brandAssetsResult = full || admission
+                ? readCurrentPluginBrandAssetsForProjection({
+                    registry: lease.registry,
+                    runtimeRegistry: lease.runtimeRegistry,
+                })
+                : null;
             const currentInputs = { ...inputs,
-                brandAssetsByPluginId: full || admission ? readCurrentPluginBrandAssetsForProjection({
-                    registry: lease.registry, runtimeRegistry: lease.runtimeRegistry,
-                }) : inputs.brandAssetsByPluginId,
+                brandAssetsByPluginId: brandAssetsResult ? brandAssetsResult.assets : inputs.brandAssetsByPluginId,
                 pluginFinalPolicyCurrentRuntimesById: lease.runtimeRegistry?.pluginFinalPolicyCurrentRuntimesById,
             };
             const parts = createProjectionCacheKeyParts({ generation, registryCacheToken: lease.cacheToken,
                 eventObservationBindings: currentInputs.eventObservationBindings,
                 selection: context.selection, pluginUiHostRuntime: resolvedPluginUiHostRuntime,
                 brandAssetsByPluginId: currentInputs.brandAssetsByPluginId,
+                ...(brandAssetsResult ? { brandAssetsSerialized: brandAssetsResult.serialized } : {}),
                 pluginExecutionOriginsByPluginId: currentInputs.pluginExecutionOriginsByPluginId,
                 pluginFinalPolicyCurrentRuntimesById: currentInputs.pluginFinalPolicyCurrentRuntimesById,
                 targetActivationFacts: currentLease.targetActivationFacts,
@@ -1639,24 +1703,42 @@ function buildProjection(
         pluginExecutionOriginsByPluginId,
         pluginFinalPolicyCurrentRuntimesById,
     } = buildInputs;
-    const modelsByRendererKey = typeof lease.runtimeRegistry?.generation === 'number'
-        ? resolveDeclarativeProjectionModels({
-            registry: lease.registry,
-            readPluginOccurrenceId: (pluginId) => lease.runtimeRegistry!.readPluginOccurrenceId?.(pluginId) ?? null,
-            onRendererModelUnavailable({ pluginId, rendererId, error }) {
-                logger.warn('[PLUGIN RUNTIME] Declarative renderer is unavailable: its model could not be built', {
-                    pluginId,
-                    rendererId,
-                    reason: projectPluginFailureText(
-                        error instanceof Error ? error : new Error(String(error)),
-                    ),
-                });
-            },
-            ...(lease.runtimeRegistry.targetActionInvocations
-                ? { actionRuntime: lease.runtimeRegistry.targetActionInvocations }
-                : {}),
-        })
-        : Object.freeze({});
+    const runtimeRegistry = lease.runtimeRegistry;
+    let modelsByRendererKey: Readonly<Record<string, import('@/plugins/runtime/invocation/services/declarativeModel').StablePluginDeclarativeModel>>;
+    if (runtimeRegistry && typeof runtimeRegistry.generation === 'number') {
+        const policyKey = pluginFinalPolicyCurrentRuntimesById
+            ? JSON.stringify([...pluginFinalPolicyCurrentRuntimesById.entries()].sort(([left], [right]) => left.localeCompare(right)))
+            : '';
+        let modelsByPolicy = declarativeModelsByRuntimeRegistry.get(runtimeRegistry);
+        const cachedModels = modelsByPolicy?.get(policyKey);
+        if (cachedModels) {
+            modelsByRendererKey = cachedModels;
+        } else {
+            modelsByRendererKey = resolveDeclarativeProjectionModels({
+                registry: lease.registry,
+                readPluginOccurrenceId: (pluginId) => runtimeRegistry.readPluginOccurrenceId?.(pluginId) ?? null,
+                onRendererModelUnavailable({ pluginId, rendererId, error }) {
+                    logger.warn('[PLUGIN RUNTIME] Declarative renderer is unavailable: its model could not be built', {
+                        pluginId,
+                        rendererId,
+                        reason: projectPluginFailureText(
+                            error instanceof Error ? error : new Error(String(error)),
+                        ),
+                    });
+                },
+                ...(runtimeRegistry.targetActionInvocations
+                    ? { actionRuntime: runtimeRegistry.targetActionInvocations }
+                    : {}),
+            });
+            if (!modelsByPolicy) {
+                modelsByPolicy = new Map();
+                declarativeModelsByRuntimeRegistry.set(runtimeRegistry, modelsByPolicy);
+            }
+            modelsByPolicy.set(policyKey, modelsByRendererKey);
+        }
+    } else {
+        modelsByRendererKey = Object.freeze({});
+    }
     const pluginUiHostRuntime = Object.freeze({
         ...resolvedPluginUiHostRuntime,
         declarative: Object.freeze({ modelsByRendererKey }),

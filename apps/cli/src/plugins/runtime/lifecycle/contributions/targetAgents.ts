@@ -1224,6 +1224,38 @@ function createOccurrenceBoundExternalSessionTakeover(params: Readonly<{
     });
 }
 
+const MAX_CACHED_LAUNCH_ENVS = 16;
+const cachedNativeAgentLaunchEnvValues = new Map<string, Readonly<Record<string, string>>>();
+
+function resolveCachedNativeAgentLaunchEnvironmentValues(
+    processEnv: Readonly<NodeJS.ProcessEnv>,
+): Readonly<Record<string, string>> {
+    // On POSIX, resolveNativeAgentLaunchEnvironment with default options reads
+    // only these exact four keys; memoize by their exact values to avoid walking
+    // all process.env entries and re-running Zod parse on every external-tail poll.
+    if (process.platform === 'win32') {
+        return resolveNativeAgentLaunchEnvironment({ processEnv }).values;
+    }
+    const key = JSON.stringify([
+        process.platform,
+        processEnv.HOME ?? null,
+        processEnv.PATH ?? null,
+        processEnv.NODE_EXTRA_CA_CERTS ?? null,
+        processEnv.AGENT_BROWSER_IDLE_TIMEOUT_MS ?? null,
+    ]);
+    const cached = cachedNativeAgentLaunchEnvValues.get(key);
+    if (cached) return cached;
+    const values = Object.freeze({
+        ...resolveNativeAgentLaunchEnvironment({ processEnv }).values,
+    });
+    if (cachedNativeAgentLaunchEnvValues.size >= MAX_CACHED_LAUNCH_ENVS) {
+        const oldestKey = cachedNativeAgentLaunchEnvValues.keys().next().value;
+        if (oldestKey !== undefined) cachedNativeAgentLaunchEnvValues.delete(oldestKey);
+    }
+    cachedNativeAgentLaunchEnvValues.set(key, values);
+    return values;
+}
+
 type ReadAgentAccountSettings = (request: Readonly<{
     pluginId: string;
     localAgentId: string;
@@ -1278,7 +1310,7 @@ function createLease(params: Readonly<{
             occurrenceId: params.occurrenceId,
             correlationId: randomUUID(),
             cwd,
-            environment: resolveNativeAgentLaunchEnvironment({ processEnv: sessionProcessEnvironment() }).values,
+            environment: resolveCachedNativeAgentLaunchEnvironmentValues(sessionProcessEnvironment()),
             ...(auxiliaryNativeOperation ? { auxiliaryNativeOperation } : {}),
             ...(approvalContext ? { approvalContext } : {}),
             providerBindingActive:

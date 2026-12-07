@@ -79,6 +79,30 @@ function digestSectionText(text: string, hash: DaemonProjectionSectionSha256): s
   return bytesToHex(hash(utf8ToBytes(text)));
 }
 
+/** Exact UTF-8 byte length matching TextEncoder / utf8ToBytes without allocating a Uint8Array. */
+function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
@@ -112,9 +136,15 @@ function frameProjectionFields(
     return position;
   };
   const pluginTable: string[] = [];
+  const pluginPositions = new Map<string, number>();
   const pluginRef = (pluginId: string) => {
-    const position = pluginTable.indexOf(pluginId);
-    return position < 0 ? pluginTable.push(pluginId) - 1 : position;
+    let position = pluginPositions.get(pluginId);
+    if (position === undefined) {
+      position = pluginTable.length;
+      pluginTable.push(pluginId);
+      pluginPositions.set(pluginId, position);
+    }
+    return position;
   };
   const literal = (text: string) => {
     const last = parts.length - 1;
@@ -122,39 +152,71 @@ function frameProjectionFields(
     else parts.push(text);
   };
   const section = (entries: readonly (readonly [string, unknown])[], array: boolean, pluginId: string) => {
-    const body = [''];
+    const body: string[] = [];
+    const spanChunks: string[] = [];
     const values: number[] = [];
-    const append = (text: string) => { body[body.length - 1] += text; };
-    const write = (value: unknown): void => {
-      if (Array.isArray(value)) {
-        append('[');
-        value.forEach((child, index) => { if (index) append(','); write(child ?? null); });
-        append(']');
-      } else {
-        const object = record(value);
-        if (!object) { append(JSON.stringify(value) ?? 'null'); return; }
-        append('{');
-        let first = true;
-        for (const [key, child] of Object.entries(object)) {
-          if (child === undefined) continue;
-          if (!first) append(',');
-          first = false;
-          append(`${JSON.stringify(key)}:`);
-          if (MACHINE_FIELDS.has(key) || (separateBindings && (key === 'machineId'
-            || (key === 'locator' && (object.kind === 'path' || object.kind === 'local'))))) {
-            values.push(valueRef(JSON.stringify(child)));
-            body.push('');
-          }
-          else write(child);
-        }
-        append('}');
-      }
+    const flushSpan = () => {
+      body.push(spanChunks.length === 0 ? '' : spanChunks.length === 1 ? spanChunks[0]! : spanChunks.join(''));
+      spanChunks.length = 0;
     };
-    entries.forEach(([key, value], index) => {
-      if (index) append(',');
-      if (!array) append(`${JSON.stringify(key)}:`);
+    const write = (value: unknown): void => {
+      if (value === null) {
+        spanChunks.push('null');
+        return;
+      }
+      const kind = typeof value;
+      if (kind === 'string') {
+        spanChunks.push(JSON.stringify(value));
+        return;
+      }
+      if (kind === 'boolean') {
+        spanChunks.push(value ? 'true' : 'false');
+        return;
+      }
+      if (kind === 'number') {
+        spanChunks.push(Number.isFinite(value as number) ? String(value) : 'null');
+        return;
+      }
+      if (Array.isArray(value)) {
+        spanChunks.push('[');
+        for (let index = 0; index < value.length; index += 1) {
+          if (index > 0) spanChunks.push(',');
+          write(value[index] ?? null);
+        }
+        spanChunks.push(']');
+        return;
+      }
+      if (kind !== 'object') {
+        spanChunks.push(JSON.stringify(value) ?? 'null');
+        return;
+      }
+      const object = value as Record<string, unknown>;
+      spanChunks.push('{');
+      let first = true;
+      for (const key in object) {
+        if (!Object.hasOwn(object, key)) continue;
+        const child = object[key];
+        if (child === undefined) continue;
+        if (!first) spanChunks.push(',');
+        first = false;
+        spanChunks.push(`${JSON.stringify(key)}:`);
+        if (MACHINE_FIELDS.has(key) || (separateBindings && (key === 'machineId'
+          || (key === 'locator' && (object.kind === 'path' || object.kind === 'local'))))) {
+          values.push(valueRef(JSON.stringify(child)));
+          flushSpan();
+        } else {
+          write(child);
+        }
+      }
+      spanChunks.push('}');
+    };
+    for (let index = 0; index < entries.length; index += 1) {
+      const [key, value] = entries[index]!;
+      if (index > 0) spanChunks.push(',');
+      if (!array) spanChunks.push(`${JSON.stringify(key)}:`);
       write(value);
-    });
+    }
+    flushSpan();
     const text = JSON.stringify(body);
     const digest = digestSectionText(text, hash);
     parts.push({ digest, values, peerBytes: onBody(digest, body, text), plugin: pluginRef(pluginId) });
@@ -250,7 +312,7 @@ export function buildDeferredDaemonProjectionSections(
   const addBody = (digest: string, spans: readonly string[], text: string, frame: boolean) => {
     // Replace the empty [] in the peer envelope with this body's prepared
     // encoding. Rejected peer candidates never need serialization per page.
-    const peerByteLength = utf8ToBytes(JSON.stringify({ digest, body: [] })).length - 2 + utf8ToBytes(text).length;
+    const peerByteLength = utf8ByteLength(JSON.stringify({ digest, body: [] })) - 2 + utf8ByteLength(text);
     bodies.set(digest, { spans, frame, text, peerByteLength });
     return peerByteLength;
   };
@@ -314,7 +376,7 @@ export function buildDeferredDaemonProjectionSections(
     sessionPluginIds: sessionFacingPluginIds(response),
     ...(Object.keys(bindingSections).length ? { bindingSections } : {}),
   };
-  const manifestBytes = utf8ToBytes(JSON.stringify(manifest)).length;
+  const manifestBytes = utf8ByteLength(JSON.stringify(manifest));
   const packBodies = (digests: Iterable<string>, baseBytes: number, excluded?: string) => {
     const included: NonNullable<DaemonProjectionDeferredSectionsResponse['bodies']> = [];
     let bytes = 0;
@@ -360,18 +422,32 @@ export function buildDeferredDaemonProjectionSections(
       chunk: text.slice(offset, end), nextOffset: end < text.length ? end : null });
     // Keep a carrier whole whenever it fits. Reserve only forward progress
     // for a multi-page carrier so it cannot crowd every whole peer out.
-    const carrierEnd = text.length - offset <= DAEMON_PROJECTION_SECTION_FRAME_BYTES
-      && utf8ToBytes(JSON.stringify(reply(text.length))).length <= DAEMON_PROJECTION_SECTION_FRAME_BYTES
+    const fullReplyBytes = text.length - offset <= DAEMON_PROJECTION_SECTION_FRAME_BYTES
+      ? utf8ByteLength(JSON.stringify(reply(text.length)))
+      : DAEMON_PROJECTION_SECTION_FRAME_BYTES + 1;
+    const carrierEnd = fullReplyBytes <= DAEMON_PROJECTION_SECTION_FRAME_BYTES
       ? text.length : offset + 1;
     // Whole peers take space before a multi-page carrier fills the frame.
+    const carrierBaseBytes = carrierEnd === text.length
+      ? fullReplyBytes
+      : utf8ByteLength(JSON.stringify(reply(carrierEnd)));
     const { included, bytes: includedBodiesBytes } = packBodies(
-      includeDigests, utf8ToBytes(JSON.stringify(reply(carrierEnd))).length, digest);
+      includeDigests, carrierBaseBytes, digest);
     const framedReply = (end: number) => included.length ? { ...reply(end), bodies: included } : reply(end);
+    // Fast path: when the whole remaining carrier already fits alongside packed peers,
+    // skip the 16-iteration binary search completely.
+    if (carrierEnd === text.length && fullReplyBytes + includedBodiesBytes <= DAEMON_PROJECTION_SECTION_FRAME_BYTES) {
+      return framedReply(text.length);
+    }
     let low = offset + 1;
     let high = Math.min(text.length, offset + DAEMON_PROJECTION_SECTION_FRAME_BYTES);
+    if (utf8ByteLength(JSON.stringify(reply(high))) + includedBodiesBytes <= DAEMON_PROJECTION_SECTION_FRAME_BYTES) {
+      return framedReply(high);
+    }
+    high -= 1;
     while (low <= high) {
       const mid = Math.floor((low + high) / 2);
-      if (utf8ToBytes(JSON.stringify(reply(mid))).length + includedBodiesBytes <= DAEMON_PROJECTION_SECTION_FRAME_BYTES) low = mid + 1;
+      if (utf8ByteLength(JSON.stringify(reply(mid))) + includedBodiesBytes <= DAEMON_PROJECTION_SECTION_FRAME_BYTES) low = mid + 1;
       else high = mid - 1;
     }
     return framedReply(high);
