@@ -1,6 +1,7 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountLimitsV1, PlanDefinitionV1 } from '@happier-dev/protocol';
 
 import { renderScreen } from '@/dev/testkit';
@@ -38,6 +39,11 @@ async function open(currentPlanId: string | null, onConfirm = vi.fn(async (): Pr
 }
 
 describe('PlanUpgradeSheet', () => {
+    // Plans are bought with a price on the web (hosted checkout); the native cases set their platform themselves.
+    const platformOS = Platform.OS;
+    beforeEach(() => { Platform.OS = 'web'; });
+    afterEach(() => { Platform.OS = platformOS; });
+
     it('compares Now with the plan, states a first plan as due today, and opens checkout from its one primary', async () => {
         const { screen, onConfirm, onClose } = await open(null);
         expect(screen.findHostByTestId('plan-upgrade-changes-fact-servers')).not.toBeNull();
@@ -60,6 +66,28 @@ describe('PlanUpgradeSheet', () => {
         await act(async () => { await screen.pressByTestIdAsync('plan-upgrade-confirm'); });
         expect(onClose).not.toHaveBeenCalled();
         expect(screen.getTextContent()).toContain('Couldn’t open the checkout page.');
+    });
+
+    it.each(['ios', 'android'] as const)('compares the plans and opens the store checkout without a web price on %s', async (os) => {
+        const platformOS = Platform.OS;
+        Platform.OS = os;
+        try {
+            for (const currentPlanId of [null, 'plus']) {
+                const { screen, onConfirm } = await open(currentPlanId);
+                expect(screen.findHostByTestId('plan-upgrade-changes-fact-servers')).not.toBeNull();
+                expect(screen.findHostByTestId('plan-upgrade-prices')).toBeNull();
+                expect(screen.findHostByTestId('plan-upgrade-due-today')).toBeNull();
+                const titles = screen.root.findAll((node) => node.props.testID === 'plan-upgrade-confirm' && typeof node.props.title === 'string')
+                    .map((node) => node.props.title as string);
+                expect(titles.length).toBeGreaterThan(0);
+                expect(`${screen.getTextContent()} ${titles.join(' ')}`).not.toMatch(/\$/);
+                await screen.pressByTestIdAsync('plan-upgrade-confirm');
+                expect(onConfirm).toHaveBeenCalledTimes(1);
+                await screen.unmount();
+            }
+        } finally {
+            Platform.OS = platformOS;
+        }
     });
 
     it('keeps the limits beyond the printed facts behind "Compare all features", opened in place', async () => {

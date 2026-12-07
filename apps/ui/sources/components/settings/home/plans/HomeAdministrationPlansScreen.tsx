@@ -721,6 +721,13 @@ const PENDING_COLUMNS: readonly PlanLimitMatrixColumn[] = Object.freeze(
   ['a', 'b', 'c'].map((id) => ({ id, name: '' })),
 );
 
+/** The plan switch's tabs before the Home names its plans: the real bar's slot, no words yet. */
+const PENDING_TABS = PENDING_COLUMNS.map((column) => ({
+  id: column.id,
+  label: '\u00A0',
+}));
+const ignoreTab = () => {};
+
 const PENDING_LABEL = (
   <>
     <SkeletonTitle
@@ -733,12 +740,31 @@ const PENDING_LABEL = (
 
 /**
  * The page's known shape, held while the Home and its limits are read: every section's title, its head and its rows at
- * the heights the limits take when they land.
+ * the heights the limits take when they land. A phone shows one plan at a time, so it also holds the plan switch's
+ * place: the real bar, disabled and unnamed, hidden from assistive technology until the plans land.
  */
 function PlansPlaceholder() {
   const phone = useDeviceType() === 'phone';
   return (
     <View testID="home-plans-loading">
+      {phone ? (
+        <ItemGroup surface="none">
+          <View
+            testID="home-plans-plan-switch-pending"
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            aria-hidden
+          >
+            <SegmentedTabBar
+              role="radiogroup"
+              disabled
+              tabs={PENDING_TABS}
+              activeTabId={null}
+              onSelectTab={ignoreTab}
+            />
+          </View>
+        </ItemGroup>
+      ) : null}
       {HOME_PLANS_SECTION_SHAPE.map((section) => {
         const columns =
           section.id === 'grace' || phone ? GRACE_COLUMN : PENDING_COLUMNS;
@@ -758,7 +784,9 @@ function PlansPlaceholder() {
                 pendingLabel={PENDING_LABEL}
                 title={t('homeGovernance.loading')}
                 columns={columns}
-                renderCell={() => <HomePlanLimitCellPlaceholder />}
+                renderCell={() => (
+                  <HomePlanLimitCellPlaceholder metaElsewhere={phone} />
+                )}
               />
             ))}
           </ItemGroup>

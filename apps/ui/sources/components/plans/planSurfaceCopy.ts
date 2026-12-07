@@ -2,6 +2,7 @@ import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import type { AccountLimitsV1, AccountPlanResponseV1, PlanDefinitionV1, PlanPriceV1 } from '@happier-dev/protocol';
 import { countSupporterMonths } from '@happier-dev/protocol/plans/supporterV1';
 
+import { showsHostedPrices } from '@/sync/domains/purchases/purchaseFlow';
 import { getPreferredLanguage, t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
@@ -244,6 +245,23 @@ export function formatMinorAmount(amountMinor: number, currency: string, locale?
 
 export function formatPrice(price: PlanPriceV1 | null, locale?: string): string {
     return price ? formatMinorAmount(price.amountMinor, price.currency, locale) : formatMinorAmount(0, 'usd', locale);
+}
+
+/**
+ * A plan or seat price as the plan surfaces print it, with `recurring` where it bills monthly, or null where this app
+ * may not show what a plan costs on the web (`showsHostedPrices`: native apps name plans, seats and limits without
+ * those prices, and their store sheet shows its own). Every plan, seat and renewal price on these surfaces asks here.
+ */
+export function shownPlanPrice(price: PlanPriceV1 | null, locale?: string): Readonly<{ amount: string; recurring: boolean }> | null {
+    if (!showsHostedPrices()) return null;
+    return { amount: formatPrice(price, locale), recurring: price !== null && price.amountMinor > 0 };
+}
+
+/** "Renews 12 Jan 2027 · $6.99 a month", or the date alone where the price is not shown ({@link shownPlanPrice}). */
+export function formatPlanRenewal(endsAt: number, price: PlanPriceV1 | null): string {
+    const date = formatPlanDate(endsAt);
+    const shown = shownPlanPrice(price);
+    return shown ? t('planSurface.planRenewsLine', { date, price: shown.amount }) : t('planSurface.planRenewsOn', { date });
 }
 
 /** Storage in the app's one byte convention (decimal units, as every storage figure in Happier). */

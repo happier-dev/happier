@@ -14,11 +14,11 @@ import { deriveChoiceSelectionInk } from '@/theme/selectionInk';
 import { t } from '@/text';
 
 import {
-  formatPrice,
   nextPlanUp,
   planShortName,
   planCompareRows,
   planPrintFacts,
+  shownPlanPrice,
   type PlanLadderColumn,
 } from '../planSurfaceCopy';
 import {
@@ -275,11 +275,14 @@ function PlanName(props: Readonly<{ name: string }>) {
   );
 }
 
+/** A plan's or a seat's price line; none where this app may not show it (native apps name plans without web prices). */
 function Price(props: Readonly<{ price: PlanPriceV1 | null; unit: string }>) {
+  const shown = shownPlanPrice(props.price);
+  if (!shown) return null;
   return (
     <Text style={styles.price}>
-      {formatPrice(props.price)}
-      {props.price && props.price.amountMinor > 0 ? (
+      {shown.amount}
+      {shown.recurring ? (
         <Text style={styles.priceUnit}>{props.unit}</Text>
       ) : null}
     </Text>

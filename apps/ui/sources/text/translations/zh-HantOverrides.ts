@@ -1674,6 +1674,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         supportAgain: "再次支持",
         planHeading: ({ plan }: { plan: string }) => `Happier ${plan}`,
         planRenewsLine: ({ date, price }: { date: string; price: string }) => `${date} 續訂 · 每月 ${price}`,
+        planRenewsOn: ({ date }: { date: string }) => `${date} 續訂`,
         planEndsLine: ({ date }: { date: string }) => `${date} 結束`,
         creditsOptInTitle: "顯示在致謝名單和支持者牆上",
         creditsOptInSubtitle: "以你選擇的名字公開顯示在 happier.dev/supporters 和 App 的致謝名單中。",

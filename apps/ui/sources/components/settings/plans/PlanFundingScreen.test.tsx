@@ -168,6 +168,43 @@ describe('PlanFundingScreen', () => {
     }
   });
 
+  it.each(['ios', 'android'] as const)('names what Happier charges for without plan or seat prices on %s', async (os) => {
+    offers = () => Response.json({ offers: [] });
+    const usd = (amountMinor: number) => ({ interval: 'month', amountMinor, currency: 'usd' });
+    plan = () => Response.json({
+      plan: null,
+      limits: { sessionRetentionDays: 60, subagentRetentionDays: 7, toolOutputRetentionDays: null,
+        pinnedSessions: 50, artifactStorageBytes: null },
+      usage: { pinnedSessions: 0, artifactStorageBytes: null },
+      supporter: { active: false, since: null, number: null, recurringSince: null },
+      supporterRing: false,
+      offers: {
+        baseLimits: null, graceDays: 0, supporter: null, portalUrl: null,
+        plans: [{ id: 'plus', name: 'Plus', limits: { sessionRetentionDays: 365, subagentRetentionDays: 30,
+          toolOutputRetentionDays: null, pinnedSessions: 500, artifactStorageBytes: null }, prices: [usd(699)] }],
+        teams: { freeSeats: 3, seatPrices: [usd(800)] },
+      },
+    });
+    const rowText = (screen: Awaited<ReturnType<typeof renderScreen>>, id: string) =>
+      screen.findByTestId(`plan-funding-charge-${id}`).findAll((node) => node.type === 'Text')
+        .flatMap((node) => [node.props.children].flat(Infinity))
+        .filter((value) => typeof value === 'string').join(' ');
+
+    const web = await renderScreen(<PlanFundingScreen />);
+    await flush();
+    expect(rowText(web, 'plans')).toContain('$6.99');
+    expect(rowText(web, 'seats')).toContain('$8');
+    await web.unmount();
+
+    Platform.OS = os;
+    resetAccountPlanResourceForTests();
+    const native = await renderScreen(<PlanFundingScreen />);
+    await flush();
+    for (const id of ['plans', 'seats']) {
+      expect(rowText(native, id)).not.toContain('$');
+    }
+  });
+
   it('says the list failed and reads again on Retry', async () => {
     offers = () => new Response('down', { status: 503 });
     const screen = await renderScreen(<PlanFundingScreen />);

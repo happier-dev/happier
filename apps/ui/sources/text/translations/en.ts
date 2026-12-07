@@ -25968,6 +25968,7 @@ const enPlanSurface = {
         supportAgain: "Support again",
         planHeading: ({ plan }: { plan: string }) => `Happier ${plan}`,
         planRenewsLine: ({ date, price }: { date: string; price: string }) => `Renews ${date} · ${price} a month`,
+        planRenewsOn: ({ date }: { date: string }) => `Renews ${date}`,
         planEndsLine: ({ date }: { date: string }) => `Ends ${date}`,
         creditsOptInTitle: "Appear in the credits and on the supporters wall",
         creditsOptInSubtitle: "Shown publicly at happier.dev/supporters and in the app's credits, under the name you choose.",

@@ -6,7 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
-import { buildPlanLadder, formatMinorAmount, formatPlanDate, formatPrice, formatRetentionPeriod, formatSupporterNumber, formatSupporterTenure, billedByLabel, includesHostedCustody, monthlyPrice } from '@/components/plans/planSurfaceCopy';
+import { buildPlanLadder, formatMinorAmount, formatPlanDate, formatPlanRenewal, formatRetentionPeriod, formatSupporterNumber, formatSupporterTenure, billedByLabel, includesHostedCustody, monthlyPrice } from '@/components/plans/planSurfaceCopy';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
 import { showSupporterThanks } from '@/components/plans/offer/SupporterThanks';
 import { PlanLadder, planLadderFootnote } from '@/components/plans/offer/PlanLadder';
@@ -260,7 +260,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                             t('planSurface.youreOn', { plan: cloudPlan?.name ?? t('planSurface.free') }),
                             cloudPlan && cloudPlan.endsAt !== null
                                 ? (cloudPlan.renews
-                                    ? t('planSurface.planRenewsLine', { date: formatPlanDate(cloudPlan.endsAt), price: formatPrice(cloudPlanPrice) })
+                                    ? formatPlanRenewal(cloudPlan.endsAt, cloudPlanPrice)
                                     : t('planSurface.planEndsLine', { date: formatPlanDate(cloudPlan.endsAt) }))
                                 : null,
                         ].filter(Boolean).join(' · ')}
@@ -464,10 +464,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                                 {data.plan.endsAt !== null ? (
                                     <Text style={styles.planStatus}>
                                         {data.plan.renews
-                                            ? t('planSurface.planRenewsLine', {
-                                                date: formatPlanDate(data.plan.endsAt),
-                                                price: formatPrice(monthlyPrice(offers?.plans.find((plan) => plan.id === data.plan?.id) ?? { prices: [] })),
-                                            })
+                                            ? formatPlanRenewal(data.plan.endsAt, monthlyPrice(offers?.plans.find((plan) => plan.id === data.plan?.id) ?? { prices: [] }))
                                             : t('planSurface.planEndsLine', { date: formatPlanDate(data.plan.endsAt) })}
                                     </Text>
                                 ) : null}

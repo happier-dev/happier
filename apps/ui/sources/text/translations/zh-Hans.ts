@@ -1777,6 +1777,7 @@ export const zhHans: TranslationStructure = {
         supportAgain: "再次支持",
         planHeading: ({ plan }: { plan: string }) => `Happier ${plan}`,
         planRenewsLine: ({ date, price }: { date: string; price: string }) => `${date} 续订 · 每月 ${price}`,
+        planRenewsOn: ({ date }: { date: string }) => `${date} 续订`,
         planEndsLine: ({ date }: { date: string }) => `${date} 结束`,
         creditsOptInTitle: "显示在致谢名单和支持者墙上",
         creditsOptInSubtitle: "以你选择的名字公开显示在 happier.dev/supporters 和应用的致谢名单中。",

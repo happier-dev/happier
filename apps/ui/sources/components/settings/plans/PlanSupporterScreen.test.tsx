@@ -7,6 +7,7 @@ import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
 
 import { renderScreen } from '@/dev/testkit';
 import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
+import { formatPlanDate } from '@/components/plans/planSurfaceCopy';
 import { resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
 import { resetLeavingSessionsResourceForTests } from '@/sync/domains/session/retention/leavingSessionsResource';
 import { HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
@@ -725,6 +726,44 @@ describe('PlanSupporterScreen', () => {
         openBrowser.mockClear();
         await screen.pressByTestIdAsync('plan-manage');
         expect(openBrowser).toHaveBeenCalledExactlyOnceWith('https://polar.sh/happier/portal');
+    });
+
+    it.each(['ios', 'android'] as const)('names plans, the Team and the renewal date without their web prices on %s, and prices them on the web', async (os) => {
+        const plus = { id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] };
+        const pro = { id: 'pro', name: 'Pro', limits: limits(null, 90, null), prices: [price(1900)] };
+        const member: AccountPlanResponseV1 = {
+            ...freeOnCloud([plus, pro]),
+            plan: { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: Date.UTC(2027, 0, 12), renews: true, graceEndsAt: null, overdue: false },
+        };
+        member.offers = { ...member.offers!, teams: { freeSeats: 3, seatPrices: [price(800)] } };
+        respond = () => Response.json(member);
+        const textOf = (screen: Awaited<ReturnType<typeof renderScreen>>, testID: string) =>
+            screen.findAllHostsByTestId(testID).map((node) => texts(node as never)).join(' | ');
+
+        const web = await renderScreen(<PlanSupporterScreen plans supporter />);
+        await flush();
+        expect(textOf(web, 'plan-ladder')).toContain('$6.99');
+        expect(textOf(web, 'plan-ladder')).toContain('$19');
+        expect(textOf(web, 'plan-ladder-column-team')).toContain('$8');
+        expect(textOf(web, 'plan-status-line')).toContain('$6.99');
+        expect(textOf(web, 'plan-member-name')).toContain('$6.99');
+        await web.unmount();
+
+        Platform.OS = os;
+        resetAccountPlanResourceForTests();
+        const native = await renderScreen(<PlanSupporterScreen plans supporter />);
+        await flush();
+        // The plans, their limits and the Team still show; none of the web's prices does.
+        expect(native.findAllHostsByTestId('plan-ladder-column-plus').length).toBeGreaterThan(0);
+        expect(native.findAllHostsByTestId('plan-ladder-column-team').length).toBeGreaterThan(0);
+        expect(textOf(native, 'plan-ladder')).toContain('500');
+        expect(textOf(native, 'plan-ladder')).not.toMatch(/\$/);
+        const renewal = formatPlanDate(Date.UTC(2027, 0, 12));
+        for (const id of ['plan-status-line', 'plan-member-name']) {
+            expect(textOf(native, id)).toContain(renewal);
+            expect(textOf(native, id)).not.toMatch(/\$/);
+        }
+        await native.unmount();
     });
 
     it('offers a lapsed subscriber Resubscribe on their plan, opening that plan\'s checkout; a renewing one keeps Current plan', async () => {

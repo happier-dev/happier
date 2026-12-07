@@ -266,9 +266,9 @@ export const HomePlanLimitCellMeta = React.memo(function HomePlanLimitCellMeta(
 
 /**
  * A cell while the limits are read: the field's box and the meta slot under it, so the cell that lands is the same
- * height.
+ * height. `metaElsewhere` as on the cell: a phone's one field keeps its meta under the label, so it reserves no slot.
  */
-export function HomePlanLimitCellPlaceholder() {
+export function HomePlanLimitCellPlaceholder(props: Readonly<{ metaElsewhere?: boolean }>) {
   const { theme } = useUnistyles();
   const reducedMotion = useReducedMotionPreference();
   return (
@@ -280,7 +280,7 @@ export function HomePlanLimitCellPlaceholder() {
         color={theme.colors.surface.skeleton}
         reducedMotion={reducedMotion}
       />
-      <View style={styles.metaSlot} />
+      {props.metaElsewhere ? null : <View style={styles.metaSlot} />}
     </View>
   );
 }

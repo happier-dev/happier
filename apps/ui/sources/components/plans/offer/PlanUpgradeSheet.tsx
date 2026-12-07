@@ -27,6 +27,7 @@ import {
   formatPrice,
   includesHostedCustody,
   planShortName,
+  shownPlanPrice,
   type PlanLadderColumn,
 } from '../planSurfaceCopy';
 import { PlanChanges } from './PlanChanges';
@@ -75,7 +76,8 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
   const { current, target, setChrome, onClose, onConfirm } = props;
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const price = formatPrice(target.price);
+  // Native apps show no web price: the store's own sheet, opened by the primary, says what it costs.
+  const price = shownPlanPrice(target.price)?.amount ?? null;
   // Switching from a paid plan: the checkout settles the part of this month already paid, so the sheet states
   // only what replaces what. A first plan is due in full today.
   const replacing = current.price !== null && current.price.amountMinor > 0;
@@ -129,7 +131,7 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
           <RoundButton
             size="small"
             testID="plan-upgrade-confirm"
-            title={t('planSurface.upgradeCta', { price })}
+            title={price ? t('planSurface.upgradeCta', { price }) : t('planSurface.upgradeToPlan', { plan: planShortName(target.name) })}
             loading={busy}
             onPress={() => void confirm()}
           />
@@ -166,34 +168,36 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
           </Text>
         </View>
       ) : null}
-      <HappierMetadata
-        presentation="prices"
-        theme={pluginTheme}
-        testID="plan-upgrade-prices"
-        entries={[
-          {
-            label: target.name,
-            value: price,
-            unit: t('planSurface.perMonthShort'),
-            description: replacing
-              ? t('planSurface.replacesFromToday', {
-                  plan: current.name,
-                  price: formatPrice(current.price),
-                })
-              : t('planSurface.billedMonthlyCancel'),
-          },
-        ]}
-        {...(replacing
-          ? {}
-          : {
-              total: {
-                label: t('planSurface.dueToday'),
-                value: price,
-                description: t('planSurface.thenEveryMonth', { price }),
-                testID: 'plan-upgrade-due-today',
-              },
-            })}
-      />
+      {price ? (
+        <HappierMetadata
+          presentation="prices"
+          theme={pluginTheme}
+          testID="plan-upgrade-prices"
+          entries={[
+            {
+              label: target.name,
+              value: price,
+              unit: t('planSurface.perMonthShort'),
+              description: replacing
+                ? t('planSurface.replacesFromToday', {
+                    plan: current.name,
+                    price: formatPrice(current.price),
+                  })
+                : t('planSurface.billedMonthlyCancel'),
+            },
+          ]}
+          {...(replacing
+            ? {}
+            : {
+                total: {
+                  label: t('planSurface.dueToday'),
+                  value: price,
+                  description: t('planSurface.thenEveryMonth', { price }),
+                  testID: 'plan-upgrade-due-today',
+                },
+              })}
+        />
+      ) : null}
       {/* The failure stays in the sheet, right above the way to try again (the footer's note holds the legal links). */}
       {error ? (
         <Text variant="body" style={styles.error} testID="plan-upgrade-error">

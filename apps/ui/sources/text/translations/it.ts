@@ -1777,6 +1777,7 @@ export const it: TranslationStructure = {
         supportAgain: "Sostieni di nuovo",
         planHeading: ({ plan }: { plan: string }) => `Happier ${plan}`,
         planRenewsLine: ({ date, price }: { date: string; price: string }) => `Si rinnova il ${date} · ${price} al mese`,
+        planRenewsOn: ({ date }: { date: string }) => `Si rinnova il ${date}`,
         planEndsLine: ({ date }: { date: string }) => `Termina il ${date}`,
         creditsOptInTitle: "Comparire nei crediti e sul muro dei supporter",
         creditsOptInSubtitle: "Visibile pubblicamente su happier.dev/supporters e nei crediti dell’app, con il nome che scegli.",

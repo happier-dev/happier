@@ -1761,6 +1761,7 @@ export const ja: TranslationStructure = {
         supportAgain: "もう一度支援する",
         planHeading: ({ plan }: { plan: string }) => `Happier ${plan}`,
         planRenewsLine: ({ date, price }: { date: string; price: string }) => `${date} に更新 · 月額 ${price}`,
+        planRenewsOn: ({ date }: { date: string }) => `${date} に更新`,
         planEndsLine: ({ date }: { date: string }) => `${date} に終了`,
         creditsOptInTitle: "クレジットとサポーターウォールに表示する",
         creditsOptInSubtitle: "happier.dev/supporters とアプリのクレジットに、選んだ名前で公開表示されます。",

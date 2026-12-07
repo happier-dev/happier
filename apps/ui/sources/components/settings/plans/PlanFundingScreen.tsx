@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
@@ -30,6 +29,7 @@ import {
   type AccountPlanEntry,
 } from '@/sync/domains/plans/accountPlanResource';
 import { partitionFundingOffers } from '@/sync/domains/providerOffers/signupLink';
+import { showsHostedPrices } from '@/sync/domains/purchases/purchaseFlow';
 import { useSettingMutable } from '@/sync/store/hooks';
 import { t } from '@/text';
 
@@ -40,7 +40,6 @@ type PlanOffers = NonNullable<AccountPlanResponseV1['offers']>;
 const selectOffers = (entry: AccountPlanEntry): PlanOffers | null =>
   entry.data?.offers ?? null;
 
-/** Store builds sell plans through the store and nothing else, so only the plan read's prices show there. */
 type Charge = Readonly<{
   id: string;
   icon: IconName;
@@ -49,11 +48,15 @@ type Charge = Readonly<{
   price: string | null;
 }>;
 
-/** "What Happier charges for": the plan read's prices, with the public catalog where the read has none. */
+/**
+ * "What Happier charges for": the plan read's prices, with the public catalog where the read has none. Plan, seat and
+ * add-on prices show only where this app may show web prices (`showsHostedPrices`); native apps name what Happier
+ * charges for without them, and their store sheet shows its own.
+ */
 function buildCharges(offers: PlanOffers | null): readonly Charge[] {
-  const WEB = Platform.OS === 'web';
+  const priced = showsHostedPrices();
   const catalog = HAPPIER_CLOUD_PLANS_CATALOG_V1;
-  const prices = (offers?.plans ?? (WEB ? catalog.config.plans : []))
+  const prices = (priced ? offers?.plans ?? catalog.config.plans : [])
     .flatMap((plan) => {
       const price = monthlyPrice(plan);
       return price && price.amountMinor > 0 ? [price] : [];
@@ -61,12 +64,9 @@ function buildCharges(offers: PlanOffers | null): readonly Charge[] {
     .sort((left, right) => left.amountMinor - right.amountMinor);
   const cheapest = prices[0];
   const dearest = prices[prices.length - 1];
-  const seat = offers?.teams
-    ? monthlyPrice({ prices: offers.teams.seatPrices })
-    : offers === null && WEB
-      ? monthlyPrice({ prices: catalog.config.teams?.seatPrices ?? [] })
-      : null;
-  const addOnFromMinor = WEB
+  const seatPrices = offers ? offers.teams?.seatPrices ?? [] : catalog.config.teams?.seatPrices ?? [];
+  const seat = priced ? monthlyPrice({ prices: seatPrices }) : null;
+  const addOnFromMinor = priced
     ? Math.min(
         catalog.addOns.extraManagedServer.amountMinor,
         catalog.addOns.voicePack.amountMinor,
@@ -75,7 +75,7 @@ function buildCharges(offers: PlanOffers | null): readonly Charge[] {
     : null;
   const supporterFromMinor =
     offers?.supporter?.minimumMinor ??
-    (offers === null && WEB ? catalog.config.supporter?.minimumMinor ?? null : null);
+    (offers === null && priced ? catalog.config.supporter?.minimumMinor ?? null : null);
   return [
     {
       id: 'plans',
