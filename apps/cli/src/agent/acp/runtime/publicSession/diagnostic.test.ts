@@ -89,7 +89,8 @@ it.each([false, true, 'recorded' as const, 'invalid-key' as const, 'invalid-argu
     const session = await createPublicAcpSession({ kind: 'create', sessionId: 'session', cwd: directory },
       { transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'gemini-cli' } },
         ...(qwenRefusal ? { definition: { ...QWEN_ACP_RUNTIME_DEFINITION, sessionUpdates: {
-          ...QWEN_ACP_RUNTIME_DEFINITION.sessionUpdates, projectTerminalEvidence: projectQwenProviderRefusal,
+          project: () => null,
+          projectTerminalEvidence: projectQwenProviderRefusal,
         } } } : {}),
       }, dependencies);
     const events: AgentSessionRuntimeEvent[] = [];
