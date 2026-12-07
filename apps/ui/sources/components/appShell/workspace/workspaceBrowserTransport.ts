@@ -147,12 +147,16 @@ export function createWorkspaceBrowserTransport(input: Readonly<{
                 const state = input.history.state;
                 input.history.replaceState({ ...(state && typeof state === 'object' ? state : {}), id }, '', input.getHref());
             }
+            this.retainCurrentHref();
         },
         commit(href, entry, replace, position) {
             admittedEntryHref = null;
             const id = writeHref(href, replace);
             currentPosition = readBrowserHistoryIndex(input.history) ?? position;
             entries.set(id, { entry, position, browserPosition: currentPosition });
+            // The workspace admitted this URL. Expo may still serialize its parent
+            // while its hidden scene mounts, just as on initial entry.
+            this.retainCurrentHref();
             input.mirror(href, entry);
         },
         traverse(direction) { input.history.go(direction); },
