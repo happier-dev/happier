@@ -189,5 +189,23 @@ describe('build-owned bundled app declarations', () => {
     expect(cold.presentationManifest.contributes.dropTargets).toEqual(full.normalizedManifest.contributes.dropTargets);
     expect(cold.presentationManifest.contributes.actions).toEqual([]);
   });
+  it('keeps bundled contribution-point semantics admissible for a real target and supplier', async () => {
+    const load = async name => (await import(`../../../../../packages/plugins/${name}/src/manifest.ts`)).PLUGIN_MANIFEST;
+    const declare = manifest => projectBundledPluginUiDeclaration({ packageName: `@happier-dev/plugins-${manifest.id}`,
+      packageVersion: manifest.version, manifest, artifactGraphs: [] });
+    const [target, supplier] = await Promise.all([declare(await load('triage')), declare(await load('telemetry'))]);
+    const { rehydratePluginContributionPointSemanticsV1 } = await import('@happier-dev/protocol/plugins/contributions/targeted');
+    const { resolveManifestTargetedContributions } = await import('@happier-dev/cli-common/plugins/registration');
+    const unrehydratable = target.normalizedManifest.contributes.pluginContributionPoints.flatMap(point => point.protocols
+      .filter(protocol => rehydratePluginContributionPointSemanticsV1(protocol) === null).map(protocol => `${point.id}:${protocol.id}`));
+    expect(unrehydratable).toEqual([]);
+    const sourceCustody = { kind: 'managed', immutableGenerationId: 'bundled', installSource: 'npm' };
+    const admitted = resolveManifestTargetedContributions([target, supplier].map(declaration => ({
+      manifest: declaration.normalizedManifest, occurrenceId: declaration.pluginId, sourceCustody })));
+    const sources = admitted.read({ targetPluginId: target.pluginId, pointId: 'sources', protocol: { id: 'happier.triage/sources', version: 1 } });
+    expect({ contributors: sources?.contributions.map(row => `${row.contributor.pluginId}/${row.contributor.contributionId}`),
+      supplierDiagnostics: (admitted.diagnosticsByPluginId[supplier.pluginId] ?? []).map(row => row.code) })
+      .toMatchObject({ contributors: expect.arrayContaining(['happier.telemetry/exceptions']), supplierDiagnostics: [] });
+  });
 
 });

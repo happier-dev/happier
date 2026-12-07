@@ -40,59 +40,23 @@ export async function projectBundledPluginUiDeclaration({ packageName, packageVe
   };
 }
 
+// Contribution-point protocol schemas stay as authored: target admission accepts only the
+// canonical composable projection, which hoisted `definitions`/`$ref` subschemas are not.
 function compactDeclarationContributesSchemas(contributes, compactSchema) {
+  if (!Array.isArray(contributes.actions)) return contributes;
   let changed = false;
-  const actions = Array.isArray(contributes.actions)
-    ? contributes.actions.map((action) => {
-      const nextInput = action.inputSchema ? compactSchema(action.inputSchema) : action.inputSchema;
-      const nextResult = action.resultSchema ? compactSchema(action.resultSchema) : action.resultSchema;
-      if (nextInput === action.inputSchema && nextResult === action.resultSchema) return action;
-      changed = true;
-      return {
-        ...action,
-        ...(nextInput !== undefined ? { inputSchema: nextInput } : {}),
-        ...(nextResult !== undefined ? { resultSchema: nextResult } : {}),
-      };
-    })
-    : contributes.actions;
-  const pluginContributionPoints = Array.isArray(contributes.pluginContributionPoints)
-    ? contributes.pluginContributionPoints.map((point) => {
-      if (!Array.isArray(point.protocols)) return point;
-      let pointChanged = false;
-      const protocols = point.protocols.map((protocol) => {
-        let protocolChanged = false;
-        const operations = protocol.operations
-          ? Object.fromEntries(Object.entries(protocol.operations).map(([role, operation]) => {
-            const nextInputSchema = operation?.input?.schema ? compactSchema(operation.input.schema) : operation?.input?.schema;
-            const nextResultSchema = operation?.resultSchema ? compactSchema(operation.resultSchema) : operation?.resultSchema;
-            if (nextInputSchema === operation?.input?.schema && nextResultSchema === operation?.resultSchema) return [role, operation];
-            protocolChanged = true;
-            return [role, {
-              ...operation,
-              ...(nextInputSchema !== undefined ? { input: { ...operation.input, schema: nextInputSchema } } : {}),
-              ...(nextResultSchema !== undefined ? { resultSchema: nextResultSchema } : {}),
-            }];
-          }))
-          : protocol.operations;
-        const surfaces = protocol.surfaces
-          ? Object.fromEntries(Object.entries(protocol.surfaces).map(([role, surface]) => {
-            const nextInputSchema = surface?.inputSchema ? compactSchema(surface.inputSchema) : surface?.inputSchema;
-            if (nextInputSchema === surface?.inputSchema) return [role, surface];
-            protocolChanged = true;
-            return [role, { ...surface, inputSchema: nextInputSchema }];
-          }))
-          : protocol.surfaces;
-        if (!protocolChanged) return protocol;
-        pointChanged = true;
-        return { ...protocol, operations, surfaces };
-      });
-      if (!pointChanged) return point;
-      changed = true;
-      return { ...point, protocols };
-    })
-    : contributes.pluginContributionPoints;
-  if (!changed) return contributes;
-  return { ...contributes, actions, pluginContributionPoints };
+  const actions = contributes.actions.map((action) => {
+    const nextInput = action.inputSchema ? compactSchema(action.inputSchema) : action.inputSchema;
+    const nextResult = action.resultSchema ? compactSchema(action.resultSchema) : action.resultSchema;
+    if (nextInput === action.inputSchema && nextResult === action.resultSchema) return action;
+    changed = true;
+    return {
+      ...action,
+      ...(nextInput !== undefined ? { inputSchema: nextInput } : {}),
+      ...(nextResult !== undefined ? { resultSchema: nextResult } : {}),
+    };
+  });
+  return changed ? { ...contributes, actions } : contributes;
 }
 
 /** Publish target-owned points, bound Actions and their exact renderer chains. */
