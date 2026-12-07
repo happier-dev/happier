@@ -5,22 +5,29 @@ import { cmd, neutral, ok, warn } from '@happier-dev/cli-common/output';
 
 import {
   CliReloginRequiredError,
-  hasStoredSessionCredentialProvenance,
   readStoredCredentials,
   type StoredCredentials,
 } from '@/persistence';
-import { confirmAccountSignInLogout } from '@/api/accountSignInLogout';
 import { configuration } from '@/configuration';
 import { isDaemonStopIncompleteError } from '@/daemon/controlClient';
 import { stopAllDaemonsBestEffort } from '@/daemon/multiDaemon';
 import { clearActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createSkillStore } from '@/prompts/skills/store/skillStore';
 import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
-import { retireActiveHomeSignIn } from './retireActiveHomeSignIn';
+import { signOutActiveHome } from './retireActiveHomeSignIn';
+
+export async function retireAllLocalSignIns(): Promise<void> {
+  const happyDir = configuration.happyHomeDir;
+  clearActiveAccountSettingsSnapshot();
+  await stopAllDaemonsBestEffort();
+  if (existsSync(happyDir)) {
+    await createSkillStore({ happyHomeDir: happyDir }).retire();
+    rmSync(happyDir, { recursive: true, force: true });
+  }
+}
 
 export async function handleAuthLogout(args: string[], signal?: AbortSignal): Promise<void> {
   const logoutAll = args.includes('--all');
-  const happyDir = configuration.happyHomeDir;
   const targetServerId = configuration.activeServerId;
 
   let credentials: StoredCredentials | null = null;
@@ -52,31 +59,15 @@ export async function handleAuthLogout(args: string[], signal?: AbortSignal): Pr
 
   if (confirmed) {
     try {
-      // Logout revokes this process's Account Settings incumbent even when a
-      // best-effort daemon stop cannot complete. A later login publishes a
-      // fresh lifecycle through the canonical snapshot owner.
-      clearActiveAccountSettingsSnapshot();
       let homeSignOutConfirmed = false;
       if (logoutAll) {
-        await stopAllDaemonsBestEffort();
-        if (existsSync(happyDir)) {
-          await createSkillStore({ happyHomeDir: happyDir }).retire();
-          rmSync(happyDir, { recursive: true, force: true });
-        }
+        await retireAllLocalSignIns();
       } else {
-        if (credentials && hasStoredSessionCredentialProvenance(credentials)) {
-          homeSignOutConfirmed = await confirmAccountSignInLogout(credentials.token, signal);
-        }
-        try {
-          const retired = await retireActiveHomeSignIn(signal);
-          if (retired.daemonStopped) console.log(ok('Stopped the daemon'));
-        } catch (error) {
-          // Credential removal is still authoritative for this CLI process, but
-          // do not claim logout succeeded while a verified daemon may retain its
-          // separate process-local Account custody.
-          if (isDaemonStopIncompleteError(error) && homeSignOutConfirmed) console.log(ok('The Home signed out this device.'));
-          throw error;
-        }
+        const retired = await signOutActiveHome(credentials, signal, () => {
+          console.log(ok('The Home signed out this device.'));
+        });
+        homeSignOutConfirmed = retired.homeSignOutConfirmed;
+        if (retired.daemonStopped) console.log(ok('Stopped the daemon'));
       }
 
       if (logoutAll || homeSignOutConfirmed) console.log(ok('Signed out'));

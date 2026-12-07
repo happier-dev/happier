@@ -1,5 +1,5 @@
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
-import { ACCOUNT_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
+import { ACCOUNT_LIFECYCLE_ACTION_IDS } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { clientActionUnavailable } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { isLocalServicePresentationActionIdV1 } from '@happier-dev/protocol/local/services/actionIdsV1';
 
@@ -9,7 +9,7 @@ import { isLocalServicePresentationActionIdV1 } from '@happier-dev/protocol/loca
  * one decision; every other client Action keeps reverse delivery to an app.
  */
 export function isCliTerminalAccountLifecycleActionId(actionId: string): boolean {
-  return actionId === ACCOUNT_DELETE_ACTION_ID_V1;
+  return ACCOUNT_LIFECYCLE_ACTION_IDS.some(id => id === actionId);
 }
 
 /** Client-placed Actions a present person runs in this terminal; the rest use the fallback port. */

@@ -91,8 +91,10 @@ describe('CLI Account self-deletion', () => {
       .resolves.toEqual({ ok: true, result: 'local' });
     for (const [executor, actionId, context] of [
       [withPort, 'account.delete', { ...terminal, authority: 'account_automation' }],
+      [withPort, 'account.signOut', { ...terminal, authority: 'account_automation' }],
+      [withPort, 'account.credentials.forgetAll', { ...terminal, authority: 'account_automation' }],
       [withPort, 'account.delete', { ...terminal, externalActionExecutionAuthorization: {} }],
-      [withPort, 'account.signOut', terminal],
+      [withPort, 'account.signOut', { ...terminal, surface: 'ui' }],
       [createCliTerminalClientActionExecutor(fallback, { accountLifecycle: false }), 'account.delete', terminal],
     ] as const) {
       await expect(executor({ actionId, input, context: context as ActionExecutorContext, execute }))

@@ -1,4 +1,5 @@
-import { clearCredentials, readStoredCredentials, sameStoredCredentials, type StoredCredentials } from '@/persistence';
+import { clearCredentials, hasStoredSessionCredentialProvenance, readStoredCredentials, sameStoredCredentials, type StoredCredentials } from '@/persistence';
+import { confirmAccountSignInLogout } from '@/api/accountSignInLogout';
 import { configuration } from '@/configuration';
 import { isDaemonStopIncompleteError, stopDaemon } from '@/daemon/controlClient';
 import { clearActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -26,10 +27,32 @@ export async function retireActiveHomeSignIn(signal?: AbortSignal): Promise<Read
   return { daemonStopped };
 }
 
+export async function signOutActiveHome(
+  credentials: StoredCredentials | null,
+  signal?: AbortSignal,
+  onIncompleteAfterHomeSignOut?: () => void,
+): Promise<Readonly<{ daemonStopped: boolean; homeSignOutConfirmed: boolean }>> {
+  clearActiveAccountSettingsSnapshot();
+  const homeSignOutConfirmed = credentials && hasStoredSessionCredentialProvenance(credentials)
+    ? await confirmAccountSignInLogout(credentials.token, signal)
+    : false;
+  try {
+    const { daemonStopped } = await retireActiveHomeSignIn(signal);
+    return { daemonStopped, homeSignOutConfirmed };
+  } catch (error) {
+    if (homeSignOutConfirmed && isDaemonStopIncompleteError(error)) onIncompleteAfterHomeSignOut?.();
+    throw error;
+  }
+}
+
+export async function isActiveHomeSignInFor(credentials: StoredCredentials, serverId: string): Promise<boolean> {
+  return serverId === configuration.activeServerId && sameStoredCredentials(credentials, await readStoredCredentials());
+}
+
 /** Retires the active Home sign-in only while it is still exactly these credentials on that Home. */
 export async function retireActiveHomeSignInFor(credentials: StoredCredentials, serverId: string,
   signal?: AbortSignal): Promise<void> {
-  if (serverId !== configuration.activeServerId || !sameStoredCredentials(credentials, await readStoredCredentials())) {
+  if (!await isActiveHomeSignInFor(credentials, serverId)) {
     throw new Error('The deleted Account is not this CLI’s active sign-in.');
   }
   await retireActiveHomeSignIn(signal);

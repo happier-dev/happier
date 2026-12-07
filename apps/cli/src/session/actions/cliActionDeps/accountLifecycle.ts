@@ -1,5 +1,6 @@
 import axios from 'axios';
 import type { ActionExecuteFailure, ActionExecutorDeps } from '@happier-dev/protocol';
+import { ACCOUNT_DELETE_ACTION_ID_V1, ACCOUNT_SIGN_OUT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { clientActionUnavailable } from '@happier-dev/protocol/actions/clientDispatchV1';
 import {
   ACCOUNT_ERASURE_CONFIRMATION_V1,
@@ -20,9 +21,8 @@ function refused(errorCode: string, details?: unknown): ActionExecuteFailure {
 }
 
 /**
- * The person's own Account deletion from their own signed-in terminal. Consent
- * is the Action's existing approval; the Home keeps its present-user route
- * guard. This owner only confirms the caller is that person and this Account.
+ * The person's own Account lifecycle Actions from their signed-in terminal.
+ * The Action approval supplies consent. CLI auth still owns local retirement.
  */
 export function createCliAccountLifecycleAction(params: Readonly<{
   credentials: StoredCredentials;
@@ -40,6 +40,26 @@ export function createCliAccountLifecycleAction(params: Readonly<{
     if (input.accountId !== readAccountIdFromToken(params.credentials.token)
       || !await isServerProfileHomeIdentity(params.serverId, input.serverId)) return refused('action_account_scope_changed');
     context.signal?.throwIfAborted();
+    if (actionId !== ACCOUNT_DELETE_ACTION_ID_V1) {
+      const { isActiveHomeSignInFor, signOutActiveHome } = await import('@/cli/commands/auth/retireActiveHomeSignIn');
+      if (!await isActiveHomeSignInFor(params.credentials, params.serverId)) return refused('action_account_scope_changed');
+      context.signal?.throwIfAborted();
+      try {
+        if (actionId === ACCOUNT_SIGN_OUT_ACTION_ID_V1) {
+          const { homeSignOutConfirmed } = await signOutActiveHome(params.credentials, context.signal);
+          return { ok: true, result: { status: 'signed_out', ...(homeSignOutConfirmed ? {} : { homeSignOut: 'unconfirmed' }) } };
+        }
+        const { retireAllLocalSignIns } = await import('@/cli/commands/auth/logout');
+        context.signal?.throwIfAborted();
+        await retireAllLocalSignIns();
+        return { ok: true, result: { status: 'forgotten' } };
+      } catch (error) {
+        const { isDaemonStopIncompleteError } = await import('@/daemon/controlClient');
+        if (!isDaemonStopIncompleteError(error)) throw error;
+        const command = actionId === ACCOUNT_SIGN_OUT_ACTION_ID_V1 ? 'happier auth logout' : 'happier auth logout --all';
+        return { ok: false, errorCode: error.code, error: `Could not stop the daemon. Stop it and retry with ${command}.` };
+      }
+    }
     const response = await axios.post<unknown>(`${params.serverHttpBaseUrl()}${ACCOUNT_ERASURE_HTTP_PATH_V1}`,
       AccountErasureRequestV1Schema.parse({ confirmation: ACCOUNT_ERASURE_CONFIRMATION_V1 }), {
         headers: { Authorization: `Bearer ${params.credentials.token}` },
