@@ -357,7 +357,7 @@ export function registerManagedMachineRoutes(app: Fastify): void {
             const [targetRow] = rows;
             const [targetMachine] = machines;
             const targetAdmitted = target === undefined ? undefined : Boolean(targetRow && await admitsManagedTargetInTx(tx, targetRow, target));
-            const targetRepositoryCacheSafe = target?.repositoryPresence ? targetAdmitted === true : targetAdmitted && targetRow
+            const targetRepositoryCacheSafe = target?.repositoryPresence ? targetAdmitted === true : target && targetAdmitted && targetRow
                 ? await hasManagedRequesterRepositoryCacheInTx(tx, targetRow, target.requesterAccountId) : false;
             // The other census placements are for Account execution and guest Stop.
             // Retained private content goes to the exact installed controller.
