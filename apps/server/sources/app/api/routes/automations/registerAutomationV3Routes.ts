@@ -14,8 +14,7 @@ import { AutomationExecutionRunLifecycleReportRequestSchema, AutomationExecution
 import { AutomationManualIdempotencyKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { type Fastify } from "../../types";
-import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
-import { failUninitializedWorkflowRunForMissingKey, getWorkflowRun, summarizeWorkflowRuns } from '@/app/workflows/workflowRunService';
+import { failUninitializedWorkflowRunForMissingKey, getWorkflowRun, readAutomationLastRunAtById } from '@/app/workflows/workflowRunService';
 import { prepareWorkflowRunLifecyclePoolSelections } from '@/app/automations/automationRunLifecycleAdmission';
 import { loadAutomationScheduleOccurrences } from '@/app/automations/automationScheduleOccurrenceProjection';
 import { loadAutomationScheduleHolds } from '@/app/automations/automationRunQueueService';
@@ -110,8 +109,8 @@ async function toCurrentAutomationRunListDto(
     _accountId: string,
     run: AutomationRunItem,
 ) {
-    if (run.triggerId === null) {
-        return toAutomationRunV3ListApiDto({ ...run, triggerRetired: false });
+    if (run.triggerId === null || run.triggerRetired !== undefined) {
+        return toAutomationRunV3ListApiDto({ ...run, triggerRetired: run.triggerRetired ?? false });
     }
     const trigger = await db.automationTrigger.findFirst({
         where: {
@@ -180,17 +179,7 @@ async function toAutomationDefinitionDetailWithCurrentEventStatus(
 
 /** The legacy definition field consumes the same Run summary as Library; it is not persisted. */
 async function loadAutomationLastRunAtProjections(accountId: string, automationIds: readonly string[]) {
-    const result = new Map<string, number | null>();
-    let remaining = [...automationIds];
-    while (remaining.length > 0) {
-        const page = await summarizeWorkflowRuns({ accountId, automationIds: remaining,
-            pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
-        for (const summary of page.automationSummaries) {
-            result.set(summary.automationId, summary.lastRun ? Date.parse(summary.lastRun.startedAt) : null);
-        }
-        remaining = page.remainingAutomationIds;
-    }
-    return result;
+    return await readAutomationLastRunAtById(accountId, automationIds);
 }
 
 function automationDefinitionValidationMessage(error: AutomationValidationError | AutomationEventCurrentnessError | z.core.$ZodError): string {

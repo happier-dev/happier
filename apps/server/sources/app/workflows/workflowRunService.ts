@@ -57,7 +57,7 @@ import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv, isPrismaErrorCode, prismaRuntime } from "@/storage/prisma";
 import { timeWebLatencyPhase } from '@/utils/webLatencyTrace';
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
-import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 import { log } from '@/utils/logging/log';
 
 import { assertWorkflowStoredEnvelopeOuterForMode, WorkflowStoredContentError } from "./runs/storedContent";
@@ -674,10 +674,33 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput):
 }
 
 async function findUnsettledWorkflowInvocationInTx(tx: Tx, runId: string, reconciledTerminalInvocationIds: readonly string[] = []) {
-    return await tx.workflowRunInvocation.findFirst({ where: {
-        runId, lifecycle: { in: [...WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1] },
-        ...(reconciledTerminalInvocationIds.length > 0 ? { id: { notIn: [...reconciledTerminalInvocationIds] } } : {}),
-    }, select: { id: true } });
+    const fixedBindings = WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1.length + 2;
+    const maxInline = portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings });
+    if (reconciledTerminalInvocationIds.length <= maxInline) {
+        return await tx.workflowRunInvocation.findFirst({ where: {
+            runId, lifecycle: { in: [...WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1] },
+            ...(reconciledTerminalInvocationIds.length > 0 ? { id: { notIn: [...reconciledTerminalInvocationIds] } } : {}),
+        }, select: { id: true } });
+    }
+    const reconciled = new Set(reconciledTerminalInvocationIds);
+    let afterSequence: bigint | undefined;
+    for (;;) {
+        const batch = await tx.workflowRunInvocation.findMany({
+            where: {
+                runId,
+                lifecycle: { in: [...WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1] },
+                ...(afterSequence === undefined ? {} : { sequence: { gt: afterSequence } }),
+            },
+            orderBy: { sequence: "asc" },
+            take: WORKFLOW_PAGE_DATABASE_BATCH_ROWS,
+            select: { id: true, sequence: true },
+        });
+        for (const row of batch) {
+            if (!reconciled.has(row.id)) return { id: row.id };
+        }
+        if (batch.length < WORKFLOW_PAGE_DATABASE_BATCH_ROWS) return null;
+        afterSequence = batch.at(-1)!.sequence;
+    }
 }
 
 /** Installation authority can report only this non-content terminal refusal. */
@@ -1004,9 +1027,12 @@ export async function initializeWorkflowRunExecution(params: Readonly<{
         }
         if (await tx.workflowRunInvocation.findUnique({ where: { id: params.rootInvocation.id }, select: { id: true } })) throw new WorkflowRunServiceError("currentness_conflict");
         const root = await tx.workflowRunInvocation.create({ data: { id: params.rootInvocation.id, runId: params.runId, sequence: 0n, parentRecordId: null, memberOrdinal: 0n, attempt: 0n, lifecycle: params.rootLifecycle ?? "pending", contentEnvelope: params.rootInvocation.contentEnvelope }, select: invocationSelect }) as InvocationRow;
-        if (destinationWrites.length) await tx.workflowRunDestination.createMany({
-            data: destinationWrites.map(write => ({ rootRecordId: root.id, ...write })),
-        });
+        if (destinationWrites.length) {
+            const destinationRows = destinationWrites.map(write => ({ rootRecordId: root.id, ...write }));
+            for (const chunk of portableQueryChunks({ values: destinationRows, bindingsPerValue: 3 })) {
+                await tx.workflowRunDestination.createMany({ data: [...chunk] });
+            }
+        }
         const storedCheckpoint = encodeStoredText(params.checkpointEnvelope);
         const now = new Date();
         const updated = await tx.automationRun.updateMany({
@@ -1106,11 +1132,18 @@ export async function admitWorkflowInvocations(params: Readonly<{
             select: { ...workflowRunMutationRowSelect, workflowCheckpointEnvelope: true, workflowCheckpointEnvelopeBytes: true },
         });
         if (!current) throw new WorkflowRunServiceError("currentness_conflict");
-        const existingRows = await tx.workflowRunInvocation.findMany({ where: { id: { in: invocationIds } }, select: invocationSelect }) as InvocationRow[];
+        const existingRows: InvocationRow[] = [];
+        for (const idChunk of portableQueryChunks({ values: invocationIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            existingRows.push(...await tx.workflowRunInvocation.findMany({ where: { id: { in: [...idChunk] } }, select: invocationSelect }) as InvocationRow[]);
+        }
         if (existingRows.length > 0) {
             const byId = new Map(existingRows.map((row) => [row.id, row]));
-            const previousRows = await tx.workflowRunInvocation.findMany({ where: { runId: params.runId,
-                id: { in: params.invocations.flatMap((item) => item.replaces ? [item.replaces.id] : []) } }, select: invocationSelect }) as InvocationRow[];
+            const replaceIds = params.invocations.flatMap((item) => item.replaces ? [item.replaces.id] : []);
+            const previousRows: InvocationRow[] = [];
+            for (const idChunk of portableQueryChunks({ values: replaceIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+                previousRows.push(...await tx.workflowRunInvocation.findMany({ where: { runId: params.runId,
+                    id: { in: [...idChunk] } }, select: invocationSelect }) as InvocationRow[]);
+            }
             const previousById = new Map(previousRows.map((row) => [row.id, row]));
             const exact = existingRows.length === params.invocations.length
                 && current.revision === params.expectedRevision + 1
@@ -1145,48 +1178,78 @@ export async function admitWorkflowInvocations(params: Readonly<{
         const parentIds = [...new Set(params.invocations.map((item) => item.parentRecordId))];
         const newSlots = params.invocations.filter((invocation) => !invocation.replaces);
         const id = workflowRunSqlIdentifier;
-        const occupiedSlotsSql = newSlots.length === 0
-            ? prismaRuntime.sql`0`
-            : prismaRuntime.sql`(SELECT COUNT(*) FROM ${id("WorkflowRunInvocation")} WHERE ${id("runId")} = ${params.runId} AND (${prismaRuntime.join(
-                newSlots.map((invocation) => prismaRuntime.sql`(${id("parentRecordId")} = ${invocation.parentRecordId} AND ${id("memberOrdinal")} = ${invocation.memberOrdinal})`),
-                " OR ",
-            )}))`;
-        const [admissionChecks] = await tx.$queryRaw<Array<{
-            validParents: number | bigint;
-            occupiedSlots: number | bigint;
-            maxSequence: number | bigint | null;
-        }>>(prismaRuntime.sql`
-            SELECT
-                (SELECT COUNT(*) FROM ${id("WorkflowRunInvocation")} WHERE ${id("runId")} = ${params.runId} AND ${id("id")} IN (${prismaRuntime.join(parentIds)})) AS ${id("validParents")},
-                ${occupiedSlotsSql} AS ${id("occupiedSlots")},
-                (SELECT MAX(${id("sequence")}) FROM ${id("WorkflowRunInvocation")} WHERE ${id("runId")} = ${params.runId}) AS ${id("maxSequence")}
-        `);
-        const validParents = Number(admissionChecks?.validParents ?? 0);
+        let validParents = 0;
+        let occupiedSlots = 0;
+        let maxSequenceRaw: number | bigint | null = null;
+        if (parentIds.length + newSlots.length * 2 + 3 <= portableQueryMaxChunkSize({ bindingsPerValue: 1 })) {
+            const occupiedSlotsSql = newSlots.length === 0
+                ? prismaRuntime.sql`0`
+                : prismaRuntime.sql`(SELECT COUNT(*) FROM ${id("WorkflowRunInvocation")} WHERE ${id("runId")} = ${params.runId} AND (${prismaRuntime.join(
+                    newSlots.map((invocation) => prismaRuntime.sql`(${id("parentRecordId")} = ${invocation.parentRecordId} AND ${id("memberOrdinal")} = ${invocation.memberOrdinal})`),
+                    " OR ",
+                )}))`;
+            const [admissionChecks] = await tx.$queryRaw<Array<{
+                validParents: number | bigint;
+                occupiedSlots: number | bigint;
+                maxSequence: number | bigint | null;
+            }>>(prismaRuntime.sql`
+                SELECT
+                    (SELECT COUNT(*) FROM ${id("WorkflowRunInvocation")} WHERE ${id("runId")} = ${params.runId} AND ${id("id")} IN (${prismaRuntime.join(parentIds)})) AS ${id("validParents")},
+                    ${occupiedSlotsSql} AS ${id("occupiedSlots")},
+                    (SELECT MAX(${id("sequence")}) FROM ${id("WorkflowRunInvocation")} WHERE ${id("runId")} = ${params.runId}) AS ${id("maxSequence")}
+            `);
+            validParents = Number(admissionChecks?.validParents ?? 0);
+            occupiedSlots = Number(admissionChecks?.occupiedSlots ?? 0);
+            maxSequenceRaw = admissionChecks?.maxSequence ?? null;
+        } else {
+            for (const parentChunk of portableQueryChunks({ values: parentIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+                validParents += await tx.workflowRunInvocation.count({
+                    where: { runId: params.runId, id: { in: [...parentChunk] } },
+                });
+            }
+            for (const slotChunk of portableQueryChunks({ values: newSlots, bindingsPerValue: 2, fixedBindings: 2 })) {
+                const [slotCheck] = await tx.$queryRaw<Array<{ occupiedSlots: number | bigint }>>(prismaRuntime.sql`
+                    SELECT COUNT(*) AS ${id("occupiedSlots")} FROM ${id("WorkflowRunInvocation")}
+                    WHERE ${id("runId")} = ${params.runId} AND (${prismaRuntime.join(
+                        slotChunk.map((invocation) => prismaRuntime.sql`(${id("parentRecordId")} = ${invocation.parentRecordId} AND ${id("memberOrdinal")} = ${invocation.memberOrdinal})`),
+                        " OR ",
+                    )})`);
+                occupiedSlots += Number(slotCheck?.occupiedSlots ?? 0);
+                if (occupiedSlots !== 0) break;
+            }
+            const maxRow = await tx.workflowRunInvocation.aggregate({
+                where: { runId: params.runId },
+                _max: { sequence: true },
+            });
+            maxSequenceRaw = maxRow._max.sequence;
+        }
         if (validParents !== parentIds.length) throw new WorkflowRunServiceError("invalid_input");
-        const occupiedSlots = Number(admissionChecks?.occupiedSlots ?? 0);
         if (occupiedSlots !== 0) throw new WorkflowRunServiceError("currentness_conflict");
         const replacements = params.invocations.filter((invocation) => invocation.replaces !== undefined);
         if (replacements.length > 0) {
-            const previousRows = await tx.workflowRunInvocation.findMany({
-                where: {
-                    runId: params.runId,
-                    OR: replacements.map((invocation) => ({
-                        id: invocation.replaces!.id,
-                        parentRecordId: invocation.parentRecordId,
-                        memberOrdinal: invocation.memberOrdinal,
-                        attempt: invocation.replaces!.attempt,
-                        contentRevision: invocation.replaces!.contentRevision,
-                        lifecycle: "waiting_for_review",
-                    })),
-                },
-                select: { parentRecordId: true, memberOrdinal: true, attempt: true },
-            });
+            const previousRows: InvocationSlotKey[] = [];
+            for (const chunk of portableQueryChunks({ values: replacements, bindingsPerValue: 7, fixedBindings: 2 })) {
+                previousRows.push(...await tx.workflowRunInvocation.findMany({
+                    where: {
+                        runId: params.runId,
+                        OR: chunk.map((invocation) => ({
+                            id: invocation.replaces!.id,
+                            parentRecordId: invocation.parentRecordId,
+                            memberOrdinal: invocation.memberOrdinal,
+                            attempt: invocation.replaces!.attempt,
+                            contentRevision: invocation.replaces!.contentRevision,
+                            lifecycle: "waiting_for_review",
+                        })),
+                    },
+                    select: { parentRecordId: true, memberOrdinal: true, attempt: true },
+                }));
+            }
             if (previousRows.length !== replacements.length) throw new WorkflowRunServiceError("currentness_conflict");
             await assertCurrentWorkflowInvocationsBatchTx(tx, params.runId, previousRows);
         }
-        const maxSequence = admissionChecks?.maxSequence === null || admissionChecks?.maxSequence === undefined
+        const maxSequence = maxSequenceRaw === null || maxSequenceRaw === undefined
             ? -1n
-            : BigInt(admissionChecks.maxSequence);
+            : BigInt(maxSequenceRaw);
         const nextSequence = maxSequence + 1n;
         if (params.invocations.some((invocation, index) => invocation.sequence !== nextSequence + BigInt(index))) {
             throw new WorkflowRunServiceError("currentness_conflict");
@@ -1197,12 +1260,22 @@ export async function admitWorkflowInvocations(params: Readonly<{
         const storedCheckpoint = encodeStoredText(params.checkpointEnvelope);
         const changed = await tx.automationRun.updateMany({ where: { ...workflowInputAdmissionWhere(params), revision: params.expectedRevision }, data: { workflowCheckpointEnvelope: storedCheckpoint.value, workflowCheckpointEnvelopeBytes: storedCheckpoint.bytes, revision: { increment: 1 } } });
         if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
-        for (const invocation of replacements) {
-            const superseded = await tx.workflowRunInvocation.updateMany({ where: { id: invocation.replaces!.id,
-                runId: params.runId, parentRecordId: invocation.parentRecordId, memberOrdinal: invocation.memberOrdinal,
-                attempt: invocation.replaces!.attempt, contentRevision: invocation.replaces!.contentRevision, lifecycle: "waiting_for_review" },
-                data: { lifecycle: "superseded", contentRevision: { increment: 1 } } });
-            if (superseded.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
+        for (const chunk of portableQueryChunks({ values: replacements, bindingsPerValue: 7, fixedBindings: 4 })) {
+            const superseded = await tx.workflowRunInvocation.updateMany({
+                where: {
+                    runId: params.runId,
+                    OR: chunk.map((invocation) => ({
+                        id: invocation.replaces!.id,
+                        parentRecordId: invocation.parentRecordId,
+                        memberOrdinal: invocation.memberOrdinal,
+                        attempt: invocation.replaces!.attempt,
+                        contentRevision: invocation.replaces!.contentRevision,
+                        lifecycle: "waiting_for_review",
+                    })),
+                },
+                data: { lifecycle: "superseded", contentRevision: { increment: 1 } },
+            });
+            if (superseded.count !== chunk.length) throw new WorkflowRunServiceError("currentness_conflict");
         }
         const now = new Date();
         const created: InvocationRow[] = params.invocations.map((invocation) => ({
@@ -1218,7 +1291,9 @@ export async function admitWorkflowInvocations(params: Readonly<{
             createdAt: now,
             updatedAt: now,
         }));
-        await tx.workflowRunInvocation.createMany({ data: created });
+        for (const chunk of portableQueryChunks({ values: created, bindingsPerValue: 11 })) {
+            await tx.workflowRunInvocation.createMany({ data: [...chunk] });
+        }
         // Pending allocation is recovery state. A running structure or a
         // capacity/review change is immediately visible. Direct `admitting`
         // keeps the exact input-deliverable Session hint and wake.
@@ -1636,21 +1711,38 @@ async function workflowRunCallerScopeWhereTx(tx: Tx, scope: WorkflowRunCallerSco
         // Discover only the exact selection's source facts. This is not access
         // admission: the same live Team/source owner below decides which
         // selected Runs the actor may observe.
-        const selected = await tx.automationRun.findMany({ where: {
-            workflowCustodyState: { not: null },
-            ...(scope.runId ? { id: scope.runId } : {}),
-            ...(scope.runIds ? { AND: [{ id: { in: [...scope.runIds] } }] } : {}),
-            ...sourceWhere,
-            NOT: { accountId: scope.accountId },
-        }, select: { sourceArtifactId: true } });
-        sourceArtifactIds = [...new Set(selected.flatMap(run => run.sourceArtifactId ? [run.sourceArtifactId] : []))];
+        const selectedSources = new Set<string>();
+        const runIdChunks = scope.runIds === undefined
+            ? [undefined]
+            : portableQueryChunks({ values: [...new Set(scope.runIds)], bindingsPerValue: 1, fixedBindings: 6 });
+        for (const runIdChunk of runIdChunks) {
+            const selected = await tx.automationRun.findMany({ where: {
+                workflowCustodyState: { not: null },
+                ...(scope.runId ? { id: scope.runId } : {}),
+                ...(runIdChunk ? { AND: [{ id: { in: [...runIdChunk] } }] } : {}),
+                ...sourceWhere,
+                NOT: { accountId: scope.accountId },
+            }, select: { sourceArtifactId: true } });
+            for (const run of selected) {
+                if (run.sourceArtifactId) selectedSources.add(run.sourceArtifactId);
+            }
+        }
+        sourceArtifactIds = [...selectedSources];
     }
     const visibility = sourceArtifactIds?.length === 0 ? [] : await withWorkflowRunAccess(() => resolveWorkflowRunVisibilityScopesInTx(tx, {
         actorAccountId: scope.accountId, ...(sourceArtifactIds === undefined ? {} : { sourceArtifactIds }),
     }));
+    const sourcesByTeam = new Map<string, string[]>();
+    for (const entry of visibility) {
+        for (const teamId of entry.visibleTeamIds) {
+            const sources = sourcesByTeam.get(teamId);
+            if (sources) sources.push(entry.sourceArtifactId);
+            else sourcesByTeam.set(teamId, [entry.sourceArtifactId]);
+        }
+    }
     return { ...sourceWhere, OR: [
         { accountId: scope.accountId },
-        ...visibility.map(scope => ({ sourceArtifactId: scope.sourceArtifactId, visibleTeamId: { in: [...scope.visibleTeamIds] } })),
+        ...[...sourcesByTeam].map(([visibleTeamId, sources]) => ({ visibleTeamId, sourceArtifactId: { in: sources } })),
     ] };
 }
 
@@ -1923,10 +2015,19 @@ async function workflowSummaryVisibilityInTx(tx: Tx, accountId: string, sourceAr
     const scopes = await withWorkflowRunAccess(() => resolveWorkflowRunVisibilityScopesInTx(tx, {
         actorAccountId: accountId, ...(sourceArtifactIds ? { sourceArtifactIds } : {}),
     }));
-    const sharedScopes = scopes.filter(scope => scope.visibleTeamIds.length > 0).map(scope => prismaRuntime.sql`
-        (r.${id("sourceArtifactId")} = ${scope.sourceArtifactId} AND r.${id("visibleTeamId")} IN (${prismaRuntime.join([...scope.visibleTeamIds])}))`);
-    return sharedScopes.length === 0 ? prismaRuntime.sql`r.${id("accountId")} = ${accountId}`
-        : prismaRuntime.sql`(r.${id("accountId")} = ${accountId} OR ${prismaRuntime.join(sharedScopes, " OR ")})`;
+    const pairs = scopes.flatMap(scope => scope.visibleTeamIds.map(teamId => ({ s: scope.sourceArtifactId, t: teamId })));
+    if (pairs.length === 0) return prismaRuntime.sql`r.${id("accountId")} = ${accountId}`;
+    const pairsJson = JSON.stringify(pairs);
+    const provider = getDbProviderFromEnv(process.env, "postgres");
+    const sharedSemiJoin = provider === "postgres" || provider === "pglite"
+        ? prismaRuntime.sql`EXISTS (SELECT 1 FROM jsonb_to_recordset(CAST(${pairsJson} AS jsonb)) AS scope(s text, t text)
+            WHERE r.${id("sourceArtifactId")} = scope.s AND r.${id("visibleTeamId")} = scope.t)`
+        : provider === "mysql"
+            ? prismaRuntime.sql`EXISTS (SELECT 1 FROM JSON_TABLE(${pairsJson}, '$[*]' COLUMNS (s VARCHAR(191) PATH '$.s', t VARCHAR(191) PATH '$.t')) scope
+                WHERE r.${id("sourceArtifactId")} = scope.s COLLATE utf8mb4_unicode_ci AND r.${id("visibleTeamId")} = scope.t COLLATE utf8mb4_unicode_ci)`
+            : prismaRuntime.sql`EXISTS (SELECT 1 FROM json_each(${pairsJson}) scope
+                WHERE r.${id("sourceArtifactId")} = json_extract(scope.value, '$.s') AND r.${id("visibleTeamId")} = json_extract(scope.value, '$.t'))`;
+    return prismaRuntime.sql`(r.${id("accountId")} = ${accountId} OR ${sharedSemiJoin})`;
 }
 
 type SourceSummaryReadParams = Readonly<{ accountId: string; sourceArtifactIds: readonly string[]; recent: number; pageByteLimit: number }>;
@@ -1994,25 +2095,36 @@ async function querySourceSummaryRowsInTx(tx: Tx, params: Readonly<{
     accountId: string; sourceArtifactIds: readonly string[]; recent: number; visibility: VisibilityPredicateSql;
 }>): Promise<SourceSummaryRow[]> {
     const id = workflowRunSqlIdentifier;
+    const provider = getDbProviderFromEnv(process.env, "postgres");
+    const failureUnseen = workflowRunFailureUnseenSql(params.accountId);
+    const invocationAttention = workflowRunInvocationAttentionSql();
+    const sourceFilter = provider === "postgres" || provider === "pglite"
+        ? prismaRuntime.sql`r.${id("sourceArtifactId")} = ANY(${[...params.sourceArtifactIds]}::text[])`
+        : provider === "mysql"
+            ? prismaRuntime.sql`r.${id("sourceArtifactId")} IN (SELECT selected.id COLLATE utf8mb4_unicode_ci FROM JSON_TABLE(${JSON.stringify(params.sourceArtifactIds)}, '$[*]' COLUMNS (id VARCHAR(191) PATH '$')) selected)`
+            : prismaRuntime.sql`r.${id("sourceArtifactId")} IN (SELECT value FROM json_each(${JSON.stringify(params.sourceArtifactIds)}))`;
     return await tx.$queryRaw<SourceSummaryRow[]>(prismaRuntime.sql`
         WITH facts AS (
             SELECT r.${id("sourceArtifactId")} AS ${id("sourceArtifactId")}, r.${id("id")} AS ${id("runId")},
                 r.${id("state")} AS ${id("state")}, r.${id("createdAt")} AS ${id("createdAt")},
                 r.${id("startedAt")} AS ${id("startedAt")}, r.${id("finishedAt")} AS ${id("finishedAt")},
                 r.${id("workflowCustodyState")} AS ${id("workflowCustodyState")},
-                CASE WHEN ${workflowRunAttentionSql(params.accountId)} THEN 1 ELSE 0 END AS ${id("attentionRequired")},
-                CASE WHEN ${workflowRunFailureUnseenSql(params.accountId)} THEN 1 ELSE 0 END AS ${id("failureUnseen")},
-                CASE WHEN ${workflowRunInvocationAttentionSql()} THEN 1 ELSE 0 END AS ${id("invocationAttentionRequired")}
+                CASE WHEN ${failureUnseen} THEN 1 ELSE 0 END AS ${id("failureUnseen")},
+                CASE WHEN ${invocationAttention} THEN 1 ELSE 0 END AS ${id("invocationAttentionRequired")}
             FROM ${id("AutomationRun")} r
-            WHERE ${params.visibility} AND r.${id("sourceArtifactId")} IN (${prismaRuntime.join([...params.sourceArtifactIds])})
+            WHERE ${params.visibility} AND ${sourceFilter}
                 AND r.${id("workflowCustodyState")} IS NOT NULL
-        ), ranked AS (
+        ), scored AS (
             SELECT facts.*,
+                CASE WHEN ${id("failureUnseen")} = 1 OR ${id("invocationAttentionRequired")} = 1 THEN 1 ELSE 0 END AS ${id("attentionRequired")}
+            FROM facts
+        ), ranked AS (
+            SELECT scored.*,
                 ROW_NUMBER() OVER (PARTITION BY ${id("sourceArtifactId")} ORDER BY ${id("createdAt")} DESC, ${id("runId")} DESC) AS ordinal,
                 ROW_NUMBER() OVER (PARTITION BY ${id("sourceArtifactId")} ORDER BY CASE WHEN ${id("startedAt")} IS NULL THEN 1 ELSE 0 END, ${id("startedAt")} DESC, ${id("runId")} DESC) AS ${id("startedOrdinal")},
                 SUM(${id("attentionRequired")}) OVER (PARTITION BY ${id("sourceArtifactId")}) AS ${id("needsYouCount")},
                 FIRST_VALUE(${id("runId")}) OVER (PARTITION BY ${id("sourceArtifactId")} ORDER BY ${id("attentionRequired")} DESC, ${id("createdAt")} DESC, ${id("runId")} DESC) AS ${id("needsYouRunId")}
-            FROM facts
+            FROM scored
         ) SELECT * FROM ranked WHERE ordinal <= ${params.recent}
             OR (${id("startedOrdinal")} = 1 AND ${id("startedAt")} IS NOT NULL)
             ORDER BY ${id("sourceArtifactId")}, ordinal`);
@@ -2117,6 +2229,31 @@ export async function summarizeWorkflowRuns(params: SummaryReadParams | Workflow
     return workflowSummaryPage({ ids: params.sourceArtifactIds, pageByteLimit: params.pageByteLimit,
         summarize, page: (summaries, remainingSourceArtifactIds) => ({ summaries, remainingSourceArtifactIds }),
     });
+}
+
+/** Internal automation-list projection: one visibility snapshot and zero byte-limit paging loops. */
+export async function readAutomationLastRunAtById(
+    accountId: string,
+    automationIds: readonly string[],
+): Promise<Map<string, number | null>> {
+    const uniqueIds = [...new Set(automationIds)];
+    const result = new Map<string, number | null>();
+    if (uniqueIds.length === 0) return result;
+    const rows = await inReadSnapshot(async (tx) => {
+        const visibility = await workflowSummaryVisibilityInTx(tx, accountId);
+        return await queryLatestTriggerableRowsInTx(tx, {
+            accountId,
+            groupingColumn: "automationId",
+            actualIds: uniqueIds,
+            visibility,
+        });
+    }, { transactionClass: "workflow-summarize-runs" });
+    const projectLastRun = buildTriggerableLastRunProjector(rows, id => [id]);
+    for (const automationId of uniqueIds) {
+        const lastRun = projectLastRun(automationId);
+        result.set(automationId, lastRun ? Date.parse(lastRun.startedAt) : null);
+    }
+    return result;
 }
 
 async function summarizeCombinedWorkflowRuns(params: CombinedSummaryReadParams): Promise<WorkflowRunCombinedSummariesResultV1> {
@@ -2471,18 +2608,20 @@ type InvocationSlotKey = Pick<InvocationRow, "parentRecordId" | "memberOrdinal" 
 
 async function assertCurrentWorkflowInvocationsBatchTx(tx: Tx, runId: string, rows: readonly InvocationSlotKey[]): Promise<void> {
     if (rows.length === 0) return;
-    const newer = await tx.workflowRunInvocation.findFirst({
-        where: {
-            runId,
-            OR: rows.map((row) => ({
-                parentRecordId: row.parentRecordId,
-                memberOrdinal: row.memberOrdinal,
-                attempt: { gt: row.attempt },
-            })),
-        },
-        select: { id: true },
-    });
-    if (newer !== null) throw new WorkflowRunServiceError("currentness_conflict");
+    for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: 3, fixedBindings: 2 })) {
+        const newer = await tx.workflowRunInvocation.findFirst({
+            where: {
+                runId,
+                OR: chunk.map((row) => ({
+                    parentRecordId: row.parentRecordId,
+                    memberOrdinal: row.memberOrdinal,
+                    attempt: { gt: row.attempt },
+                })),
+            },
+            select: { id: true },
+        });
+        if (newer !== null) throw new WorkflowRunServiceError("currentness_conflict");
+    }
 }
 
 /** Structural running ancestors do not prevent parking; only exact current custody does. */
@@ -2721,17 +2860,34 @@ export async function listWorkflowRunInvocations(params: PageOptions & Readonly<
             assertWorkflowStoredEnvelopeOuterForMode({ raw: row.contentEnvelope, mode, binding: { v: 1, purpose: "invocation_progress", accountId: keyCensus.ownerAccountId, runId: params.runId, recordId: row.id, sequence: row.sequence.toString(), parentRecordId: row.parentRecordId, memberOrdinal: row.memberOrdinal.toString(), attempt: row.attempt.toString() } });
             return [row.id, row.contentEnvelope];
         };
+        const isKnownProgress = (row: Pick<InvocationRow, "id" | "contentRevision">) =>
+            params.knownProgressRevisions?.[row.id] === row.contentRevision.toString();
+        const selectContentEnvelopeDirectly = params.progressEnvelopes === true && params.knownProgressRevisions === undefined;
+        const hydrateMissingProgressEnvelopesInTx = async (rows: readonly InvocationRow[]): Promise<InvocationRow[]> => {
+            if (!params.progressEnvelopes || params.knownProgressRevisions === undefined || rows.length === 0) {
+                return [...rows];
+            }
+            const unknownIds = rows.filter(row => !isKnownProgress(row)).map(row => row.id);
+            if (unknownIds.length === 0) return [...rows];
+            const envelopeById = new Map<string, string>();
+            for (const idChunk of portableQueryChunks({ values: unknownIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+                const hydrated = await tx.workflowRunInvocation.findMany({
+                    where: { runId: params.runId, id: { in: [...idChunk] } },
+                    select: { id: true, contentEnvelope: true },
+                });
+                for (const item of hydrated) envelopeById.set(item.id, item.contentEnvelope);
+            }
+            return rows.map(row => envelopeById.has(row.id) ? { ...row, contentEnvelope: envelopeById.get(row.id)! } : row);
+        };
         const invocationPage = (rows: readonly InvocationRow[], nextCursor?: string) => ({
             invocations: rows.map(projectInvocation),
             ...(params.progressEnvelopes ? { progressEnvelopesByInvocationId: Object.fromEntries(rows
-                .filter(row => params.knownProgressRevisions?.[row.id] !== row.contentRevision.toString())
+                .filter(row => !isKnownProgress(row))
                 .map(discloseProgressEnvelope)) } : {}),
             ...(nextCursor ? { nextCursor } : {}),
             parentRevision: run.revision, keyCensus,
         });
-        // Full content still sizes the page, so the retained revision map
-        // cannot move the continuation or change the selected membership.
-        const serializeMembers = (row: InvocationRow) => params.progressEnvelopes
+        const serializeMembers = (row: InvocationRow) => params.progressEnvelopes && !isKnownProgress(row)
             ? [JSON.stringify(projectInvocation(row)), `${JSON.stringify(row.id)}:${JSON.stringify(row.contentEnvelope)}`]
             : [JSON.stringify(projectInvocation(row))];
         if (params.parentRecordId !== undefined && params.memberOrdinal !== undefined) {
@@ -2752,7 +2908,9 @@ export async function listWorkflowRunInvocations(params: PageOptions & Readonly<
             for (;;) {
                 // The public limit bounds returned newest attempts, not the
                 // number of logical slots inspected before lifecycle filtering.
-                const batchSize = WORKFLOW_PAGE_DATABASE_BATCH_ROWS;
+                const batchSize = params.lifecycles
+                    ? WORKFLOW_PAGE_DATABASE_BATCH_ROWS
+                    : Math.min(wanted - collected.length, WORKFLOW_PAGE_DATABASE_BATCH_ROWS);
                 const slots = await tx.workflowRunInvocation.groupBy({
                 by: ["memberOrdinal"],
                 where: {
@@ -2794,10 +2952,10 @@ export async function listWorkflowRunInvocations(params: PageOptions & Readonly<
                     OR: newestSelectors,
                 },
                 orderBy: [{ memberOrdinal: "asc" }, { id: "asc" }],
-                select: invocationSelect,
+                select: { ...invocationSelect, contentEnvelope: selectContentEnvelopeDirectly },
                 }) as InvocationRow[];
                 const remaining = wanted - collected.length;
-                const candidates = newestRows.slice(0, remaining);
+                const candidates = await hydrateMissingProgressEnvelopesInTx(newestRows.slice(0, remaining));
                 const batchHasMore = slots.length > batchSize || newestRows.length > candidates.length;
                 const bounded = appendBoundedPage({
                     existing: collected,
@@ -2836,19 +2994,18 @@ export async function listWorkflowRunInvocations(params: PageOptions & Readonly<
         // per historical record. Exclude matching revisions before keyset
         // paging; only returned records may acquire private progress bodies.
         const knownJson = JSON.stringify(knownRevisions ?? []);
-        const changedRecords = knownRevisions === undefined ? undefined
+        const changedRecords = !knownRevisions || knownRevisions.length === 0 ? undefined
             : provider === "postgres" || provider === "pglite"
-                ? prismaRuntime.sql`${id("id")} NOT IN (SELECT retained.${id("id")} FROM jsonb_to_recordset(CAST(${knownJson} AS jsonb)) AS known(id text, "contentRevision" text)
-                    JOIN ${id("WorkflowRunInvocation")} retained ON retained.${id("id")} = known.id
-                    WHERE retained.${id("runId")} = ${params.runId} AND known."contentRevision" = CAST(retained.${id("contentRevision")} AS TEXT))`
+                ? prismaRuntime.sql`NOT EXISTS (SELECT 1 FROM jsonb_to_recordset(CAST(${knownJson} AS jsonb)) AS known(id text, "contentRevision" text)
+                    WHERE known.id = ${id("WorkflowRunInvocation")}.${id("id")}
+                        AND known."contentRevision" = CAST(${id("WorkflowRunInvocation")}.${id("contentRevision")} AS TEXT))`
                 : provider === "mysql"
-                    ? prismaRuntime.sql`${id("id")} NOT IN (SELECT retained.${id("id")} FROM JSON_TABLE(${knownJson}, '$[*]' COLUMNS (id VARCHAR(191) PATH '$.id', revision TEXT PATH '$.contentRevision')) known
-                        JOIN ${id("WorkflowRunInvocation")} retained ON retained.${id("id")} = known.id COLLATE utf8mb4_unicode_ci
-                        WHERE retained.${id("runId")} = ${params.runId} AND known.revision = CAST(retained.${id("contentRevision")} AS CHAR))`
-                    : prismaRuntime.sql`${id("id")} NOT IN (SELECT retained.${id("id")} FROM json_each(${knownJson}) known
-                        CROSS JOIN ${id("WorkflowRunInvocation")} retained
-                        WHERE retained.${id("id")} = json_extract(known.value, '$.id') AND retained.${id("runId")} = ${params.runId}
-                            AND json_extract(known.value, '$.contentRevision') = CAST(retained.${id("contentRevision")} AS TEXT))`;
+                    ? prismaRuntime.sql`NOT EXISTS (SELECT 1 FROM JSON_TABLE(${knownJson}, '$[*]' COLUMNS (id VARCHAR(191) PATH '$.id', revision TEXT PATH '$.contentRevision')) known
+                        WHERE known.id = ${id("WorkflowRunInvocation")}.${id("id")} COLLATE utf8mb4_unicode_ci
+                            AND known.revision = CAST(${id("WorkflowRunInvocation")}.${id("contentRevision")} AS CHAR))`
+                    : prismaRuntime.sql`NOT EXISTS (SELECT 1 FROM json_each(${knownJson}) known
+                        WHERE json_extract(known.value, '$.id') = ${id("WorkflowRunInvocation")}.${id("id")}
+                            AND json_extract(known.value, '$.contentRevision') = CAST(${id("WorkflowRunInvocation")}.${id("contentRevision")} AS TEXT))`;
         const selection = params.invocationIds ?? params.parentRecordIds;
         const selectedColumn = id(params.invocationIds === undefined ? "parentRecordId" : "id");
         const selectedRecords = selection === undefined ? undefined
@@ -2883,8 +3040,8 @@ export async function listWorkflowRunInvocations(params: PageOptions & Readonly<
             ...(params.lifecycles ? { lifecycle: { in: [...params.lifecycles] } } : {}),
             ...(pageAfterSequence !== null && pageAfterId ? { OR: [{ sequence: { gt: pageAfterSequence } }, { sequence: pageAfterSequence, id: { gt: pageAfterId } }] } : {}),
             }, orderBy: [{ sequence: "asc" }, { id: "asc" }], take: batchSize + 1,
-            select: { ...invocationSelect, contentEnvelope: params.progressEnvelopes === true } }) as InvocationRow[];
-            const candidates = rows.slice(0, batchSize);
+            select: { ...invocationSelect, contentEnvelope: selectContentEnvelopeDirectly } }) as InvocationRow[];
+            const candidates = await hydrateMissingProgressEnvelopesInTx(rows.slice(0, batchSize));
             const batchHasMore = rows.length > batchSize;
             const bounded = appendBoundedPage({
                 existing: collected,
@@ -3382,10 +3539,21 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
         let allInvocationTransitionsTerminalIdempotent = true;
         let heldDelta = 0;
         if (requestedTransitions.length > 0) {
-            const currentRows = await tx.workflowRunInvocation.findMany({
-                where: { id: { in: requestedTransitions.map((transition) => transition.id) }, runId: params.runId },
-                select: { id: true, parentRecordId: true, memberOrdinal: true, attempt: true, contentRevision: true, lifecycle: true },
-            });
+            const transitionIds = [...new Set(requestedTransitions.map((transition) => transition.id))];
+            const currentRows: Array<{
+                id: string;
+                parentRecordId: string | null;
+                memberOrdinal: bigint;
+                attempt: bigint;
+                contentRevision: bigint;
+                lifecycle: WorkflowInvocationLifecycleV1;
+            }> = [];
+            for (const idChunk of portableQueryChunks({ values: transitionIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+                currentRows.push(...await tx.workflowRunInvocation.findMany({
+                    where: { id: { in: [...idChunk] }, runId: params.runId },
+                    select: { id: true, parentRecordId: true, memberOrdinal: true, attempt: true, contentRevision: true, lifecycle: true },
+                }));
+            }
             const currentById = new Map(currentRows.map((row) => [row.id, row]));
             const verifiedRows: InvocationSlotKey[] = [];
             for (const transition of requestedTransitions) {
@@ -3478,13 +3646,31 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
         });
         if (updated.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
         if (!sameTerminalCustodySettlement) {
-            for (const transition of requestedTransitions) {
-                if (transition.lifecycle === transition.expectedLifecycle) continue;
-                const changed = await tx.workflowRunInvocation.updateMany({
-                    where: { id: transition.id, runId: params.runId, lifecycle: transition.expectedLifecycle, contentRevision: transition.expectedContentRevision },
-                    data: { lifecycle: transition.lifecycle, contentRevision: { increment: 1 }, updatedAt: now },
-                });
-                if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
+            const changingTransitions = requestedTransitions.filter((transition) => transition.lifecycle !== transition.expectedLifecycle);
+            if (new Set(changingTransitions.map((transition) => transition.id)).size !== changingTransitions.length) {
+                throw new WorkflowRunServiceError("currentness_conflict");
+            }
+            const transitionsByTarget = new Map<WorkflowInvocationLifecycleV1, typeof changingTransitions>();
+            for (const transition of changingTransitions) {
+                const group = transitionsByTarget.get(transition.lifecycle);
+                if (group) group.push(transition);
+                else transitionsByTarget.set(transition.lifecycle, [transition]);
+            }
+            for (const [targetLifecycle, group] of transitionsByTarget) {
+                for (const chunk of portableQueryChunks({ values: group, bindingsPerValue: 3, fixedBindings: 4 })) {
+                    const changed = await tx.workflowRunInvocation.updateMany({
+                        where: {
+                            runId: params.runId,
+                            OR: chunk.map((transition) => ({
+                                id: transition.id,
+                                lifecycle: transition.expectedLifecycle,
+                                contentRevision: transition.expectedContentRevision,
+                            })),
+                        },
+                        data: { lifecycle: targetLifecycle, contentRevision: { increment: 1 }, updatedAt: now },
+                    });
+                    if (changed.count !== chunk.length) throw new WorkflowRunServiceError("currentness_conflict");
+                }
             }
         }
         if (terminalAutomationState) {

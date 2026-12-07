@@ -134,6 +134,7 @@ export function workflowRunFailureUnseenSql(viewerAccountId: string): Prisma.Sql
 export function workflowRunInvocationAttentionSql(): Prisma.Sql {
     const id = workflowRunSqlIdentifier;
     return prismaRuntime.sql`(r.${id("state")} <> ${workflowRunSqlEnumValue("AutomationRunState", attention.cancelled)}
+        AND NOT (r.${id("state")} = ${workflowRunSqlEnumValue("AutomationRunState", "succeeded")} AND r.${id("workflowCustodyState")} = ${workflowRunSqlEnumValue("WorkflowRunCustodyState", "settled")})
         AND EXISTS (SELECT 1 FROM ${id("WorkflowRunInvocation")} i WHERE i.${id("runId")} = r.${id("id")} AND i.${id("lifecycle")} IN (${workflowRunSqlEnumList("WorkflowInvocationLifecycle", attention.invocations)})))`;
 }
 
