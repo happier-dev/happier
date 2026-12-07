@@ -3,6 +3,7 @@ import * as React from 'react';
 import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { parseProviderManualModelInput } from '@happier-dev/protocol/providers/manualModelInput';
+import { readOwnRecordValue } from '@happier-dev/protocol/providers/ownRecordValue';
 import { projectProviderModelGenerationSettings } from '@happier-dev/protocol/models/descriptor';
 import { parseProviderModelContextWindow } from '../ProviderModelContextWindowField';
 import type { ProviderReasoningEffortLevelV1 } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
@@ -91,7 +92,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         refresh: refreshGenerationSettings,
     });
     const declaredManualModels = declaredConnectionId.success
-        ? providerCatalog?.data?.manualModelsByConnectionId[declaredConnectionId.data] : undefined;
+        ? readOwnRecordValue(providerCatalog?.data?.manualModelsByConnectionId, declaredConnectionId.data) : undefined;
     const [editorError, setEditorError] = React.useState<string | null>(null);
     // An unreadable context window is said once, under its own field; the models draft above it stays valid.
     const [contextWindowError, setContextWindowError] = React.useState<string | null>(null);

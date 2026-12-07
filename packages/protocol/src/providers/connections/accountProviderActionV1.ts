@@ -440,8 +440,10 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
             ...(template ? { source: { kind: 'custom', template }, deployment: { kind: 'external' }, purposeBindingDefaults: undefined,
               gatewayPlacement: undefined, roleModels: undefined, endpointOverrides: undefined, endpointOverridesByMachineId: undefined } : {}) });
           settings = addProviderConnectionV1(settings, connection);
-          const manual = settings.manualModelsByConnectionId[previous.id]; if (manual) settings = { ...settings, manualModelsByConnectionId: { ...settings.manualModelsByConnectionId, [connection.id]: manual } };
-          const visibility = settings.modelPickerVisibilityByConnectionId?.[previous.id]; if (visibility !== undefined) settings = setProviderModelPickerVisibilityV1(settings, { connectionId: connection.id, shown: visibility });
+          const manual = readOwnRecordValue(settings.manualModelsByConnectionId, previous.id);
+          if (manual) settings = { ...settings, manualModelsByConnectionId: { ...settings.manualModelsByConnectionId, [connection.id]: manual } };
+          const visibility = readOwnRecordValue(settings.modelPickerVisibilityByConnectionId, previous.id);
+          if (visibility !== undefined) settings = setProviderModelPickerVisibilityV1(settings, { connectionId: connection.id, shown: visibility });
           output = { status: 'success', action: input.action, connection: describeAccountProviderConnectionV1(settings, connection, definitions) }; break;
         }
         case 'providers.connections.delete': {

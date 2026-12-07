@@ -262,6 +262,23 @@ describe('shared Provider Account Action producer', () => {
     })] } });
   });
 
+  it.each([false, true])('duplicates an inherited-name connection using only stored model rows (stored: %s)', async stored => {
+    const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'toString', source: { kind: 'custom', template: customTemplate },
+      role: 'named', displayName: 'Custom', displayNameMode: 'custom', revision: 0, createdAt: 1, updatedAt: 1 });
+    const models = [{ id: 'manual-model', addedAt: 2 }];
+    const row = accountRow({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection],
+      manualModelsByConnectionId: stored ? { [connection.id]: models } : {},
+      modelPickerVisibilityByConnectionId: stored ? { [connection.id]: false } : {},
+    });
+    const newConnectionId = 'pc_duplicate';
+
+    expect(await row.execute(parseProviderActionRequestV1('providers.connections.duplicate', {
+      action: 'duplicate', connectionId: connection.id, newConnectionId, displayName: 'Copy', mode: 'sameSource',
+    }), {})).toMatchObject({ ok: true, result: { status: 'success', connection: { connectionId: newConnectionId } } });
+    expect(row.catalog.manualModelsByConnectionId).toEqual(stored ? { [connection.id]: models, [newConnectionId]: models } : {});
+    expect(row.catalog.modelPickerVisibilityByConnectionId ?? {}).toEqual(stored ? { [connection.id]: false, [newConnectionId]: false } : {});
+  });
+
   it('a normalized unchanged policy patch writes no catalog revision while a real change still publishes', async () => {
     const endpointTemplateId = customTemplate.endpointTemplates[0]!.id;
     const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_noop_policy', source: { kind: 'custom', template: customTemplate },

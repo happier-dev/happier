@@ -578,6 +578,43 @@ describe('Account Provider UI actions without a machine', () => {
         expect(machineRpcWithServerScope).not.toHaveBeenCalled();
     });
 
+    it('keeps the Models editor renderable when another client removes its last manual model', async () => {
+        const connectionId = 'toString';
+        const connection = { v: 1, id: connectionId, source: { kind: 'custom', template: customTemplate() },
+            role: 'named', displayName: 'Account source', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 };
+        const model = { id: 'my-model', addedAt: 1 };
+        const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connections: [connection],
+            manualModelsByConnectionId: { [connectionId]: [model] },
+        });
+        const scope = await account.restore({ catalog, machines: [] });
+        account.home.answer(scope.serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+            body: { status: 'present', revision: 1, content: { t: 'plain', v: catalog } },
+        });
+        const [{ useProviderConnectionModelsSection }, { refreshProviderCatalog }, { readProviderCatalogModel }] = await Promise.all([
+            import('@/components/settings/providers/models/useProviderConnectionModelsSection'),
+            import('@/sync/engine/settings/providerCatalogEngine'),
+            import('@/sync/store/settings/providerCatalogSnapshot'),
+        ]);
+        await refreshProviderCatalog(scope);
+        expect(readProviderCatalogModel(scope, connectionId, model.id)).toEqual(model);
+        const hook = await renderHook(() => useProviderConnectionModelsSection({ declarationContext: { kind: 'account' },
+            enabled: true, connectionId, machineId: null, serverId: scope.serverId,
+            connection: { providerName: 'Account source', displayName: 'Account source', role: 'named',
+                displayNameMode: 'custom', probeCapability: 'catalog' }, resolveCurrentTarget: () => null,
+        }));
+        await act(async () => { hook.getCurrent().onEditManualModel(connectionId, model.id); });
+        expect(hook.getCurrent().editingModel).toEqual(model);
+
+        account.home.answer(scope.serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+            body: { status: 'present', revision: 2, content: { t: 'plain', v: {
+                ...catalog, manualModelsByConnectionId: {},
+            } } },
+        });
+        await act(async () => { await refreshProviderCatalog(scope); });
+        expect(hook.getCurrent().editingModel).toBeNull();
+    });
+
     it('preserves a manual-model draft after a no-machine revision conflict', async () => {
         const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
             connections: [{ v: 1, id: 'pc_account', source: { kind: 'custom', template: customTemplate() },

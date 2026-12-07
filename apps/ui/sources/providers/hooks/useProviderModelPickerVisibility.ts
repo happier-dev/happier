@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { resolveProviderModelPickerVisibility, type ProviderModelPickerSourceKind } from '@happier-dev/protocol/providers/catalog/modelPickerVisibility';
+import { readOwnRecordValue } from '@happier-dev/protocol/providers/ownRecordValue';
 import { useProviderCatalogForServer } from '@/sync/store/useProviderCatalog';
 import type { ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import { refreshProviderCatalog } from '@/sync/engine/settings/providerCatalogEngine';
@@ -37,8 +38,9 @@ export function useProviderModelPickerVisibility(connectionId: string | null, ow
     const selectedOverride = owner?.selectedOverride;
     const selectVisibility = React.useCallback((snapshot: ProviderCatalogSnapshot | null) => {
         if (selectedOverride !== undefined) return selectedOverride;
-        const connection = snapshot?.data?.connections.find(connection => connection.id === connectionId);
-        return connection ? snapshot?.data?.modelPickerVisibilityByConnectionId?.[connection.id] ?? null : undefined;
+        const catalog = snapshot?.data;
+        const connection = catalog?.connections.find(connection => connection.id === connectionId);
+        return connection ? readOwnRecordValue(catalog?.modelPickerVisibilityByConnectionId, connection.id) ?? null : undefined;
     }, [connectionId, selectedOverride]);
     const visibilityOverride = useProviderCatalogForServer(serverId, selectVisibility,
         { enabled: selectedOverride === undefined && owner?.enabled !== false && Boolean(connectionId && owner) });

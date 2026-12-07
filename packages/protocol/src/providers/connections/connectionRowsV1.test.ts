@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, composeProviderSettingsV1, splitProviderSettingsV1,
   openProviderConnectionsContentV1, sealProviderConnectionsContentV1, ProviderConnectionsCatalogV1Schema,
-  StoredProviderConnectionsContentV1Schema, ProviderConnectionsMigrationContentV1Schema,
+  StoredProviderConnectionsContentV1Schema, ProviderConnectionsMigrationContentV1Schema, reconcileProviderConnectionsCatalogV1,
 } from './connectionRowsV1.js';
 import { loadProviderConnectionsCatalogV1, listProviderConnectionsCatalogSavedSecretRefsV1,
   readRetainedProviderConnectionsCatalogV1, rewriteProviderConnectionsCatalogSavedSecretRefsV1,
@@ -24,6 +24,19 @@ const catalog = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [conn
   manualModelsByConnectionId: { pc_one: [{ id: 'model/a', addedAt: 1 }] } };
 
 describe('Provider connection catalog row owner', () => {
+  it('publishes the first manual model for an inherited-name connection', () => {
+    const connectionId = 'toString';
+    const previous = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+      connections: [{ ...connection, id: connectionId }],
+    });
+    const model = { id: 'model/a', addedAt: 1 };
+    const incoming = ProviderConnectionsCatalogV1Schema.parse({ ...previous,
+      manualModelsByConnectionId: { [connectionId]: [model] },
+    });
+
+    expect(reconcileProviderConnectionsCatalogV1(previous, incoming)).toEqual(incoming);
+  });
+
   it.each(['updated', 'conflict'] as const)('uses the initialization ACK or reads the actual conflict winner (%s)', async outcome => {
     let writes = 0;
     let reads = 0;

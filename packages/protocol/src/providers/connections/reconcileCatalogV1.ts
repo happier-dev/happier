@@ -1,4 +1,5 @@
 import type { ProviderConnectionsCatalogV1 } from './catalogSchemasV1.js';
+import { readOwnRecordValue } from '../ownRecordValue.js';
 import { getProviderExperimentalConfirmationKeyV1 } from '../settings/v1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 
@@ -30,7 +31,7 @@ function reconcileModels(previous: ProviderConnectionsCatalogV1['manualModelsByC
   if (previous === incoming) return previous;
   const next = { ...incoming };
   for (const key of Object.keys(incoming) as Array<keyof typeof incoming>) {
-    next[key] = reconcileRows(previous[key] ?? [], incoming[key]!, row => row.id);
+    next[key] = reconcileRows(readOwnRecordValue(previous, key) ?? [], incoming[key]!, row => row.id);
   }
   return retainEqualFields(previous, next);
 }
