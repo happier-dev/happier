@@ -150,6 +150,60 @@ describe('CLI and MCP personal usage Account transport', () => {
     } finally { release(); held.dispose(); cleanup?.(); cleanup = undefined; await app.close(); }
   });
 
+  it('reads the requesting Account when another Account has active Settings and currentness', async () => {
+    const app = fastify();
+    const origin = resolveActiveHomeHttpBaseUrl();
+    const tokenFor = (sub: string) => `e30.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`;
+    const requester = { token: tokenFor('account-a'), encryption: null };
+    const incumbent = { token: tokenFor('account-b'), encryption: null };
+    const currentness = createAccountEncryptionCurrentnessFixture({ settingsVersion: 7 });
+    const held = createAccountEncryptionCurrentnessObservation({
+      accountId: 'account-b',
+      accountE2eeCustody: () => 'absent',
+      readFresh: async () => { throw new Error('Currentness is already held for Account B'); },
+      unavailable: () => new Error('Currentness is unavailable'),
+    });
+    held.connected({ refresh: false });
+    held.receiveWitness(currentness);
+    const release = registerConnectedAccountEncryptionCurrentness({
+      token: incumbent.token, accountId: 'account-b', serverBaseUrl: origin,
+    }, held, { pushOnly: true });
+    setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
+      scopeKey: resolveAccountSettingsScopeKey(incumbent), settingsVersion: 7, loadedAtMs: 1, settingsSecretsReadKeys: [] });
+
+    const reads = { currentness: 0, settings: 0, accounting: 0 };
+    app.addHook('preHandler', async request => {
+      expect(request.headers.authorization).toBe(`Bearer ${requester.token}`);
+      expect(request.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]).toBeUndefined();
+    });
+    app.get('/v1/account/encryption/currentness', async () => {
+      reads.currentness++;
+      return currentness;
+    });
+    app.get('/v2/account/settings', async () => {
+      reads.settings++;
+      return { version: 7, content: { t: 'plain', v: {} } };
+    });
+    registerAccountingRoutes(app, async () => {
+      reads.accounting++;
+      return response;
+    });
+    cleanup = installAxiosFastifyAdapter({ app, origin });
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      ...createAccountServerActionDeps({ token: requester.token, credentials: requester,
+        serverId: configuration.activeServerId, serverHttpBaseUrl: origin, resolveServerFeaturesSnapshot: () => undefined }),
+    });
+    try {
+      const result = await executor.execute(USAGE_QUERY_ACTION_ID_V1, { queries: [{
+        includeAccounting: true, includeComparison: false, includeQuota: false, includeWorkEvidence: false,
+        includeSessionEvidence: false, includeTranscriptEvidence: false, includeCoach: false,
+      }] }, { surface: 'cli', serverId: configuration.activeServerId });
+      expect(result).toMatchObject({ ok: true, result: { results: [{ accounting: { totals: response.totals } }] } });
+      expect(reads).toEqual({ currentness: 1, settings: 1, accounting: 1 });
+    } finally { release(); held.dispose(); cleanup?.(); cleanup = undefined; await app.close(); }
+  });
+
   it('does not acquire Account storage or Settings for a query with all sources disabled', async () => {
     const app = fastify();
     const requests: string[] = [];
