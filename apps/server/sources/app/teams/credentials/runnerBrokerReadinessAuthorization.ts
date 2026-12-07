@@ -3,8 +3,8 @@ import { type RunnerBrokerReadinessRequestV1 } from '@happier-dev/protocol/ephem
 import { type TeamCredentialResourceReadinessV1, type RunnerBrokerReadinessProjectionV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
 import { type RunnerCredentialSelectionBindingV1 } from '@happier-dev/protocol/ephemeralRunner/review';
 
-import { verifyRunnerBrokerReadinessCurrentnessInTx } from "@/app/ephemeralRunner/runnerBrokerReadinessVerification";
-import { inTx } from "@/storage/inTx";
+import { readVerifiedRunnerBrokerReadinessInTx } from "@/app/ephemeralRunner/runnerBrokerReadinessVerification";
+import { inReadSnapshot } from "@/storage/inTx";
 import type { Tx } from "@/storage/inTx";
 import { resolveTeamCredentialEntitlementInTx } from "./resourceAccess";
 import { resolveTeamCredentialResourceSourceInTx } from "./resourceSourceResolver";
@@ -103,11 +103,8 @@ export async function authorizeRunnerBrokerReadiness(input: Readonly<{
     request: unknown;
     authentication: TeamOperationAuthenticationContext;
 }>): Promise<RunnerBrokerReadinessAuthorization | null> {
-    return await inTx(async (tx) => {
-        const activation = await verifyRunnerBrokerReadinessCurrentnessInTx(tx, {
-            activationId: (input.request as { activationId?: string } | null)?.activationId ?? "",
-            request: input.request,
-        });
+    return await inReadSnapshot(async (tx) => {
+        const activation = await readVerifiedRunnerBrokerReadinessInTx(tx, input.request);
         if (!activation || activation.resourceId !== input.resourceId) return null;
         const resource = await tx.teamCredentialResource.findUnique({ where: { id: input.resourceId } });
         if (!resource || resource.custodianAccountId !== input.custodianAccountId) return null;
@@ -169,5 +166,5 @@ export async function authorizeRunnerBrokerReadiness(input: Readonly<{
             return { ok: true, request: activation.request, credentialSelectionBinding: activation.credentialSelectionBinding, readiness: { kind: "broker_unavailable" } };
         }
         return { ok: true, request: activation.request, credentialSelectionBinding: activation.credentialSelectionBinding, readiness: { kind: "available" } };
-    }, { isolationLevel: "Serializable" /* Runner readiness captures machine, source, resource and current entitlement together. */ });
+    });
 }

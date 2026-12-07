@@ -40,7 +40,7 @@ import {
     reconcileRunnerActivationCurrentnessInTx,
 } from "./activationCurrentness";
 import {
-    verifyRunnerBrokerReadinessCurrentnessInTx,
+    verifyRunnerBrokerReadinessForCurrentActivation,
     verifyRunnerReadinessForActivation,
 } from "./runnerBrokerReadinessVerification";
 import { readRunnerActivationAuthentication } from "./activationAuthentication";
@@ -214,10 +214,7 @@ export async function materializeEphemeralRunner(params: Readonly<{
             // sources, Machines and endpoint identities without another receipt or
             // a network call while database locks are held.
             const brokerRequest = verifiedReadiness.payload.brokerReadinessRequest;
-            const verifiedBroker = await verifyRunnerBrokerReadinessCurrentnessInTx(tx, {
-                activationId: row.id,
-                request: brokerRequest,
-            });
+            const verifiedBroker = verifyRunnerBrokerReadinessForCurrentActivation(row, brokerRequest);
             if (!verifiedBroker
                 || verifiedBroker.creatorAccountId !== row.creatorAccountId
                 || verifiedBroker.resourceId !== review.credentialSelectionBinding.resourceId

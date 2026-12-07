@@ -11,9 +11,7 @@ import {
 import type { AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
 
 import type { Tx } from "@/storage/inTx";
-import { readRunnerCreatorCurrentnessInTx, reconcileRunnerActivationCurrentnessInTx } from "./activationCurrentness";
-import { acquireRunnerActivationLockInTx } from './activationLock';
-import { acquireAccountSessionOwnerMetadataFenceInTx, AccountSessionOwnerMetadataFenceAccountNotFoundError } from '@/app/encryption/accountSessionOwnerMetadataFence';
+import { readRunnerActivationInvalidationReason, readRunnerCreatorCurrentnessInTx } from "./activationCurrentness";
 import { runnerActivationBinding, type ActivationRow } from "./activationService";
 import { readRunnerActivationAuthenticationEvidence } from "./activationAuthentication";
 import { StoredRunnerCredentialSelectionV1Schema } from "./credentialSelectionRecord";
@@ -65,27 +63,26 @@ export function verifyRunnerReadinessForActivation(
         : null;
 }
 
-/** Activation owner verification reused by broker admission and effect checks. */
-export async function verifyRunnerBrokerReadinessCurrentnessInTx(
+/** Reads the activation and its creator in the caller's read snapshot. */
+export async function readVerifiedRunnerBrokerReadinessInTx(
     tx: Tx,
-    input: Readonly<{ activationId: string; request: unknown }>,
+    request: unknown,
 ): Promise<VerifiedRunnerBrokerReadinessCurrentness | null> {
-    const parsed = RunnerBrokerReadinessRequestV1Schema.safeParse(input.request);
-    if (!parsed.success || parsed.data.activationId !== input.activationId) return null;
-    const identity = await tx.ephemeralRunnerActivation.findUnique({ where: { id: input.activationId }, select: { creatorAccountId: true } });
-    if (!identity) return null;
-    try {
-        await acquireAccountSessionOwnerMetadataFenceInTx(tx, identity.creatorAccountId, 'content');
-    } catch (error) {
-        if (error instanceof AccountSessionOwnerMetadataFenceAccountNotFoundError) return null;
-        throw error;
-    }
-    await acquireRunnerActivationLockInTx(tx, input.activationId);
-    const initial = await tx.ephemeralRunnerActivation.findUnique({ where: { id: input.activationId } });
-    if (!initial) return null;
-    const current = await readRunnerCreatorCurrentnessInTx(tx, initial.creatorAccountId);
-    const row = await reconcileRunnerActivationCurrentnessInTx(tx, initial, current);
-    if (current.status !== "ready" || row.state !== "consented") return null;
+    const parsed = RunnerBrokerReadinessRequestV1Schema.safeParse(request);
+    if (!parsed.success) return null;
+    const row = await tx.ephemeralRunnerActivation.findUnique({ where: { id: parsed.data.activationId } });
+    if (!row || row.state !== "consented") return null;
+    const current = await readRunnerCreatorCurrentnessInTx(tx, row.creatorAccountId);
+    if (readRunnerActivationInvalidationReason(row, current) !== null) return null;
+    return verifyRunnerBrokerReadinessForCurrentActivation(row, parsed.data);
+}
+
+/** Shared proof verification for a snapshot read or a locked and reconciled activation. */
+export function verifyRunnerBrokerReadinessForCurrentActivation(
+    row: ActivationRow,
+    candidate: RunnerBrokerReadinessRequestV1,
+): VerifiedRunnerBrokerReadinessCurrentness | null {
+    if (row.state !== "consented" || candidate.activationId !== row.id) return null;
     const claim = RunnerClaimV1Schema.safeParse(row.claim);
     const review = RunnerActivationReviewV1Schema.safeParse(row.review);
     const storedSelection = StoredRunnerCredentialSelectionV1Schema.safeParse(row.credentialSelection);
@@ -104,12 +101,12 @@ export async function verifyRunnerBrokerReadinessCurrentnessInTx(
     });
     if (!consent) return null;
     if (
-        parsed.data.agentTargetKey !== review.data.credentialSelectionBinding.application.agentTargetKey
-        || parsed.data.modelId !== storedSelection.data.request.selection.modelId
-        || parsed.data.protocol !== review.data.credentialSelectionBinding.application.protocol
+        candidate.agentTargetKey !== review.data.credentialSelectionBinding.application.agentTargetKey
+        || candidate.modelId !== storedSelection.data.request.selection.modelId
+        || candidate.protocol !== review.data.credentialSelectionBinding.application.protocol
     ) return null;
     const request = verifyRunnerBrokerReadinessRequestV1({
-        request: parsed.data,
+        request: candidate,
         claim: claim.data,
         expectedBinding: runnerActivationBinding(row),
         expectedFacts: {
@@ -126,11 +123,11 @@ export async function verifyRunnerBrokerReadinessCurrentnessInTx(
             protocol: review.data.credentialSelectionBinding.application.protocol,
             initiator: {
                 installationId: claim.data.payload.installation.installationId,
-                endpointId: parsed.data.initiator.endpointId,
+                endpointId: candidate.initiator.endpointId,
             },
             target: {
                 machineId: review.data.credentialSelectionBinding.brokerMachineId,
-                endpointId: parsed.data.target.endpointId,
+                endpointId: candidate.target.endpointId,
             },
         },
     });

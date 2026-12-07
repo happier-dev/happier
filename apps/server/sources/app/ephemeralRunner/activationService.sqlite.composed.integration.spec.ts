@@ -33,15 +33,16 @@ import { registerEphemeralRunnerRoutes } from './routes';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
 import { auth } from '@/app/auth/auth';
+import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { readRunnerCreatorCurrentnessInTx } from './activationCurrentness';
-import { inTx } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { RunnerEndpointFactsRecipientV1Schema, type RunnerActivationBindingV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
 import type { VerifiedRunnerArtifactV1 } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
 import { storeRunnerActivationConsent, storeRunnerActivationPhase, storeRunnerActivationReadiness, storeRunnerActivationReview } from './activationProgress';
 import { materializeEphemeralRunner } from './materializeEphemeralRunner';
-import { verifyRunnerBrokerReadinessCurrentnessInTx } from './runnerBrokerReadinessVerification';
-import { readRunnerBrokerReadinessProjectionInTx } from '@/app/teams/credentials/runnerBrokerReadinessAuthorization';
+import { readVerifiedRunnerBrokerReadinessInTx } from './runnerBrokerReadinessVerification';
+import { authorizeRunnerBrokerReadiness, readRunnerBrokerReadinessProjectionInTx } from '@/app/teams/credentials/runnerBrokerReadinessAuthorization';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { resolveRunnerCredentialSelection } from './credentialSelection';
 import { readEphemeralRunnerEndpointProjection } from './endpointProjection';
@@ -524,10 +525,7 @@ async function materializationFixture(
         installationSecretKey: installationKey.secretKey,
     });
     expect(await storeRunnerActivationReadiness({ activationId: activationRequest.activationId, readiness })).toMatchObject({ status: 'stored' });
-    expect(await inTx(tx => verifyRunnerBrokerReadinessCurrentnessInTx(tx, {
-        activationId: activationRequest.activationId,
-        request: readiness.payload.brokerReadinessRequest,
-    }))).not.toBeNull();
+    expect(await inReadSnapshot(tx => readVerifiedRunnerBrokerReadinessInTx(tx, readiness.payload.brokerReadinessRequest))).not.toBeNull();
     expect(await inTx(tx => readRunnerBrokerReadinessProjectionInTx(tx, {
         activationId: activationRequest.activationId,
         selection: review.credentialSelectionBinding,
@@ -1168,6 +1166,28 @@ describe('Runner activation and draft lifecycle', () => {
         })).resolves.toEqual({ credentialSelection: null });
     });
 
+    it('authorizes current broker readiness in one read snapshot and refuses revoked activation authority', async () => {
+        const fixture = await materializationFixture();
+        const authorize = (custodianAccountId = fixture.resource.custodianAccountId) => authorizeRunnerBrokerReadiness({
+            custodianAccountId,
+            resourceId: fixture.resource.id,
+            request: fixture.readiness.payload.brokerReadinessRequest,
+            authentication: presentUserAuthentication,
+        });
+        const observed = await captureSqliteTransactionModes('EphemeralRunnerActivation', () => authorize());
+        expect(observed.result).toMatchObject({ ok: true, readiness: { kind: 'available' } });
+        expect({ readSnapshots: observed.readSnapshots, writeTransactions: observed.writeTransactions })
+            .toEqual({ readSnapshots: 1, writeTransactions: 0 });
+        await expect(authorize('another-custodian')).resolves.toBeNull();
+
+        await db.account.update({ where: { id: fixture.account.id }, data: { tokenEpoch: { increment: 1 } } });
+        await expect(authorize()).resolves.toBeNull();
+        await expect(db.ephemeralRunnerActivation.findUnique({
+            where: { id: fixture.activationRequest.activationId },
+            select: { state: true },
+        })).resolves.toEqual({ state: 'consented' });
+    });
+
     it('rejects dual-signed broker readiness facts that differ from the creator-reviewed application or model', async () => {
         const fixture = await materializationFixture();
         const facts = {
@@ -1196,10 +1216,7 @@ describe('Runner activation and draft lifecycle', () => {
             installationSecretKey: fixture.installationKey.secretKey,
         });
 
-        await expect(inTx(tx => verifyRunnerBrokerReadinessCurrentnessInTx(tx, {
-            activationId: fixture.activationRequest.activationId,
-            request,
-        }))).resolves.toBeNull();
+        await expect(inReadSnapshot(tx => readVerifiedRunnerBrokerReadinessInTx(tx, request))).resolves.toBeNull();
 
         const wrongProtocol = signRunnerBrokerReadinessRequestV1({
             facts: {
@@ -1211,10 +1228,7 @@ describe('Runner activation and draft lifecycle', () => {
             activationSecretKey: fixture.activationKey.secretKey,
             installationSecretKey: fixture.installationKey.secretKey,
         });
-        await expect(inTx(tx => verifyRunnerBrokerReadinessCurrentnessInTx(tx, {
-            activationId: fixture.activationRequest.activationId,
-            request: wrongProtocol,
-        }))).resolves.toBeNull();
+        await expect(inReadSnapshot(tx => readVerifiedRunnerBrokerReadinessInTx(tx, wrongProtocol))).resolves.toBeNull();
 
         const wrongModel = signRunnerBrokerReadinessRequestV1({
             facts: {
@@ -1226,10 +1240,7 @@ describe('Runner activation and draft lifecycle', () => {
             activationSecretKey: fixture.activationKey.secretKey,
             installationSecretKey: fixture.installationKey.secretKey,
         });
-        await expect(inTx(tx => verifyRunnerBrokerReadinessCurrentnessInTx(tx, {
-            activationId: fixture.activationRequest.activationId,
-            request: wrongModel,
-        }))).resolves.toBeNull();
+        await expect(inReadSnapshot(tx => readVerifiedRunnerBrokerReadinessInTx(tx, wrongModel))).resolves.toBeNull();
     });
 
     it('rejects an absent Plain Runner Machine marker before writing materialized rows', async () => {
