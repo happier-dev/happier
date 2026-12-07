@@ -2,7 +2,6 @@ import { readActionFailureDetails } from '@/dev/testkit/fixtures/actionFailureDe
 import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import 'fake-indexeddb/auto';
-import { createReactNavigationNativeMock } from '@/dev/testkit/mocks/reactNavigation';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -477,11 +476,10 @@ vi.doUnmock('@/hooks/session/useDraft');
 vi.doUnmock('@/sync/domains/state/storage');
 vi.doUnmock('@/agents/registry/registryUiBehavior');
 
-vi.mock('@react-navigation/native', () => ({
-    ...createReactNavigationNativeMock(),
-  useFocusEffect: () => {},
-  useIsFocused: () => true,
-}));
+vi.mock('@react-navigation/native', async () => {
+    const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
+    return { ...createReactNavigationNativeMock(), useFocusEffect: () => {}, useIsFocused: () => true };
+});
 
 
 vi.mock('@/hooks/server/connectedServices/useConnectedServiceQuotaSnapshots', async () => {
@@ -6124,36 +6122,45 @@ describe('SessionView (direct sessions)', () => {
     expect(modalAlertSpy).not.toHaveBeenCalled();
   });
 
-  it.each(['send', 'unarm'] as const)('keeps an armed model owner refusal inline on %s without dispatching or losing the draft', async (operation) => {
+  it('keeps an unarm owner refusal inline without dispatching or losing the draft', async () => {
     requireModelRestartAtSocketBoundary();
     featureEnabledState.providers = true;
+    storageState.sessions.s1 = { ...storageState.sessions.s1,
+      latestTurnStatus: 'completed', latestTurnStatusObservedAt: 18,
+      runtimeActivityState: 'idle', runtimeActivityActiveCount: 0,
+      runtimeActivityObservedAt: 18, runtimeActivityRevision: 1,
+    };
     const requestedSelection = {
       agentTargetKey: 'agent:happier.agent.codex/codex',
       providerConnectionId: ProviderConnectionIdSchema.parse('pc_work'),
-      modelId: 'provider-model',
+      modelId: 'gpt-5.6-luna',
     };
     modelTransitionReply = request => SessionModelTransitionResultV1Schema.parse({
       ok: false,
-      status: request.applyTiming === 'immediate' ? 'owner_unavailable' : 'restart_required',
+      status: 'restart_required',
       activeSelection: { agentTargetKey: requestedSelection.agentTargetKey, providerConnectionId: null, modelId: 'default' },
       requestedSelection: request.selection,
       reason: 'native_owner_unavailable',
     });
     const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
     const picker = await mountSessionModelPicker(screen);
-    await act(async () => { picker.props.onSelect(requestedSelection); });
-    await waitForHomeGovernance(() => expect(findAgentInput(screen).props.armedRouteContinuation).toBeTruthy());
+    await act(async () => { await picker.props.onSelect(requestedSelection); });
+    await settleDirectSessionView();
+    expect(findAgentInput(screen).props.armedRouteContinuation).toBeTruthy();
     await act(async () => { findAgentInput(screen).props.onChangeText('Continue on this route'); });
     modelUnarmReply = SessionModelTransitionResultV1Schema.parse({
       ok: false, status: 'owner_unavailable', activeSelection: null, requestedSelection,
       reason: 'publisher_authority_unavailable',
     });
-    await act(async () => {
-      if (operation === 'send') await findAgentInput(screen).props.onSend();
-      else findAgentInput(screen).props.onUnarmRoute();
+    await act(async () => { findAgentInput(screen).props.onUnarmRoute(); });
+    const execution = actionExecutions.find(entry => entry.actionId === 'session.model.unarm');
+    await expect(execution?.result).resolves.toMatchObject({ ok: false, errorCode: 'owner_unavailable' });
+    await settleDirectSessionView();
+    expect(findAgentInput(screen).props.connectionStatus).toMatchObject({
+      detail: expect.any(String),
+      isPulsing: false,
+      action: expect.objectContaining({ onPress: expect.any(Function) }),
     });
-    await waitForHomeGovernance(() => expect(findAgentInput(screen).props.connectionStatus?.text)
-      .toBe('session.providerBinding.modelChangeUnavailableTitle'));
     expect(readComposerText(findAgentInput(screen))).toBe('Continue on this route');
     expect(findAgentInput(screen).props.armedRouteContinuation).toBeTruthy();
     expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
@@ -6167,7 +6174,7 @@ describe('SessionView (direct sessions)', () => {
     ['armed', true, false],
     ['reconciliation_required', false, false],
     ['restart_required', false, true],
-  ] as const)('arms %s and applies through Provider runner recovery (empty Continue: %s, Connected Account: %s)', async (status, emptyContinue, connectedAccount) => {
+  ] as const)('keeps %s in the runner’s next-input custody (empty Continue: %s, Connected Account: %s)', async (status, emptyContinue, connectedAccount) => {
     const { directSessionV1: _direct, ...metadata } = storageState.sessions.s1.metadata;
     storageState.sessions.s1 = { ...storageState.sessions.s1,
       latestTurnStatus: 'completed',
@@ -6202,8 +6209,7 @@ describe('SessionView (direct sessions)', () => {
     const transitions: Extract<SessionModelTransitionRequestV1, { selection: unknown }>[] = [];
     modelTransitionReply = async (request) => {
       transitions.push(request);
-      const immediate = request.applyTiming === 'immediate';
-      const transitionStatus = immediate && status !== 'armed' ? 'restart_required' : status;
+      const transitionStatus = status;
       return SessionModelTransitionResultV1Schema.parse({ ok: transitionStatus === 'armed', ...{
           status: transitionStatus,
           activeSelection: transitionStatus === 'reconciliation_required'
@@ -6258,19 +6264,11 @@ describe('SessionView (direct sessions)', () => {
     if (!emptyContinue) await act(async () => { findAgentInput(screen).props.onChangeText('Continue on this route'); });
     await act(async () => { await findAgentInput(screen).props.onSend(); });
     expect(transitions).toContainEqual(expect.objectContaining({
-      applyTiming: 'immediate',
+      applyTiming: 'next_prompt',
       selection: connectedAccount ? connectedRef : requestedSelection,
     }));
-    expect(restartProviderBindingSessionRunnerSpy).toHaveBeenCalledWith({
-      signal: expect.any(AbortSignal),
-      runtimeState: expect.objectContaining({
-        sessionId: 's1',
-        machineId: 'machine-1',
-      }),
-      runnerProcessIdentity: { pid: 123, processStartTimeMs: 1_000 },
-      serverId: 'server-route-1',
-    });
-    expect(restartProviderBindingSessionRunnerSpy).toHaveBeenCalledTimes(1);
+    expect(transitions).toHaveLength(1);
+    expect(restartProviderBindingSessionRunnerSpy).not.toHaveBeenCalled();
     const sendActions = actionExecuteSpy.mock.calls.filter(([actionId]) => actionId === 'session.message.send');
     if (emptyContinue) expect(sendActions).toEqual([]);
     else expect(sendActions).toContainEqual([

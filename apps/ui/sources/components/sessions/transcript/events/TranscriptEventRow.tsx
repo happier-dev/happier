@@ -3,7 +3,7 @@ import * as React from 'react';
 import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { readSessionAgentTransitionDividerV1 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
+import { readSessionTransitionDivider } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { isConnectedServiceRuntimeAuthRecoveryCancellation } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { SESSION_FOLLOW_WAKE_EVENT_MESSAGE } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import type { FollowDeliveryProjectionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowDeliveryProjectionV1';
@@ -500,10 +500,11 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
     // aside — so it leaves the generic arm entirely rather than restyling it.
     // Recognition goes through the protocol's single divider reader; neither the
     // sidecar shape nor the reserved-localId check is repeated here.
-    const agentTransitionDivider = readSessionAgentTransitionDividerV1({
+    const dividerRow = {
         localId: props.localId ?? null,
         event: props.event,
-    });
+    };
+    const agentTransitionDivider = readSessionTransitionDivider(dividerRow);
     if (agentTransitionDivider) {
         return <AgentTransitionDividerRow divider={agentTransitionDivider} sessionId={props.sessionId ?? null} />;
     }

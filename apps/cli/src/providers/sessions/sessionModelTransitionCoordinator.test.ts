@@ -659,7 +659,8 @@ describe('createSessionModelTransitionCoordinator', () => {
   it.each(['native refusal', 'spawn policy', 'provider spawn policy'] as const)('reprepares a %s model inside prompt custody before dispatch', async source => {
     const selection = source === 'provider spawn policy' ? provider('pc_next', 'next') : native('next');
     let runtimeModelId = 'old';
-    const harness = createHarness({ initial: source === 'provider spawn policy' ? provider('pc_old', 'old') : native('old'), authorize: async requested => ({
+    const initial = source === 'provider spawn policy' ? provider('pc_old', 'old') : native('old');
+    const harness = createHarness({ initial, authorize: async requested => ({
       ...authorized(requested), policy: source === 'native refusal' ? 'live' : 'restart_session',
     }) });
     // Native configuration/reopen are external effects. The scheduler,
@@ -681,8 +682,9 @@ describe('createSessionModelTransitionCoordinator', () => {
           }
           runtimeModelId = selection.modelId;
         } },
-      runWithActiveSelection: async (transfer: Parameters<NonNullable<Parameters<typeof harness.coordinator.submit>[1]['runWithActiveSelection']>>[0]) => {
+      runWithActiveSelection: async (...[transfer, change]: Parameters<NonNullable<Parameters<typeof harness.coordinator.submit>[1]['runWithActiveSelection']>>) => {
         await transfer({ abortSignal: new AbortController().signal, dispatch: async () => {
+          expect(change).toEqual({ from: initial, to: selection });
           expect(runtimeModelId).toBe(selection.modelId);
           expect(harness.coordinator.readActiveTarget().selection).toEqual(selection);
           dispatched = true;

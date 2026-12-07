@@ -13,7 +13,7 @@ import {
 import { ConnectedServiceUxDiagnosticV1Schema } from '../../connect/connectedServiceUxDiagnostics.js';
 import {
   SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY,
-  readSessionAgentTransitionDividerV1,
+  readSessionTransitionDivider,
 } from '../agentTransitionDivider.js';
 import { createSessionMessageMetaSchema } from './sessionMessageMeta.js';
 import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from './sessionCapabilityNoticeV1.js';
@@ -679,7 +679,7 @@ const AgentEventSchema = lazyZodSchema(() => z.pipe(z.discriminatedUnion('type',
        * the two places that can act on it: writers parse
        * {@link SessionAgentTransitionDividerV1Schema} before sealing, and the
        * single canonical reader
-       * {@link readSessionAgentTransitionDividerV1} strict-parses and returns
+       * {@link readSessionTransitionDivider} strict-parses and returns
        * `null` for anything else — so a malformed sidecar is never treated as a
        * divider, never silenced, and never a departure boundary.
        */
@@ -1133,7 +1133,7 @@ export function agentEventAttentionImpact(
   // `messageAttentionImpact` / `storedSessionMessageContentAttentionImpactOrNull`)
   // inherit it by already delegating here. A malformed or unknown-version sidecar
   // does not parse and therefore is NOT silenced.
-  if (readSessionAgentTransitionDividerV1({ localId, event }) !== null) {
+  if (readSessionTransitionDivider({ localId, event }) !== null) {
     return SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT;
   }
   if (type === 'connected-service-runtime-auth-recovery') {

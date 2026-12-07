@@ -1,4 +1,13 @@
-import { MULTI_PROVIDER_POOL_SWITCH_SIDECAR_KEY, SESSION_AGENT_TRANSITION_DIVIDER_MESSAGE, SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY, SessionAgentTransitionDividerV1Schema, buildSessionAgentTransitionDividerLocalId } from '@happier-dev/protocol/sessions/agentTransitionDivider';
+import {
+  MULTI_PROVIDER_POOL_SWITCH_SIDECAR_KEY,
+  SESSION_AGENT_TRANSITION_DIVIDER_MESSAGE,
+  SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY,
+  SESSION_ROUTE_MODEL_TRANSITION_DIVIDER_MESSAGE,
+  SessionAgentTransitionDividerV1Schema,
+  SessionRouteModelTransitionDividerV2Schema,
+  buildSessionAgentTransitionDividerLocalId,
+  type SessionRouteModelTransitionDividerV2,
+} from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import type { MultiProviderPoolSwitchV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { projectSessionMetadataForWire } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
@@ -120,6 +129,7 @@ export function buildSessionAgentTransitionDividerPayload(
   params: Readonly<{
     sessionId: string;
     submittedLocalId: string;
+  }> & (Readonly<{
     fromAgentId: string;
     toAgentId: string;
     /**
@@ -150,18 +160,20 @@ export function buildSessionAgentTransitionDividerPayload(
      */
     returningAgentLastSeenSeqInclusive: number | null;
     poolSwitch?: MultiProviderPoolSwitchV1;
-  }> & SessionStoredContentCryptoContext,
+  }> | Readonly<{ routeModel: SessionRouteModelTransitionDividerV2 }>) & SessionStoredContentCryptoContext,
 ): SessionAgentTransitionDividerPayload {
   const localId = buildSessionAgentTransitionDividerLocalId(params.submittedLocalId);
-  const sidecar = SessionAgentTransitionDividerV1Schema.parse({
-    v: 1,
-    fromAgentId: params.fromAgentId,
-    toAgentId: params.toAgentId,
-    sourceCutoffSeqInclusive: params.sourceCutoffSeqInclusive,
-    ...(params.returningAgentLastSeenSeqInclusive === null
-      ? {}
-      : { returningAgentLastSeenSeqInclusive: params.returningAgentLastSeenSeqInclusive }),
-  });
+  const sidecar = 'routeModel' in params
+    ? SessionRouteModelTransitionDividerV2Schema.parse(params.routeModel)
+    : SessionAgentTransitionDividerV1Schema.parse({
+        v: 1,
+        fromAgentId: params.fromAgentId,
+        toAgentId: params.toAgentId,
+        sourceCutoffSeqInclusive: params.sourceCutoffSeqInclusive,
+        ...(params.returningAgentLastSeenSeqInclusive === null
+          ? {}
+          : { returningAgentLastSeenSeqInclusive: params.returningAgentLastSeenSeqInclusive }),
+      });
   const payload = {
     role: 'agent',
     content: {
@@ -169,9 +181,9 @@ export function buildSessionAgentTransitionDividerPayload(
       id: localId,
       data: {
         type: 'message',
-        message: SESSION_AGENT_TRANSITION_DIVIDER_MESSAGE,
+        message: sidecar.v === 1 ? SESSION_AGENT_TRANSITION_DIVIDER_MESSAGE : SESSION_ROUTE_MODEL_TRANSITION_DIVIDER_MESSAGE,
         [SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY]: sidecar,
-        ...(params.poolSwitch ? { [MULTI_PROVIDER_POOL_SWITCH_SIDECAR_KEY]: params.poolSwitch } : {}),
+        ...('poolSwitch' in params && params.poolSwitch ? { [MULTI_PROVIDER_POOL_SWITCH_SIDECAR_KEY]: params.poolSwitch } : {}),
       },
     },
   };

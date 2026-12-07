@@ -3,6 +3,7 @@ import { z } from '../zodRuntimePolicy.js';
 
 import { AgentIdV1Schema } from '../agents/agentIdV1.js';
 import { MultiProviderPoolSwitchV1Schema, type MultiProviderPoolSwitchV1 } from '../connect/multiProviderPoolV1.js';
+import { SessionModelRefSchema } from '../providers/selection/schemas.js';
 
 /**
  * Transition divider contract — the ONLY transition history artifact.
@@ -32,6 +33,7 @@ export const MULTI_PROVIDER_POOL_SWITCH_SIDECAR_KEY = 'multiProviderPoolSwitchV1
  * localized copy from the sidecar instead, so this string is not a UI oracle.
  */
 export const SESSION_AGENT_TRANSITION_DIVIDER_MESSAGE = 'Continued with another Agent.';
+export const SESSION_ROUTE_MODEL_TRANSITION_DIVIDER_MESSAGE = 'Continued with a different model route.';
 
 /**
  * Reserved local-ID namespace for the divider. Every generic client-facing
@@ -88,6 +90,21 @@ export const SessionAgentTransitionDividerV1Schema = lazyZodSchema(() => z.stric
     returningAgentLastSeenSeqInclusive: z.optional(z.number().check(z.int(), z.nonnegative())),
   }));
 export type SessionAgentTransitionDividerV1 = z.infer<typeof SessionAgentTransitionDividerV1Schema>;
+
+/** A new route within the same Agent runtime lineage carries no context bounds. */
+export const SessionRouteModelTransitionDividerV2Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(2),
+  kind: z.literal('route_model'),
+  agentId: AgentIdV1Schema,
+  from: SessionModelRefSchema,
+  to: SessionModelRefSchema,
+}));
+export type SessionRouteModelTransitionDividerV2 = z.infer<typeof SessionRouteModelTransitionDividerV2Schema>;
+export type SessionTransitionDivider = SessionAgentTransitionDividerV1 | SessionRouteModelTransitionDividerV2;
+const SessionTransitionDividerSchema = lazyZodSchema(() => z.discriminatedUnion('v', [
+  SessionAgentTransitionDividerV1Schema,
+  SessionRouteModelTransitionDividerV2Schema,
+]));
 
 /**
  * True only when two dividers describe the exact same handoff boundary.
@@ -159,9 +176,9 @@ export function isSessionAgentTransitionDividerLocalId(localId: unknown): boolea
  * resolvers, the separator renderer, historical attribution, and the bounded
  * context pass all use THIS function — none of them re-implement either check.
  */
-export function readSessionAgentTransitionDividerV1(
+export function readSessionTransitionDivider(
   row: Readonly<{ localId: unknown; event: unknown }>,
-): SessionAgentTransitionDividerV1 | null {
+): SessionTransitionDivider | null {
   if (!isSessionAgentTransitionDividerLocalId(row?.localId)) return null;
   const value = row.event;
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -169,8 +186,16 @@ export function readSessionAgentTransitionDividerV1(
   if (record.type !== 'message') return null;
   const sidecar = record[SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY];
   if (sidecar === undefined) return null;
-  const parsed = SessionAgentTransitionDividerV1Schema.safeParse(sidecar);
+  const parsed = SessionTransitionDividerSchema.safeParse(sidecar);
   return parsed.success ? parsed.data : null;
+}
+
+/** Context replay uses only cross-Agent handoffs. */
+export function readSessionAgentTransitionDividerV1(
+  row: Readonly<{ localId: unknown; event: unknown }>,
+): SessionAgentTransitionDividerV1 | null {
+  const divider = readSessionTransitionDivider(row);
+  return divider?.v === 1 ? divider : null;
 }
 
 export function readMultiProviderPoolSwitchV1(

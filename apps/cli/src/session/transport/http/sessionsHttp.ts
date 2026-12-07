@@ -20,6 +20,8 @@ import { SESSION_HISTORICAL_TRANSCRIPT_IMPORT_MAX_ITEMS, SessionTranscriptSurfac
 import { SESSION_DETAIL_FINISHED_TURN_PROJECTION, SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, SessionExternalIdentityClaimConflictV1Schema, SessionExternalIdentityClaimRequestV1Schema, SessionExternalIdentityClaimResponseV1Schema, SessionLookupByTagsRequestV2Schema, SessionLookupByTagsResponseV2Schema, V2SessionByIdResponseSchema, V2SessionListResponseSchema, V2SessionMessageResponseSchema, type SessionExternalIdentityClaimConflictV1, type SessionExternalIdentityClaimResponseV1 } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { SessionMetadataActiveConflictV1Schema, SessionMetadataInactiveModelIntentPatchSuccessV1Schema, SessionMetadataInactiveModelIntentVersionConflictV1Schema, SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataVersionConflictV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { SessionMetadataPublisherPreconditionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import type { SessionAgentTransitionDividerPayload } from '@/session/agentTransition/sessionAgentTransitionCutoverPayload';
 import { buildSessionOrganizationAssignmentSnapshotHttpRequestV1, SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
 import { SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS } from '@happier-dev/protocol/sessions/organization/constants';
 import { normalizeSessionCreationOrganizationPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -1294,6 +1296,41 @@ export async function applySessionAgentTransitionCutover(params: Readonly<{
     return { ok: false, effect: 'none', error: 'session-not-found' };
   }
   return { ok: false, effect: 'unknown', error: 'transport' };
+}
+
+/** Publishes a same-Agent boundary through the running Session's cutover owner. */
+export async function publishSessionRouteModelTransitionDivider(params: Readonly<{
+  serverUrl: string;
+  token: string;
+  sessionId: string;
+  publisher: SessionMetadataPublisherPreconditionV1;
+  divider: SessionAgentTransitionDividerPayload;
+  signal: AbortSignal;
+}>): Promise<'written' | 'unsupported'> {
+  const sessionId = encodeSessionIdPathSegment(params.sessionId);
+  const response = await axios.post<unknown>(
+    `${params.serverUrl}/v2/sessions/${sessionId}/agent-transition/cutover/route-model`,
+    { v: 2, publisher: params.publisher, divider: params.divider },
+    {
+      headers: {
+        ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+        Authorization: `Bearer ${params.token}`,
+      },
+      timeout: configuration.sessionControlHttpTimeoutMs,
+      signal: params.signal,
+      validateStatus: () => true,
+    },
+  );
+  if (response.status === 200 && SessionAgentTransitionCutoverSuccessSchema.safeParse(response.data).success) {
+    return 'written';
+  }
+  const body = response.data;
+  const code = body && typeof body === 'object' && 'error' in body ? body.error : null;
+  // Fastify's missing-route response on a released Home predating this arm.
+  if (response.status === 404 && code === 'Not Found') return 'unsupported';
+  throw Object.assign(new Error('Session route/model divider could not be committed'), {
+    code: typeof code === 'string' ? code : 'session_transition_divider_unavailable',
+  });
 }
 
 /** Scalar-only inventory read. Omitted documents are never full-snapshot replacements. */

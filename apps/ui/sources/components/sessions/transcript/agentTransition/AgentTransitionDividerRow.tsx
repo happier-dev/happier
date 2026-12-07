@@ -9,7 +9,11 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import { resolveAgentExecutionTargetFromSessionMetadata, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import { isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { formatLegacyConfiguredAcpAgentId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
-import type { SessionAgentTransitionDividerV1 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
+import {
+    SESSION_ROUTE_MODEL_TRANSITION_DIVIDER_MESSAGE,
+    type SessionAgentTransitionDividerV1,
+    type SessionTransitionDivider,
+} from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { MultiProviderPoolPinV1Schema, type MultiProviderPoolSwitchV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
@@ -72,7 +76,28 @@ function resolveAgentSlot(agentId: string): AgentTransitionTitleAgent {
  * affordance is one caret, not a second control or a banner, because the row is
  * chrome between messages and must not compete with them.
  */
-export function AgentTransitionDividerRow(props: Readonly<{
+type TransitionDividerRowProps = Readonly<{
+    divider: SessionTransitionDivider;
+    poolSwitch?: MultiProviderPoolSwitchV1 | null;
+    sessionId?: string | null;
+}>;
+
+const dividerChrome = {
+    testID: 'transcript-agent-transition-divider',
+    chipTestID: 'transcript-agent-transition-divider-chip',
+    iconName: 'arrows-left-right',
+} as const;
+
+export function AgentTransitionDividerRow(props: TransitionDividerRowProps): React.ReactElement {
+    if (props.divider.v === 1) return <AgentHandoffDividerRow {...props} divider={props.divider} />;
+    const { from, to } = props.divider;
+    const title = from.modelId === to.modelId
+        ? SESSION_ROUTE_MODEL_TRANSITION_DIVIDER_MESSAGE
+        : t('session.agentContinuation.dividerTitle', { from: from.modelId, to: to.modelId });
+    return <TranscriptSeparatorRow {...dividerChrome} title={title} accessibilityLabel={title} />;
+}
+
+function AgentHandoffDividerRow(props: Readonly<{
     divider: SessionAgentTransitionDividerV1;
     poolSwitch?: MultiProviderPoolSwitchV1 | null;
     /** Absent on hosts that render an event without Session context. */
@@ -155,9 +180,7 @@ export function AgentTransitionDividerRow(props: Readonly<{
 
     return (
         <TranscriptSeparatorRow
-            testID="transcript-agent-transition-divider"
-            chipTestID="transcript-agent-transition-divider-chip"
-            iconName="arrows-left-right"
+            {...dividerChrome}
             title={title}
             titleContent={(
                 <AgentTransitionDividerTitle

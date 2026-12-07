@@ -1011,6 +1011,7 @@ export type CreateSessionMessageResult =
       }
     | { ok: false; error: "invalid-params" | "forbidden" | "session-not-found" | "internal"; code?: SessionTranscriptWriteRejectionCode | SessionInputPermissionModesDisjointError["code"] }
     | { ok: false; error: "forbidden"; code: "session_access_forbidden" }
+    | { ok: false; error: "forbidden"; code: "session_publisher_authority_lost" }
     | { ok: false; error: "local-id-conflict" };
 
 type CreateSessionMessageParamsBase = Readonly<{
@@ -1029,6 +1030,8 @@ type CreateSessionMessageParamsBase = Readonly<{
     trustedSessionEventType?: "ready";
     trustedAttentionImpact?: SessionMessageAttentionImpact;
     publisherAuthority?: CurrentSessionPublisherAuthority;
+    /** A reserved transcript-only operation admitted by the active publisher. */
+    transitionPublisher?: SessionMetadataPublisherPreconditionV1;
     runtimeComposition?: SubmitSessionActivityRemoteAlertsParams['runtimeComposition'];
     trustedSourceTimestamps?: Readonly<{ createdAt: number; updatedAt: number }>;
     trustedTranscriptObservationProvenance?: SessionTranscriptObservationProvenanceV1;
@@ -1511,6 +1514,14 @@ async function createSessionMessageAttempt(
                 }
                 ({ access, resolvedRole, attentionImpact } = reconciliation);
             } else {
+                if (params.transitionPublisher && !await fenceExactCurrentPublisherAuthorityInTx(tx, {
+                    accountId: actorUserId,
+                    sessionId,
+                    machineId: params.transitionPublisher.machineId,
+                    publisherGeneration: BigInt(params.transitionPublisher.publisherGeneration),
+                }, actorUserId, sessionId)) {
+                    return { ok: false, error: "forbidden", code: "session_publisher_authority_lost" };
+                }
                 if (hasTrustedProvenance && (
                     !params.publisherAuthority
                     || !await fenceExactCurrentPublisherAuthorityInTx(tx, params.publisherAuthority, actorUserId, sessionId, { admittedWork: true })

@@ -133,7 +133,8 @@ import type {
   HostSessionTerminalRemoteModeLoop,
 } from './terminalRemoteModeRuntime';
 import { stampTurnFacts } from '@/agent/runtime/session/turn/stampTurnFacts';
-import type { HostedSessionModelTransitionResult, SessionModelTransitionRestart } from '@/providers/sessions/sessionModelTransitionCoordinator';
+import type { HostedSessionModelTransitionResult, RunPromptWithActiveModelSelection, SessionModelTransitionRestart } from '@/providers/sessions/sessionModelTransitionCoordinator';
+import type { SessionRouteModelTransitionDividerV2 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { createRuntimeFailureTranscriptProjector } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
 
 const KEEP_ALIVE_DUPLICATE_SUPPRESSION_MS = 100;
@@ -261,19 +262,16 @@ export type SessionLoopLifecycleParams = Readonly<{
   transitionModelSelection: (
     selection: SessionModelRef,
     source: 'metadata' | 'prompt',
-    runWithActiveSelection?: (
-      transferPromptAdmission: (opts: Readonly<{
-        abortSignal: AbortSignal;
-        dispatch: () => Promise<void>;
-      }>) => Promise<
-        | Readonly<{ status: 'dispatched'; value: void }>
-        | Readonly<{ status: 'cancelled' }>
-      >,
-    ) => Promise<void>,
+    runWithActiveSelection?: RunPromptWithActiveModelSelection,
     restartRuntime?: SessionModelTransitionRestart,
   ) => Promise<HostedSessionModelTransitionResult>;
   readActiveModelSelection?: () => SessionModelRef;
   readArmedModelSelection?: () => SessionModelRef | null;
+  commitRouteModelTransitionDivider?: (
+    localId: string,
+    change: Pick<SessionRouteModelTransitionDividerV2, 'from' | 'to'>,
+    signal: AbortSignal,
+  ) => Promise<void>;
   resolveSessionRolePromptContext?: (signal?: AbortSignal) => Promise<SessionRolePromptContextV1 | null>;
   resolveFreshSessionSystemPrompt?: SessionPromptPlanResolver;
   prepareSessionRolePromptPolicy?: () => Promise<void>;
@@ -1858,6 +1856,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       ...(params.readArmedModelSelection
         ? { readArmedModelSelection: params.readArmedModelSelection }
         : {}),
+      commitRouteModelTransitionDivider: params.commitRouteModelTransitionDivider,
       onBeforeReset: params.config.lifecycleHooks?.onBeforeReset
         ? (loopParams) => params.config.lifecycleHooks?.onBeforeReset?.({ ...loopParams, session: params.session, runtime: hookRuntimeForCallbacks })
         : undefined,

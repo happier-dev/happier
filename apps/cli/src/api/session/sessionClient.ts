@@ -277,7 +277,10 @@ import { holdSessionNotificationFacts, isNotificationFactsAccountWake,
 import {
     fetchSessionByIdCompat,
     fetchSessionTurnsProjection,
+    publishSessionRouteModelTransitionDivider,
 } from '@/session/transport/http/sessionsHttp';
+import { buildSessionAgentTransitionDividerPayload } from '@/session/agentTransition/sessionAgentTransitionCutoverPayload';
+import type { SessionRouteModelTransitionDividerV2 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { buildTrustedHostSessionInputAdmissionV1, readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMutationV1Schema,
@@ -4935,6 +4938,41 @@ export class ApiSessionClient extends EventEmitter {
     async readCurrentPublisherPreconditionForStartup():
         Promise<SessionMetadataPublisherPreconditionV1 | null> {
         return await this.readCurrentPublisherPrecondition();
+    }
+
+    async commitRouteModelTransitionDivider(
+        submittedLocalId: string,
+        routeModel: SessionRouteModelTransitionDividerV2,
+        signal: AbortSignal,
+    ): Promise<void> {
+        const contract = await this.waitForPublisherClaimServerContract();
+        if (!supportsSessionPublisherAuthorityCheckV1(contract)) return;
+        const admitted = this.admittedMetadataPublisher;
+        const publisher = admitted && this.isCurrentPublisherClaimServerContract(admitted.contract)
+            ? admitted.precondition
+            : await this.readCurrentPublisherPrecondition(signal);
+        if (!publisher) {
+            throw Object.assign(new Error('Session publisher authority was superseded'), {
+                code: 'session_publisher_authority_lost',
+                retryable: false,
+            });
+        }
+        const credentials = await this.readCurrentOwnerCredentials();
+        if (!credentials) throw new SessionOwnerAuthorityUnavailableError('Current-publisher Session transition authority');
+        const divider = buildSessionAgentTransitionDividerPayload({
+            ...this.storedContentCrypto,
+            sessionId: this.sessionId,
+            submittedLocalId,
+            routeModel,
+        });
+        await this.runSessionRequest(() => publishSessionRouteModelTransitionDivider({
+            serverUrl: this.transport.serverUrl,
+            token: credentials.token,
+            sessionId: this.sessionId,
+            publisher,
+            divider,
+            signal,
+        }));
     }
 
     /**

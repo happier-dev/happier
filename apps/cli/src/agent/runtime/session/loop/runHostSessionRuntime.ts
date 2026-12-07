@@ -4497,6 +4497,10 @@ async function runHostedSessionRuntime(
         }),
       readActiveModelSelection: () => modelTransitionCoordinator!.readEffectiveModelSelection(),
       readArmedModelSelection: () => modelTransitionCoordinator!.readArmedSelection(),
+      commitRouteModelTransitionDivider: (localId, change, signal) =>
+        currentLifecycleSession.commitRouteModelTransitionDivider(localId, {
+          v: 2, kind: 'route_model', agentId: policyAgentId, ...change,
+        }, signal),
       deps: {
         ...(deps.sessionLoopLifecycleDeps ?? {}),
         daemonTurnContributionsBridge,

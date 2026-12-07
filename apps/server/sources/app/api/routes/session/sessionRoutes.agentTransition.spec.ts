@@ -4,6 +4,9 @@ import {
     createPlainSessionOwnerMetadataEnvelopeV1,
     projectSessionSharedMetadataV1,
     SESSION_AGENT_TRANSITION_DIVIDER_MESSAGE,
+    decodeBase64,
+    encodePlainMachineStoredContent,
+    MACHINE_PLAIN_DATA_KEY_MARKER,
 } from "@happier-dev/protocol";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
@@ -128,6 +131,55 @@ describe("sessionRoutes Agent-transition cutover publication", () => {
         expect(emitUpdate).not.toHaveBeenCalled();
         expect(await db.sessionMessage.count({ where: { sessionId: f.session.id } })).toBe(1);
         expect(await db.session.findUniqueOrThrow({ where: { id: f.session.id } })).toEqual(committed);
+    });
+
+    it("appends one durable route/model divider for the active publisher and refuses stale and foreign publishers", async () => {
+        const f = await fixture(0, true);
+        const machine = await db.machine.create({ data: {
+            id: randomUUID(), accountId: f.owner.id, installationId: randomUUID(),
+            metadata: encodePlainMachineStoredContent({ host: "route-model", platform: "linux", happyCliVersion: "test",
+                homeDir: "/home/owner", happyHomeDir: "/home/owner/.happier" }),
+            daemonState: encodePlainMachineStoredContent({ status: "running" }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+        } });
+        await db.accessKey.create({ data: { accountId: f.owner.id, machineId: machine.id, sessionId: f.session.id, data: "owner-binding" } });
+        await db.session.update({ where: { id: f.session.id }, data: {
+            publisherGeneration: 7n, publisherGenerationLastActiveAt: f.session.lastActiveAt,
+        } });
+        const localId = buildSessionAgentTransitionDividerLocalId("first-new-route-turn");
+        const change = {
+            v: 2, kind: "route_model", agentId: "claude",
+            from: { agentTargetKey: "claude", providerConnectionId: "pc_first", modelId: "model-a" },
+            to: { agentTargetKey: "claude", providerConnectionId: "pc_second", modelId: "model-b" },
+        };
+        const body = {
+            v: 2,
+            publisher: { machineId: machine.id, committedFenceMs: f.session.lastActiveAt.getTime(), publisherGeneration: "7" },
+            divider: { localId, content: { t: "plain", v: { role: "agent", content: { type: "event", id: localId, data: {
+                type: "message", message: "Continued with a different model route.", sessionAgentTransitionV1: change,
+            } } } } },
+        };
+        const route = createRouteTestBuilder({
+            method: "POST", path: `${CUTOVER_PATH}/route-model`,
+            defaultRequest: { userId: f.owner.id, params: { sessionId: f.session.id }, body },
+            registerRoutes(app) { registerSessionAgentTransitionRoute(app as never); },
+        });
+        const stale = await route.invoke({ body: { ...body, publisher: { ...body.publisher, publisherGeneration: "6" } } });
+        const foreign = await route.invoke({ userId: f.viewer.id });
+        for (const result of [stale, foreign]) {
+            expect(result.reply.statusCode).toBe(403);
+            expect(result.response).toEqual({ error: "session_publisher_authority_lost" });
+        }
+        expect(await db.sessionMessage.count({ where: { sessionId: f.session.id } })).toBe(0);
+        const first = await route.invoke();
+        expect(first.reply.statusCode).toBe(200);
+        const divider = await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: f.session.id, localId } } });
+        expect(divider.content).toEqual(body.divider.content);
+        expect(first.response).toEqual({ success: true, dividerSeq: divider.seq });
+        emitUpdate.mockClear();
+        expect((await route.invoke()).response).toEqual(first.response);
+        expect(emitUpdate).not.toHaveBeenCalled();
+        expect(await db.sessionMessage.count({ where: { sessionId: f.session.id } })).toBe(1);
     });
 
     it.each(["different-content", "missing-role"] as const)("publishes the committed view and preserves a reserved divider with %s", async seed => {

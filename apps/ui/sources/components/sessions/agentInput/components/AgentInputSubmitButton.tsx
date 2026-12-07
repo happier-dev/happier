@@ -182,14 +182,16 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
     const showStopWhenEmpty = props.holdsStop === true && !dictationActive;
     const showDictation = Boolean(props.dictationPressHandler)
         && (dictationActive || (!hasSendIntent && !showStopWhenEmpty));
+    const emptyArmedRoute = props.armedRouteContinuation != null
+        && props.armedContinuationTarget == null && !props.hasSendableContent;
     const disabled = props.disabled || (showDictation && props.dictationAvailable === false)
-        || (!hasSendIntent && !showDictation && !showStopWhenEmpty);
+        || ((!hasSendIntent || emptyArmedRoute) && !showDictation && !showStopWhenEmpty);
 
     // The armed switch only reaches the button while the button is actually a
     // send. Dictation and Stop are other actions, and labelling either
     // "Continue with {Agent}" would promise something that press does not do.
-    // An armed continuation is sendable without text. Active dictation keeps
-    // its stop action until it finishes; idle dictation yields to the continuation.
+    // An Agent handoff can continue without text. A route change needs its first
+    // input. Active dictation keeps its stop action until it finishes.
     // The composer's engine chip reads the SAME armed target and only skips this
     // narrowing, so the two cannot name different Agents.
     const canonicalIdentityMark = React.isValidElement<Record<string, unknown>>(

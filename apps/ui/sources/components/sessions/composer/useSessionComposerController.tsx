@@ -6045,8 +6045,7 @@ export function useSessionComposerController({
         const askHappierConnectionStatus = React.useMemo(() => (
             connectionStatus && askHappierStatusAction ? { ...connectionStatus, action: askHappierStatusAction } : null
         ), [askHappierStatusAction, connectionStatus]);
-        // Applies through the transition owner, restarting only when required:
-        // the binding banner's Restart and the next-Send armed route (D15).
+        // Applies through the transition owner for the binding banner's explicit Restart.
         // True only once the requested selection is ready; failures are presented.
         const restartSessionRunnerOnRequestedRoute = React.useCallback(async (): Promise<boolean> => {
             // This operation keeps the presentation it started under: a later show must not revive it.
@@ -7736,11 +7735,9 @@ export function useSessionComposerController({
                             }
                             return { status: 'rejected' };
                         };
-                        // Empty Continue applies the same destination decision and refusal UI,
-                        // then stops before admitting a user message.
+                        // Keep the route armed until the runner admits its first real input.
                         if (!hasOutboundMessage && armedRouteContinuation && !armedContinuationTarget) {
                             if (outboundDestination.kind === 'refused') presentRefusedArmedSend(outboundDestination);
-                            else if (outboundDestination.kind === 'armedRouteContinuation') await restartSessionRunnerOnRequestedRoute();
                             return;
                         }
 
@@ -8186,11 +8183,6 @@ export function useSessionComposerController({
                                     if (attachmentSendDestination.kind === 'refused') {
                                         return presentRefusedArmedSend(attachmentSendDestination);
                                     }
-                                    // D15: apply the armed selection (restart only if required), then dispatch.
-                                    if (attachmentSendDestination.kind === 'armedRouteContinuation'
-                                        && (!(await restartSessionRunnerOnRequestedRoute()) || !outboundAccountLifetime.isCurrent())) {
-                                        return { status: 'rejected' };
-                                    }
                                     if (!resetStart && attachmentSendDestination.kind === 'sessionAgent'
                                         && !isSessionActive && isResumable && resumeEligibility !== 'unknown') {
                                         const resumed = await handleResumeSession();
@@ -8534,11 +8526,6 @@ export function useSessionComposerController({
                                     : resolveSendDestination('sessionAgent');
                                 if (sendDestination?.kind === 'refused') {
                                     return presentRefusedArmedSend(sendDestination);
-                                }
-                                // D15: apply the armed selection, then send through the ordinary path below.
-                                if (sendDestination?.kind === 'armedRouteContinuation'
-                                    && (!(await restartSessionRunnerOnRequestedRoute()) || !outboundAccountLifetime.isCurrent())) {
-                                    return { status: 'rejected' };
                                 }
                                 if (sendDestination?.kind === 'armedAgentContinuation') {
                                     return await dispatchArmedContinuation(

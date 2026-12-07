@@ -93,7 +93,8 @@ import type { HostPreparedContext } from '@/agent/runtime/session/contextOnly/ho
 import { createPromptCompositionScope, type PromptPlanComposition } from '@/agent/prompting/promptComposition';
 import type { SessionPromptPlanResolver } from '@/agent/prompting/coding/sessionPromptPlan';
 import type { ReadyNotificationTurnContext } from '@/agent/runtime/notifications/createReadyNotificationDispatcher';
-import type { HostedSessionModelTransitionResult, SessionModelTransitionRestart } from '@/providers/sessions/sessionModelTransitionCoordinator';
+import type { HostedSessionModelTransitionResult, RunPromptWithActiveModelSelection, SessionModelTransitionRestart } from '@/providers/sessions/sessionModelTransitionCoordinator';
+import type { SessionRouteModelTransitionDividerV2 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 
 export { projectSessionComposerAttachmentDispatchInput } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
 export type { ComposerAttachmentDispatchResolver } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
@@ -651,17 +652,14 @@ export async function runPermissionModePromptLoop(opts: {
   transformAgentContextErrorPolicy?: 'fallback' | 'throw';
   transitionModelSelectionBeforePrompt?: (
     selection: SessionModelRef,
-    runWithActiveSelection: (
-      transferPromptAdmission: (opts: Readonly<{
-        abortSignal: AbortSignal;
-        dispatch: () => Promise<void>;
-      }>) => Promise<
-        | Readonly<{ status: 'dispatched'; value: void }>
-        | Readonly<{ status: 'cancelled' }>
-      >,
-    ) => Promise<void>,
+    runWithActiveSelection: RunPromptWithActiveModelSelection,
     restartRuntime?: SessionModelTransitionRestart,
   ) => Promise<HostedSessionModelTransitionResult>;
+  commitRouteModelTransitionDivider?: (
+    localId: string,
+    change: Pick<SessionRouteModelTransitionDividerV2, 'from' | 'to'>,
+    signal: AbortSignal,
+  ) => Promise<void>;
   readActiveModelSelection?: () => SessionModelRef;
   readArmedModelSelection?: () => SessionModelRef | null;
   /**
@@ -1366,10 +1364,16 @@ export async function runPermissionModePromptLoop(opts: {
       ): Promise<'dispatched' | 'cancelled'> => {
         const failure = readCallerInputFailure();
         if (failure) throw new PreTurnPromptFailure(failure);
-        const dispatchGrantedInput = async (): Promise<void> => {
+        const dispatchGrantedInput = async (
+          routeModelChange?: Pick<SessionRouteModelTransitionDividerV2, 'from' | 'to'>,
+        ): Promise<void> => {
           const failure = readCallerInputFailure();
           if (failure) throw new PreTurnPromptFailure(failure);
           await applyMessagePermissionMode();
+          const localId = message.message.localId ?? localIds[0];
+          if (routeModelChange && localId) {
+            await opts.commitRouteModelTransitionDivider?.(localId, routeModelChange, opts.getAbortSignal());
+          }
           await dispatch();
         };
         const requestedSelection = readRequestedModelSelection();
@@ -1386,11 +1390,11 @@ export async function runPermissionModePromptLoop(opts: {
         let dispatchStatus: 'dispatched' | 'cancelled' | null = null;
         const transition = await opts.transitionModelSelectionBeforePrompt(
           requestedSelection,
-          async (transferPromptAdmission) => {
+          async (transferPromptAdmission, routeModelChange) => {
             dispatchStatus = (
               await transferPromptAdmission({
                 abortSignal: opts.getAbortSignal(),
-                dispatch: dispatchGrantedInput,
+                dispatch: () => dispatchGrantedInput(routeModelChange),
               })
             ).status;
           },

@@ -103,6 +103,22 @@ describe('Agent transition divider', () => {
         return t('session.agentContinuation.dividerTitle', { from, to });
     }
 
+    it('reopens a stored same-Agent model route boundary as one inert separator', async () => {
+        const event = dividerEvent({
+            v: 2, kind: 'route_model', agentId: 'claude',
+            from: { agentTargetKey: 'claude', providerConnectionId: 'pc_first', modelId: 'model-a' },
+            to: { agentTargetKey: 'claude', providerConnectionId: 'pc_second', modelId: 'model-b' },
+        });
+        const storedEvent: AgentEvent = JSON.parse(JSON.stringify(event));
+        const screen = await renderScreen(
+            <TranscriptEventRow localId={DIVIDER_LOCAL_ID} sessionId="sess-1" event={storedEvent} />,
+        );
+        expect(screen.findByTestId('transcript-agent-transition-divider')).not.toBeNull();
+        const chip = screen.findByTestId('transcript-agent-transition-divider-chip');
+        expect(chip.props.accessibilityLabel).toBe(sentence('model-a', 'model-b'));
+        expect(chip.props.onPress).toBeUndefined();
+    });
+
     it('renders the boundary as a separator naming both Agents, not as an informational row', async () => {
         const screen = await renderScreen(
             <TranscriptEventRow localId={DIVIDER_LOCAL_ID} event={dividerEvent({ v: 1, fromAgentId: 'claude', toAgentId: 'codex', sourceCutoffSeqInclusive: 29_979 })} />,

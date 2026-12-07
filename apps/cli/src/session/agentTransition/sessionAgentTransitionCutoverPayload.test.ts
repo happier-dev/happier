@@ -33,6 +33,33 @@ describe('sealSessionAgentTransitionCurrentView', () => {
 });
 
 describe('buildSessionAgentTransitionDividerPayload', () => {
+  it('seals a same-Agent route change under the existing reserved divider identity', () => {
+    const transition = {
+      v: 2,
+      kind: 'route_model',
+      agentId: 'claude',
+      from: { agentTargetKey: 'claude', providerConnectionId: 'pc_first', modelId: 'model-a' },
+      to: { agentTargetKey: 'claude', providerConnectionId: 'pc_second', modelId: 'model-b' },
+    } as const;
+    const params = {
+      sessionId: 'session', mode: 'plain', ctx: null, submittedLocalId: 'first-new-route-turn',
+      fromAgentId: 'claude', toAgentId: 'claude', sourceCutoffSeqInclusive: 0,
+      returningAgentLastSeenSeqInclusive: null, routeModel: transition,
+    } as const;
+    const divider = buildSessionAgentTransitionDividerPayload(params);
+    expect(divider.localId).toBe(buildSessionAgentTransitionDividerLocalId(params.submittedLocalId));
+    const record = TranscriptRawRecordV1Schema.parse(divider.content.t === 'plain' ? divider.content.v : null);
+    if (record.role !== 'agent' || record.content.type !== 'event') throw new Error('Expected a transcript event');
+    expect(record.content.data).toMatchObject({
+      type: 'message',
+      message: 'Continued with a different model route.',
+      sessionAgentTransitionV1: transition,
+    });
+    expect(readSessionAgentTransitionDividerV1({ localId: divider.localId, event: record.content.data })).toBeNull();
+    expect(agentEventAttentionImpact(record.content.data, divider.localId)).toEqual(SESSION_MESSAGE_NO_USER_ATTENTION_IMPACT);
+    expect(buildSessionAgentTransitionDividerPayload(params)).toEqual(divider);
+  });
+
   const build = (
     sourceCutoffSeqInclusive = 29_979,
     returningAgentLastSeenSeqInclusive: number | null = null,

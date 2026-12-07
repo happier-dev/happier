@@ -393,6 +393,8 @@ describe('AgentInputSubmitButton Dictation routing', () => {
         });
         expect(unarm(armedPill).length).toBeGreaterThan(0);
         expect(unarm(emptyComposer).length).toBeGreaterThan(0);
+        expect(armedPill.root.findByType('RoundButton' as any).props.disabled).toBe(false);
+        expect(emptyComposer.root.findByType('RoundButton' as any).props.disabled).toBe(true);
         expect(unarm(armedAgent)).toHaveLength(0);
         expect(unarm(unarmed)).toHaveLength(0);
         act(() => { unarm(armedPill)[0]!.props.onPress(); });

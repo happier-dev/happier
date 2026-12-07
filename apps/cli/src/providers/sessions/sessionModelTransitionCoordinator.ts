@@ -8,6 +8,7 @@ import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import { resolveRetainedTeamProviderBindingRevisionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
+import type { SessionRouteModelTransitionDividerV2 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { projectPluginFailureMessage } from '@/plugins/runtime/lifecycle/utils';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { projectSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
@@ -127,7 +128,15 @@ type Proposal = {
   source: 'command' | 'metadata' | 'prompt';
   reuseInitialAdmission?: boolean;
   applyTiming?: 'immediate' | 'next_prompt';
-  runWithActiveSelection: ((
+  runWithActiveSelection: RunPromptWithActiveModelSelection | null;
+  effectStarted: boolean;
+  superseded: boolean;
+  resolve: (result: HostedSessionModelTransitionResult) => void;
+  reject: (error: unknown) => void;
+  promise: Promise<HostedSessionModelTransitionResult>;
+};
+
+export type RunPromptWithActiveModelSelection = (
     transferPromptAdmission: (opts: Readonly<{
       abortSignal: AbortSignal;
       dispatch: () => Promise<void>;
@@ -135,13 +144,8 @@ type Proposal = {
       | Readonly<{ status: 'dispatched'; value: void }>
       | Readonly<{ status: 'cancelled' }>
     >,
-  ) => Promise<void>) | null;
-  effectStarted: boolean;
-  superseded: boolean;
-  resolve: (result: HostedSessionModelTransitionResult) => void;
-  reject: (error: unknown) => void;
-  promise: Promise<HostedSessionModelTransitionResult>;
-};
+    routeModelChange?: Readonly<Pick<SessionRouteModelTransitionDividerV2, 'from' | 'to'>>,
+) => Promise<void>;
 
 function sameSelection(
   left: ProviderBoundModelRef,
@@ -154,6 +158,13 @@ function sameSelection(
 
 function readTeamRoute(target: AuthorizedSessionModelTransitionTarget) {
   return target.readAppliedTeamCredentialModel ? target.readAppliedTeamCredentialModel() : null;
+}
+
+function readTransitionModelRef(target: AuthorizedSessionModelTransitionTarget): SessionModelRef {
+  const team = readTeamRoute(target);
+  if (!team) return target.connectedAccountSelection ?? target.selection;
+  const { kind: _kind, ...route } = team;
+  return { source: 'team_resource', ...route };
 }
 
 function sameTeamResourceBinding(
@@ -692,6 +703,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
 
   const runPromptCustodyAfterSuccessfulTransition = async (
     proposal: Proposal,
+    previousModel?: SessionModelRef,
   ): Promise<'not_requested' | 'completed' | 'settled'> => {
     const runWithActiveSelection = proposal.runWithActiveSelection;
     if (!runWithActiveSelection) return 'not_requested';
@@ -750,6 +762,10 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       return 'settled';
     }
     let transferInvoked = false;
+    const activeModel = previousModel && readTransitionModelRef(activeTarget);
+    const modelChange = previousModel && activeModel && !isDeepStrictEqual(previousModel, activeModel)
+      ? { from: previousModel, to: activeModel }
+      : undefined;
     try {
       await runWithActiveSelection(async (dispatchOpts) => {
         if (transferInvoked) {
@@ -781,7 +797,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
             activeFenceEpochId = null;
           }
         }
-      });
+      }, modelChange);
     } catch (error) {
       if (!isCurrent()) {
         proposal.resolve(failure(
@@ -957,12 +973,13 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
           'runtime_model_drift_observed_during_readback_publication_revalidation',
         );
       }
+      const previousModel = proposal.runWithActiveSelection ? readTransitionModelRef(activeTarget) : undefined;
       activeTarget = target;
       observedAppliedTarget = target;
       awaitingRuntimeConfirmation = null;
       armedSelection = null;
       const promptCustody =
-        await runPromptCustodyAfterSuccessfulTransition(proposal);
+        await runPromptCustodyAfterSuccessfulTransition(proposal, previousModel);
       if (promptCustody === 'settled') return { recovered: true };
       if (promptCustody === 'not_requested') {
         await clearActiveFenceUnlessPendingSuccessor();
@@ -1242,6 +1259,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     if (armedSelection && !isDeepStrictEqual(armedSelection, proposal.modelRef)) armedSelection = null;
 
     const previousTarget = activeTarget;
+    const previousModel = proposal.runWithActiveSelection ? readTransitionModelRef(previousTarget) : undefined;
     if (!activeFenceEpochId) {
       const epochId =
         `model-transition:${params.runId}:${++transitionOrdinal}`;
@@ -1591,7 +1609,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       return;
     }
     const promptCustody =
-      await runPromptCustodyAfterSuccessfulTransition(proposal);
+      await runPromptCustodyAfterSuccessfulTransition(proposal, previousModel);
     if (promptCustody === 'settled') return;
     try {
       if (promptCustody === 'not_requested') {
