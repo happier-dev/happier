@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { constants, createWriteStream } from 'node:fs';
 import { lstat, mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -22,6 +22,7 @@ const protectedConfig = /(?:^|\/)(?:\.env(?:rc)?(?:$|[./_-])|\.(?:codex|claude|n
 const protectedData = /\.(?:log|jsonl|sqlite[0-9]?|db|pem|key|p12|pfx)(?:$|[-/])/iu;
 const protectedSessionFile = /(?:^|[/. _-])(?:agent|session|codex|claude)[-_. ]+(?:transcripts?|logs?|rollouts?)\.[^/]+$/iu;
 const protectedScratchName = /(?:^|[/. _-])(?:sessions?|transcripts?|rollouts?|logs?|credentials?|passwords?|secrets?)(?=$|[/. _-])/iu;
+const ignoredBuildOutput = /(?:^|\/)(?:node_modules|dist|build|web-build)\/|^(?:packages\/iroh-native\/rust\/target|\.happier-tooling-pin)\//u;
 const scratchEvidence = /\.(?:md|txt|patch|diff)$/iu;
 const protectedName = path => protectedConfig.test(path) || protectedData.test(path) || protectedSessionFile.test(path);
 
@@ -117,6 +118,8 @@ async function hasOpenHandles(path) {
 
 const within = (ancestor, path) => path === ancestor || path.startsWith(ancestor + sep);
 const nullList = stdout => stdout.split('\0').filter(Boolean);
+const worktreeFields = listings => listings.split('\0\0').map(nullList);
+const registeredPaths = listings => new Set(worktreeFields(listings).map(([field]) => field?.slice('worktree '.length)));
 
 async function verifyNoMounts(path) {
   if (process.platform !== 'linux') throw new Error('mount observation requires Linux');
@@ -138,7 +141,28 @@ async function archiveScratch(source, destination) {
   }
 }
 
-async function closeReleasedWorktree({ record, git, gitBytes, main, common, isInUse, measure, assertOwned }) {
+async function* untrackedPaths(path, env, ignored) {
+  const args = ['ls-files', '--others', '--exclude-standard', '-z', ...(ignored ? ['--ignored'] : [])];
+  const child = spawn('git', args, { cwd: path, env, stdio: ['ignore', 'pipe', 'inherit'] });
+  const result = new Promise(resolve => {
+    child.once('error', resolve);
+    child.once('close', (code, signal) => resolve(code === 0 ? null : new Error(`git ls-files exited ${signal ?? code}`)));
+  });
+  let partial = '';
+  try {
+    for await (const chunk of child.stdout.setEncoding('utf8')) {
+      const fields = (partial + chunk).split('\0');
+      partial = fields.pop();
+      yield* fields;
+    }
+    const error = await result;
+    if (error) throw error;
+  } finally {
+    await result;
+  }
+}
+
+async function closeReleasedWorktree({ record, git, gitBytes, gitEnv, main, common, isInUse, measure, assertOwned }) {
   const { path } = record;
   const parent = dirname(path);
   const legacyParent = parent === legacyLaneRoot(main);
@@ -147,8 +171,8 @@ async function closeReleasedWorktree({ record, git, gitBytes, main, common, isIn
     || !(await observeDirectory(path))?.isDirectory() || !(await observeDirectory(join(path, '.git')))?.isFile()) {
     throw new Error('registered lane worktree location is unavailable');
   }
-  const registrations = (await git(['worktree', 'list', '--porcelain', '-z'], main)).split('\0\0');
-  const fields = registrations.map(nullList).find(fields => fields[0] === `worktree ${path}`);
+  const listings = await git(['worktree', 'list', '--porcelain', '-z'], main);
+  const fields = worktreeFields(listings).find(fields => fields[0] === `worktree ${path}`);
   if (!fields?.includes('detached') || fields.some(field => /^(?:locked|prunable)(?: |$)/u.test(field))) {
     throw new Error('registered lane must have an unlocked detached Git worktree');
   }
@@ -165,28 +189,37 @@ async function closeReleasedWorktree({ record, git, gitBytes, main, common, isIn
   const readSnapshot = async () => {
     const stage = nullList(await git(['ls-files', '--stage', '-z'], path));
     if (stage.some(item => item.startsWith('160000 '))) throw new Error('unclassified submodule in registered lane worktree');
-    const indexedChanges = nullList(await git(['diff', '--cached', '--name-only', '--no-renames', '-z', head, '--'], path));
-    if (indexedChanges.some(protectedName)) {
+    const names = ['--name-only', '--no-renames', '--no-ext-diff', '-z'];
+    const indexedChanges = nullList(await git(['diff', '--cached', ...names, head, '--'], path));
+    const workingChanges = nullList(await git(['diff', ...names, '--'], path));
+    if (indexedChanges.some(protectedName) || workingChanges.some(protectedName)) {
       throw new Error('protected or unclassified content in registered lane worktree');
     }
     const protectedPaths = [];
-    for (const item of nullList(await git(['ls-files', '-t', '-z'], path))) {
+    for (const item of nullList(await git(['ls-files', '-v', '-z'], path))) {
       const file = item.slice(2);
       if (!protectedName(file)) continue;
-      if (!item.startsWith('S ') || await observeDirectory(join(path, file))) {
+      // Git omits sparse and assume-unchanged paths from its working-tree diff.
+      if (item[0] !== 'H' && await observeDirectory(join(path, file))) {
         throw new Error('protected or unclassified content in registered lane worktree');
       }
       protectedPaths.push(`:(exclude,literal)${file}`);
     }
-    const untracked = nullList(await git(['ls-files', '--others', '-z'], path));
     const scratch = [];
-    for (const file of untracked) {
-      if (!file.startsWith(scratchPrefix) || !scratchEvidence.test(file) || protectedName(file) || protectedScratchName.test(file)) {
+    for (const ignored of [false, true]) {
+      for await (const file of untrackedPaths(path, gitEnv, ignored)) {
+        const protectedScratch = protectedScratchName.test(file);
+        if (!protectedName(file)) {
+          if (ignored && ignoredBuildOutput.test(file) && !file.endsWith('/') && !protectedScratch) continue;
+          if (file.startsWith(scratchPrefix) && scratchEvidence.test(file) && !protectedScratch) {
+            const info = await lstat(join(path, file));
+            if (!info.isFile() || info.nlink !== 1) throw new Error('protected or unclassified content in lane scratch');
+            scratch.push({ file, ino: info.ino, ctimeMs: info.ctimeMs, size: info.size });
+            continue;
+          }
+        }
         throw new Error('protected or unclassified content in registered lane worktree');
       }
-      const info = await lstat(join(path, file));
-      if (!info.isFile() || info.nlink !== 1) throw new Error('protected or unclassified content in lane scratch');
-      scratch.push({ file, ino: info.ino, ctimeMs: info.ctimeMs, size: info.size });
     }
     const diffArgs = ['--binary', '--no-ext-diff', '--no-textconv', head, '--', '.', ...protectedPaths];
     const patch = await gitBytes(['diff', ...diffArgs], path);
@@ -253,16 +286,24 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
   const common = (await git(['rev-parse', '--path-format=absolute', '--git-common-dir'])).trim();
   const root = dirname(main);
   const registry = join(common, registryName);
-  const existing = await loadRegistry(registry, main);
+  const records = await loadRegistry(registry, main);
+  const listed = registeredPaths(listings);
+  const existing = records.filter(record => listed.has(record.path));
   if (operation === 'list') return existing;
   const inventory = operation === 'create' || (operation === 'sweep' && includeInventory)
     ? await reportPressure({ existing, root, observe, measure, write, now }) : [];
-  if (operation === 'sweep' && !existing.some(record => record.releasedAt)) {
+  if (operation === 'sweep' && existing.length === records.length && !existing.some(record => record.releasedAt)) {
     return { inventory, removed: [], held: [] };
   }
 
   return await withWorkspaceBundleLock(async ({ assertOwned }) => {
-    const current = await loadRegistry(registry, main);
+    const saved = await loadRegistry(registry, main);
+    const linked = registeredPaths(await git(['worktree', 'list', '--porcelain', '-z'], main));
+    const current = saved.filter(record => linked.has(record.path));
+    if (current.length !== saved.length) {
+      assertOwned();
+      await publishRegistry(registry, current);
+    }
     if (operation !== 'create') {
       const selected = operation === 'sweep' ? current.filter(record => record.releasedAt)
         : current.filter(record => record.path === normalize(lane) || record.lane === lane);
@@ -281,7 +322,7 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
         assertOwned();
         let result;
         try {
-          result = await closeReleasedWorktree({ record, git, gitBytes, main, common, isInUse, measure, assertOwned });
+          result = await closeReleasedWorktree({ record, git, gitBytes, gitEnv, main, common, isInUse, measure, assertOwned });
         } catch (error) {
           if (operation === 'remove') throw error;
           held.push({ lane: record.lane, path: record.path, reason: error.message });

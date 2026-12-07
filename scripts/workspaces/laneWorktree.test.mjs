@@ -107,6 +107,49 @@ test('a pressure sweep only archives and removes a tree released by its lane', a
   assert.equal(await readFile(join(arbitrary, 'source.txt'), 'utf8'), 'base\n');
 });
 
+test('full checkout closeout accepts clean tracked fixtures and ignored build outputs', async (t) => {
+  const repo = await fixture(t);
+  await writeFile(join(repo.repo, 'instrumentation.log'), 'tracked fixture only\n');
+  await writeFile(join(repo.repo, '.gitignore'), 'node_modules/\ndist/\nunknown.bin\n*.sqlite\n');
+  repo.git('add', '-f', '--', 'instrumentation.log', '.gitignore');
+  repo.git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'closeout fixture');
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {}, isInUse: async () => false });
+  const item = await run('create', 'LANE-FULL');
+  for (const [file, contents] of [
+    ['node_modules/example/index.js', 'dependency'],
+    ['dist/index.js', 'compiled output'],
+    ['dist/session.sqlite', 'protected ignored database'],
+    ['unknown.bin', 'unclassified ignored content'],
+  ]) {
+    const target = join(item.path, file);
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, contents);
+  }
+  await assert.rejects(run('remove', item.path), /protected or unclassified content/u);
+  await rm(join(item.path, 'unknown.bin'));
+  await assert.rejects(run('remove', item.path), /protected or unclassified content/u);
+  await rm(join(item.path, 'dist/session.sqlite'));
+  const protectedFile = join(item.path, 'instrumentation.log');
+  await writeFile(protectedFile, 'local protected data\n');
+  await assert.rejects(run('remove', item.path), /protected or unclassified content/u);
+  await writeFile(protectedFile, 'tracked fixture only\n');
+  assert.equal((await run('remove', item.path)).lane, item.lane);
+  assert.deepEqual(await run('list'), []);
+});
+
+test('list and sweep reconcile lanes already closed outside the registry', async (t) => {
+  const repo = await fixture(t);
+  const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {}, isInUse: async () => false });
+  const removed = await run('create', 'LANE-CLOSED');
+  const live = await run('create', 'LANE-LIVE');
+  await run('release', removed.path);
+  repo.git('worktree', 'remove', '--', removed.path);
+
+  assert.deepEqual(await run('list'), [live]);
+  assert.deepEqual((await run('sweep')).held, []);
+  assert.deepEqual(JSON.parse(await readFile(join(repo.repo, '.git', 'p03-lane-worktrees.json'), 'utf8')), [live]);
+});
+
 test('explicit closeout holds a protected file in place without archiving it', async (t) => {
   const repo = await fixture(t);
   const run = (...args) => runLaneWorktreeCommand({ ...repo, args, write() {}, isInUse: async () => false });
