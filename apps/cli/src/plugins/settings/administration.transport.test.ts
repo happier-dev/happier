@@ -636,22 +636,30 @@ it('gets and sets a disabled Account-only release with the admitted requester, r
   const input = { pluginId, scope: { kind: 'account' }, target: { kind: 'account' }, localId: 'enabled' };
   const actionCaller = { kind: 'session' as const, sessionId: 'requester-session', starterDepth: 0, turnDepth: 0 };
   function admittedContext(actionId: 'plugins.settings.get' | 'plugins.settings.set'
-    | 'plugins.settings.secret.status' | 'plugins.settings.secret.unbind', accountId: string) {
+    | 'plugins.settings.secret.status' | 'plugins.settings.secret.unbind', accountId: string, sessionCustodianId?: string) {
     const requestId = `settings-${actionId}`;
+    const sessionActionOrigin = sessionCustodianId === undefined ? undefined : {
+      v: 1 as const, caller: actionCaller, sourceTurnId: 'requester-turn', requestId, callerPermissionMode: 'yolo' as const,
+    };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: requestId, binding: {
-      accountId, custodianAccountId: 'custodian', serverIdentityId: 'requester-home', machineId: 'custodian-machine',
+      accountId, custodianAccountId: sessionCustodianId ?? 'custodian', serverIdentityId: 'requester-home', machineId: 'custodian-machine',
       installationId: 'custodian-installation', admittedMachineRole: 'use', authentication: { kind: 'account', tokenEpoch: 0 },
       accountEncryptionMode: 'plain', actionId, requestId, requestEnvelopeDigest: 'a'.repeat(43),
       target: { kind: 'machine', machineId: 'custodian-machine' },
+      ...(sessionActionOrigin ? { sessionActionOrigin,
+        sessionActionSource: { machineId: 'custodian-machine', installationId: 'custodian-installation' },
+      } : {}),
     } });
-    if (accountId === 'requester') {
+    if (accountId === 'requester' || sessionActionOrigin) {
       // Supply the private Account transport retained by ingress at the test boundary.
       Object.defineProperty(authorization, 'requesterAccountProjection', { value: {
-        [requesterActionContext]: { authorization, credentials: requester, serverHttpBaseUrl: serverUrl,
+        [requesterActionContext]: { authorization, credentials: sessionActionOrigin ? custodian : requester,
+          serverHttpBaseUrl: sessionActionOrigin ? daemonAccount.serverUrl : serverUrl,
           isCurrent: async () => true, resolveEncryption: async () => null } satisfies RequesterAccountActionTransportContext,
       } });
     }
-    return { surface: 'mcp' as const, runtimeAccountId: accountId, actionCaller,
+    return { surface: sessionActionOrigin ? 'agent' as const : 'mcp' as const, runtimeAccountId: accountId, actionCaller,
+      ...(sessionActionOrigin ? { sessionActionOrigin } : {}),
       externalActionExecutionAuthorization: authorization, externalActionContinuation: true as const };
   }
   const read = await executor.execute('plugins.settings.get', input, admittedContext('plugins.settings.get', 'requester'));
@@ -662,9 +670,14 @@ it('gets and sets a disabled Account-only release with the admitted requester, r
   expect(write, JSON.stringify(write)).toMatchObject({ ok: true, result: { data: { revision: '8' } } });
   await expect(executor.execute('plugins.settings.secret.status', secretInput, admittedContext('plugins.settings.secret.status', 'custodian')))
     .resolves.toMatchObject({ ok: true, result: { data: { state: 'configured' } } });
+  const ownerSessionStatus = await executor.execute('plugins.settings.secret.status', secretInput,
+    admittedContext('plugins.settings.secret.status', 'custodian', 'custodian'));
+  expect.soft(ownerSessionStatus, JSON.stringify(ownerSessionStatus))
+    .toMatchObject({ ok: true, result: { data: { state: 'configured' } } });
   const requests = axiosGet.mock.calls.length + axiosPost.mock.calls.length;
   const socketCount = sockets.length;
-  const denied = [];
+  const denied = [await executor.execute('plugins.settings.secret.status', secretInput,
+    admittedContext('plugins.settings.secret.status', 'custodian', 'different-custodian'))];
   for (const [actionId, actionInput] of [
     ['plugins.settings.get', input],
     ['plugins.settings.secret.status', secretInput],
@@ -675,7 +688,7 @@ it('gets and sets a disabled Account-only release with the admitted requester, r
       ...admittedContext(actionId, 'someone-else'), bypassApprovals: true,
     }));
   }
-  expect(denied).toMatchObject(Array.from({ length: 4 }, () => ({ ok: false, errorCode: 'permission_denied' })));
+  expect(denied).toMatchObject(Array.from({ length: 5 }, () => ({ ok: false, errorCode: 'permission_denied' })));
   expect(axiosGet.mock.calls.length + axiosPost.mock.calls.length).toBe(requests);
   expect(sockets).toHaveLength(socketCount);
   expect(value).toBe(true);

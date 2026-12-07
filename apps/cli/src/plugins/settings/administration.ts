@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { DaemonContributionRegistryProjectionDescribeRequestSchema, DaemonContributionRegistryProjectionDescribeResponseSchema, DaemonPluginSettingsGetRequestSchema, DaemonPluginSettingsGetResponseSchema, DaemonPluginSettingsSetRequestSchema, DaemonPluginSettingsSetResponseSchema, DaemonPluginSecretDeleteRequestSchema, DaemonPluginSecretDeleteResponseSchema, DaemonPluginSecretStatusRequestSchema, DaemonPluginSecretStatusResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { PluginSettingsAdministrationActionInputSchemasV1, PluginSettingsAdministrationActionOutputV1Schema } from '@happier-dev/protocol/plugins/settingsAdministration';
+import { PluginSettingsAdministrationActionInputSchemasV1, PluginSettingsAdministrationActionOutputV1Schema, resolvePluginSettingsAdministrationTargetV1 } from '@happier-dev/protocol/plugins/settingsAdministration';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { selectPluginAccountReleaseV1 } from '@happier-dev/protocol/plugins/availability';
 import { readPluginSettingBoundValueV1, resolvePluginSettingBoundSetV1, resolvePluginSettingBoundResetV1 } from '@happier-dev/protocol/plugins/contributions/settings';
@@ -173,22 +173,30 @@ async function resolveRequestingAccount(
     isCurrent: () => requester.isCurrent(),
   } : local;
   if (!account) administrationError('not_authenticated', 'Authentication is required.');
-  // Only an eligible runtime Account may use its process-wide secret publication.
-  const usesLocalCredentials = !!local && (!requester || (administersSecrets
-    && local.credentials.token === account.credentials.token && normalizeServerHttpBaseUrl(local.serverUrl) === account.serverUrl))
-    && (!context || await canUseLocalRuntimeAccount(
-      context, readAccountIdFromToken(local.credentials.token), authorization?.binding.serverIdentityId ?? configuration.activeServerId,
-    ));
-  assertCurrent(params.signal);
-  if (!requester && !usesLocalCredentials) {
-    administrationError('permission_denied', 'Account credentials do not belong to the requester.');
+  if (!requester && context) {
+    const canBorrowCredentials = await canUseLocalRuntimeAccount(
+      context, readAccountIdFromToken(account.credentials.token), authorization?.binding.serverIdentityId ?? configuration.activeServerId,
+    );
+    assertCurrent(params.signal);
+    if (!canBorrowCredentials) administrationError('permission_denied', 'Account credentials do not belong to the requester.');
   }
+  // An admitted transport already carries the requester's credentials. Using
+  // the active secret publication additionally requires that Account's own Machine.
+  const canUseActiveSecretPublication = administersSecrets && (!requester || (local !== undefined
+    && local.credentials.token === account.credentials.token
+    && normalizeServerHttpBaseUrl(local.serverUrl) === account.serverUrl
+    && requester.authorization.binding.accountId === requester.authorization.binding.custodianAccountId))
+    && normalizeServerHttpBaseUrl(account.serverUrl) === resolveActiveHomeHttpBaseUrl();
+  if (administersSecrets && !canUseActiveSecretPublication
+    && resolvePluginSettingsAdministrationTargetV1(params.actionId, params.input).kind === 'account') {
+    administrationError('permission_denied', 'The requesting Account has no active secret publication.');
+  }
+  assertCurrent(params.signal);
   if (await account.isCurrent?.() === false) {
     administrationError('plugin_settings_target_not_current', 'The requesting Account is no longer current.');
   }
   assertCurrent(params.signal);
-  return { ...account, canUseActiveSecretPublication: administersSecrets && usesLocalCredentials
-    && normalizeServerHttpBaseUrl(account.serverUrl) === resolveActiveHomeHttpBaseUrl() };
+  return { ...account, canUseActiveSecretPublication };
 }
 
 function accountStorageDependencies(account: AccountSettingsBinding) {
