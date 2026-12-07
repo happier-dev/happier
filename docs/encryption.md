@@ -7690,7 +7690,9 @@ graph LR
     end
 
     subgraph "Server"
-        Secret[HANDY_MASTER_SECRET for auth]
+        Secret[HANDY_MASTER_SECRET for legacy data and tokens]
+        Signing[Auth signing keyring]
+        AuthTokens[Signed auth tokens]
         Storage[Storage sealing keyring]
         KeyTree[KeyTree]
         Legacy[Legacy KeyTree]
@@ -7700,6 +7702,7 @@ graph LR
     DB[(Postgres)]
 
     Storage --> KeyTree --> Encrypt
+    Signing --> AuthTokens
     Secret --> Legacy --> Encrypt
     GH & Tokens & Settings & Artifacts --> Encrypt --> DB
 
@@ -7718,8 +7721,11 @@ so operators can re-seal retained values before retiring a key. An unknown key I
 fails closed. Light Homes retain the keyring with their local data and include it
 in server-state backups. Other deployments set `HAPPIER_SERVER_STORAGE_KEYRING`
 from their secret manager before enabling new writes; when unset, the server continues
-to write the legacy format for compatibility. Keep `HANDY_MASTER_SECRET` for legacy
-rows and auth material until both have been migrated. The server opens sealed values
+to write the legacy format for compatibility. Set `HAPPIER_SERVER_AUTH_KEYRING`
+separately for new signed tokens. Its active key ID signs new tokens and listed previous
+keys verify them during rotation. Light Homes retain both independent keyrings in
+server-state backups. Keep `HANDY_MASTER_SECRET` for legacy rows and tokens until
+both have been migrated. The server opens sealed values
 for authorized application use and returns canonical
 plain envelopes, never the internal `sealed_v1`/`server_sealed` wrapper.
 
@@ -7733,16 +7739,17 @@ material continues to use the recipient's encrypted envelope.
 
 `none` stores the canonical plain representation directly in the database.
 `server_sealed` reduces exposure of database files and backups that do not also include
-the master secret. It does not protect against a compromised live server or an
-operator/process that can access both the database and `HANDY_MASTER_SECRET`.
+the matching storage keyring or legacy master secret. It does not protect against a
+compromised live server or an operator/process that can access both data and keys.
 
-Backups that may contain server-sealed values are recoverable only with the exact
-matching `HANDY_MASTER_SECRET`; light-flavor backups must also preserve the generated
-`handy-master-secret.txt`. The current server initializes one active KeyTree and has no
-multi-key read or automatic re-seal rotation path. Do not rotate the master secret in
-place: retain it through restore, or first implement and verify a domain-complete
-old-key-to-new-key re-seal procedure. Changing it directly can make sealed values
-unreadable and also affects other auth/token material derived from the same secret.
+Backups that may contain server-sealed values need the exact matching storage keyring
+and `HANDY_MASTER_SECRET` for legacy rows. Light-flavor backups preserve
+`server-storage-keyring.json` and `handy-master-secret.txt`. New ciphertext carries
+the active storage key ID; listed previous keys remain readable while retained values
+are re-sealed under the active key. The server does not automatically re-seal every
+stored row, so retire a previous key only after its rows have migrated. Keep the master
+secret until legacy sealed rows and tokens have migrated; replacing it directly can
+still make those values unreadable.
 
 ## Encoding conventions
 

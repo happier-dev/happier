@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { decodeProtectedHeader } from 'jose';
 import {
     createPersistentTokenGenerator,
     createPersistentTokenVerifier,
@@ -6,6 +7,26 @@ import {
 } from "./persistent";
 
 describe('Persistent Token Generator', () => {
+    it('labels and expires a signed token while allowing verified renewal of that expired token', async () => {
+        const now = new Date('2026-01-01T00:00:00.000Z');
+        vi.useFakeTimers();
+        try {
+            vi.setSystemTime(now);
+            const generator = await createPersistentTokenGenerator({ service: 'test', seed: 'signing-key', keyId: 'active' });
+            const verifier = await createPersistentTokenVerifier({ service: 'test', publicKey: generator.publicKey });
+            const token = await generator.new({ user: 'account-1', expiresInSeconds: 30 });
+            expect(decodeProtectedHeader(token).kid).toBe('active');
+            expect((await verifier.verify(token))?.expiresAt).toBe(Math.floor(now.getTime() / 1000) + 30);
+
+            vi.setSystemTime(new Date(now.getTime() + 31_000));
+            await expect(verifier.verify(token)).resolves.toBeNull();
+            await expect(verifier.verify(token, { allowExpired: true })).resolves.toMatchObject({
+                user: 'account-1', keyId: 'active', expiresAt: Math.floor(now.getTime() / 1000) + 30,
+            });
+        } finally {
+            vi.useRealTimers();
+        }
+    });
     it('should create a token', async () => {
         const generator = await createPersistentTokenGenerator({
             service: 'test',

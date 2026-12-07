@@ -101,13 +101,13 @@ HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST=none|server_sealed
 - These settings affect **database storage only**. Wire payloads remain plaintext envelopes for plaintext accounts.
 - Connected Services v3 and plain Artifact storage keep canonical plain envelopes on the wire and seal their database representations when configured.
 - `none` stores the canonical plaintext representation directly in the database.
-- `server_sealed` uses server-owned material derived from `HANDY_MASTER_SECRET`. It reduces exposure of database files and backups that do not also contain that secret; it is not E2EE and does not protect against a compromised live server that has both.
+- `server_sealed` uses the active server storage keyring when configured, while legacy rows remain readable with `HANDY_MASTER_SECRET`. It reduces exposure of database files and backups that do not also contain the matching keys; it is not E2EE and does not protect against a compromised live server that has both.
 
 ### Backup, restore, and master-secret rotation
 
-Back up the database and the exact matching `HANDY_MASTER_SECRET` as one recovery set. For light flavor, also preserve the generated `handy-master-secret.txt` inside your light data directory (`HAPPIER_SERVER_LIGHT_DATA_DIR`). Restoring sealed database values with a different or missing secret leaves them unavailable.
+Back up the database, exact matching `HANDY_MASTER_SECRET`, storage keyring, and auth signing keyring as one recovery set. For light flavor, preserve `handy-master-secret.txt`, `server-storage-keyring.json`, and `server-auth-keyring.json` inside `HAPPIER_SERVER_LIGHT_DATA_DIR`. Restoring sealed database values with a different or missing storage key leaves them unavailable.
 
-The server currently has one active master-key tree and no built-in multi-key read or automatic re-seal rotation procedure. Do not replace `HANDY_MASTER_SECRET` in place — keep the existing secret through a restore, or first build and verify an old-key-to-new-key re-seal migration covering every server-sealed domain. Changing it directly can make settings, connected-service credentials, Artifacts, OAuth tokens, and other master-secret-derived auth material unusable.
+New server-sealed values carry the active storage key ID. The server reads listed previous keys and legacy ciphertext, but does not automatically re-seal every retained row. Keep previous storage keys until affected values have been re-sealed. New signed auth tokens carry the active `HAPPIER_SERVER_AUTH_KEYRING` key ID; listed previous signing keys verify existing tokens. Keep `HANDY_MASTER_SECRET` until legacy ciphertext and tokens have migrated. Replacing it directly can make settings, connected-service credentials, Artifacts, OAuth tokens, and legacy auth tokens unusable.
 
 After restoring from backup, verify both:
 
@@ -158,7 +158,7 @@ If you store plaintext session content on the server, treat it as sensitive appl
 - Encrypt disks and backups at rest.
 - Restrict database access and enable audit logging where possible.
 - Define retention and deletion policies appropriate for your organization.
-- Test backup restores together with the matching `HANDY_MASTER_SECRET` and storage keyring; do not count a database-only restore as complete when `server_sealed` is enabled.
+- Test backup restores together with the matching `HANDY_MASTER_SECRET` and both keyrings; do not count a database-only restore as complete when `server_sealed` is enabled.
 - Keep the existing master secret for auth and legacy sealed rows, and each previous storage key until its rows are re-sealed.
 
 ## When it goes wrong

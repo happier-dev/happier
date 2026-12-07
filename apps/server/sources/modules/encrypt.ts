@@ -1,7 +1,7 @@
 import { KeyTree, crypto } from 'privacy-kit';
+import { parseServerKeyring, type ServerKeyring } from './serverKeyring';
 
-type SealingKey = Readonly<{ id: string; secret: string }>;
-type SealingKeys = Readonly<{ active: SealingKey; previous: readonly SealingKey[] }>;
+type SealingKeys = ServerKeyring;
 
 const marker = new TextEncoder().encode('happier-sealed:v2:');
 const encoder = new TextEncoder();
@@ -11,25 +11,6 @@ let activeKey: Readonly<{ id: string; tree: KeyTree; prefix: Uint8Array<ArrayBuf
 let previousKeys = new Map<string, KeyTree>();
 
 export let symmetricEnvelopeOverheadBytes = KeyTree.symmetricEnvelopeOverheadBytes;
-
-function parseSealingKeys(value: unknown): SealingKeys {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid server sealing keyring');
-    const record = value as Record<string, unknown>;
-    const parseKey = (input: unknown): SealingKey => {
-        if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid server sealing key');
-        const key = input as Record<string, unknown>;
-        if (typeof key.id !== 'string' || !/^[A-Za-z0-9._-]+$/u.test(key.id)
-            || typeof key.secret !== 'string' || !key.secret.trim()) throw new Error('Invalid server sealing key');
-        return { id: key.id, secret: key.secret };
-    };
-    if (record.previous !== undefined && !Array.isArray(record.previous)) throw new Error('Invalid server sealing keyring');
-    const active = parseKey(record.active);
-    const previous = (record.previous ?? []).map(parseKey);
-    if (new Set([active.id, ...previous.map(key => key.id)]).size !== previous.length + 1) {
-        throw new Error('Duplicate server sealing key ID');
-    }
-    return { active, previous };
-}
 
 function prefixFor(id: string): Uint8Array<ArrayBuffer> {
     const idBytes = encoder.encode(id + ':');
@@ -55,7 +36,7 @@ export function readSealedKeyId(encrypted: Uint8Array<ArrayBuffer>): string | nu
 export async function initEncrypt(masterSecret = process.env.HANDY_MASTER_SECRET!, sealingKeys?: SealingKeys) {
     const raw = sealingKeys ?? (process.env.HAPPIER_SERVER_STORAGE_KEYRING
         ? JSON.parse(process.env.HAPPIER_SERVER_STORAGE_KEYRING) as unknown : undefined);
-    const configured = raw === undefined ? null : parseSealingKeys(raw);
+    const configured = raw === undefined ? null : parseServerKeyring(raw);
     if (configured && [configured.active, ...configured.previous].some(key => key.secret === masterSecret)) {
         throw new Error('Storage sealing key must differ from the signing secret');
     }

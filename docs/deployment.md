@@ -6054,7 +6054,10 @@ database locally; selecting the adapter does not turn it into an API/worker spli
 ## Environment variables
 **Required for the full Postgres/S3 recipe**
 - `DATABASE_URL`: Postgres connection string.
-- `HANDY_MASTER_SECRET`: master key for auth tokens and legacy server-side ciphertext.
+- `HANDY_MASTER_SECRET`: legacy auth-token signer and server-side ciphertext key; retain it while old tokens and rows remain.
+- `HAPPIER_SERVER_AUTH_KEYRING`: JSON object with `active: { id, secret }` and
+  optional `previous: [{ id, secret }]`, supplied from a secret manager for new
+  signed auth tokens. Keep previous keys while their tokens remain valid.
 - `HAPPIER_SERVER_STORAGE_KEYRING`: JSON object with `active: { id, secret }` and
   optional `previous: [{ id, secret }]`, supplied from a secret manager for new
   server-side sealed writes. Keep previous keys until their ciphertext is re-sealed.

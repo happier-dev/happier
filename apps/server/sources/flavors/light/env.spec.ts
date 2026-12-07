@@ -7,6 +7,7 @@ import {
   applyLightDefaultEnv,
   applyPackagedLightRuntimeSqliteDefaults,
   ensureHandyMasterSecret,
+  ensureAuthSigningKeyring,
   ensureStorageSealingKeyring,
   loadExistingHandyMasterSecret,
   resolveLightDataDir,
@@ -17,6 +18,24 @@ import {
 import { resolveLocalPrivateFilesDir } from "../../storage/privateFiles/privateFilesLocal";
 
 describe("light env helpers", () => {
+  it('persists an independent signing keyring for a light Home', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-auth-keyring-'));
+    try {
+      const first: NodeJS.ProcessEnv = { HANDY_MASTER_SECRET: 'master-secret' };
+      await ensureStorageSealingKeyring(first, { dataDir: dir });
+      await ensureAuthSigningKeyring(first, { dataDir: dir });
+      const signing = JSON.parse(first.HAPPIER_SERVER_AUTH_KEYRING!) as { active: { secret: string } };
+      const storage = JSON.parse(first.HAPPIER_SERVER_STORAGE_KEYRING!) as { active: { secret: string } };
+      expect(signing.active.secret).not.toBe(first.HANDY_MASTER_SECRET);
+      expect(signing.active.secret).not.toBe(storage.active.secret);
+      const second: NodeJS.ProcessEnv = { HANDY_MASTER_SECRET: 'master-secret' };
+      await ensureAuthSigningKeyring(second, { dataDir: dir });
+      expect(second.HAPPIER_SERVER_AUTH_KEYRING).toBe(first.HAPPIER_SERVER_AUTH_KEYRING);
+      expect((await stat(join(dir, 'server-auth-keyring.json'))).mode & 0o777).toBe(0o600);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
   it('persists a distinct storage sealing keyring for an existing light Home', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-storage-keyring-'));
     try {

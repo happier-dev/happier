@@ -1,5 +1,7 @@
 import { CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS, createAccountSignInInTx, readSignedAccountSignIn } from "./accountSignIns";
 import * as privacyKit from "privacy-kit";
+import { decodeProtectedHeader } from 'jose';
+import { parseServerKeyring } from '@/modules/serverKeyring';
 import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from "@prisma/client";
@@ -82,12 +84,13 @@ interface TokenGeneratorLike {
     new: (payload: Readonly<{
         user?: string;
         extras?: Readonly<Record<string, unknown>>;
+        expiresInSeconds?: number;
     }>) => Promise<string>;
     publicKey: Uint8Array | number[];
 }
 
 interface TokenVerifierLike {
-    verify: (token: string) => Promise<any>;
+    verify: (token: string, options?: Readonly<{ allowExpired?: boolean }>) => Promise<any>;
 }
 
 // Persistent tokens have no expiry. Retain this read-only compatibility window until an
@@ -589,14 +592,37 @@ class AuthModule {
     }
 
     private async createPersistentAuthTokens(masterSecret: string): Promise<AuthTokens> {
+        const signingKeys = process.env.HAPPIER_SERVER_AUTH_KEYRING
+            ? parseServerKeyring(JSON.parse(process.env.HAPPIER_SERVER_AUTH_KEYRING) as unknown)
+            : null;
+        const storageKeys = process.env.HAPPIER_SERVER_STORAGE_KEYRING
+            ? parseServerKeyring(JSON.parse(process.env.HAPPIER_SERVER_STORAGE_KEYRING) as unknown)
+            : null;
+        const storageSecrets = new Set([masterSecret, ...(storageKeys ? [storageKeys.active, ...storageKeys.previous].map(key => key.secret) : [])]);
+        if (signingKeys && [signingKeys.active, ...signingKeys.previous].some(key => storageSecrets.has(key.secret))) {
+            throw new Error('Auth signing key must differ from storage sealing keys');
+        }
         const generator = await privacyKit.createPersistentTokenGenerator({
             service: "handy",
-            seed: masterSecret,
+            seed: signingKeys?.active.secret ?? masterSecret,
+            ...(signingKeys ? { keyId: signingKeys.active.id } : {}),
         });
         const primaryVerifier = await privacyKit.createPersistentTokenVerifier({
             service: "handy",
             publicKey: Uint8Array.from(generator.publicKey),
         });
+        const previousVerifiers = new Map(await Promise.all((signingKeys?.previous ?? []).map(async key => {
+            const previousGenerator = await privacyKit.createPersistentTokenGenerator({ service: 'handy', seed: key.secret });
+            return [key.id, await privacyKit.createPersistentTokenVerifier({
+                service: 'handy', publicKey: Uint8Array.from(previousGenerator.publicKey),
+            })] as const;
+        })));
+        const legacyGenerator = signingKeys
+            ? await privacyKit.createPersistentTokenGenerator({ service: 'handy', seed: masterSecret })
+            : generator;
+        const legacyPrimaryVerifier = signingKeys
+            ? await privacyKit.createPersistentTokenVerifier({ service: 'handy', publicKey: Uint8Array.from(legacyGenerator.publicKey) })
+            : primaryVerifier;
 
         let legacyVerifierPromise: Promise<TokenVerifierLike | null> | null = null;
         const getLegacyVerifier = (): Promise<TokenVerifierLike | null> => {
@@ -634,11 +660,22 @@ class AuthModule {
         return {
             generator,
             verifier: {
-                verify: async (token: string) => {
-                    const verified = await primaryVerifier.verify(token);
+                verify: async (token: string, options?: Readonly<{ allowExpired?: boolean }>) => {
+                    let keyId: string | undefined;
+                    try {
+                        keyId = decodeProtectedHeader(token).kid;
+                    } catch {
+                        return null;
+                    }
+                    if (keyId !== undefined) {
+                        if (!signingKeys) return null;
+                        const verifier = keyId === signingKeys.active.id ? primaryVerifier : previousVerifiers.get(keyId);
+                        return verifier ? verifier.verify(token, options) : null;
+                    }
+                    const verified = await legacyPrimaryVerifier.verify(token, options);
                     if (verified !== null) return verified;
                     const legacyVerifier = await getLegacyVerifier();
-                    return legacyVerifier ? legacyVerifier.verify(token) : null;
+                    return legacyVerifier ? legacyVerifier.verify(token, options) : null;
                 },
             },
         };
