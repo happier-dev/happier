@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import axios from 'axios';
+import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 
 import type { ExpoPushReceipt } from 'expo-server-sdk';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -156,7 +157,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
     });
   });
 
-  it('keeps the public Home address separate from its private HTTP transport', async () => {
+  it('uses local HTTP transport and keeps both self-hosted Home addresses out of Expo', async () => {
     vi.mocked(axios.get)
       .mockResolvedValueOnce({ data: { tokens: [{ id: 'device', token: 'ExponentPushToken[bound-home]' }] } })
       .mockResolvedValueOnce({ data: { badgeCount: 0 } });
@@ -164,7 +165,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
     await sender.sendToAllDevicesAsync('Review', 'Open review', { topic: 'account_notice' });
     expect(vi.mocked(axios.get).mock.calls[0]?.[0]).toBe('http://127.0.0.1:43123/v1/push-tokens');
     expect(sendPushNotificationsAsyncSpy.mock.calls[0]?.[0]).toEqual([
-      expect.objectContaining({ categoryId: undefined, data: { topic: 'account_notice', serverUrl: 'https://home.example.test' } }),
+      expect.objectContaining({ categoryId: undefined, data: { topic: 'account_notice' } }),
     ]);
   });
 
@@ -208,7 +209,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
       .mockResolvedValueOnce({ data: { badgeCount: 0 } });
     expect(await dispatchActivityNotificationAsync(params)).toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
     expect(sendPushNotificationsAsyncSpy.mock.calls[0]?.[0]).toEqual([
-      expect.objectContaining({ to: 'ExponentPushToken[registered]', body: 'Digest ready' }),
+      expect.objectContaining({ to: 'ExponentPushToken[registered]', title: 'You have a new notification', body: '' }),
     ]);
     expect(await dispatchActivityNotificationAsync(params)).toEqual({ attemptedChannels: 0, deliveredChannels: 0 });
     expect(sendPushNotificationsAsyncSpy).toHaveBeenCalledTimes(1);
@@ -388,7 +389,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
     expect(message.body.endsWith('…')).toBe(true);
     expect(body.startsWith(message.body.slice(0, -1))).toBe(true);
     expect(message.body).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u);
-    expect(message.data).toEqual({ ...data, serverUrl: 'https://api.example.test' });
+    expect(message.data).toEqual(data);
     expect(message.categoryId).toBe(PUSH_NOTIFICATION_CATEGORY_IDS.permissionRequestV1);
     expect(message.channelId).toBe(PUSH_NOTIFICATION_ANDROID_CHANNEL_IDS.permissionRequestsV1);
   });
@@ -409,12 +410,14 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
 
   it('still sends to valid recipients when another device has oversized routing metadata', async () => {
     vi.mocked(axios.get).mockResolvedValue({ data: { tokens: [
-      { id: '1', token: 'ExponentPushToken[a]', clientServerUrl: 'https://api.example.test/' + 's'.repeat(5000) },
+      { id: '1', token: 'ExponentPushToken[a]', clientServerUrl: HAPPIER_CLOUD_ORIGIN },
       { id: '2', token: 'ExponentPushToken[b]', clientServerUrl: 'https://api.example.test' },
     ] } });
-    await new PushNotificationClient('t').sendToAllDevicesAsync('Title', 'Body', { sessionId: 's_1' });
+    // The common route fits. Adding the permitted Cloud origin takes it over the Expo budget.
+    const sessionId = 's'.repeat(3950);
+    await new PushNotificationClient('t').sendToAllDevicesAsync('Title', 'Body', { sessionId });
     expect(sendPushNotificationsAsyncSpy.mock.calls[0][0]).toEqual([
-      expect.objectContaining({ to: 'ExponentPushToken[b]', data: { sessionId: 's_1', serverUrl: 'https://api.example.test' } }),
+      expect.objectContaining({ to: 'ExponentPushToken[b]', data: { sessionId } }),
     ]);
     expect(logger.infoFile).toHaveBeenCalledWith('[PUSH] Notification exceeds outbound payload budget; routing data was preserved');
   });
@@ -459,11 +462,11 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
     }
   });
 
-  it('uses token-specific clientServerUrl when present', async () => {
+  it('includes only the token-specific Happier Cloud address and omits the private fallback', async () => {
     (axios as any).get.mockResolvedValue({
       data: {
         tokens: [
-          { id: '1', token: 'ExponentPushToken[a]', clientServerUrl: 'https://lan.example.test/' },
+          { id: '1', token: 'ExponentPushToken[a]', clientServerUrl: HAPPIER_CLOUD_ORIGIN + '/' },
           { id: '2', token: 'ExponentPushToken[b]' },
         ],
       },
@@ -477,8 +480,8 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
     expect(chunk).toHaveLength(2);
 
     const [first, second] = chunk as any[];
-    expect(first.data).toMatchObject({ serverUrl: 'https://lan.example.test' });
-    expect(second.data).toMatchObject({ serverUrl: 'http://localhost:3005' });
+    expect(first.data).toEqual({ sessionId: 's_1', serverUrl: HAPPIER_CLOUD_ORIGIN });
+    expect(second.data).toEqual({ sessionId: 's_1' });
   });
 
   it('sets categoryId for permission/user_action request pushes based on payload kind', async () => {

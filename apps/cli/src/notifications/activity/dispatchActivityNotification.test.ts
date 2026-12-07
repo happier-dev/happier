@@ -115,7 +115,8 @@ describe('dispatchActivityNotificationAsync', () => {
     expect(preparations).toBe(1);
     expect(sendToAllDevicesAsync).toHaveBeenCalledTimes(2);
     expect(sendToAllDevicesAsync).toHaveBeenCalledWith(expect.any(String), expect.any(String),
-      expect.objectContaining({ profileLabel: 'Research' }), expect.anything());
+      { topic: event.topic, sessionId: event.sessionId, serviceId: event.serviceId, profileId: event.profileId, status: event.status }, expect.anything());
+    expect(JSON.stringify(sendToAllDevicesAsync.mock.calls)).not.toContain('Research');
   });
 
   it('lists vault signing references without acquisition and acquires each selected reference once per notification', async () => {
@@ -385,7 +386,13 @@ describe('dispatchActivityNotificationAsync', () => {
   });
 
   it.each(['ready', 'follow_update'] as const)('records a quiet Important %s completion as zero attempted channels, not as an absent receipt', async topic => {
-    const context = createSessionNotificationContextFixture('quiet-receipt-source');
+    const ownerContext = createSessionNotificationContextFixture('quiet-receipt-source');
+    // Settled top-level owner completions intentionally push under Important.
+    // The admitted rule for a shared Session retains quiet completion instead.
+    const context = topic === 'ready' ? ownerContext : {
+      ...ownerContext,
+      effectiveAccess: { ...ownerContext.effectiveAccess!, level: 'view' as const },
+    };
     const event: ActivityNotificationEvent = topic === 'ready'
       ? { topic, sessionId: context.id, waitingForCommandLabel: 'PRIVATE_LABEL',
         committedLocalId: 'PRIVATE_AUTHORED_ID', committedSequence: 5 }
@@ -705,9 +712,11 @@ describe('dispatchActivityNotificationAsync', () => {
         return readAccountNoticeArtifactV1({ header: decodePlainArtifactStoredContent(wire.header), body: body.body })?.notice;
       })).toEqual([event('started'), event('recovered')]);
       expect(delivered[0]![2]).toMatchObject({ topic: 'resource_limit', machineId: notice.machineId,
-        nextSteps: ['review_processes', 'turn_on_guard'], machineVitals: { phase: 'started' } });
+        nextSteps: ['review_processes', 'turn_on_guard'], phase: 'started' });
       expect(delivered[1]![2]).toMatchObject({ notificationId: (delivered[0]![2] as { notificationId: string }).notificationId,
-        machineVitals: { phase: 'recovered' } });
+        phase: 'recovered' });
+      expect(delivered[0]![2]).not.toHaveProperty('machineVitals');
+      expect(delivered[1]![2]).not.toHaveProperty('machineVitals');
       expect(delivered[1]![3]).toMatchObject({ sound: null, priority: 'normal', androidSoundId: 'none' });
     } finally { post.mockRestore(); get.mockRestore(); }
   });
@@ -764,7 +773,7 @@ describe('dispatchActivityNotificationAsync', () => {
     expect(JSON.stringify(delivered)).not.toContain('private-');
   });
 
-  it('names the session, its idle time and its machine in an idle-stop warning, and keeps them out of the routing data', async () => {
+  it('keeps idle-stop warning details private while retaining the action route', async () => {
     const delivered: unknown[][] = [];
     const event = { topic: 'guard_stop_warning' as const, machineId: 'machine-1', sessionId: 'tidy-session', stopAt: 300_001,
       idleMs: 6_900_000, rule: 'idle_sessions' as const, sessionTitle: 'Tidy fixtures', machineName: 'leeroy-mbp' };
@@ -777,8 +786,11 @@ describe('dispatchActivityNotificationAsync', () => {
       nowMs: () => 1,
     };
     await expect(dispatchActivityNotification(input)).resolves.toMatchObject({ deliveredChannels: 1 });
-    expect(delivered[0]![0]).toBe('Stopping “Tidy fixtures” in 5 minutes');
-    expect(delivered[0]![1]).toBe('Idle for 1 h 55 min on leeroy-mbp. It finished its work and wakes on your next message.');
+    expect(delivered[0]![0]).toBe('Stopping a session in 5 minutes');
+    expect(delivered[0]![1]).toBe('');
+    expect(delivered[0]![2]).toMatchObject({ sessionId: event.sessionId, machineId: event.machineId, stopAt: event.stopAt });
+    expect(JSON.stringify(delivered)).not.toContain(event.sessionTitle);
+    expect(JSON.stringify(delivered)).not.toContain(event.machineName);
     expect(delivered[0]![2]).not.toHaveProperty('sessionTitle');
     expect(delivered[0]![2]).not.toHaveProperty('machineName');
   });
@@ -1097,7 +1109,7 @@ describe('dispatchActivityNotificationAsync', () => {
     expect((await read(true)).some((channel) => channel.value !== 'builtin:expo_push' && !channel.disabled)).toBe(true);
   });
 
-  it('restricts Notify me channels, applies previews and suppresses request replays', async () => {
+  it('restricts Notify me channels, hides previews by default and suppresses request replays', async () => {
     const sendToAllDevicesAsync = vi.fn(async () => { return true; });
     const settings = accountSettingsParse({ attentionDeliveryPolicyV1: { v: 1 }, notificationChannelsV1: [{
       id: 'notify-hook', kind: 'webhook', enabled: true, url: 'https://hooks.example.test/happier',
@@ -1110,14 +1122,16 @@ describe('dispatchActivityNotificationAsync', () => {
       channels: ['builtin:expo_push'],
     };
     expect(await dispatchActivityNotificationAsync(params)).toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
-    expect(sendToAllDevicesAsync).toHaveBeenCalledWith('Digest', 'Private summary', expect.objectContaining({ runId: 'run-1' }), expect.anything());
+    expect(sendToAllDevicesAsync).toHaveBeenCalledWith('You have a new notification', '', expect.objectContaining({ runId: 'run-1' }), expect.anything());
     expect(webhookRequests).toHaveLength(0);
     expect(await dispatchActivityNotificationAsync(params)).toEqual({ attemptedChannels: 0, deliveredChannels: 0 });
     expect(await dispatchActivityNotificationAsync({ ...params, channels: ['removed-channel'], event: { ...params.event, actionRequestId: 'removed-id' } }))
       .toEqual({ attemptedChannels: 0, deliveredChannels: 0 });
     expect(await dispatchActivityNotificationAsync({ ...params, channels: undefined, event: { ...params.event, actionRequestId: 'all-id' } }))
       .toEqual({ attemptedChannels: 2, deliveredChannels: 2 });
-    expect(webhookRequestBody(webhookRequests[0]).navigation).toEqual({ runId: 'run-1' });
+    const webhook = webhookRequestBody(webhookRequests[0]);
+    expect(webhook.navigation).toEqual({ runId: 'run-1' });
+    expect(JSON.stringify(webhook)).not.toContain('Private summary');
   });
 
   it('suppresses Notify me in quiet hours and never discloses previews under status-only policy', async () => {
@@ -1225,7 +1239,7 @@ describe('dispatchActivityNotificationAsync', () => {
       expect(await dispatchActivityNotificationAsync({ ...params, settings: accountSettingsParse({
         attentionDeliveryPolicyV1: { v: 1, channels: { [kind]: { enabled: true }, plugin: { enabled: false } } },
       }) })).toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
-      expect(sent).toEqual([expect.objectContaining({ body: 'Digest' })]);
+      expect(sent).toEqual([expect.objectContaining({ title: 'You have a new notification', body: '' })]);
     },
   );
   // `fetch` stays stubbed as a guard: webhook delivery must go through the
@@ -1310,25 +1324,30 @@ describe('dispatchActivityNotificationAsync', () => {
     })).toBe('connected_service_account_switch');
   });
 
-  it('keeps full permission details only in channels that include request text', async () => {
+  it('requires both an opt-in preview policy and permission request text for webhook details', async () => {
     const sendToAllDevicesAsync = vi.fn(async () => { return true; });
-    const settings = accountSettingsParse({ notificationChannelsV1: [true, false, undefined].map((include, index) => ({
-      v: 1, id: `hook-${index}`, kind: 'webhook', enabled: true,
-      url: 'https://hooks.example.test/happier', requestIncludeMessageText: include,
-      topics: { permissionRequest: true },
-    })) });
+    const settings = accountSettingsParse({
+      attentionDeliveryPolicyV1: { privacy: { surfaces: { webhook: 'include_preview' } } },
+      notificationChannelsV1: [true, false, undefined].map((include, index) => ({
+        v: 1, id: `hook-${index}`, kind: 'webhook', enabled: true,
+        url: 'https://hooks.example.test/happier', requestIncludeMessageText: include,
+        topics: { permissionRequest: true },
+      })),
+    });
     await dispatchActivityNotificationAsync({ fetchSessionNotificationContext, readAccountSessionDeliveryMutedScopes: async () => [], settings, webhookNetwork, expoPushSender: { sendToAllDevicesAsync }, event: {
       topic: 'permission_request', sessionId: 's1', requestId: 'p1', toolName: 'Bash',
       toolInput: { command: 'git diff -- apps/cli/src/main.ts', justification: 'Review the complete patch' },
     } });
     const payloads = webhookRequests.map((request) => JSON.parse(Buffer.from(request.body ?? new Uint8Array()).toString('utf8')));
     expect(payloads).toHaveLength(3);
+    expect(JSON.stringify(sendToAllDevicesAsync.mock.calls)).not.toContain('git diff');
+    expect(JSON.stringify(sendToAllDevicesAsync.mock.calls)).not.toContain('Review the complete patch');
     expect(payloads[0].content.body).toContain('git diff -- apps/cli/src/main.ts');
     expect(payloads[0].request.toolDetails).toContain('Review the complete patch');
     expect(payloads[1].content.body).not.toContain('git diff');
     expect(payloads[1].request.toolDetails).toBeNull();
-    expect(payloads[2].request.toolDetails).toContain('Review the complete patch');
-    expect(payloads[2].content.body).toContain('git diff -- apps/cli/src/main.ts');
+    expect(payloads[2].request.toolDetails).toBeNull();
+    expect(payloads[2].content.body).not.toContain('git diff');
   });
 
   it('falls back to the builtin expo push channel when explicit channels are missing', async () => {
@@ -1403,13 +1422,13 @@ describe('dispatchActivityNotificationAsync', () => {
     expect(result, JSON.stringify(vi.mocked(logger.debug).mock.calls)).toEqual({ attemptedChannels: sessionId ? 3 : 2, deliveredChannels: sessionId ? 3 : 2 });
     expect(sendToAllDevicesAsync.mock.calls[0]).toEqual([
       expect.stringContaining('reset credit used'),
-      expect.stringContaining('the selected account in the account pool'),
+      'Happier automatically used a reset credit.',
       expect.objectContaining({ recoveryReason: 'automatic_quota_reset', issueFingerprint: event.issueFingerprint, sessionId }),
       expect.any(Object),
     ]);
     expect(webhookRequestBody(webhookRequests[0])).toMatchObject({
       topic: 'connected_service_quota_recovered',
-      content: { body: expect.stringContaining('automatically used a reset credit') },
+      content: { body: 'Happier automatically used a reset credit.' },
     });
     expect(webhookRequestBody(webhookRequests[0]).session).toEqual(sessionId ? { sessionId, title: null } : undefined);
     if (sessionId) {
@@ -1420,7 +1439,7 @@ describe('dispatchActivityNotificationAsync', () => {
     expect(await dispatch()).toEqual({ attemptedChannels: 0, deliveredChannels: 0 });
   });
 
-  it('dispatches connected-service account switch notifications with structured quota context', async () => {
+  it('dispatches connected-service account switch notifications with routing identities and private quota context omitted', async () => {
     const sendToAllDevicesAsync = vi.fn(async () => { return true; });
 
     const result = await dispatchActivityNotificationAsync({ fetchSessionNotificationContext, readAccountSessionDeliveryMutedScopes: async () => [],
@@ -1450,33 +1469,18 @@ describe('dispatchActivityNotificationAsync', () => {
 
     expect(result).toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
     expect(sendToAllDevicesAsync).toHaveBeenCalledWith(
-      'Review branch',
-      expect.stringContaining('OpenAI'),
-      expect.objectContaining({
+      'Provider account switched',
+      'Happier switched provider accounts.',
+      {
+        topic: 'connected_service_account_switch',
         sessionId: 'session-switch',
         serviceId: 'openai-codex',
-        serviceDisplayName: 'OpenAI',
         groupId: 'main',
         fromProfileId: 'primary',
         toProfileId: 'backup',
-        fromProfileLabel: 'main@example.test',
-        toProfileLabel: 'backup@example.test',
-        fromUsagePercent: 100,
-        toUsagePercent: 20,
-        limitCategory: 'usage_limit',
-        retryAfterMs: 60_000,
-        quotaScope: 'account',
-        providerLimitId: 'weekly',
-        action: { kind: 'open_url', url: 'https://chatgpt.com/codex/settings/usage' },
-      }),
+      },
       expect.objectContaining({ sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' }),
     );
-    const firstSendCall = sendToAllDevicesAsync.mock.calls[0] as unknown[] | undefined;
-    const body = firstSendCall?.[1];
-    expect(body).toContain('provider reported');
-    expect(body).toContain('main@example.test');
-    expect(body).toContain('backup@example.test');
-    expect(body).not.toContain('openai-codex');
   });
 
   it('dispatches connected-service credential health notifications without raw provider details', async () => {
@@ -1487,46 +1491,59 @@ describe('dispatchActivityNotificationAsync', () => {
       _options?: unknown,
     ) => { return true; });
 
-    const result = await dispatchActivityNotificationAsync({ fetchSessionNotificationContext, readAccountSessionDeliveryMutedScopes: async () => [],
-      settings: accountSettingsParse({}),
+    const event = {
+      topic: 'connected_service_credential_health',
+      sessionId: 'session-credential',
+      sessionTitle: 'Investigate auth',
+      serviceId: 'openai-codex',
+      serviceDisplayName: 'OpenAI',
+      profileId: 'work',
+      profileLabel: 'work@example.test',
+      status: 'reconnect_required',
+      reason: JSON.stringify({
+        error: 'invalid_grant',
+        refresh_token: 'secret-refresh-token',
+        access_token: 'secret-access-token',
+        authorization: 'Bearer secret-authorization-token',
+      }),
+      providerStatus: 400,
+      providerErrorCode: [
+        "Cannot find module '/private/node_modules/provider-adapter.js'",
+        'Require stack:',
+        '/private/app/node_modules/@happier-dev/provider/index.js',
+        'OAuth error: invalid_grant',
+      ].join('\n'),
+      action: {
+        kind: 'open_url',
+        url: 'https://provider.example.test/reconnect?access_token=secret-url-token',
+      },
+    } satisfies ActivityNotificationEvent;
+    const dispatch = (settings: ReturnType<typeof accountSettingsParse>) => dispatchActivityNotificationAsync({
+      fetchSessionNotificationContext,
+      settings,
       expoPushSender: { sendToAllDevicesAsync },
-      event: {
-        topic: 'connected_service_credential_health',
-        sessionId: 'session-credential',
-        sessionTitle: 'Investigate auth',
-        serviceId: 'openai-codex',
-        serviceDisplayName: 'OpenAI',
-        profileId: 'work',
-        profileLabel: 'work@example.test',
-        status: 'reconnect_required',
-        reason: JSON.stringify({
-          error: 'invalid_grant',
-          refresh_token: 'secret-refresh-token',
-          access_token: 'secret-access-token',
-          authorization: 'Bearer secret-authorization-token',
-        }),
-        providerStatus: 400,
-        providerErrorCode: [
-          "Cannot find module '/private/node_modules/provider-adapter.js'",
-          'Require stack:',
-          '/private/app/node_modules/@happier-dev/provider/index.js',
-          'OAuth error: invalid_grant',
-        ].join('\n'),
-        action: {
-          kind: 'open_url',
-          url: 'https://provider.example.test/reconnect?access_token=secret-url-token',
-        },
-      } satisfies ActivityNotificationEvent,
+      event,
+      dedupeWindowMs: 0,
     });
-
-    expect(result).toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
-    expect(sendToAllDevicesAsync).toHaveBeenCalledTimes(1);
-    const [title, body, data] = sendToAllDevicesAsync.mock.calls[0] ?? [];
+    const routingData = {
+      topic: 'connected_service_credential_health',
+      sessionId: 'session-credential',
+      serviceId: 'openai-codex',
+      profileId: 'work',
+      status: 'reconnect_required',
+    };
+    await expect(dispatch(accountSettingsParse({}))).resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
+    expect(sendToAllDevicesAsync.mock.calls[0]?.slice(0, 3)).toEqual([
+      'Provider account needs reconnect',
+      'A provider account needs to be reconnected.',
+      routingData,
+    ]);
+    await expect(dispatch(accountSettingsParse({
+      attentionDeliveryPolicyV1: { privacy: { surfaces: { expo_push: 'include_preview' } } },
+    }))).resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
+    expect(sendToAllDevicesAsync).toHaveBeenCalledTimes(2);
+    const [title, body, data] = sendToAllDevicesAsync.mock.calls[1] ?? [];
     expect(title).toBe('Investigate auth');
-    expect(body).toContain('OpenAI');
-    expect(body).not.toContain('openai-codex');
-    expect(body).toContain('work@example.test');
-    expect(body).toContain('reconnect');
     expect(body).toContain('invalid_grant');
     const delivered = JSON.stringify({ body, data });
     expect(delivered).not.toContain('secret-refresh-token');
@@ -1535,14 +1552,10 @@ describe('dispatchActivityNotificationAsync', () => {
     expect(delivered).not.toContain('secret-url-token');
     expect(delivered).not.toContain('node_modules');
     expect(delivered).not.toContain('Require stack');
-    expect(data).toMatchObject({
-      topic: 'connected_service_credential_health',
-      sessionId: 'session-credential',
-      serviceId: 'openai-codex',
+    expect(data).toEqual({
+      ...routingData,
       serviceDisplayName: 'OpenAI',
-      profileId: 'work',
       profileLabel: 'work@example.test',
-      status: 'reconnect_required',
       reason: 'invalid_grant',
       providerStatus: 400,
       providerErrorCode: 'invalid_grant',
@@ -1715,16 +1728,18 @@ describe('dispatchActivityNotificationAsync', () => {
 
     expect(sendToAllDevicesAsync).toHaveBeenNthCalledWith(
       1,
-      expect.stringContaining('OpenAI'),
-      expect.stringContaining('OpenAI'),
-      expect.objectContaining({ topic: 'connected_service_quota_blocked', issueFingerprint: 'issue-1', serviceDisplayName: 'OpenAI' }),
+      'Provider quota blocked',
+      'Waiting for provider quota availability.',
+      { topic: 'connected_service_quota_blocked', issueFingerprint: 'issue-1', sessionId: 'session-quota',
+        serviceId: 'openai-codex', groupId: 'main', profileId: 'primary' },
       expect.objectContaining({ sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' }),
     );
     expect(sendToAllDevicesAsync).toHaveBeenNthCalledWith(
       2,
-      expect.stringContaining('OpenAI'),
-      expect.stringContaining('OpenAI'),
-      expect.objectContaining({ topic: 'connected_service_quota_recovered', issueFingerprint: 'issue-1', serviceDisplayName: 'OpenAI' }),
+      'Provider quota recovered',
+      'Provider quota is available again.',
+      { topic: 'connected_service_quota_recovered', issueFingerprint: 'issue-1', sessionId: 'session-quota',
+        serviceId: 'openai-codex', groupId: 'main', profileId: 'primary' },
       expect.objectContaining({ sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' }),
     );
   });
@@ -1995,7 +2010,9 @@ describe('dispatchActivityNotificationAsync', () => {
     async (previewBehavior) => {
       const sendToAllDevicesAsync = vi.fn(async (_title: string, _body: string, _data: Record<string, unknown>) => { return true; });
       const privateTitle = 'Private acquisition plan';
-      const privatePreview = 'Private release credentials review';
+      const privatePreview = 'Private release review';
+      const secret = 'fixture-secret-for-redaction';
+      const previewWithSecret = `${privatePreview} {"access_token":"${secret}"}`;
       const settings = accountSettingsParse({
         attentionDeliveryPolicyV1: {
           v: 1,
@@ -2006,6 +2023,9 @@ describe('dispatchActivityNotificationAsync', () => {
           },
         },
         notificationChannelsV1: [{
+          v: 1, id: 'privacy-push', kind: 'expo_push', enabled: true,
+          readyIncludeMessageText: true, requestIncludeMessageText: true,
+        }, {
           v: 1, id: 'privacy-hook', kind: 'webhook', enabled: true,
           url: 'https://hooks.example.test/happier',
           topics: { ready: true, permissionRequest: true, userActionRequest: true },
@@ -2015,10 +2035,10 @@ describe('dispatchActivityNotificationAsync', () => {
       const events: ActivityNotificationEvent[] = [
         { ...{ committedLocalId: 'ready-local-1', committedSequence: 42 },
           topic: 'ready', sessionId: 'privacy-session', sessionTitle: privateTitle,
-          waitingForCommandLabel: 'Agent', assistantPreviewText: privatePreview },
+          waitingForCommandLabel: 'Agent', assistantPreviewText: previewWithSecret },
         ...(['permission_request', 'user_action_request'] as const).map((topic) => ({
           topic, sessionId: 'privacy-session', sessionTitle: privateTitle,
-          requestId: `${topic}-privacy`, toolName: 'Bash', toolDetails: privatePreview,
+          requestId: `${topic}-privacy`, toolName: 'Bash', toolDetails: previewWithSecret,
         })),
       ];
       for (const event of events) {
@@ -2037,6 +2057,7 @@ describe('dispatchActivityNotificationAsync', () => {
         const serialized = JSON.stringify(output);
         expect(serialized.includes(privateTitle)).toBe(previewBehavior !== 'status_only');
         expect(serialized.includes(privatePreview)).toBe(previewBehavior === 'include_preview');
+        expect(serialized).not.toContain(secret);
       }
     },
   );
@@ -2127,8 +2148,8 @@ describe('dispatchActivityNotificationAsync', () => {
     });
 
     expect(sendToAllDevicesAsync).toHaveBeenCalledWith(
-      'Review branch',
-      'The branch is ready to review.',
+      'Session',
+      'Session is waiting for your command',
       { sessionId: 'session-silent' },
       expect.objectContaining({ sound: null, priority: 'high', androidSoundId: 'none' }),
     );
@@ -2196,10 +2217,10 @@ describe('dispatchActivityNotificationAsync', () => {
     });
 
     expect(sendToAllDevicesAsync).toHaveBeenCalledWith(
-      'Review branch',
-      expect.stringContaining('Bash'),
+      'Session session-',
+      'Agent asks for permission',
       expect.objectContaining({ sessionId: 'session-custom-sound', kind: 'permission' }),
-      expect.objectContaining({ sound: null, priority: 'high', androidSoundId: 'none' }),
+      expect.objectContaining({ sound: 'happier_urgent.wav', priority: 'high', androidSoundId: 'urgent' }),
     );
   });
 
@@ -2237,8 +2258,8 @@ describe('dispatchActivityNotificationAsync', () => {
 
     expect(result).toEqual({ attemptedChannels: 2, deliveredChannels: 2 });
     expect(sendToAllDevicesAsync).toHaveBeenCalledWith(
-      'Review branch',
-      'The branch is ready to review.',
+      'Session',
+      'Session is waiting for your command',
       { sessionId: 'session-live' },
       expect.objectContaining({ sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' }),
     );
@@ -2260,8 +2281,9 @@ describe('dispatchActivityNotificationAsync', () => {
         generatedAt: Date.parse('2026-05-04T12:00:00.000Z'),
         staleAt: Date.parse('2026-05-04T12:15:00.000Z'),
         sessionId: 'session-live',
-        title: 'Review branch',
-        previewText: 'The branch is ready to review.',
+        title: '',
+        titleKey: 'liveActivity.state',
+        previewText: null,
         attentionState: 'unread',
       },
     });
