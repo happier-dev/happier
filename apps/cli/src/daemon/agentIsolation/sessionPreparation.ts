@@ -9,6 +9,44 @@ import { selectHostRequesterExecutionIdentity, assertHostRequesterExecutionAdmis
   type HostRequesterExecutionIdentity, type HostRequesterExecutionIdentityInput, isHostAgentIsolationPolicyUnread,
   refuseIsolationNotReady } from './agentIsolationLaunchPolicy';
 
+/** Canonical isolation-readiness signal: resolves only when metadata is actually
+ * readable or when closed (daemon stop / terminal registration failure). No timer. */
+export function createMachineIsolationReadinessSignal<T>(input: Readonly<{
+  read(): T;
+  isUnread(snapshot: NoInfer<T>): boolean;
+}>): Readonly<{
+  awaitReadable(): Promise<void>;
+  notifyChanged(): void;
+  close(): void;
+}> {
+  let closed = false;
+  let pending: Readonly<{ promise: Promise<void>; resolve: () => void }> | null = null;
+  const release = () => {
+    if (!pending) return;
+    const current = pending;
+    pending = null;
+    current.resolve();
+  };
+  return {
+    awaitReadable() {
+      if (closed || !input.isUnread(input.read())) return Promise.resolve();
+      if (!pending) {
+        let resolve!: () => void;
+        const promise = new Promise<void>(done => { resolve = done; });
+        pending = { promise, resolve };
+      }
+      return pending.promise;
+    },
+    notifyChanged() {
+      if (pending && !input.isUnread(input.read())) release();
+    },
+    close() {
+      closed = true;
+      release();
+    },
+  };
+}
+
 /** No timer: the request's own cancellation bounds a wait on a readiness that may never come. */
 function untilSettledOrAborted(readable: Promise<void>, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.resolve();

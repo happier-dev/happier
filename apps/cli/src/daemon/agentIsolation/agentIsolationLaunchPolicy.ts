@@ -504,8 +504,8 @@ export type HostAgentIsolationLaunchContext = Readonly<{
     }>>;
     /** Failed native launch only: return the typed refusal when a visible retry is needed. */
     onNativeLaunchFailure?(): Promise<'agent_isolation_unavailable' | undefined>;
-    /** Daemon startup: resolves once the Machine's isolation policy is readable
-     * (Machine registration settled). Stays pending while registration fails. */
+    /** Daemon startup: resolves once the Machine's isolation policy metadata is
+     * actually readable (or when the daemon stops / registration terminally settles). */
     awaitReadable?(): Promise<void>;
     /** Identity custody also exists when the optional Machine policy/transport
      * port is absent. Absence is not a disabled or effective policy snapshot. */

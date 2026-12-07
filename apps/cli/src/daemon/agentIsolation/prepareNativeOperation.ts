@@ -7,8 +7,9 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { prepareRequesterOperationMaterial } from '@/daemon/connectedServices/purposeBindings/requesterOperationMaterial';
 import { resolveInstalledMachineEffectCli } from '@/machines/adminAccess/runElevatedEffect';
-import { assertHostRequesterExecutionAdmissionForHost, projectMemberNativeOperationSnapshot, resolveHostRequesterAgentPlacementForHost,
+import { assertHostRequesterExecutionAdmissionForHost, isHostAgentIsolationPolicyUnread, projectMemberNativeOperationSnapshot, refuseIsolationNotReady, resolveHostRequesterAgentPlacementForHost,
   type HostAgentIsolationLaunchContext, type HostAgentIsolationLaunchSnapshot, type HostRequesterExecutionIdentity } from './agentIsolationLaunchPolicy';
+import { readSettledMachineIsolationPolicy } from './sessionPreparation';
 import { readAgentIsolationNativeIdentity, type AgentIsolationMemberNativeIdentity } from './agentIsolationNativeIdentity';
 import { createAgentIsolationOperationContext } from './agentIsolationSessionContext';
 import { projectAgentIsolationOperationMaterial, type AgentLaunchMaterialization,
@@ -94,8 +95,21 @@ export async function prepareRequesterNativeOperation(input: PrepareRequesterNat
     || !machine || !homeServerIdentityId || selected.requester.machineId !== host.machineId
     || selected.requester.installationId !== host.installationId) throw unavailable();
   const requesterIdentity = { ...selected, homeServerIdentityId };
-  if (!input.preparedIdentity && input.allowMemberPreparation !== false) await machine.qualifyNativeReadiness?.({ requesterIdentity: selected, signal: input.signal });
-  const snapshot = input.preparedIdentity ? input.preparedIdentity.snapshot : machine.read();
+  let snapshot = input.preparedIdentity
+    ? input.preparedIdentity.snapshot
+    : await readSettledMachineIsolationPolicy({
+        read: () => machine.read(),
+        isUnread: isHostAgentIsolationPolicyUnread,
+        awaitReadable: machine.awaitReadable,
+        signal: input.signal,
+      });
+  if (!input.preparedIdentity && snapshot && isHostAgentIsolationPolicyUnread(snapshot)) {
+    refuseIsolationNotReady(snapshot.status, 'agent_isolation_unavailable', 'exec');
+  }
+  if (!input.preparedIdentity && input.allowMemberPreparation !== false && machine.qualifyNativeReadiness) {
+    await machine.qualifyNativeReadiness({ requesterIdentity: selected, signal: input.signal });
+    snapshot = machine.read();
+  }
   const placement = input.preparedIdentity?.kind ?? resolveHostRequesterAgentPlacementForHost({ identity: selected, snapshot });
   if (placement === 'daemon') throw unavailable();
   const operation = { machine, requesterIdentity, signal: input.signal,

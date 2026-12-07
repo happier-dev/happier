@@ -291,6 +291,8 @@ import type { DaemonPluginChangeOwner } from '@/plugins/daemon/changeService';
 import { createDaemonPluginRuntimeOwner, createDaemonPluginTransferRpcResolver } from '@/plugins/daemon/runtimeOwner';
 import { createDaemonMachineAdminAccessRoutes } from '@/machines/adminAccess/createDaemonMachineAdminAccessRoutes';
 import { createAgentIsolationNativeReadinessQualification } from './agentIsolation/agentIsolationReadiness';
+import { isHostAgentIsolationPolicyUnread } from './agentIsolation/agentIsolationLaunchPolicy';
+import { createMachineIsolationReadinessSignal } from './agentIsolation/sessionPreparation';
 import { createDaemonAgentIsolationEffects } from './agentIsolation/createDaemonAgentIsolationEffects';
 import { resolveAgentIsolationSharedLaunchCli } from './agentIsolation/memberCliRuntime';
 import { createDaemonPluginDevelopmentReviewApprovalPublisher } from '@/plugins/daemon/developmentReviewApproval';
@@ -2012,6 +2014,17 @@ export async function startDaemon(
       },
     });
     machineRpcRouteAttachments.attachMachineAgentIsolationRoutes(isolationEffects);
+    const readAgentIsolationSnapshot = () => {
+      const snapshot = apiMachineForSessions?.getAgentIsolationSnapshot()
+        ?? { enabled: true, status: { kind: 'unavailable' as const, code: 'metadata_unavailable' as const } };
+      const workspaceRoots = (readIsolationRoots() ?? []).map(root => root.path);
+      return { ...snapshot, workspaceRoots, daemonObservation: machineAdminAccessRoutes.observer.read() };
+    };
+    const agentIsolationReadiness = createMachineIsolationReadinessSignal({
+      read: readAgentIsolationSnapshot,
+      isUnread: isHostAgentIsolationPolicyUnread,
+    });
+    void resolvesWhenShutdownRequested.then(() => agentIsolationReadiness.close());
     const agentIsolation: import('./agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext = {
       managedHappierBinaryPath: resolveAgentIsolationSharedLaunchCli(isolationEffects),
       memberManagedHappierBinaryPath: isolationEffects.memberCliRuntime?.executable,
@@ -2028,15 +2041,10 @@ export async function startDaemon(
         if (!machine) throw new Error('agent_isolation_unavailable');
         return machine.prepareAgentIsolationMember(input);
       },
-      // Registration settles after assigning apiMachineForSessions or after it
-      // has stopped trying. A settled binding can still have unreadable content.
-      awaitReadable: () => machineProviderBindingSettled,
-      read() {
-        const snapshot = apiMachineForSessions?.getAgentIsolationSnapshot()
-          ?? { enabled: true, status: { kind: 'unavailable' as const, code: 'metadata_unavailable' as const } };
-        const workspaceRoots = (readIsolationRoots() ?? []).map(root => root.path);
-        return { ...snapshot, workspaceRoots, daemonObservation: machineAdminAccessRoutes.observer.read() };
-      },
+      // Resolves only when Machine metadata is actually readable (or when the
+      // daemon stops / registration terminally settles without a binding).
+      awaitReadable: agentIsolationReadiness.awaitReadable,
+      read: readAgentIsolationSnapshot,
     };
     const deploymentAccountHomeServerId = configuration.activeServerId;
     const acquireServiceExportForward: NonNullable<ApiMachineClientLifecycleDependencies['acquireServiceExportForward']> = async input => {
@@ -4033,6 +4041,8 @@ export async function startDaemon(
       credentials,
       onRegistrationSettled: () => {
         resolveMachineProviderBindingSettled();
+        if (!apiMachineForSessions) agentIsolationReadiness.close();
+        else agentIsolationReadiness.notifyChanged();
         if (homeTransportCancellation.signal.aborted) return;
         machineRegistrationSettled = true;
         if (connectedAccountExportRefreshPending) void refreshConnectedAccountExports();
@@ -4626,6 +4636,7 @@ export async function startDaemon(
           });
         },
         onMachineMetadataChanged: () => {
+          agentIsolationReadiness.notifyChanged();
           projectWorkerAdmission?.notifyChanged();
           void machineResourcesPolicy?.reload().catch(error => logger.debug('[DAEMON RUN] Resources policy refresh failed', error));
           void machineRoles?.reload().catch(error => logger.debug('[DAEMON RUN] Machine roles refresh failed', error));
@@ -5020,6 +5031,7 @@ export async function startDaemon(
             homeTransportReplacementPending = !attemptedApiMachine.requestServerTransportReconnect();
           }
           apiMachineForSessions = attemptedApiMachineForSessions;
+          agentIsolationReadiness.notifyChanged();
           machineRpcRouteAttachments.attachApiMachineForSessions(apiMachineForSessions);
           workspaceSyncRuntimeCustody.get()?.start();
           attemptedApiMachineForSessions?.registerDeploymentChildRoutes(daemonWorkSignal, managedMachinePolicyAdapter.snapshotAdmitted);
