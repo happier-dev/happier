@@ -868,8 +868,11 @@ and refuses publication when their tracked bytes differ. The shared Action help
 and aggregate catalogs stay in the broader report.
 
 The rolling verifier checks the newest committed tree independently for packages
-and for each app. It advances the freshness checkpoint as soon as the compiler
-returns a verdict. An incomplete HEAD run retains the last judged checkpoint.
+and for each app. One detached follower owns all scopes and a kick respects
+that process's live lock. A moving ref releases the superseded worker through
+its SSH custody pipe and the follower checks the latest HEAD. It checks HEAD
+again before advancing the freshness checkpoint. An incomplete HEAD run retains
+the last judged checkpoint.
 A partial package verdict keeps judging changed inputs and retries the remaining
 workspaces. If the worker stalls without returning rows, the verifier tries
 the next eligible worker.

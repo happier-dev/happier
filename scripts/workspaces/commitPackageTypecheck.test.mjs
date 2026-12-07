@@ -676,13 +676,20 @@ test('rolling CLI leaves controller replay available while retaining one verifie
     }, { lockPath: join(state, 'worktree.lock') });
   });
 
-  await t.test('a busy scope retains one owner and the other scopes run independently', async () => {
+  await t.test('a second rolling runner defers to a live legacy scope owner', async () => {
     await withWorkspaceBundleLock(() => {
       const result = run('--rolling');
-      assert.equal(result.status, 0, result.stdout + result.stderr);
-      assert.match(result.stderr, new RegExp(`did not start: .*rolling-packages\\.lock .*pid=${process.pid}\\b`, 'u'));
-      assert.match(result.stderr, /apps\/ui up to date/u);
+      assert.equal(result.status, 75, result.stdout + result.stderr);
+      assert.match(result.stderr, /a legacy rolling scope is still active/u);
     }, { lockPath: join(state, 'rolling-packages.lock') });
+  });
+
+  await t.test('a second rolling runner cannot enter after the first owns its singleton', async () => {
+    await withWorkspaceBundleLock(() => {
+      const result = run('--rolling');
+      assert.equal(result.status, 75, result.stdout + result.stderr);
+      assert.match(result.stderr, /rolling did not start/u);
+    }, { lockPath: join(state, 'rolling.lock') });
   });
 
   await t.test('an up-to-date verifier explains its successful exit', async () => {
@@ -1793,6 +1800,80 @@ if (project !== 'tsconfig.json') {
   return { repo, state, workerHome, bin, sha, treeId, write, git, source, admissionLog, script, result };
 }
 
+test('a live rolling follower releases superseded SSH work and judges the latest HEAD', { skip: process.platform === 'win32' }, async t => {
+  const { repo, state, bin, sha, treeId, write, git } = await exactTreeWorkerFixture(t, { verifyCompiler: false });
+  const ready = join(repo, '.git/old-worker-ready');
+  const scratch = join(repo, '.git/scratch');
+  await mkdir(scratch);
+  const outcome = join(repo, '.git/old-worker-outcome');
+  await write('bin/fixture-ssh', await readFile(join(bin, 'ssh')), 0o755);
+  await write('bin/ssh', `#!/usr/bin/env node
+const { spawnSync } = require('node:child_process');
+const { writeFileSync } = require('node:fs');
+const argv = process.argv.slice(2);
+const command = argv.at(-1);
+const tree = /--tree=([0-9a-f]{40})/.exec(command)?.[1];
+if (!command.includes('--worker-rows') || !tree) {
+  const run = spawnSync(${JSON.stringify(join(bin, 'fixture-ssh'))}, argv, { stdio: 'inherit' });
+  process.exit(run.status ?? 1);
+}
+const dirs = /--packages=([a-z0-9/,.-]+)/.exec(command)[1].split(',');
+const rows = { [tree]: Object.fromEntries(dirs.map(dir => [dir, []])) };
+const reply = () => console.log('HAPPIER_ROLLING_ROWS ' + JSON.stringify(rows));
+if (tree !== ${JSON.stringify(treeId)}) reply();
+else {
+  writeFileSync(${JSON.stringify(ready)}, '');
+  const fallback = setTimeout(() => {
+    writeFileSync(${JSON.stringify(outcome)}, 'finished');
+    process.stdin.destroy();
+    reply();
+  }, 3500);
+  process.stdin.resume();
+  process.stdin.on('end', () => {
+    clearTimeout(fallback);
+    writeFileSync(${JSON.stringify(outcome)}, 'released');
+    reply();
+  });
+}
+`, 0o755);
+  for (const scope of ['apps__server', 'apps__cli', 'apps__ui']) {
+    await writeFile(join(state, `rolling-head-${scope}`), sha + '\n');
+  }
+  const watched = watch(dirname(ready), { signal: AbortSignal.timeout(8000) });
+  const oldWorkerReady = (async () => {
+    for await (const event of watched) if (event.filename === 'old-worker-ready') return;
+  })();
+  const entry = fileURLToPath(new URL('./commitPackageTypecheck.mjs', import.meta.url));
+  const child = spawn(process.execPath, [entry, '--rolling'], {
+    cwd: repo, env: { ...process.env, GIT_SSH_VARIANT: 'ssh', PATH: `${bin}:${process.env.PATH}`,
+      HAPPIER_COMMIT_TYPECHECK_DIR: state, P03_COMMIT_TREE_WORK_DIR: scratch },
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  const done = once(child, 'close');
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  try {
+    await Promise.race([oldWorkerReady, done.then(() => assert.fail(stderr))]);
+    const marker = 'packages/leaf/src/index.ts';
+    for (const value of [2, 3]) {
+      await write(marker, `export const value = ${value};\n`);
+      git('add', '--', marker);
+      git('commit', '--quiet', '-m', `leaf ${value}`);
+    }
+    const latest = git('rev-parse', 'HEAD');
+    assert.equal((await done)[0], 0, stderr);
+    assert.equal((await readFile(outcome, 'utf8')), 'released', stderr);
+    const ledger = await readFile(join(state, 'verdicts.log'), 'utf8');
+    assert.doesNotMatch(ledger, new RegExp(`ROLLING-BASELINE scope=packages .*head=${sha}\\b`, 'u'));
+    for (const suffix of ['', '-apps__server', '-apps__cli', '-apps__ui']) {
+      assert.equal((await readFile(join(state, `rolling-head${suffix}`), 'utf8')).trim(), latest);
+    }
+  } finally {
+    await watched.return();
+    await done;
+  }
+});
+
 test('rolling changed tests judge committed source even when the dirty checkout passes', { skip: process.platform === 'win32' }, async t => {
   const { repo, state, bin, sha, write, git } = await exactTreeWorkerFixture(t, { verifyCompiler: false });
   const testPath = 'scripts/workspaces/changedAssertion.test.mjs';
@@ -2751,6 +2832,30 @@ test('kick leaves a busy HEAD follower in charge and wakes it again after releas
     assert.ok(detached.includes('--rolling-entry-loads'));
   } finally {
     spawn.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+
+test('kick recognizes a live rolling follower after its other scopes finish', async t => {
+  const { repo } = await workspace(t);
+  const state = join(repo, '.git/typecheck-state');
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+  const detached = [];
+  const spawned = t.mock.method(childProcess, 'spawn', (_program, args) => {
+    detached.push(args.at(-1));
+    return { unref() {} };
+  });
+  syncBuiltinESMExports();
+  try {
+    const path = join(state, 'rolling-packages.lock');
+    await withWorkspaceBundleLock(() => kickRollingHeadTypecheck({ repo, env }), { lockPath: path });
+    assert.ok(!detached.includes('--rolling'), JSON.stringify(detached));
+    await writeFile(path, JSON.stringify({ pid: 2147483647, createdAtMs: 1, updatedAtMs: 1 }));
+    kickRollingHeadTypecheck({ repo, env });
+    assert.ok(detached.includes('--rolling'), 'a dead owner must not suppress a kick');
+  } finally {
+    spawned.mock.restore();
     syncBuiltinESMExports();
   }
 });
