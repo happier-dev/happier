@@ -36,6 +36,7 @@ vi.mock('@/text', async () => {
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { ArtifactsBrowser } from './ArtifactsBrowserScreen';
+import { ArtifactCardPreview } from './ArtifactCardPreview';
 import * as artifactBrowserModel from './artifactBrowserModel';
 import { projectAccountStorageItems } from '@/components/storage/account/accountStorageModel';
 
@@ -74,6 +75,33 @@ const FOLDERS: PromptFoldersV1 = {
 };
 
 describe('ArtifactsBrowser single-pass classification contract', () => {
+  it('does no card rendering on a search that keeps the same cards and still updates changed content', async () => {
+    // Observe the real React.memo body without replacing its rendering logic.
+    const memo = ArtifactCardPreview as React.MemoExoticComponent<(props: React.ComponentProps<typeof ArtifactCardPreview>) => React.ReactNode>;
+    const renders = vi.spyOn(memo, 'type');
+    let artifacts = makeArtifacts(3);
+    const element = () => <InjectedAuthProvider credentials={null}><AppPaneProvider>
+      <ArtifactsBrowser artifacts={artifacts} folders={FOLDERS} loaded loadFailed={false} onRetry={() => {}} usage={null} />
+    </AppPaneProvider></InjectedAuthProvider>;
+    const screen = await renderScreen(element());
+    try {
+      await act(async () => invokeTestInstanceHandler(screen.findHostByTestId('artifacts:collection:stage'), 'onLayout', {
+        nativeEvent: { layout: { x: 0, y: 0, width: 1200, height: 800 } },
+      }));
+      expect(renders.mock.calls.length).toBeGreaterThan(0);
+      await screen.pressByTestIdAsync('artifacts:search:toggle');
+      renders.mockClear();
+      await act(async () => invokeTestInstanceHandler(screen.findHostByTestId('artifacts:search'), 'onChangeText', 'Document'));
+      expect(renders).toHaveBeenCalledTimes(0);
+      artifacts = [...artifacts];
+      await screen.update(element());
+      expect(renders).toHaveBeenCalledTimes(0);
+      artifacts = artifacts.map((row, index) => index === 0 ? { ...row, body: 'Changed card body' } : row);
+      await screen.update(element());
+      expect(screen.getTextContent()).toContain('Changed card body');
+      expect(renders).toHaveBeenCalledTimes(1);
+    } finally { await screen.unmount(); }
+  });
   it('classifies and organizes each artifact once on mount and zero times on search or sort changes', async () => {
     const N = 12;
     const artifacts = makeArtifacts(N);

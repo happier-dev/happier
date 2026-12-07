@@ -55,7 +55,6 @@ import {
     filterAndSortArtifactBrowserRows,
     opensInArtifactView,
     readArtifactCodeLanguage,
-    readArtifactPreview,
     readArtifactProvenance,
     resolveArtifactOpenRoute,
     type ArtifactBrowserKind,
@@ -756,7 +755,7 @@ function useBrowserAnatomy(presentation: 'grid' | 'list', sort: ArtifactBrowserS
         ...(phone && bySize ? {} : { age: (row: ArtifactBrowserRow) => formatShortRelativeTime(row.artifact.updatedAt) }),
         ...(presentation === 'grid' ? {
             preview: (row: ArtifactBrowserRow) => (
-                <ArtifactCardPreview preview={readArtifactPreview(row.artifact)} kind={row.kind} testID={`artifacts:row:${row.key}:previewBody`} />
+                <ArtifactCardPreview artifact={row.artifact} kind={row.kind} testID={`artifacts:row:${row.key}:previewBody`} />
             ),
         } : {}),
         accessibilityLabel: (row) => `${rowTitle(row)}, ${rowKindFact(row).label}`,

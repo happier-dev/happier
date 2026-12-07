@@ -1,5 +1,5 @@
 import { artifactMimeAllowsTextV1 } from '@happier-dev/protocol/artifacts/artifactWorkspaceFileV1';
-import { compareArtifactStoredSizeV1, type ArtifactListSortV1 } from '@happier-dev/protocol/artifacts/artifactListPageV1';
+import { compareArtifactStoredSizeV1, compareArtifactTitlesV1, type ArtifactListSortV1 } from '@happier-dev/protocol/artifacts/artifactListPageV1';
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { deriveArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifactExcerptV1';
 import { artifactKindIsTextDocumentV1, getArtifactKindPolicyV1, getArtifactUseTargetV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
@@ -473,7 +473,7 @@ export function filterAndSortArtifactBrowserRows<T extends ArtifactBrowserArtifa
         rows.push(row);
     }
     const byTitle = (a: ArtifactBrowserRow<T>, b: ArtifactBrowserRow<T>) =>
-        (a.artifact.title ?? '').localeCompare(b.artifact.title ?? '', undefined, { sensitivity: 'base' });
+        compareArtifactTitlesV1(a.artifact.title, b.artifact.title);
     rows.sort(filter.sort === 'title_asc' ? byTitle
         : filter.sort === 'size_desc' ? (a, b) => compareArtifactStoredSizeV1(
             a.artifact.storedSizeBytes, b.artifact.storedSizeBytes, a.artifact.title, b.artifact.title)
@@ -546,7 +546,7 @@ export function projectArtifactBrowserTreeFromClassifiedRows<T extends ArtifactB
         const parent = parentById.get(folder.id) ?? null;
         const siblings = children.get(parent) ?? []; siblings.push(folder); children.set(parent, siblings);
     }
-    for (const siblings of children.values()) siblings.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+    for (const siblings of children.values()) siblings.sort((a, b) => compareArtifactTitlesV1(a.name, b.name));
     const leaves = new Map<string | null, ArtifactBrowserRow<T>[]>();
     for (const row of rows) {
         const parent = row.folderId && folders.has(row.folderId) ? row.folderId : null;
