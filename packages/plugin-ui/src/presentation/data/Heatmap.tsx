@@ -202,6 +202,13 @@ export function HappierDataGrid(props: HeatmapProps & { variant: 'heatmap' | 'do
     characterWidth: 11 * HAPPIER_DATA_METRICS.averageCharacterEm });
   const monthLabels = resolveFittingRunLabels({ labels: props.columns.map((column) => column.label), stride,
     characterWidth: MONTH_LABEL_FONT_SIZE_PX * HAPPIER_DATA_METRICS.averageCharacterEm });
+  const axisLabelPlace = (index: number) => {
+    const center = (index + 0.5) * axisStride - gap / 2;
+    if (axisWidth !== null && axisStride > 0 && center + AXIS_LABEL_BOX_PX / 2 > axisWidth)
+      return { left: axisWidth - index * axisStride - AXIS_LABEL_BOX_PX, alignItems: 'flex-end' as const };
+    if (axisStride > 0 && center - AXIS_LABEL_BOX_PX / 2 < 0) return { left: -index * axisStride, alignItems: 'flex-start' as const };
+    return { left: '50%' as const, marginLeft: -AXIS_LABEL_BOX_PX / 2, alignItems: 'center' as const };
+  };
   const grid = <>
     {rowMajor ? props.rows.map((row) => <View key={row.id} style={{ flexDirection: 'row', gap: dots ? HAPPIER_GRID_ROW_LABEL_GAP_PX : 0, alignItems: 'center' }}>
       {dots ? <HappierText style={{ ...text.caption, width: rowLabelWidth, fontSize: 11, lineHeight: HAPPIER_GRID_AXIS_ROW_PX }} numberOfLines={1}>{row.label}</HappierText> : null}
@@ -215,7 +222,10 @@ export function HappierDataGrid(props: HeatmapProps & { variant: 'heatmap' | 'do
         {props.columns.map((column, index) => <View key={column.id} testID={props.testID ? `${props.testID}-axis-${column.id}` : undefined}
           style={{ flex: 1, minWidth: 0, height: HAPPIER_GRID_AXIS_ROW_PX }}>
           {column.label && visibleAxisLabels.has(index) ? <View pointerEvents="none"
-            style={{ position: 'absolute', left: '50%', width: AXIS_LABEL_BOX_PX, marginLeft: -AXIS_LABEL_BOX_PX / 2, alignItems: 'center' }}>
+            // A label is centred on its column; near either end of the axis its box stops at the grid's edge and the
+            // label reads inward from it. Centred there, the box hung past the card and scrolled a phone page sideways
+            // (reload 309, Punch at 390 px).
+            style={{ position: 'absolute', width: AXIS_LABEL_BOX_PX, ...axisLabelPlace(index) }}>
             <HappierText numberOfLines={1} style={{ ...text.caption, fontSize: 11, lineHeight: 14, textAlign: 'center' }}>{column.label}</HappierText>
           </View> : null}
         </View>)}
