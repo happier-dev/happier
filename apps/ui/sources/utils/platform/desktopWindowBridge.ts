@@ -25,12 +25,19 @@ export interface DesktopWindowChromePolicy {
     nativeTitleBarPersistenceError?: boolean;
 }
 
+type DesktopWindowChromePolicySnapshot = DesktopWindowChromePolicy & { readFailed?: true };
+
 export interface DesktopWindowState {
     isMaximized: boolean;
 }
 
 const DISABLED_DESKTOP_WINDOW_CHROME_POLICY: DesktopWindowChromePolicy = {
     strategy: 'none',
+};
+
+const FAILED_DESKTOP_WINDOW_CHROME_POLICY: DesktopWindowChromePolicySnapshot = {
+    strategy: 'none',
+    readFailed: true,
 };
 
 const DEFAULT_DESKTOP_WINDOW_STATE: DesktopWindowState = {
@@ -59,11 +66,36 @@ function normalizeDesktopWindowChromePolicy(value: unknown): DesktopWindowChrome
     };
 }
 
-const chromePolicyListeners = new Set<(policy: DesktopWindowChromePolicy) => void>();
+const chromePolicyListeners = new Set<(policy: DesktopWindowChromePolicySnapshot) => void>();
+let observedChromePolicy: DesktopWindowChromePolicySnapshot | null = null;
+let chromePolicyRead: Promise<DesktopWindowChromePolicySnapshot> | null = null;
 
-export function subscribeDesktopWindowChromePolicy(listener: (policy: DesktopWindowChromePolicy) => void): () => void {
+export function getDesktopWindowChromePolicySnapshot(enabled = true): DesktopWindowChromePolicySnapshot {
+    if (!enabled) return DISABLED_DESKTOP_WINDOW_CHROME_POLICY;
+    return observedChromePolicy ?? DISABLED_DESKTOP_WINDOW_CHROME_POLICY;
+}
+
+export function subscribeDesktopWindowChromePolicy(listener: (policy: DesktopWindowChromePolicySnapshot) => void): () => void {
     chromePolicyListeners.add(listener);
-    return () => { chromePolicyListeners.delete(listener); };
+    return () => {
+        chromePolicyListeners.delete(listener);
+        if (chromePolicyListeners.size === 0) {
+            observedChromePolicy = null;
+            chromePolicyRead = null;
+        }
+    };
+}
+
+function publishDesktopWindowChromePolicy(policy: DesktopWindowChromePolicySnapshot): void {
+    if (chromePolicyListeners.size === 0) return;
+    if (
+        observedChromePolicy?.strategy === policy.strategy
+        && observedChromePolicy.canSetNativeTitleBar === policy.canSetNativeTitleBar
+        && observedChromePolicy.nativeTitleBarPersistenceError === policy.nativeTitleBarPersistenceError
+        && observedChromePolicy.readFailed === policy.readFailed
+    ) return;
+    observedChromePolicy = policy;
+    for (const listener of chromePolicyListeners) listener(policy);
 }
 
 export function desktopWindowChromeUsesAppDragRegions(policy: DesktopWindowChromePolicy): boolean {
@@ -77,9 +109,9 @@ export async function setDesktopNativeTitleBar(useNativeTitleBar: boolean): Prom
     if (policy.canSetNativeTitleBar !== true) {
         throw new Error('Native title bar preference is unavailable');
     }
-    // The main webview is the only writer. Publish the native owner's effective policy,
-    // including a failed save, so settings, controls and drag regions agree immediately.
-    for (const listener of chromePolicyListeners) listener(policy);
+    // A read already in flight must not replace the policy returned by this write.
+    chromePolicyRead = null;
+    publishDesktopWindowChromePolicy(policy);
     return policy;
 }
 
@@ -95,19 +127,30 @@ function desktopWindowChromePolicySupportsControls(
     return policy.strategy !== 'none';
 }
 
-async function resolveDesktopWindowChromePolicy(): Promise<DesktopWindowChromePolicy> {
+export async function getDesktopWindowChromePolicy(): Promise<DesktopWindowChromePolicySnapshot> {
     if (!isTauriDesktop()) {
         return DISABLED_DESKTOP_WINDOW_CHROME_POLICY;
     }
 
-    try {
-        return normalizeDesktopWindowChromePolicy(
-            await invokeTauri<DesktopWindowChromePolicy>(DESKTOP_WINDOW_CHROME_POLICY_COMMAND),
-        );
-    } catch (error) {
-        console.warn('[desktopWindowBridge] Native command rejected', DESKTOP_WINDOW_CHROME_POLICY_COMMAND, error);
-        return DISABLED_DESKTOP_WINDOW_CHROME_POLICY;
+    if (observedChromePolicy && !observedChromePolicy.readFailed) {
+        return observedChromePolicy;
     }
+    if (chromePolicyRead) return chromePolicyRead;
+
+    const request = invokeTauri<unknown>(DESKTOP_WINDOW_CHROME_POLICY_COMMAND)
+        .then(normalizeDesktopWindowChromePolicy)
+        .catch((error: unknown) => {
+            console.warn('[desktopWindowBridge] Native command rejected', DESKTOP_WINDOW_CHROME_POLICY_COMMAND, error);
+            return FAILED_DESKTOP_WINDOW_CHROME_POLICY;
+        })
+        .then((policy) => {
+            if (chromePolicyRead !== request) return observedChromePolicy ?? policy;
+            chromePolicyRead = null;
+            publishDesktopWindowChromePolicy(policy);
+            return policy;
+        });
+    chromePolicyRead = request;
+    return request;
 }
 
 async function invokeDesktopWindowCommand(command: string): Promise<boolean> {
@@ -140,10 +183,6 @@ async function getDesktopWindowStateForPolicy(
     }
 }
 
-export async function getDesktopWindowChromePolicy(): Promise<DesktopWindowChromePolicy> {
-    return resolveDesktopWindowChromePolicy();
-}
-
 export async function minimizeDesktopWindow(): Promise<void> {
     await invokeDesktopWindowCommand(DESKTOP_WINDOW_MINIMIZE_COMMAND);
 }
@@ -161,13 +200,13 @@ export async function startDesktopWindowDragging(): Promise<void> {
 }
 
 export async function getDesktopWindowState(): Promise<DesktopWindowState> {
-    return getDesktopWindowStateForPolicy(await resolveDesktopWindowChromePolicy());
+    return getDesktopWindowStateForPolicy(await getDesktopWindowChromePolicy());
 }
 
 export async function listenDesktopWindowState(
     handler: (state: DesktopWindowState) => void,
 ): Promise<() => Promise<void>> {
-    const policy = await resolveDesktopWindowChromePolicy();
+    const policy = await getDesktopWindowChromePolicy();
     const initialState = await getDesktopWindowStateForPolicy(policy);
     handler(initialState);
 

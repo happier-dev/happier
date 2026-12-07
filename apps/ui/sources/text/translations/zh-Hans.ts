@@ -3829,6 +3829,7 @@ export const zhHans: TranslationStructure = {
 
   settingsDesktop: {
     nativeTitleBarTitle: '使用 Windows 标题栏',
+    windowControlsLoadFailed: '无法加载窗口控件设置。',
     nativeTitleBarSubtitle: '显示 Windows 标准窗口边框和控制按钮。',
     nativeTitleBarChangeFailed: '无法更改标题栏。请重试。',
     nativeTitleBarPersistenceFailed: '无法加载或保存标题栏偏好设置。请再次更改此设置以重试。',

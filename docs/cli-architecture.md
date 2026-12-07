@@ -1133,8 +1133,9 @@ Current development source keeps compact integrated window controls in the left 
 default on Windows and Linux; macOS keeps its native traffic lights. Windows users can opt into
 **Use Windows title bar** in desktop settings to show the standard Windows frame and controls.
 The native policy in `apps/ui/src-tauri/src/window_chrome.rs` owns both modes, and the UI derives
-its controls and setting state from that policy's returned result. Both modes keep the same
-close-to-tray behavior: closing the main window hides it, and the tray reopens it.
+its controls and setting state from one shared policy read. If the read fails, desktop settings
+offers **Retry** and shares the recovered policy with the controls and drag regions. Both modes
+keep the same close-to-tray behavior: closing the main window hides it, and the tray reopens it.
 
 The native preference owner, `window_chrome_preferences.rs`, stores the choice in the channel's
 AppConfig directory at `window-state/main-window-chrome.json`. It loads before main-window

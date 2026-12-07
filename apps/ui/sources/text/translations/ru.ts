@@ -3884,6 +3884,7 @@ export const ru: TranslationStructure = {
 
   settingsDesktop: {
     nativeTitleBarTitle: 'Использовать строку заголовка Windows',
+    windowControlsLoadFailed: 'Не удалось загрузить настройки управления окном.',
     nativeTitleBarSubtitle: 'Показывать стандартную рамку и кнопки управления окном Windows.',
     nativeTitleBarChangeFailed: 'Не удалось изменить строку заголовка. Попробуйте ещё раз.',
     nativeTitleBarPersistenceFailed: 'Не удалось загрузить или сохранить настройку строки заголовка. Измените её снова, чтобы повторить попытку.',

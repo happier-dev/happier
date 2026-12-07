@@ -4228,6 +4228,7 @@ localTailscale: {
 
   settingsDesktop: {
     nativeTitleBarTitle: 'Windows のタイトルバーを使用',
+    windowControlsLoadFailed: 'ウィンドウ操作の設定を読み込めませんでした。',
     nativeTitleBarSubtitle: 'Windows 標準のウィンドウ枠と操作ボタンを表示します。',
     nativeTitleBarChangeFailed: 'タイトルバーを変更できませんでした。もう一度お試しください。',
     nativeTitleBarPersistenceFailed: 'タイトルバーの設定を読み込むか保存することができませんでした。設定をもう一度変更して再試行してください。',
