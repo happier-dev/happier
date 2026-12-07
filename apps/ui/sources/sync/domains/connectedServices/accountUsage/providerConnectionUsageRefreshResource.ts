@@ -132,7 +132,8 @@ export function createProviderConnectionUsageRefreshResource(input: ResourceInpu
                             publish({ ...snapshot, pendingApproval: { artifactId, href: buildApprovalHref(artifactId, input.serverId) } });
                         } });
                     if (!current() || invocation.signal.aborted) return null;
-                    view = projectUsageRefresh(result, view, Boolean(input.connectedAccountSource));
+                    // Explicit Refresh confirms the displayed observation time even if the meters are unchanged.
+                    view = projectUsageRefresh(result, view, automatic && Boolean(input.connectedAccountSource));
                     return view;
                 } catch (error) {
                     if (!current() || invocation.signal.aborted) return null;

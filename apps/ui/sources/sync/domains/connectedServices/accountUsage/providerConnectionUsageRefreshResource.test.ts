@@ -47,7 +47,7 @@ async function setup() {
 }
 
 describe('Provider connection usage data resource', () => {
-    it('sends only the selected signed-in source and keeps ready data equal on a new observation', async () => {
+    it('advances the selected signed-in source date on manual refresh and reuses unchanged meters', async () => {
         const { serverId } = await account.restore({ waivedActions: ['providers.usage.refresh'] });
         const connectedAccountSource = {
             account: { service: { pluginId: 'test.machine', localId: 'identity' }, accountId: 'chosen' },
@@ -67,14 +67,29 @@ describe('Provider connection usage data resource', () => {
         const first = await resource.refresh();
         expect(requests()[0]?.payload).toEqual({ machineId: 'machine-a', connectedAccountSource });
         expect(first?.stateBySourceId.credits).toBe('loaded_data');
-        rpc.setResponse(method, { status: 'success', sources: [{ sourceId: 'credits', status: 'ok',
-            snapshot: { ...observation, observedAtMs: observation.observedAtMs + 1, fetchedAtMs: observation.fetchedAtMs + 1 } }] });
-        expect(await resource.refresh()).toBe(first);
+        const refreshedObservation = { ...observation, observedAtMs: now + 1, fetchedAtMs: now + 1 };
+        rpc.setResponse(method, { status: 'success', sources: [{ sourceId: 'credits', status: 'ok', snapshot: refreshedObservation }] });
+        resource.invalidate();
+        expect(await resource.refresh(true)).toBe(first);
         expect(requests()).toHaveLength(2);
-        rpc.setResponse(method, { status: 'success', sources: [{ sourceId: 'credits', status: 'ok',
-            snapshot: { ...observation, meters: [{ ...spend, used: 2 }] } }] });
-        expect((await resource.refresh())?.snapshotsBySourceId.credits?.meters[0]?.used).toBe(2);
+
+        const refreshed = await resource.refresh();
+        expect(refreshed?.snapshotsBySourceId.credits).toMatchObject({ observedAtMs: now + 1, fetchedAtMs: now + 1 });
+        expect(refreshed?.snapshotsBySourceId.credits?.meters).toBe(first?.snapshotsBySourceId.credits?.meters);
+        expect(resource.getSnapshot().view).toBe(refreshed);
         expect(requests()).toHaveLength(3);
+
+        rpc.setResponse(method, { status: 'success', sources: [{ sourceId: 'credits', status: 'error',
+            error: createProviderErrorV1('provider_endpoint_rate_limited') }] });
+        const failed = await resource.refresh();
+        expect(failed?.snapshotsBySourceId.credits).toBe(refreshed?.snapshotsBySourceId.credits);
+        expect(failed?.stateBySourceId.credits).toBe('error_last_known_good');
+        expect(requests()).toHaveLength(4);
+
+        rpc.setResponse(method, { status: 'success', sources: [{ sourceId: 'credits', status: 'ok',
+            snapshot: { ...refreshedObservation, observedAtMs: now + 2, fetchedAtMs: now + 2, meters: [{ ...spend, used: 2 }] } }] });
+        expect((await resource.refresh())?.snapshotsBySourceId.credits?.meters[0]?.used).toBe(2);
+        expect(requests()).toHaveLength(5);
         resource.dispose();
     });
 
