@@ -57,8 +57,8 @@ it.each(['focused', 'secondary'] as const)('refreshes only the mounted settings 
     const leaveA = repository.mount({ discussionId: 'discussion-a', projection: 'summary' });
     const leaveB = repository.mount({ discussionId: 'discussion-b', projection: 'summary' });
     const hooks = await renderHook(() => ({
-        a: useDiscussionSettings({ repository, discussionId: 'discussion-a', accountLifetime, enabled: true }),
-        b: useDiscussionSettings({ repository, discussionId: 'discussion-b', accountLifetime, enabled: true }),
+        a: useDiscussionSettings({ repository, discussionId: 'discussion-a', accountLifetime, enabled: true, demanded: true }),
+        b: useDiscussionSettings({ repository, discussionId: 'discussion-b', accountLifetime, enabled: true, demanded: true }),
     }));
     try {
         await vi.waitFor(() => expect(hooks.getCurrent().a.override).toEqual({ afterTurns: 3 }));

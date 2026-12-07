@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, answerDiscussionThreadForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { DiscussionSettingsSetRequestV1Schema, type DiscussionSettingsV1 } from '@happier-dev/protocol/discussions/settings';
@@ -32,7 +33,8 @@ it('reads and changes Discussion check-in settings through the captured Account 
     settings = { coordination: { autonomousCheckIn: { afterTurns: 9 } } };
     expect(await client.getSettings(discussionId)).toMatchObject({ kind: 'succeeded', value: { settings } });
     returnedDiscussionId = 'different-discussion';
-    expect(await client.getSettings(discussionId)).toEqual({ kind: 'failed', errorCode: 'discussion_not_found' });
+    expect(await client.getSettings(discussionId)).toMatchObject({ kind: 'failed', errorCode: 'discussion_not_found',
+        failureCause: { phase: 'discussion.settings.get', httpStatus: null } });
     expect(homes.requestsFor(path).every(request => request.serverId === serverId)).toBe(true);
 });
 
@@ -42,10 +44,14 @@ it('provides the demanded menu override and withdraws it on Account retirement, 
     const { useDiscussionSettings } = await import('@/components/discussions/useDiscussionSettings');
     const serverId = await homes.addHome({ name: 'Check-in menu', serverUrl: 'https://check-in-menu.test', accountId: 'alice', currentAccount: true });
     const scope = { serverId, accountId: 'alice' };
+    const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, conversations: { enabled: true } } } });
+    homes.answer(serverId, '/v1/features', { body: features });
+    homes.answer(serverId, '/v1/features/authenticated', { body: features });
     answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
     const client = createDiscussionClient({ scope, availability: 'available' });
-    expect((await client.create({ creationLocalId: 'settings-thread', messageLocalId: 'settings-root', title: 'Review',
-        content: { v: 1, parts: [{ t: 'text', text: 'Start here' }] } })).kind).toBe('succeeded');
+    const created = await client.create({ creationLocalId: 'settings-thread', messageLocalId: 'settings-root', title: 'Review',
+        content: { v: 1, parts: [{ t: 'text', text: 'Start here' }] } });
+    if (created.kind !== 'succeeded') throw new Error(JSON.stringify(created));
     const discussionId = 'committed-thread';
     const path = `/v1/discussions/${discussionId}/settings`;
     let settings: DiscussionSettingsV1 = {};
@@ -59,7 +65,7 @@ it('provides the demanded menu override and withdraws it on Account retirement, 
     await repository.refreshDiscussion(discussionId);
     const hook = await renderHook(() => {
         const bindings = useServerCredentialAccountScopeBindings([serverId]);
-        return useDiscussionSettings({ repository, discussionId, accountLifetime: bindings.get(serverId) ?? null, enabled: true });
+        return useDiscussionSettings({ repository, discussionId, accountLifetime: bindings.get(serverId) ?? null, enabled: true, demanded: true });
     });
     await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ status: 'ready', canManage: true }));
     expect(hook.getCurrent().override).toBeUndefined();
