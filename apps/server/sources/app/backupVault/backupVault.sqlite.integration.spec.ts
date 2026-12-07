@@ -8,6 +8,7 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { registerBackupVaultRoutes } from './routes';
+import { registerTermsAcceptanceRoutes } from '@/app/legal/termsAcceptanceRoutes';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { eraseExpiredBackupVaultForAccount, eraseExpiredBackupVaults, markBackupVaultAttached, markBackupVaultLapsedInTx } from './lifecycle';
 import { deliverDueBackupVaultLapseNotices } from './lapseNotices';
@@ -178,6 +179,7 @@ describe('Backup Vault B2 admission', () => {
         });
         const app = createAuthenticatedTestApp();
         registerBackupVaultRoutes(app, { env: process.env, fetchImpl });
+        registerTermsAcceptanceRoutes(app, process.env);
         try {
             const missingTerms = await app.inject({ method: 'POST', url: '/v1/account/backup-vault/credentials',
                 headers: { 'x-test-user-id': accountId }, payload: { requestedBytes: 5 * GB } });
@@ -191,9 +193,17 @@ describe('Backup Vault B2 admission', () => {
             expect(forged.statusCode).toBe(403);
             expect(await db.accountLegalAcceptance.count({ where: { accountId } })).toBe(0);
             expect(fetchImpl).not.toHaveBeenCalled();
-            const response = await app.inject({ method: 'POST', url: '/v1/account/backup-vault/credentials',
+            const inline = await app.inject({ method: 'POST', url: '/v1/account/backup-vault/credentials',
                 headers: { 'x-test-user-id': accountId }, payload: { requestedBytes: 5 * GB,
                     termsAcceptance: { version: '2026-12-06' } } });
+            expect(inline.statusCode).toBe(400);
+            expect(await db.accountLegalAcceptance.count({ where: { accountId } })).toBe(0);
+            const consent = await app.inject({ method: 'POST', url: '/v1/account/legal/terms-acceptance',
+                headers: { 'x-test-user-id': accountId },
+                payload: { context: 'backup_vault', termsAcceptance: { version: '2026-12-06' } } });
+            expect(consent.statusCode).toBe(200);
+            const response = await app.inject({ method: 'POST', url: '/v1/account/backup-vault/credentials',
+                headers: { 'x-test-user-id': accountId }, payload: { requestedBytes: 5 * GB } });
             expect(response.statusCode).toBe(200);
             expect(await db.accountLegalAcceptance.findMany({ where: { accountId } })).toEqual([
                 expect.objectContaining({ termsVersion: '2026-12-06', context: 'backup_vault', acceptedAt: expect.any(Date) }),
