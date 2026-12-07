@@ -2384,6 +2384,47 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
             });
         });
 
+        it('refuses signed-in link minting on a plain-mode deployment Link Artifact even when its plain header is rewritten to a shareable kind (ORCHTOP-SEC-BATCH-1207)', async () => {
+            const plainOwner = await db.account.create({
+                data: {
+                    publicKey: `pk-plain-f1-${crypto.randomUUID()}`,
+                    encryptionMode: 'plain',
+                    encryptionModeUpdatedAt: new Date(),
+                },
+            });
+            const artifactId = crypto.randomUUID();
+            const forgedHeader = encodePlainArtifactStoredContent({ title: 'Forged document' });
+            const forgedBody = encodePlainArtifactStoredContent({ body: 'forged markdown' });
+            await db.artifact.create({
+                data: {
+                    id: artifactId,
+                    accountId: plainOwner.id,
+                    kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
+                    header: new Uint8Array(privacyKit.decodeBase64(forgedHeader)),
+                    body: new Uint8Array(privacyKit.decodeBase64(forgedBody)),
+                    dataEncryptionKey: new Uint8Array(privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)),
+                    headerVersion: 1,
+                    bodyVersion: 1,
+                },
+            });
+
+            await withAuthenticatedTestApp(app => {
+                artifactsRoutes(app);
+                registerArtifactSignedInLinkRoutes(app);
+            }, async app => {
+                const lookupId = `forged-plain-link-${crypto.randomUUID()}`;
+                const mint = await app.inject({
+                    method: 'POST',
+                    url: '/v1/artifact-signed-in-links',
+                    headers: { 'x-test-user-id': plainOwner.id, ...protocolHeaders },
+                    payload: { artifactId, lookupId },
+                });
+                expect(mint.statusCode, mint.body).toBe(400);
+                expect(mint.json()).toMatchObject({ error: 'artifact_kind_not_shareable' });
+                expect(await db.artifactSignedInLink.count({ where: { artifactId } })).toBe(0);
+            });
+        });
+
         it('threads request credential context into Link grant set/remove under a restricted Team sign-in policy (F3)', async () => {
             const owner = await e2eeAccount();
             const guest = await e2eeAccount();

@@ -37,7 +37,7 @@ export async function writeArtifactSignedInLink(input: Readonly<{
         if (mode.status !== 'ready') return { ok: false, error: 'account_content_encryption_mismatch' } as const;
         const opened = openArtifactStoredContentPair({ ...artifact, artifactId: artifact.id, mode: mode.mode });
         if (!opened) return { ok: false, error: 'account_content_encryption_mismatch' } as const;
-        if (mode.mode === 'e2ee' && !getArtifactKindPolicyV1(decodeArtifactKindV1(artifact.kind).kindHint, 'signed_in').publicLinkAllowed) {
+        if (!getArtifactKindPolicyV1(decodeArtifactKindV1(artifact.kind).kindHint, 'signed_in').publicLinkAllowed) {
             return { ok: false, error: 'artifact_kind_not_shareable' } as const;
         }
         if (mode.mode === 'plain') {
