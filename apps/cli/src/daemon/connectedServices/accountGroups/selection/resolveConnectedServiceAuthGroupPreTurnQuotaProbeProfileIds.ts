@@ -3,6 +3,7 @@ import type {
   ConnectedServiceAuthGroupMemberRuntimeState,
   ConnectedServiceAuthGroupPolicyV1,
 } from './selectConnectedServiceAuthGroupCandidate';
+import { quotaSnapshotHasElapsedExhaustedAllowance } from './selectConnectedServiceAuthGroupCandidate';
 import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol';
 
 function normalizeProfileId(value: unknown): string | null {
@@ -21,6 +22,9 @@ function isQuotaSnapshotStale(input: Readonly<{
     && Number.isFinite(input.policy.probeIfSnapshotOlderThanMs)
     ? Math.max(0, Math.trunc(input.policy.probeIfSnapshotOlderThanMs))
     : input.quotaFreshnessMs;
+  // A snapshot that recorded exhaustion can be minutes old and still describe a window that has
+  // since reset; only a new reading can prove the account is usable again.
+  if (quotaSnapshotHasElapsedExhaustedAllowance(input.state?.quotaSnapshot, input.nowMs)) return true;
   return !isConnectedServiceQuotaObservationFresh({
     observedAtMs: capturedAtMs,
     nowMs: input.nowMs,

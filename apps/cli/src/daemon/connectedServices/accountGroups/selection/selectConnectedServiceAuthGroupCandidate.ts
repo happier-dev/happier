@@ -274,6 +274,24 @@ function isQuotaSnapshotWithinFreshnessWindow(
   });
 }
 
+function elapsedExhaustedMeters(
+  snapshot: ConnectedServiceAuthGroupQuotaSnapshot,
+  nowMs: number,
+) {
+  return (snapshot.meters ?? []).filter((meter) => (
+    (isQuotaMeter(meter) || isRateLimitMeter(meter)) && meterIsExhausted(meter)
+    && meter.resetAtMs !== null && meter.resetAtMs <= nowMs
+  ));
+}
+
+/** True when a recorded exhaustion has passed its reset time, so the snapshot no longer says anything about the account. */
+export function quotaSnapshotHasElapsedExhaustedAllowance(
+  snapshot: ConnectedServiceAuthGroupQuotaSnapshot | null | undefined,
+  nowMs: number,
+): boolean {
+  return snapshot ? elapsedExhaustedMeters(snapshot, nowMs).length > 0 : false;
+}
+
 /** An elapsed allowance is unknown, never positive recovery proof. No reset means
  * the observed exhaustion still applies; age alone cannot invent replenishment. */
 function ageElapsedExhaustedAllowances(
@@ -281,10 +299,7 @@ function ageElapsedExhaustedAllowances(
   nowMs: number,
 ): ConnectedServiceAuthGroupQuotaSnapshot | null {
   if (!snapshot) return null;
-  const expired = (snapshot.meters ?? []).filter((meter) => (
-    (isQuotaMeter(meter) || isRateLimitMeter(meter)) && meterIsExhausted(meter)
-    && meter.resetAtMs !== null && meter.resetAtMs <= nowMs
-  ));
+  const expired = elapsedExhaustedMeters(snapshot, nowMs);
   if (expired.length === 0) return snapshot;
   return { ...snapshot, exhausted: false, effectiveRemainingPercent: null,
     meters: snapshot.meters?.map((meter) => expired.includes(meter) ? { ...meter, remainingPct: null } : meter),
