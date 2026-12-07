@@ -9057,6 +9057,15 @@ describe('Channels connection lifecycle actions', () => {
 });
 
 describe('Channels offline Account-local binding policy', () => {
+  const machineRecoveryReason = 'Connect the selected machine to continue.';
+  const offlineMachinePresentation = {
+    renderIcon: () => null,
+    readMachineResourceRecovery: () => ({ description: machineRecoveryReason }),
+  } satisfies PluginUiPresentationHost;
+  const readOfflineMachineResource = async () => {
+    throw new Error('The offline Machine cannot read Resources');
+  };
+
   describe.each([
     { operation: 'connection', action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionUpdate },
     { operation: 'binding', action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingSetEnabled },
@@ -9154,25 +9163,21 @@ describe('Channels offline Account-local binding policy', () => {
   it.each([false, true])('explains unavailable linking and keeps Account conversations reachable (Resource method installed: %s)', async (resourceMethodInstalled) => {
     const account = createOfflineChannelStateFixture();
     const openedSurfaces: string[] = [];
-    const unavailableMessage = 'NLDW6-3-11-20 · f759 is unavailable for this operation.';
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'channels-offline-link', mountNonce: 'channels-offline-link' },
       authorPlugin: { id: 'happier.channels', version: '0.0.0' },
       surface: renderSurface,
-      surfaceContext: createChannelsPageSurfaceContext(),
+      surfaceContext: { ...createChannelsPageSurfaceContext(), machineExecutionReady: false },
       subPath: 'link',
-      adapter: createChannelsSemanticAdapter(account.dataClient),
+      adapter: createChannelsSemanticAdapter(account.dataClient, offlineMachinePresentation),
       handlers: {
-        ...(resourceMethodInstalled ? { readResource: async () => {
-          throw new PluginError({ code: 'unavailable', message: unavailableMessage, retryable: false,
-            diagnostics: [{ code: 'host_api_method_unavailable:readResource', severity: 'error' }] });
-        } } : {}),
+        ...(resourceMethodInstalled ? { readResource: readOfflineMachineResource } : {}),
         openSurface: ({ subPath }) => { openedSurfaces.push(subPath ?? ''); },
       },
     });
     try {
       await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-link-unavailable"]')).not.toBeNull());
-      if (resourceMethodInstalled) await expect(fixture.getByText(unavailableMessage)).resolves.toBeDefined();
+      if (resourceMethodInstalled) await expect(fixture.getByText(machineRecoveryReason)).resolves.toBeDefined();
       await fixture.press(await fixture.getByRole('button', { name: 'Show all conversations' }));
       expect(openedSurfaces).toEqual(['']);
       expect(account.collection.batches).toHaveLength(0);
@@ -9180,44 +9185,45 @@ describe('Channels offline Account-local binding policy', () => {
   });
 
   it('shows the Machine refusal on the empty Channels page in place of Connect a bot', async () => {
-    const reason = 'Add a machine to run this operation.';
+    const addMachine = vi.fn();
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'channels-offline-empty', mountNonce: 'channels-offline-empty' },
       authorPlugin: { id: 'happier.channels', version: '0.0.0' },
       surface: renderSurface,
-      surfaceContext: createChannelsPageSurfaceContext(),
-      adapter: createChannelsSemanticAdapter(emptyDataClient),
-      handlers: { readResource: async () => {
-        throw new PluginError({ code: 'unavailable', message: reason, retryable: false,
-          diagnostics: [{ code: 'host_api_method_unavailable:readResource', severity: 'error' }] });
-      } },
+      surfaceContext: { ...createChannelsPageSurfaceContext(), machineExecutionReady: false },
+      adapter: createChannelsSemanticAdapter(emptyDataClient, {
+        ...offlineMachinePresentation,
+        readMachineResourceRecovery: () => ({
+          description: machineRecoveryReason,
+          action: { label: 'Add a machine', onPress: addMachine },
+        }),
+      }),
+      handlers: { readResource: readOfflineMachineResource },
     });
     try {
       await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-page-no-bots"]')).not.toBeNull());
       expect(document.querySelector('[data-testid="channels-page-connect-bot"]')).toBeNull();
-      await expect(fixture.getByText(reason)).resolves.toBeDefined();
+      await expect(fixture.getByText(machineRecoveryReason)).resolves.toBeDefined();
+      await fixture.press(await fixture.getByRole('button', { name: 'Add a machine' }));
+      expect(addMachine).toHaveBeenCalledOnce();
     } finally { await fixture.dispose(); }
   });
 
   // Settings → Connections is where "Connect a bot" lands. Without its Machine the page keeps its identity and says
   // why no bot can be added here, instead of an empty list with no way forward (DESIGN-LAB-COMPARE-1129).
   it('names the page and explains why a bot cannot be added while the Machine is unavailable', async () => {
-    const unavailableMessage = 'NLDW6-3-11-20 · f759 is unavailable for this operation.';
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'channels-offline-connect', mountNonce: 'channels-offline-connect' },
       authorPlugin: { id: 'happier.channels', version: '0.0.0' },
       surface: renderSurface,
-      surfaceContext: createChannelsSurfaceContext(),
-      adapter: createChannelsSemanticAdapter(emptyDataClient),
-      handlers: { readResource: async () => {
-        throw new PluginError({ code: 'unavailable', message: unavailableMessage, retryable: false,
-          diagnostics: [{ code: 'host_api_method_unavailable:readResource', severity: 'error' }] });
-      } },
+      surfaceContext: { ...createChannelsSurfaceContext(), machineExecutionReady: false },
+      adapter: createChannelsSemanticAdapter(emptyDataClient, offlineMachinePresentation),
+      handlers: { readResource: readOfflineMachineResource },
     });
     try {
       await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-provider-setup-unavailable"]')).not.toBeNull());
       expect(document.querySelector('[data-testid="channels-settings-header"]')).not.toBeNull();
-      await expect(fixture.getByText(unavailableMessage)).resolves.toBeDefined();
+      await expect(fixture.getByText(machineRecoveryReason)).resolves.toBeDefined();
     } finally { await fixture.dispose(); }
   });
 
