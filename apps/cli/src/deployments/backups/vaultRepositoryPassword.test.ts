@@ -43,6 +43,12 @@ it('requires the recovery phrase on a new Machine when the Account Vault already
   const accountId = '91af2c4a-0fda-4a80-b770-1d42289634c0';
   const custody = createVaultRepositoryPasswordCustody({ homeDir: root, keyFile: join(root, 'device-local-key.json') });
   await expect(custody.readForRepository(accountId, true)).rejects.toThrow('backup_vault_recovery_required');
-  const password = await custody.readForRepository(accountId, false);
+  await expect(custody.readForRepository(accountId, false)).rejects.toThrow('backup_vault_recovery_confirmation_required');
+  const password = await custody.read(accountId);
+  await expect(custody.readForRepository(accountId, false)).rejects.toThrow('backup_vault_recovery_confirmation_required');
+  const phrase = await custody.exportRecovery(accountId);
+  await expect(custody.confirmRecovery(accountId, `${phrase}wrong`)).rejects.toThrow('backup_vault_recovery_invalid');
+  await custody.confirmRecovery(accountId, phrase);
+  expect(await custody.readForRepository(accountId, false)).toBe(password);
   expect(await custody.readForRepository(accountId, true)).toBe(password);
 });

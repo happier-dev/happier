@@ -15,7 +15,12 @@ export async function handleVaultRecoveryCommand(args: readonly string[], signal
   const custody = createVaultRepositoryPasswordCustody({ homeDir: configuration.happyHomeDir,
     keyFile: configuration.deviceLocalSecretKeyFile });
   if (args[0] === 'export') {
+    await custody.readOrCreate(accountId);
     console.log(await custody.exportRecovery(accountId));
+    console.log('Save this phrase securely. If you lose it, you lose access to your Vault backups.');
+    const confirmed = await promptSecretInput('Re-enter the Vault recovery phrase to confirm: ', { signal });
+    await custody.confirmRecovery(accountId, confirmed.trim());
+    console.log('Vault recovery phrase confirmed.');
     return;
   }
   const phrase = await promptSecretInput('Vault recovery phrase: ', { signal });

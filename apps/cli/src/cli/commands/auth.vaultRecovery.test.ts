@@ -26,11 +26,12 @@ it('exports and imports a Vault recovery phrase only through an explicit local c
       await writeCredentialsTokenOnly({ token });
       const custody = createVaultRepositoryPasswordCustody({ homeDir: configuration.happyHomeDir,
         keyFile: configuration.deviceLocalSecretKeyFile });
-      await custody.readOrCreate(accountId);
       const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      prompt.mockImplementationOnce(() => custody.exportRecovery(accountId));
       await handleAuthCommand(['vault-recovery', 'export']);
       const phrase = String(log.mock.calls[0]?.[0]);
       expect(phrase).toMatch(/^happier-vault-v1:/);
+      expect(await custody.readForRepository(accountId, false)).toMatch(/^[A-Za-z0-9_-]{43}$/);
       prompt.mockResolvedValue(phrase);
       await handleAuthCommand(['vault-recovery', 'import']);
       expect(await custody.exportRecovery(accountId)).toBe(phrase);
