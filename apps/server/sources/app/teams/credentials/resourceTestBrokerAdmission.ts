@@ -5,11 +5,8 @@ import { TeamCredentialResourceTestAdmissionResponseV1Schema, TeamCredentialReso
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 
 import type { Tx } from '@/storage/inTx';
-import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
-import { admitTeamCredentialBrokerMachineForResourceInTx } from './brokerPlacementResolver';
-import { resolveTeamCredentialResourceSourceInTx } from './resourceSourceResolver';
+import { projectTeamCredentialUsageSourceMemberKey } from './sourceResolution';
 import { admitTeamCredentialUsageInTx } from './teamCredentialUsageAdmission';
-import { authorizeTeamCredentialResourceTestActorInTx } from './resourceTest';
 
 type FailureCode = Extract<TeamCredentialResourceTestAdmissionResponseV1, { ok: false }>['reasonCode'];
 type ResourceTestFailure = Extract<TeamCredentialResourceTestAdmissionResponseV1, { ok: false }>;
@@ -25,9 +22,13 @@ function routeMatchesApplicationProtocol(routeKind: string, protocol: string): b
 }
 
 /**
- * Revalidates one signed, user-invoked resource test at the Home immediately
- * before upstream work. The test is a real brokered request, so generation is
- * admitted and counted exactly once without manufacturing a Session or API key.
+ * Admits one signed, user-invoked resource test at the Home immediately before
+ * upstream work. The Home-signed relay binding carries the actor, target broker
+ * and source the test route authorized at start, so this step checks only that
+ * signature, that the resource is still the authorized revision, enabled and
+ * held by the broker's Account, and the Team usage admission. The test is a real
+ * brokered request, so generation is admitted and counted exactly once without
+ * manufacturing a Session or API key.
  */
 export async function admitTeamCredentialResourceTestRequestInTx(
     tx: Tx,
@@ -41,8 +42,6 @@ export async function admitTeamCredentialResourceTestRequestInTx(
     const parsed = TeamCredentialResourceTestAdmissionV1Schema.safeParse(input.request);
     if (!parsed.success || parsed.data.binding.kind !== 'resource_test') return failure('invalid_request');
     const { binding, brokerMachineId, relayAuthorization, requestFacts } = parsed.data;
-    await acquireAccountChangePublicationLocksInTx(tx, [input.authenticatedBrokerAccountId, binding.actorAccountId],
-        { includeSingleAccount: true, intent: 'serializing' });
     const relay = verifyPeerTcpTunnelRelayAuthorizationV2({
         authorization: relayAuthorization,
         nowMs: input.observedAt.getTime(),
@@ -69,8 +68,6 @@ export async function admitTeamCredentialResourceTestRequestInTx(
             custodianAccountId: true,
             revision: true,
             enabled: true,
-            brokerMachineId: true,
-            brokerPoolId: true,
             sourceBindingJson: true,
         },
     });
@@ -79,39 +76,8 @@ export async function admitTeamCredentialResourceTestRequestInTx(
     if (!resource.enabled || resource.custodianAccountId !== input.authenticatedBrokerAccountId) {
         return failure('resource_forbidden');
     }
-
-    const actorAuthorization = await authorizeTeamCredentialResourceTestActorInTx(tx, {
-        teamId: resource.teamId,
-        actorAccountId: binding.actorAccountId,
-        custodianAccountId: resource.custodianAccountId,
-        authentication: {
-            authenticationAuthority: 'account_automation',
-            authenticationEvidence: binding.verifiedCredentialEvidence?.evidence,
-        },
-    });
-    if (!actorAuthorization.ok) return failure(
-        actorAuthorization.error === 'not_found_or_not_visible'
-            ? 'operation_not_current'
-            : 'resource_forbidden',
-    );
-
-    // The relay authorization already pins this exact target: the Home selected
-    // it for this test before minting the authorization, so Pool membership
-    // governs only future selections (11.03 §B3).
-    const broker = await admitTeamCredentialBrokerMachineForResourceInTx(tx, {
-        resource,
-        brokerMachineId,
-        selection: 'established',
-    });
-    if (!broker.ok) return failure(broker.error);
     const source = readTeamCredentialSourceBinding(resource.sourceBindingJson);
     if (!source.success || !pluginJsonValuesEqual(source.data, binding.source)) return failure('resource_unavailable');
-    const current = await resolveTeamCredentialResourceSourceInTx(tx, {
-        custodianAccountId: resource.custodianAccountId,
-        source: source.data,
-    });
-    if (current.status !== 'current') return failure('resource_unavailable');
-    if (current.authenticationFailure) return failure(current.authenticationFailure);
 
     const usage = await admitTeamCredentialUsageInTx(tx, {
         storageAccountId: binding.actorAccountId,
@@ -126,7 +92,7 @@ export async function admitTeamCredentialResourceTestRequestInTx(
             requestingAccountId: binding.actorAccountId,
             resourceId: resource.id,
             externalApiKeyId: null,
-            sourceCredentialId: current.usageSourceMemberKey,
+            sourceCredentialId: projectTeamCredentialUsageSourceMemberKey(source.data),
             workerMachineId: null,
             brokerMachineId,
             deliveryMode: 'brokered',
