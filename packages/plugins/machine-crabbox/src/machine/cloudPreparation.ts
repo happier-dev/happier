@@ -10,7 +10,7 @@ import { createManagedMachinePresetPreparationBuildInputV1Schema, defineMachineP
   projectMachineProvisionerActionFailure } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { CrabboxLaunchV1Schema, type CrabboxLaunchV1 } from './schemas.js';
 import { CRABBOX_COORDINATOR_PROVISIONER_ID, CRABBOX_PLUGIN_ID } from './constants.js';
-import { CrabboxCoordinatorClient } from './nativeClient.js';
+import { CrabboxCoordinatorClient, observeCrabboxCoordinatorLease, type CrabboxObservation } from './nativeClient.js';
 import type { prepareCrabboxConnection } from './connection.js';
 import { CrabboxDependencyUnavailable, crabboxLeaseId } from './provider.js';
 import { createCrabboxNativeStateExecution } from './nativeExecution.js';
@@ -132,29 +132,35 @@ export function createCrabboxCloudPreparation(context: PluginInvocationContext,
     const raw = await request(checkpointPath(op));
     return raw === undefined ? undefined : checkpoint(raw, op, imageId);
   }
-  async function sourceState(op: Operation): Promise<'absent' | 'present' | 'ended'> {
+  async function observeSource(op: Operation): Promise<{ kind: 'absent' } | { kind: 'ended' } | { kind: 'present'; observation?: CrabboxObservation }> {
     const raw = await request('/v1/leases/' + op.leaseId);
-    if (raw === undefined) return 'absent';
-    const source = defineProtocolObject({ lease: sourceSchema }, open).parse(raw).lease;
-    if (source.id !== op.leaseId || source.provider !== op.launch.backendId || source.org !== op.launch.namespace) throw failure('native_checkpoint_identity_mismatch');
-    if (source.state === 'released' && (op.launch.backendId === 'aws' || op.launch.backendId === 'gcp')) {
-      if ((await coordinator.inspect({ backendId: op.launch.backendId, transport: 'coordinator', namespace: op.launch.namespace, leaseId: op.leaseId }, context.signal)).cleanup === 'confirmed') return 'ended';
+    if (raw === undefined) return { kind: 'absent' };
+    const leasePayload = defineProtocolObject({ lease: sourceSchema }, open).parse(raw).lease;
+    if (leasePayload.id !== op.leaseId || leasePayload.provider !== op.launch.backendId || leasePayload.org !== op.launch.namespace) throw failure('native_checkpoint_identity_mismatch');
+    if (op.launch.backendId === 'aws' || op.launch.backendId === 'gcp') {
+      const resource = { backendId: op.launch.backendId, transport: 'coordinator' as const, namespace: op.launch.namespace, leaseId: op.leaseId };
+      const observation = observeCrabboxCoordinatorLease(resource, (raw as { lease?: unknown }).lease);
+      if (leasePayload.state === 'released' && observation?.cleanup === 'confirmed') return { kind: 'ended' };
+      return { kind: 'present', ...(observation ? { observation } : {}) };
     }
-    return 'present';
+    return { kind: 'present' };
+  }
+  async function sourceState(op: Operation): Promise<'absent' | 'present' | 'ended'> {
+    return (await observeSource(op)).kind;
   }
   async function retire(op: Operation, removeState = false) {
-    const source = await sourceState(op);
-    if (source === 'absent') return !await stateExists(op);
-    if (source === 'ended') { if (removeState) await rm(stateRoot(op), { recursive: true, force: true }); return true; }
+    const source = await observeSource(op);
+    if (source.kind === 'absent') return !await stateExists(op);
+    if (source.kind === 'ended') { if (removeState) await rm(stateRoot(op), { recursive: true, force: true }); return true; }
     if (op.launch.backendId !== 'aws' && op.launch.backendId !== 'gcp') throw failure('crabbox_preparation_not_supported');
     // Reuse the canonical native lease cleanup classifier, including pending
     // and physical cleanup facts; release acceptance alone is not proof.
-    const observed = await coordinator.destroy({ backendId: op.launch.backendId, transport: 'coordinator', namespace: op.launch.namespace, leaseId: op.leaseId }, context.signal);
+    const observed = await coordinator.destroy({ backendId: op.launch.backendId, transport: 'coordinator', namespace: op.launch.namespace, leaseId: op.leaseId }, context.signal, source.observation);
     if (observed.cleanup !== 'confirmed') return false;
     if (removeState) await rm(stateRoot(op), { recursive: true, force: true });
     return true;
   }
-  async function classify(value: ProtocolSchemaOutput<typeof checkpointSchema>, op: Operation): Promise<InspectResult> {
+  async function classify(value: ProtocolSchemaOutput<typeof checkpointSchema>, op: Operation, options?: Readonly<{ sourceRetired?: boolean }>): Promise<InspectResult> {
     op = { ...op, coordinatorScope };
     if (!supported(op.launch)) throw failure('crabbox_preparation_not_supported');
     if (value.state === 'deleted') {
@@ -178,10 +184,19 @@ export function createCrabboxCloudPreparation(context: PluginInvocationContext,
     const imageState = image.state.toLowerCase();
     if (imageState === 'failed' || imageState === 'invalid') return { kind: 'failed', code: 'native_checkpoint_image_failed', nativeOperationRef: reference(op) };
     if (!['available', 'ready', 'succeeded', 'completed'].includes(imageState)) return { kind: 'pending', nativeOperationRef: reference(op) };
-    if (await sourceState(op) !== 'ended') return { kind: 'pending', nativeOperationRef: reference(op) };
+    if (!options?.sourceRetired && await sourceState(op) !== 'ended') return { kind: 'pending', nativeOperationRef: reference(op) };
     const artifact: Artifact = { ...op, coordinatorScope, imageId: value.image.id,
       launch: { ...op.launch, nativeImageId: value.image.id, nativeCheckpointId: op.checkpointId } };
     return { kind: 'ready', artifact: reference(artifact) };
+  }
+  async function inspectWithoutCheckpoint(op: Operation): Promise<InspectResult> {
+    const source = await sourceState(op);
+    if (source === 'present') return unknown({ ...op, coordinatorScope }, 'native_build_source_retained');
+    if (source === 'ended') return await stateExists(op)
+      ? unknown({ ...op, coordinatorScope }, 'native_builder_unconfirmed') : { kind: 'absent' };
+    // Native warmup may still be acquiring before the first coordinator
+    // lease observation. Its owned state keeps this operation recoverable.
+    return await stateExists(op) ? unknown(op, 'native_builder_unconfirmed') : { kind: 'absent' };
   }
   async function inspect(raw: OperationInput): Promise<InspectResult> {
     const op = operation(raw);
@@ -189,13 +204,7 @@ export function createCrabboxCloudPreparation(context: PluginInvocationContext,
       checkLaunch(op);
       const value = await readCheckpoint(op, raw.imageId);
       if (value) return await classify(value, op);
-      const source = await sourceState(op);
-      if (source === 'present') return unknown({ ...op, coordinatorScope }, 'native_build_source_retained');
-      if (source === 'ended') return await stateExists(op)
-        ? unknown({ ...op, coordinatorScope }, 'native_builder_unconfirmed') : { kind: 'absent' };
-      // Native warmup may still be acquiring before the first coordinator
-      // lease observation. Its owned state keeps this operation recoverable.
-      return await stateExists(op) ? unknown(op, 'native_builder_unconfirmed') : { kind: 'absent' };
+      return await inspectWithoutCheckpoint(op);
     } catch (error) { return caught(error, op); }
   }
   async function build(id: string, input: BuildInput): Promise<BuildResult> {
@@ -206,7 +215,7 @@ export function createCrabboxCloudPreparation(context: PluginInvocationContext,
       checkLaunch(op);
       const existing = await readCheckpoint(op);
       if (existing) return await finishBuild(existing, op);
-      const retained = await inspect(op);
+      const retained = await inspectWithoutCheckpoint(op);
       if (retained.kind === 'failed') return unknown(op, retained.code);
       if (retained.kind !== 'absent') return retained;
       const script = buildScript(definition);
@@ -237,8 +246,8 @@ export function createCrabboxCloudPreparation(context: PluginInvocationContext,
     // Native publication proves the independent AMI backing snapshots exist;
     // GCP publication follows its completed machine-image operation. Source
     // retirement can proceed while the owned image is still becoming usable.
-    if (value.state === 'ready' && value.image) await retire(op);
-    const observed = await classify(value, op);
+    const sourceRetired = value.state === 'ready' && value.image ? await retire(op) : false;
+    const observed = await classify(value, op, { sourceRetired });
     return observed.kind === 'failed' || observed.kind === 'absent' ? unknown(op) : observed;
   }
   async function destroy(raw: OperationInput): Promise<DestroyResult> {

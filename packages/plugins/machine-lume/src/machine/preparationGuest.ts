@@ -41,11 +41,22 @@ export function createLumePreparationBuildExecutor(input: Readonly<{
       if (!/^\/tmp\/happier-build\.[A-Za-z0-9]+$/u.test(stage)) throw new PluginError({ code: 'lume_preparation_guest_failed' });
       let cleaned = false;
       try {
-        for (const file of build.cli.files) {
+        const parents = [...new Set(build.cli.files.map(file => {
           const destination = `${stage}/${file.path}`;
-          const parent = destination.slice(0, destination.lastIndexOf('/'));
-          await run(`umask 077; mkdir -p -- ${quote(parent)} && cat > ${quote(destination)}`, Buffer.from(file.contentsBase64, 'base64'));
+          return destination.slice(0, destination.lastIndexOf('/'));
+        }))];
+        if (parents.length) {
+          await run(`umask 077; mkdir -p -- ${parents.map(quote).join(' ')}`);
         }
+        const uploadConcurrency = Math.min(6, build.cli.files.length);
+        let nextFile = 0;
+        await Promise.all(Array.from({ length: uploadConcurrency }, async () => {
+          while (nextFile < build.cli.files.length) {
+            const file = build.cli.files[nextFile++]!;
+            const destination = `${stage}/${file.path}`;
+            await run(`umask 077; cat > ${quote(destination)}`, Buffer.from(file.contentsBase64, 'base64'));
+          }
+        }));
         await run(buildMachineProvisionerPreparationInstallScript({ cli: build.cli, stageDirectory: stage, setupScript: build.setupScript }));
         // macOS launchd's sshd-keygen-wrapper regenerates missing host keys on
         // each clone's first connection. This must be the base's final SSH

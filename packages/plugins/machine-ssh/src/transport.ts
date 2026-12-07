@@ -54,9 +54,22 @@ function resolveOpenSshTool(context: PluginInvocationContext, toolId: 'scp' | ty
     return context.services.exec.systemTools.resolve({ toolId, purpose: 'Access the admitted SSH Remote Host', signal: context.signal });
 }
 
-async function runOpenSshInvocation(context: PluginInvocationContext, toolId: 'scp' | typeof SSH_CLIENT_TOOL_ID,
+function withInvocationSshAndTool<T>(
+    context: PluginInvocationContext,
+    toolId: 'scp' | typeof SSH_CLIENT_TOOL_ID,
+    effect: (connection: Connection, executable: Awaited<ReturnType<typeof resolveOpenSshTool>>['executable']) => Promise<T>,
+) {
+    const toolPromise = resolveOpenSshTool(context, toolId);
+    // Avoid unhandled rejections if credential materialization fails before toolPromise is awaited.
+    toolPromise.catch(() => {});
+    return withInvocationSsh(context, async connection => {
+        const { executable } = await toolPromise;
+        return effect(connection, executable);
+    });
+}
+
+function runOpenSshExecutable(context: PluginInvocationContext, executable: Awaited<ReturnType<typeof resolveOpenSshTool>>['executable'],
     invocation: ReturnType<typeof buildOpenSshCommand>, input?: Readonly<{ stdin?: Uint8Array; timeoutMs?: number }>) {
-    const { executable } = await resolveOpenSshTool(context, toolId);
     return context.services.exec.run({
         executable, args: invocation.args, env: invocationEnv(invocation.env), ...input,
     }, { signal: context.signal });
@@ -66,33 +79,30 @@ export function runSshExec(value: ReturnType<typeof ROLE_SCHEMAS.execInput.parse
     const [shell, flag, command] = value.argv;
     const probing = shell === 'sh' && flag === '-c' && command === MANAGED_NATIVE_GUEST_PLATFORM_COMMAND && value.argv.length === 3;
     const stdin = value.inputBase64 === undefined ? undefined : Buffer.from(value.inputBase64, 'base64');
-    return withInvocationSsh(context, async connection => {
+    return withInvocationSshAndTool(context, SSH_CLIENT_TOOL_ID, async (connection, executable) => {
         const result = !probing && context.services.exec.spawn
-            ? await (async () => {
-                const { executable } = await resolveOpenSshTool(context, SSH_CLIENT_TOOL_ID);
-                return runMachineProvisionerPosixCommandWithEofLifetime({
-                    spawn: context.services.exec.spawn,
-                    requestForArgv: wrappedArgv => {
-                        const invocation = buildOpenSshCommand({
-                            ...connection, sshBin: 'ssh', tty: false, remoteCommand: [wrappedArgv.map(quote).join(' ')],
-                        });
-                        return { executable, args: invocation.args, env: invocationEnv(invocation.env) };
-                    },
-                    argv: value.argv,
-                    stdin,
-                    timeoutMs: value.timeoutMs,
-                    signal: context.signal,
-                    allowSudoKillFallback: false,
-                    cancelledMessage: 'SSH command execution was cancelled',
-                });
-            })()
+            ? await runMachineProvisionerPosixCommandWithEofLifetime({
+                spawn: context.services.exec.spawn,
+                requestForArgv: wrappedArgv => {
+                    const invocation = buildOpenSshCommand({
+                        ...connection, sshBin: 'ssh', tty: false, remoteCommand: [wrappedArgv.map(quote).join(' ')],
+                    });
+                    return { executable, args: invocation.args, env: invocationEnv(invocation.env) };
+                },
+                argv: value.argv,
+                stdin,
+                timeoutMs: value.timeoutMs,
+                signal: context.signal,
+                allowSudoKillFallback: false,
+                cancelledMessage: 'SSH command execution was cancelled',
+            })
             : await (async () => {
                 const remote = value.argv.map(quote).join(' ');
                 // Windows OpenSSH's default command interpreter expands %OS% even when sh is absent.
                 const invocation = buildOpenSshCommand({
                     ...connection, sshBin: 'ssh', tty: false, remoteCommand: [probing ? `echo %OS% && ${remote}` : remote],
                 });
-                return runOpenSshInvocation(context, SSH_CLIENT_TOOL_ID, invocation, {
+                return runOpenSshExecutable(context, executable, invocation, {
                     ...(stdin === undefined ? {} : { stdin }),
                     ...(value.timeoutMs == null ? {} : { timeoutMs: value.timeoutMs }),
                 });
@@ -123,9 +133,9 @@ export async function inspectSsh(_value: ReturnType<typeof ROLE_SCHEMAS.resource
         billing: binding.billing, reason: 'provider_unavailable',
     });
     try {
-        return await withInvocationSsh(context, async connection => {
+        return await withInvocationSshAndTool(context, SSH_CLIENT_TOOL_ID, async (connection, executable) => {
             const invocation = buildOpenSshCommand({ ...connection, sshBin: 'ssh', tty: false, remoteCommand: ['echo ok'] });
-            const { termination } = await runOpenSshInvocation(context, SSH_CLIENT_TOOL_ID, invocation, { timeoutMs: SSH_INSPECT_TIMEOUT_MS });
+            const { termination } = await runOpenSshExecutable(context, executable, invocation, { timeoutMs: SSH_INSPECT_TIMEOUT_MS });
             context.signal.throwIfAborted();
             if (termination.requestedBy.kind === 'none' && termination.observed.kind === 'exit' && termination.observed.exitCode === 0) {
                 return { observedAt: context.invokedAtMs, availability: 'present', power: 'running', storage: 'unknown', billing: binding.billing };
@@ -138,33 +148,43 @@ export async function inspectSsh(_value: ReturnType<typeof ROLE_SCHEMAS.resource
     }
 }
 
-export function putSshFile(value: ReturnType<typeof ROLE_SCHEMAS.putFileInput.parse>, context: PluginInvocationContext) {
+export async function putSshFile(value: ReturnType<typeof ROLE_SCHEMAS.putFileInput.parse>, context: PluginInvocationContext) {
     if (!value.guestPath.startsWith('/') || value.guestPath.includes('\0')) return { kind: 'refused' as const, code: 'invalid_request' };
-    return withInvocationSsh(context, async connection => {
-        const directory = await createHappierTempDir({ purpose: 'ssh-workspace-transfer' });
-        try {
-            const localPath = join(directory, 'upload');
-            const mode = value.mode ?? 0o600;
-            await writeFile(localPath, Buffer.from(value.bytesBase64, 'base64'), { mode: 0o600 });
-            await chmod(localPath, mode);
-            const invocation = buildOpenScpCommand({ ...connection, scpBin: 'scp', direction: 'upload', localPath,
-                remotePath: value.guestPath, preserveAttributes: true, recursive: false });
-            const { termination } = await runOpenSshInvocation(context, 'scp', invocation);
-            context.signal.throwIfAborted();
-            if (termination.requestedBy.kind === 'none' && termination.observed.kind === 'exit' && termination.observed.exitCode === 0) {
-                return { kind: 'confirmed' as const };
+    let directory: string | undefined;
+    const stagedPromise = (async () => {
+        directory = await createHappierTempDir({ purpose: 'ssh-workspace-transfer' });
+        const localPath = join(directory, 'upload');
+        const mode = value.mode ?? 0o600;
+        await writeFile(localPath, Buffer.from(value.bytesBase64, 'base64'), { mode: 0o600 });
+        await chmod(localPath, mode);
+        return localPath;
+    })();
+    stagedPromise.catch(() => {});
+    try {
+        return await withInvocationSshAndTool(context, 'scp', async (connection, executable) => {
+            try {
+                const localPath = await stagedPromise;
+                const invocation = buildOpenScpCommand({ ...connection, scpBin: 'scp', direction: 'upload', localPath,
+                    remotePath: value.guestPath, preserveAttributes: true, recursive: false });
+                const { termination } = await runOpenSshExecutable(context, executable, invocation);
+                context.signal.throwIfAborted();
+                if (termination.requestedBy.kind === 'none' && termination.observed.kind === 'exit' && termination.observed.exitCode === 0) {
+                    return { kind: 'confirmed' as const };
+                }
+                return { kind: 'unknown' as const, code: 'provider_unavailable' };
+            } catch {
+                context.signal.throwIfAborted();
+                return { kind: 'unknown' as const, code: 'provider_unavailable' };
             }
-            return { kind: 'unknown' as const, code: 'provider_unavailable' };
-        } catch {
-            context.signal.throwIfAborted();
-            return { kind: 'unknown' as const, code: 'provider_unavailable' };
-        } finally { await removeHappierTempDirAsync(directory); }
-    });
+        });
+    } finally {
+        await stagedPromise.catch(() => {});
+        if (directory) await removeHappierTempDirAsync(directory);
+    }
 }
 
 export function streamSsh(value: ReturnType<typeof ROLE_SCHEMAS.streamInput.parse>, context: PluginInvocationContext): Promise<MachineProvisionerNativeStreamResultV1> {
-    return withInvocationSsh(context, async connection => {
-        const { executable } = await resolveOpenSshTool(context, SSH_CLIENT_TOOL_ID);
+    return withInvocationSshAndTool(context, SSH_CLIENT_TOOL_ID, async (connection, executable) => {
         const invocation = buildOpenSshCommand({ ...connection, sshBin: 'ssh', tty: false, remoteCommand: [value.argv.map(quote).join(' ')] });
         const channel = await context.services.exec.spawn({ executable, args: invocation.args, env: invocationEnv(invocation.env) }, {
             signal: context.signal, outputDelivery: 'invocation',

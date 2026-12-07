@@ -33,8 +33,10 @@ export function createCuaLocalSpace(native: CuaNativeClient) {
     // The one Space inspection. Native `sandbox info` reports a null image for VM
     // Spaces; only the registry row names the image the Space was created from.
     async function inspectSpace(resource: SpaceResource, signal?: AbortSignal) {
-        const inspected = await sandbox.inspect(resource, signal);
-        const registry = await readCuaSpaceRegistryEntry(native, resource.spaceId, signal, 'local');
+        const [inspected, registry] = await Promise.all([
+            sandbox.inspect(resource, signal),
+            readCuaSpaceRegistryEntry(native, resource.spaceId, signal, 'local'),
+        ]);
         if (inspected.existence === 'absent' && registry.presence !== 'absent') {
             return { ...inspected, existence: 'unknown' as const, resource, registry: registry.presence };
         }

@@ -182,9 +182,8 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
       timeoutMs: plan === 'hobby' ? 2_700_000 : 86_400_000 };
   }
   async function check(): Promise<MachineProvisionerCheckResultV1> {
-    const project = await checkProject();
+    const [project, qualification] = await Promise.all([checkProject(), limits()]);
     if (!project.available) return project;
-    const qualification = await limits();
     // Current credential-brokering transformations include Hobby:
     // https://vercel.com/kb/guide/vercel-sandbox-vs-e2b (2026-10-28).
     return { ...project, nativeCredentialDelivery: qualification.kind === 'available'
@@ -195,13 +194,15 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
     const launch = VercelLaunchSchema.safeParse(inputLaunch);
     const operation = VercelOperationSchema.safeParse({ kind: 'acquire', name: 'happier-' + managedId, managedId, ...scope });
     if (!launch.success || !operation.success || operation.data.kind !== 'acquire') return { kind: 'rejected', code: 'invalid_request' };
-    const cap = await limits();
+    const [cap, before] = await Promise.all([
+      limits(),
+      http(namedPath(operation.data.name), 'GET', undefined, namedParams),
+    ]);
     signal?.throwIfAborted();
     if (cap.kind !== 'available') return { kind: 'rejected',
       code: cap.code === 'credential_unavailable' ? 'credential_unavailable' : 'provider_unavailable',
       ...(cap.nativeCause ? { nativeCause: cap.nativeCause } : {}) };
     if (launch.data.vcpus > cap.vcpus || launch.data.timeoutMs > cap.timeoutMs) return { kind: 'rejected', code: 'invalid_request' };
-    const before = await http(namedPath(operation.data.name), 'GET', undefined, namedParams);
     // An existing name, even one carrying our tag, is never acquisition authority.
     if (before.kind !== 'absent') return pending(operation.data);
     signal?.throwIfAborted();
@@ -274,7 +275,8 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
     }
     return result.value;
   }
-  async function execute(native: Native, argv: readonly string[], input?: Uint8Array, timeoutMs?: number | null) {
+  async function execute(native: Native, argv: readonly string[], input?: Uint8Array, timeoutMs?: number | null,
+    options?: Readonly<{ captureLogs?: boolean }>) {
     if (!argv.length) fail('invalid_request');
     const started = await http(sessionPath(native.session.id) + '/cmd', 'POST', { command: argv[0], args: argv.slice(1),
       wait: false, attachStdin: input !== undefined, ...(timeoutMs == null ? {} : { timeout: timeoutMs }) });
@@ -305,6 +307,9 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
     const result = commandResponse.safeParse(finished.value);
     if (!result.success || result.data.command.id !== command.id || result.data.command.sessionId !== native.session.id
       || result.data.command.exitCode === null) fail('vercel_command_unconfirmed');
+    if (options?.captureLogs === false) {
+      return { exitCode: result.data.command.exitCode, stdout: '', stderr: '' };
+    }
     const logs = await http(path + '/logs', 'GET', undefined, {}, false, true);
     if (logs.kind !== 'ok') fail(logs.kind === 'absent' ? 'vercel_logs_unavailable' : logs.code, logs.nativeCause);
     if (!Array.isArray(logs.value)) fail('vercel_logs_unavailable');
@@ -316,10 +321,10 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
     }
     return { exitCode: result.data.command.exitCode, stdout, stderr };
   }
-  async function put(native: Native, path: string, bytes: Uint8Array, mode = 0o600) {
+  async function put(native: Native, path: string, bytes: Uint8Array, mode = 0o600, options?: Readonly<{ captureLogs?: boolean }>) {
     if (!path.startsWith('/') || path.includes('\0') || !Number.isInteger(mode) || mode < 0 || mode > 0o777) fail('invalid_request');
     const command = 'umask 077; cat > ' + quote(path) + ' && chmod ' + mode.toString(8) + ' ' + quote(path);
-    const result = await execute(native, ['sh', '-c', command], bytes);
+    const result = await execute(native, ['sh', '-c', command], bytes, undefined, options);
     if (result.exitCode !== 0) fail('vercel_file_unconfirmed');
   }
   async function bootstrap(_resource: VercelResource): Promise<MachineProvisionerBootstrapCarrierV1> {
@@ -333,7 +338,7 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
       const home = environment.HAPPIER_HOME_DIR;
       if (!home.startsWith('/')) fail('invalid_request');
       const script = buildMachineProvisionerDaemonStartScript(environment, detachedDaemonStartArgv);
-      const start = await execute(native, ['sh', '-c', script], undefined, parsed.timeoutMs);
+      const start = await execute(native, ['sh', '-c', script], undefined, parsed.timeoutMs, { captureLogs: false });
       if (start.exitCode !== 0) fail('vercel_boot_unconfirmed');
       return { kind: 'process-configured' };
     }
@@ -515,6 +520,7 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
   async function destroy(input: { resource: VercelResource } | { nativeOperation: VercelOperation }): Promise<Destruction> {
     let operation: VercelOperation = 'resource' in input ? { kind: 'delete', resource: VercelResourceSchema.parse(input.resource), phase: 'stop', snapshotIds: [] }
       : VercelOperationSchema.parse(input.nativeOperation);
+    let native: Awaited<ReturnType<typeof read>> | undefined;
     if (operation.kind === 'acquire') {
       const recovered = await read(operation);
       if (recovered.kind !== 'present') return recovered.kind === 'absent'
@@ -522,9 +528,10 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
         : nativeFailureResult(recovered);
       operation = { kind: 'delete', resource: { ...scope, name: operation.name, managedId: operation.managedId,
         createdAt: recovered.value.sandbox.createdAt }, phase: 'stop', snapshotIds: [] };
+      native = recovered;
     }
     if (!sameScope(operation.resource)) return { kind: 'refused', code: 'vercel_scope_mismatch' };
-    let native = await read(operation.resource);
+    native ??= await read(operation.resource);
     if (native.kind !== 'present' && native.kind !== 'absent') return nativeFailureResult(native);
     if (operation.phase === 'stop') {
       if (native.kind === 'absent') {

@@ -84,9 +84,8 @@ export function createCuaByoc(native: CuaNativeClient) {
     async function inspect(input: unknown, signal?: AbortSignal) {
         const resource = ByocResourceV1Schema.parse(input);
         const unknown = { resource, existence: 'unknown' as const, power: 'unknown' as const };
-        if (!await exactLedger(resource, signal)) return unknown;
-        const facts = await exactSandbox(resource, signal);
-        if (!facts) return unknown;
+        const [ledger, facts] = await Promise.all([exactLedger(resource, signal), exactSandbox(resource, signal)]);
+        if (!ledger || !facts) return unknown;
         // Native get performs vendor describe. Its `gone` result is materially
         // different from missing controller state or a failed authorization.
         if (facts.state === 'gone' || facts.state === 'terminated') {
@@ -241,7 +240,8 @@ export function createCuaByoc(native: CuaNativeClient) {
             // sandbox state is gone. Retain unconfirmed custody for the existing
             // cloud-console/manual-retire path; missing local records are not
             // native absence, and a global sweep would touch unrelated resources.
-            if (!await exactLedger(resource, signal) || !await exactSandbox(resource, signal)) return { kind: 'incomplete' as const, resource,
+            const [ledger, sandboxFacts] = await Promise.all([exactLedger(resource, signal), exactSandbox(resource, signal)]);
+            if (!ledger || !sandboxFacts) return { kind: 'incomplete' as const, resource,
                 native: 'unknown' as const, registry: 'unknown' as const, attachments: 'unknown' as const };
             const response = await native.json(['--embedded', 'sandbox', 'rm', resource.sandboxId, '--force'], signal);
             const deleted = response.kind === 'success' ? CuaNativeDeleteSchema.safeParse(response.value) : undefined;

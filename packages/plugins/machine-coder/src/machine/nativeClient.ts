@@ -151,26 +151,41 @@ export function createCoderClient(input: { request: (path: string, init?: Reques
     if (!inProgress(native.latest_build.status)) return { kind: 'bound', resource: { ...reference(resourceFor(native, retained.managedId, retained.launch.agentName)), origin: 'created' as const } };
     return pending(retained);
   }
-  async function observeRetainedAcquisition(operation: CoderAcquireOperation): Promise<Acquisition> {
+  async function observeRetainedAcquisitionWithWorkspace(operation: CoderAcquireOperation): Promise<{ result: Acquisition; native?: Workspace }> {
     await principal(operation.ownerId);
     const path = operation.workspaceId ? '/workspaces/' + encodeURIComponent(operation.workspaceId)
       : '/users/' + encodeURIComponent(operation.ownerId) + '/workspace/' + encodeURIComponent(operation.workspaceName);
     const value = await request(path + '?include_deleted=true', 'GET', undefined, true);
     // A missing name after uncertain create does not prove the POST never
     // arrived; no second allocation or absence declaration is authorized.
-    if (value === null) return unknown(operation, 'coder_acquisition_unconfirmed');
-    return observeAcquisition(operation, parseWorkspace(value));
+    if (value === null) return { result: unknown(operation, 'coder_acquisition_unconfirmed') };
+    const native = parseWorkspace(value);
+    return { result: await observeAcquisition(operation, native), native };
   }
-  async function recover(raw: unknown): Promise<Acquisition> {
+  async function observeRetainedAcquisition(operation: CoderAcquireOperation): Promise<Acquisition> {
+    return (await observeRetainedAcquisitionWithWorkspace(operation)).result;
+  }
+  async function recoverWithWorkspace(raw: unknown): Promise<{ result: Acquisition; native?: Workspace }> {
     const operation = CoderOperationSchema.parse(raw);
-    if (operation.kind === 'delete') return { kind: 'bound', resource: reference(operation.resource) };
+    if (operation.kind === 'delete') return { result: { kind: 'bound', resource: reference(operation.resource) } };
     try {
       const workspaceId = operation.launch.existingWorkspaceId;
-      return workspaceId
-        ? await bindExistingWorkspace(operation.launch, workspaceId, operation.managedId)
-        : await observeRetainedAcquisition(operation);
+      if (workspaceId) {
+        const owner = await user();
+        const native = await read({ ...operation.launch, workspaceId, ownerId: owner.id });
+        return {
+          result: native
+            ? { kind: 'bound', resource: reference(resourceFor(native, operation.managedId, operation.launch.agentName)) }
+            : { kind: 'rejected', code: 'managed_not_found' },
+          ...(native ? { native } : {}),
+        };
+      }
+      return await observeRetainedAcquisitionWithWorkspace(operation);
     }
-    catch (error) { return projectCoderFailure(error, () => unknown(operation, coderFailureCode(error))); }
+    catch (error) { return { result: await projectCoderFailure(error, () => unknown(operation, coderFailureCode(error))) }; }
+  }
+  async function recover(raw: unknown): Promise<Acquisition> {
+    return (await recoverWithWorkspace(raw)).result;
   }
   async function buildObservation(resource: CoderResource, buildId: string) {
     const value = await request('/workspacebuilds/' + encodeURIComponent(buildId));
@@ -198,13 +213,16 @@ export function createCoderClient(input: { request: (path: string, init?: Reques
     try {
       const native = await read(operation.resource);
       if (!native) return { kind: 'confirmed' };
-      const observed = operation.buildId ? await buildObservation(operation.resource, operation.buildId) : native.latest_build;
+      const observed = operation.buildId && operation.buildId !== native.latest_build.id
+        ? await buildObservation(operation.resource, operation.buildId)
+        : native.latest_build;
       if (observed.transition === 'delete' && buildFailed(observed)) return { kind: 'unknown', code: 'coder_build_failed' };
       return { kind: 'unknown', code: 'coder_delete_pending' };
     } catch (error) { return projectCoderFailure(error, () => ({ kind: 'unknown', code: coderFailureCode(error) })); }
   }
   async function destroy(value: ReturnType<typeof RECONCILIATION.destroyInput.parse>): Promise<Destruction> {
     let resource: CoderResource;
+    let knownNative: Workspace | undefined;
     if ('nativeOperation' in value) {
       if (value.nativeOperation.kind === 'delete') {
         const observed = await cleanup(value.nativeOperation);
@@ -212,7 +230,7 @@ export function createCoderClient(input: { request: (path: string, init?: Reques
         if (observed.kind === 'unknown' && observed.code !== 'coder_delete_pending') return observed;
         return { kind: 'accepted', nativeOperationRef: reference(value.nativeOperation) };
       }
-      const recovered = await recover(value.nativeOperation);
+      const { result: recovered, native: recoveredWorkspace } = await recoverWithWorkspace(value.nativeOperation);
       if (recovered.kind === 'rejected' && recovered.code === 'managed_not_found') return { kind: 'confirmed' };
       if (recovered.kind === 'pending') {
         const operation = CoderOperationSchema.parse(recovered.nativeOperationRef.value);
@@ -221,13 +239,16 @@ export function createCoderClient(input: { request: (path: string, init?: Reques
         if (operation.kind !== 'acquire' || !operation.workspaceId) return { kind: 'unknown', code: 'coder_acquisition_unconfirmed' };
         resource = { workspaceId: operation.workspaceId, ownerId: operation.ownerId, ownerName: operation.ownerName, workspaceName: operation.workspaceName,
           organizationId: operation.launch.organizationId, templateId: operation.launch.templateId, agentName: operation.launch.agentName, managedId: operation.managedId };
-      } else if (recovered.kind === 'bound') resource = CoderResourceSchema.parse(recovered.resource.value);
-      else return { kind: 'unknown', code: 'coder_acquisition_unconfirmed' };
+        knownNative = recoveredWorkspace;
+      } else if (recovered.kind === 'bound') {
+        resource = CoderResourceSchema.parse(recovered.resource.value);
+        knownNative = recoveredWorkspace;
+      } else return { kind: 'unknown', code: 'coder_acquisition_unconfirmed' };
     } else resource = value.resource;
     let operation: CoderDeleteOperation = { kind: 'delete', resource };
     let issued = false;
     try {
-      const native = await read(resource);
+      const native = knownNative ?? await read(resource);
       if (!native) return { kind: 'confirmed' };
       if (native.latest_build.transition === 'delete') {
         operation = { ...operation, buildId: native.latest_build.id };

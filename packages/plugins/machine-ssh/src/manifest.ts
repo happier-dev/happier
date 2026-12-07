@@ -61,8 +61,10 @@ export const PLUGIN: DefinedPlugin<
             inputSchema: ROLE_SCHEMAS.checkInput, resultSchema: MachineProvisionerCheckResultV1Schema,
             async run(_input, context) {
                 try {
-                    await context.services.exec.systemTools.resolve({ toolId: SSH_CLIENT_TOOL_ID, purpose: 'Check for OpenSSH', signal: context.signal });
-                    await context.services.exec.systemTools.resolve({ toolId: 'scp', purpose: 'Check for OpenSSH file transfer', signal: context.signal });
+                    await Promise.all([
+                        context.services.exec.systemTools.resolve({ toolId: SSH_CLIENT_TOOL_ID, purpose: 'Check for OpenSSH', signal: context.signal }),
+                        context.services.exec.systemTools.resolve({ toolId: 'scp', purpose: 'Check for OpenSSH file transfer', signal: context.signal }),
+                    ]);
                     return { available: true };
                 } catch { return { available: false, code: 'provider_unavailable' }; }
             } },

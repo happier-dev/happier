@@ -18,25 +18,29 @@ export async function coderRuntime(context: PluginInvocationContext) {
   }
   return { ...client,
     async check() {
-      await client.check();
-      try { await transport(); return { available: true }; }
-      catch (error) { if (error instanceof CoderCliUnavailable) return error.checkResult; throw error; }
+      const [checked, resolved] = await Promise.allSettled([client.check(), transport()]);
+      if (checked.status === 'rejected') throw checked.reason;
+      if (resolved.status === 'rejected') {
+        if (resolved.reason instanceof CoderCliUnavailable) return resolved.reason.checkResult;
+        throw resolved.reason;
+      }
+      return { available: true };
     },
     async exec(value: ReturnType<typeof ROLE_SCHEMAS.execInput.parse>) {
-      const resource = await client.guest(value.resource);
-      return (await transport()).exec({ ...value, resource });
+      const [resource, resolvedTransport] = await Promise.all([client.guest(value.resource), transport()]);
+      return resolvedTransport.exec({ ...value, resource });
     },
     async stream(value: ReturnType<typeof ROLE_SCHEMAS.streamInput.parse>) {
-      const resource = await client.guest(value.resource, connection.openWorkspaceWatch);
-      return (await transport()).stream({ ...value, resource });
+      const [resource, resolvedTransport] = await Promise.all([client.guest(value.resource, connection.openWorkspaceWatch), transport()]);
+      return resolvedTransport.stream({ ...value, resource });
     },
     async putFile(value: ReturnType<typeof ROLE_SCHEMAS.putFileInput.parse>) {
-      const resource = await client.guest(value.resource);
-      return (await transport()).putFile({ ...value, resource });
+      const [resource, resolvedTransport] = await Promise.all([client.guest(value.resource), transport()]);
+      return resolvedTransport.putFile({ ...value, resource });
     },
     async bootstrap(value: CoderResource) {
-      const resource = await client.guest(value);
-      const result = await (await transport()).exec({ resource, allowWake: false,
+      const [resource, resolvedTransport] = await Promise.all([client.guest(value), transport()]);
+      const result = await resolvedTransport.exec({ resource, allowWake: false,
         argv: ['sh', '-c', 'printf "%s\\n" "$HOME"'] });
       if (!('stdoutBase64' in result) || result.termination.requestedBy.kind !== 'none'
         || result.termination.observed.kind !== 'exit' || result.termination.observed.exitCode !== 0) throw new PluginError({ code: 'native_boot_unconfirmed' });

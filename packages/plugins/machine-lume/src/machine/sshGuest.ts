@@ -54,8 +54,13 @@ export async function withLumeSshGuest<T>(input: Readonly<{
   try {
     const askpass = join(directory, 'askpass.sh');
     const knownHosts = join(directory, 'known_hosts');
-    await writeFile(knownHosts, `${input.carrier.hostKeyEvidence.hostKey}\n`, { mode: 0o600 });
-    const ssh = await input.exec.systemTools.resolve({ toolId: 'ssh', purpose: 'Access the approved managed Lume guest', signal: input.signal });
+    const [, ssh] = await Promise.all([
+      writeFile(knownHosts, `${input.carrier.hostKeyEvidence.hostKey}\n`, { mode: 0o600 }),
+      input.exec.systemTools.resolve({ toolId: 'ssh', purpose: 'Access the approved managed Lume guest', signal: input.signal }),
+    ]);
+    let askpassReady: Promise<void> | undefined;
+    const ensureAskpass = () => askpassReady ??= writeFile(askpass, '#!/bin/sh\nprintf \'%s\\n\' "$HAPPIER_LUME_GUEST_PASSWORD"\n', { mode: 0o700 })
+      .catch(error => { askpassReady = undefined; throw error; });
     const common = ['-o', 'StrictHostKeyChecking=yes', '-o', `UserKnownHostsFile=${knownHosts}`, '-o', 'GlobalKnownHostsFile=/dev/null',
       '-o', 'ControlMaster=no', '-o', 'ControlPath=none', '-o', 'ControlPersist=no', '-o', 'LogLevel=ERROR'];
     const target = ['-p', String(input.carrier.port ?? 22), '--', `${input.carrier.user}@${input.carrier.address}`];
@@ -64,7 +69,7 @@ export async function withLumeSshGuest<T>(input: Readonly<{
         '-o', 'BatchMode=yes', '-o', 'PreferredAuthentications=publickey', '-o', 'PasswordAuthentication=no',
         '-o', 'KbdInteractiveAuthentication=no', '-o', 'IdentitiesOnly=yes', '-i', path, ...target] }),
       runPassword: async (command, stdin) => {
-        await writeFile(askpass, '#!/bin/sh\nprintf \'%s\\n\' "$HAPPIER_LUME_GUEST_PASSWORD"\n', { mode: 0o700 });
+        await ensureAskpass();
         return input.exec.run({ executable: ssh.executable, args: [...common,
           '-o', 'PreferredAuthentications=password', '-o', 'PubkeyAuthentication=no', '-o', 'NumberOfPasswordPrompts=1', ...target, command],
           env: { SSH_ASKPASS: askpass, SSH_ASKPASS_REQUIRE: 'force', DISPLAY: process.env.DISPLAY ?? ':0',

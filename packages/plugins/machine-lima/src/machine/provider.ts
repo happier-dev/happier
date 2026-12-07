@@ -214,10 +214,13 @@ export function createLimaProvider<TResult extends LimaCommandResult, TChannel =
   return {
     async check() {
       try {
-        if (!await nativeVersionAvailable()) {
+        const [versionResult, infoResult] = await Promise.allSettled([nativeVersionAvailable(), nativeInfo()]);
+        if (versionResult.status === 'rejected') throw versionResult.reason;
+        if (!versionResult.value) {
           return { available: false, code: 'lima_2_required' };
         }
-        const info = await nativeInfo();
+        if (infoResult.status === 'rejected') throw infoResult.reason;
+        const info = infoResult.value;
         if (info.hostOS === 'linux') {
           if (!info.vmTypes.includes('qemu')) return { available: false, code: 'qemu_driver_unavailable' };
           return requireQemu(info.hostArch === 'aarch64' ? 'aarch64' : 'x86_64');
@@ -300,19 +303,27 @@ export function createLimaProvider<TResult extends LimaCommandResult, TChannel =
         nativeCause: { localCause: 'native_options_changed' as const } };
       const expected = limaAcquisitionResource(launch, input.managedId);
       try {
-        const availability = await launchAvailability(launch);
-        if (!availability.available) {
-          throw Object.assign(new Error('reviewed native launch unavailable'), { code: 'code' in availability ? availability.code : 'lima_driver_unavailable' });
-        }
         const nativeLaunch = { ...launch, store: expected.store, instance: expected.instance };
         let created: Awaited<ReturnType<typeof createLimaInstance>>;
         if (launch.preparedBase) {
-          const source = await inspectLimaPreparation(executor, launch, launch.preparedBase.operationId).catch(error => {
-            if (refusalCode(error) === 'resource_mismatch') return null;
-            throw error;
-          });
+          const [availabilityResult, sourceResult, existingResult] = await Promise.allSettled([
+            launchAvailability(launch),
+            inspectLimaPreparation(executor, launch, launch.preparedBase.operationId).catch(error => {
+              if (refusalCode(error) === 'resource_mismatch') return null;
+              throw error;
+            }),
+            inspectLimaInstance({ executor, ...expected }),
+          ]);
+          if (availabilityResult.status === 'rejected') throw availabilityResult.reason;
+          const availability = availabilityResult.value;
+          if (!availability.available) {
+            throw Object.assign(new Error('reviewed native launch unavailable'), { code: 'code' in availability ? availability.code : 'lima_driver_unavailable' });
+          }
+          if (sourceResult.status === 'rejected') throw sourceResult.reason;
+          const source = sourceResult.value;
           if (!source?.ready) return { kind: 'rejected' as const, code: 'lima_preparation_incomplete' as const };
-          if (await inspectLimaInstance({ executor, ...expected })) return { kind: 'rejected' as const, code: 'resource_mismatch' as const };
+          if (existingResult.status === 'rejected') throw existingResult.reason;
+          if (existingResult.value) return { kind: 'rejected' as const, code: 'resource_mismatch' as const };
           // Lima 2.2.1 clone requires a stopped source and refuses an existing
           // destination. Only our clean build can supply this source identity.
           const cloned = await runLimaCommand({ executor, store: expected.store, instance: expected.instance, interactive: true,
@@ -323,6 +334,10 @@ export function createLimaProvider<TResult extends LimaCommandResult, TChannel =
           if (!instance) throw Object.assign(new Error('native clone was not observed'), { code: 'lima_clone_unconfirmed' });
           created = { created: true, reconciled: false, instance };
         } else {
+          const availability = await launchAvailability(launch);
+          if (!availability.available) {
+            throw Object.assign(new Error('reviewed native launch unavailable'), { code: 'code' in availability ? availability.code : 'lima_driver_unavailable' });
+          }
           created = await createLimaInstance({ executor, ...nativeLaunch, createArgs: buildCreateArgs(nativeLaunch) });
         }
         // Matching native configuration is not this acquisition's creation

@@ -61,20 +61,29 @@ export function createVercelPreparationClient(scope: VercelScope, request: typeo
       const current = acquired.native;
       if (current.sandbox.persistent || current.sandbox.status !== 'running') return unknown(operation, 'vercel_preparation_base_unavailable');
       const directory = '/tmp/happier-prepared-' + encodeURIComponent(input.operationId);
-      const mkdir = await io.execute(current, ['mkdir', '-p', directory,
-        ...definition.cli.files.map(file => directory + '/' + file.path.slice(0, Math.max(0, file.path.lastIndexOf('/')))).filter(path => !path.endsWith('/'))]);
+      const directories = [...new Set([directory,
+        ...definition.cli.files.map(file => directory + '/' + file.path.slice(0, Math.max(0, file.path.lastIndexOf('/')))).filter(path => !path.endsWith('/'))])];
+      const mkdir = await io.execute(current, ['mkdir', '-p', ...directories], undefined, undefined, { captureLogs: false });
       if (mkdir.exitCode !== 0) fail('vercel_preparation_stage_failed');
-      for (const file of definition.cli.files) await io.put(current, directory + '/' + file.path, decodeBase64(file.contentsBase64));
+      const uploadConcurrency = Math.min(6, definition.cli.files.length);
+      let nextFile = 0;
+      await Promise.all(Array.from({ length: uploadConcurrency }, async () => {
+        while (nextFile < definition.cli.files.length) {
+          signal?.throwIfAborted();
+          const file = definition.cli.files[nextFile++]!;
+          await io.put(current, directory + '/' + file.path, decodeBase64(file.contentsBase64), 0o600, { captureLogs: false });
+        }
+      }));
       const script = 'trap \'rm -rf -- "$1"\' EXIT\n'
         + buildMachineProvisionerPreparationInstallScript({ cli: definition.cli, stageDirectory: directory, readableRoot: VERCEL_PREPARATION_HOME });
       const installed = await io.execute(current, ['sh', '-c', 'if [ "$(id -u)" = 0 ]; then exec "$@"; else exec sudo -n -- "$@"; fi',
-        'happier-prepare', 'sh', '-c', script, 'happier-build', directory]);
+        'happier-prepare', 'sh', '-c', script, 'happier-build', directory], undefined, undefined, { captureLogs: false });
       if (installed.exitCode !== 0) fail('vercel_preparation_cli_install_failed');
       // The composed Setup command runs the root-only typed effect interpreter.
       // Elevate this build effect without changing the restored image's user.
       if (definition.setupScript) {
         const setup = await io.execute(current, ['sh', '-c', 'if [ "$(id -u)" = 0 ]; then exec "$@"; else exec sudo -n -- "$@"; fi',
-          'happier-prepare', 'sh', '-c', definition.setupScript]);
+          'happier-prepare', 'sh', '-c', definition.setupScript], undefined, undefined, { captureLogs: false });
         if (setup.exitCode !== 0) fail('vercel_preparation_setup_failed');
       }
       signal?.throwIfAborted();

@@ -51,15 +51,28 @@ const nativeImage = defineProtocolObject({ Id: runtimeImageId, Config: definePro
  * with a fresh SSH bootstrap. Build that image in the same Docker/Podman store,
  * never snapshot an enrolled guest, its private key, mounts or repository. */
 export function createCrabboxPreparation(context: PluginInvocationContext) {
+  const executables = new Map<string, Promise<Extract<Awaited<ReturnType<typeof readManagedDependencyExecutable>>, { state: 'ready' }>['executable']>>();
+  function resolveRuntimeExecutable(runtime: string) {
+    let pending = executables.get(runtime);
+    if (!pending) {
+      pending = readManagedDependencyExecutable(context.services.managedServices.dependencies, runtime, context.signal).then(dependency => {
+        if (dependency.state !== 'ready') throw new Error('Native container runtime unavailable');
+        return dependency.executable;
+      }).catch(error => {
+        executables.delete(runtime);
+        throw error;
+      });
+      executables.set(runtime, pending);
+    }
+    return pending;
+  }
   async function run(operation: Operation, args: readonly string[], stdin?: Uint8Array) {
     const runtime = operation.launch.backendId === 'local-container' ? operation.launch.localContainerRuntime ?? 'docker' : 'docker';
-    const dependency = await readManagedDependencyExecutable(context.services.managedServices.dependencies, runtime, context.signal);
-    if (dependency.state !== 'ready')
-      throw new Error('Native container runtime unavailable');
+    const executable = await resolveRuntimeExecutable(runtime);
     // Match direct.ts native tool discovery: no cloud/SSH/daemon environment
     // is passed to the image builder, nor build args, secret or SSH mounts.
     const env = Object.fromEntries(['PATH', 'Path', 'SystemRoot'].flatMap(key => process.env[key] === undefined ? [] : [[key, process.env[key]!]]));
-    return context.services.exec.run({ executable: dependency.executable, args, env, ...(stdin ? { stdin } : {}) }, { signal: context.signal });
+    return context.services.exec.run({ executable, args, env, ...(stdin ? { stdin } : {}) }, { signal: context.signal });
   }
   const unknown = (operation: Operation, code = 'native_observation_unavailable') =>
     ({ kind: 'unknown' as const, code, nativeOperationRef: reference(operation) });

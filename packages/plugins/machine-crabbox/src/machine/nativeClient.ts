@@ -70,6 +70,11 @@ function observe(resource: CrabboxResourceV1, lease: CoordinatorLease): CrabboxO
     };
 }
 
+export function observeCrabboxCoordinatorLease(resource: CrabboxResourceV1, rawLease: unknown): CrabboxObservation | undefined {
+    const parsed = CoordinatorLeaseSchema.safeParse(rawLease);
+    return parsed.success ? observe(resource, parsed.data) : undefined;
+}
+
 export class CrabboxCoordinatorClient {
     private readonly endpoint: URL;
     constructor(private readonly connection: Readonly<{ endpoint: string; token: string; namespace: string }>, private readonly http: CrabboxHttp = fetch) {
@@ -151,10 +156,13 @@ export class CrabboxCoordinatorClient {
             return { resource, state: 'unknown', cleanup: 'unknown', nativeCause: error.nativeCause };
         }
     }
-    async destroy(resource: CrabboxResourceV1, signal?: AbortSignal): Promise<CrabboxObservation> {
-        const current = await this.request(resource, 'GET', undefined, signal);
-        if (!current) return { resource, state: 'unknown', cleanup: 'unknown' };
-        const before = observe(resource, current);
+    async destroy(resource: CrabboxResourceV1, signal?: AbortSignal, knownBefore?: CrabboxObservation): Promise<CrabboxObservation> {
+        let before = knownBefore;
+        if (!before) {
+            const current = await this.request(resource, 'GET', undefined, signal);
+            if (!current) return { resource, state: 'unknown', cleanup: 'unknown' };
+            before = observe(resource, current);
+        }
         if (before.cleanup === 'confirmed') return before;
         const lease = await this.request(before.resource, 'POST', { delete: true, expectedProvider: resource.backendId }, signal);
         return lease ? observe(before.resource, lease) : { resource: before.resource, state: 'unknown', cleanup: 'unknown' };

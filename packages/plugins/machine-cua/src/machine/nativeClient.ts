@@ -195,26 +195,41 @@ export function createCuaNativeClient(options: {
         },
         putGuestFile,
         async prepareGuest(sandboxId: string, cli: ManagedGuestCliBuildInputV1, setupScript?: string, signal?: AbortSignal) {
+            const stagedFiles = cli.files.map(file => {
+                const relative = posix.normalize(file.path);
+                if (relative === '.' || relative === '..' || relative.startsWith('../') || posix.isAbsolute(relative)
+                    || relative.includes('\\') || relative.includes('\0')) throw new Error('cua_invalid_guest_path');
+                return { relative, bytes: Buffer.from(file.contentsBase64, 'base64') };
+            });
             const directory = await privateDirectory(sandboxId, signal);
             try {
-                for (const file of cli.files) {
-                    const relative = posix.normalize(file.path);
-                    if (relative === '.' || relative === '..' || relative.startsWith('../') || posix.isAbsolute(relative)
-                        || relative.includes('\\') || relative.includes('\0')) throw new Error('cua_invalid_guest_path');
-                    const destination = `${directory}/${relative}`;
-                    const made = await shell(sandboxId, `mkdir -p -- ${quote(posix.dirname(destination))}`, signal);
-                    if (!isSuccessfulProcessResult(made) || (await uploadPrivateFile(sandboxId, destination, Buffer.from(file.contentsBase64, 'base64'), signal)).kind !== 'confirmed') {
-                        throw new Error('cua_private_input_unavailable');
-                    }
+                const parents = [...new Set(stagedFiles.map(({ relative }) => posix.dirname(`${directory}/${relative}`)))];
+                if (parents.length) {
+                    const made = await shell(sandboxId, `mkdir -p -- ${parents.map(quote).join(' ')}`, signal);
+                    if (!isSuccessfulProcessResult(made)) throw new Error('cua_private_input_unavailable');
                 }
+                const uploadConcurrency = Math.min(6, stagedFiles.length);
+                let nextFile = 0;
+                await Promise.all(Array.from({ length: uploadConcurrency }, async () => {
+                    while (nextFile < stagedFiles.length) {
+                        const { relative, bytes } = stagedFiles[nextFile++]!;
+                        const destination = `${directory}/${relative}`;
+                        if ((await uploadPrivateFile(sandboxId, destination, bytes, signal)).kind !== 'confirmed') {
+                            throw new Error('cua_private_input_unavailable');
+                        }
+                    }
+                }));
                 // Only this build effect needs root. Preserve the image's user;
                 // missing passwordless sudo fails visibly before a checkpoint.
                 const script = buildMachineProvisionerPreparationInstallScript({
                     cli, stageDirectory: directory, readableRoot: CUA_PREPARATION_HOME, setupScript,
                 });
-                return await this.execGuest(sandboxId, ['sh', '-c',
-                    'if [ "$(id -u)" = 0 ]; then exec "$@"; else exec sudo -n -- "$@"; fi', 'happier-prepare', 'sh', '-s'],
-                new TextEncoder().encode(script), signal);
+                const scriptPath = `${directory}/stdin`;
+                const uploaded = await uploadPrivateFile(sandboxId, scriptPath, new TextEncoder().encode(script), signal);
+                if (uploaded.kind !== 'confirmed') throw new Error('cua_private_input_unavailable');
+                const command = ['sh', '-c',
+                    'if [ "$(id -u)" = 0 ]; then exec "$@"; else exec sudo -n -- "$@"; fi', 'happier-prepare', 'sh', '-s'].map(quote).join(' ');
+                return await shell(sandboxId, `${command} < ${quote(scriptPath)}`, signal, true);
             } finally { await removePrivateDirectory(sandboxId, directory); }
         },
         async configureGuestProcess(sandboxId: string, detachedArgv: readonly string[], signal?: AbortSignal) {
