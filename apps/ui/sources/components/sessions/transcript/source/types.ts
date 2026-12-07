@@ -70,6 +70,8 @@ export type SessionTranscriptSource = Readonly<{
     useForkSupportSource(): SessionForkSupportSource | null;
     useAuthorship(): Readonly<{ viewerScope: ServerAccountScope | null; hasOtherNamedCollaborator: boolean }>;
     usePendingRequests(): SessionPendingRequestLists;
+    /** Narrow subscription for one pending permission request; returns null when absent or not requested. */
+    usePendingPermissionRequest?(requestId: string | null): SessionPendingRequestLists['permissionRequests'][number] | null;
     useConnectionState(): 'live' | 'connecting' | 'offline' | 'static';
     history: Readonly<{
         useState(): TranscriptHistoryState;

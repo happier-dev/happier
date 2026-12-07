@@ -318,13 +318,53 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                 sessions: [normalizedSessionId], sessionMessages: readsTranscript ? [normalizedSessionId] : EMPTY_IDS,
             });
         },
+        usePendingPermissionRequest: (requestId: string | null) => {
+            const normalizedSessionId = normalizeSessionId(sessionId);
+            const activeServerId = useActiveServerSnapshot(Boolean(serverId) && requestId !== null).serverId;
+            const readsTranscript = useStorage(
+                (state) => requestId !== null && shouldReadSourcePendingRequests(readScopedSession(state, sessionId, serverId, activeServerId)),
+                { sessions: requestId !== null ? [normalizedSessionId] : EMPTY_IDS },
+            );
+            const selector = React.useMemo(() => {
+                type PendingPermissionItem = ReturnType<SessionTranscriptSource['usePendingRequests']>['permissionRequests'][number];
+                let current: PendingPermissionItem | null = null;
+                let previousSession: Session | null | undefined;
+                let previousTranscript: StorageState['sessionMessages'][string] | undefined;
+                let previousReadsTranscript = false;
+                return (state: StorageState): PendingPermissionItem | null => {
+                    if (requestId === null) return null;
+                    const session = selectHomeQualifiedSession(state, sessionId, serverId ?? undefined, activeServerId);
+                    if (session === previousSession
+                        && (!previousReadsTranscript || state.sessionMessages[normalizedSessionId] === previousTranscript)) return current;
+                    const readTranscript = shouldReadSourcePendingRequests(session);
+                    const transcript = readTranscript ? state.sessionMessages[normalizedSessionId] : undefined;
+                    previousSession = session;
+                    previousTranscript = transcript;
+                    previousReadsTranscript = readTranscript;
+                    const messages = readTranscript ? readSessionMessagesSnapshot(
+                        normalizedSessionId, transcript?.messageIdsOldestFirst ?? EMPTY_IDS,
+                        transcript?.messagesById ?? EMPTY_MESSAGES_BY_ID,
+                        transcript?.messagesVersion ?? 0, transcript?.isLoaded ?? false,
+                    ) : EMPTY_MESSAGES;
+                    const next = session
+                        ? listPendingRequestListsFromSession(session, messages).permissionRequests.find(request => request.id === requestId) ?? null
+                        : null;
+                    if (!areSessionValuesDeepEqual(current, next)) current = next;
+                    return current;
+                };
+            }, [activeServerId, requestId]);
+            return useStorage(selector, {
+                sessions: requestId !== null ? [normalizedSessionId] : EMPTY_IDS,
+                sessionMessages: requestId !== null && readsTranscript ? [normalizedSessionId] : EMPTY_IDS,
+            });
+        },
         useAwareness: () => useSessionAwareness(sessionId, serverId).awareness,
         useRuntimeLastObservedAt: () => useSessionField((session) => typeof session?.activeAt === 'number' && Number.isFinite(session.activeAt) ? session.activeAt : null),
     } satisfies Pick<SessionTranscriptSource,
         | 'useMessageIdsOldestFirst' | 'useMessagesById' | 'useHasWorkflowPrompt' | 'useEventEmphasis' | 'useMessage' | 'useMessagesByIds'
         | 'useReducerState' | 'useMetadata' | 'useAgentState' | 'useAgentStateSelection' | 'useWorkspacePath'
         | 'useArchivedAt' | 'useSessionTurns'
-        | 'useForkSupportSource' | 'useAuthorship' | 'loadToolOutput' | 'usePendingRequests' | 'useAwareness' | 'useRuntimeLastObservedAt'>;
+        | 'useForkSupportSource' | 'useAuthorship' | 'loadToolOutput' | 'usePendingRequests' | 'usePendingPermissionRequest' | 'useAwareness' | 'useRuntimeLastObservedAt'>;
 }
 
 type AppSourceProviderProps = Readonly<{

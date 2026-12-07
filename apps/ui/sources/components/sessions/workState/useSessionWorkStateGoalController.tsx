@@ -83,16 +83,23 @@ export function useSessionWorkStateGoalController(params: Readonly<{
     onClearGoal?: (signal?: AbortSignal) => Promise<SessionWorkStateGoalOperationResult>;
 }>): Readonly<{ content: React.ReactNode; guardedRequestClose: () => Promise<void>; dirty: boolean }> {
     const { theme } = useUnistyles();
-    const goal = resolveEditableGoalItem(params.snapshot);
+    const open = params.open;
+    const goal = React.useMemo(
+        () => (open ? resolveEditableGoalItem(params.snapshot) : null),
+        [open, params.snapshot],
+    );
     const allowEmptyGoalControls = params.showEmptyGoalControls ?? true;
-    const renderGoalControls = allowEmptyGoalControls
+    const renderGoalControls = open && (allowEmptyGoalControls
         ? resolveGoalCreationControlsVisible({ editableGoal: params.editableGoal })
-        : resolveGoalManagementControlsVisible({ editableGoal: params.editableGoal, snapshot: params.snapshot });
-    const taskListSnapshot = renderGoalControls ? omitGoalItemFromSnapshot(params.snapshot, goal?.id ?? null) : params.snapshot;
+        : resolveGoalManagementControlsVisible({ editableGoal: params.editableGoal, snapshot: params.snapshot }));
+    const taskListSnapshot = React.useMemo(
+        () => (!open ? null : renderGoalControls ? omitGoalItemFromSnapshot(params.snapshot, goal?.id ?? null) : params.snapshot),
+        [goal?.id, open, params.snapshot, renderGoalControls],
+    );
     const continuation = params.continuation ?? null;
     const keepGoing = useSessionKeepGoingTrigger({
         target: continuation ? { sessionId: continuation.sessionId, machineId: continuation.machineId } : null,
-        enabled: params.open && continuation !== null && renderGoalControls && goal !== null,
+        enabled: open && continuation !== null && renderGoalControls && goal !== null,
     });
     const [draftObjective, setDraftObjective] = React.useState(goal?.title ?? '');
     const [busy, setBusy] = React.useState(false);
@@ -101,14 +108,13 @@ export function useSessionWorkStateGoalController(params: Readonly<{
     // If the confirmation is slow (G-5: the /goal inject is often queued behind an in-flight turn)
     // the pending state stays and only its copy softens — it never becomes an error.
     const [confirmation, setConfirmation] = React.useState(IDLE_GOAL_CONFIRMATION);
-    const currentSignature = goalSignature(goal);
+    const currentSignature = open ? goalSignature(goal) : '';
 
     React.useEffect(() => {
-        if (!params.open) return;
+        if (!open) return;
         setDraftObjective(goal?.title ?? '');
-    }, [goal?.title, params.open]);
+    }, [goal?.title, open]);
 
-    const open = params.open;
     const onRequestClose = params.onRequestClose;
     const onSetGoal = params.onSetGoal;
     const onClearGoal = params.onClearGoal;
@@ -161,7 +167,7 @@ export function useSessionWorkStateGoalController(params: Readonly<{
     const mutating = busy || pending;
     // While a mutation is in flight or pending confirmation the draft is committed; do not treat it
     // as unsaved work for the dirty-close guard.
-    const dirty = !mutating && draftObjective.trim() !== (goal?.title ?? '').trim();
+    const dirty = open && !mutating && draftObjective.trim() !== (goal?.title ?? '').trim();
 
     const guardedRequestClose = React.useCallback(async () => {
         const lifetime = mutationLifetimeRef.current;
@@ -268,12 +274,19 @@ export function useSessionWorkStateGoalController(params: Readonly<{
 
     // U-7: goal / workflow / tasks stack with a hairline divider between present sections instead of
     // one uniform gap, so a busy popover reads as distinct landmarks rather than "soup".
-    const taskGroups = groupSessionWorkStateItems(taskListSnapshot);
-    const hasTasks =
+    const taskGroups = React.useMemo(
+        () => (open ? groupSessionWorkStateItems(taskListSnapshot) : null),
+        [open, taskListSnapshot],
+    );
+    if (!open) {
+        return { content: null, guardedRequestClose, dirty: false };
+    }
+    const hasTasks = taskGroups !== null && (
         taskGroups.active.length > 0
         || taskGroups.pending.length > 0
         || taskGroups.blockedPaused.length > 0
-        || taskGroups.done.length > 0;
+        || taskGroups.done.length > 0
+    );
     const mainSections: { key: string; node: React.ReactNode }[] = [];
     if (renderGoalControls) {
         mainSections.push({

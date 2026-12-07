@@ -15,8 +15,10 @@ import { useRetainedToolCallLocations } from '@/utils/sessions/permissions/useRe
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { PendingNavigationSettledNotice } from '@/components/sessions/pendingNavigation/PendingNavigationSettledNotice';
 import type { PermissionToolCallMessageLocation } from '@/utils/sessions/permissions/permissionToolCallLocationTypes';
+import type { SessionTranscriptSource } from '@/components/sessions/transcript/source/types';
 
 const EMPTY_LOCATIONS: ReadonlyMap<string, PermissionToolCallMessageLocation | null> = new Map();
+const NO_TEXT_UPDATES = Object.freeze({ textUpdates: false });
 
 const stylesheet = StyleSheet.create((theme) => ({
     prompts: {
@@ -30,13 +32,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
 }));
 
-/**
- * A Session's waiting prompts drawn through the canonical prompt owners — the same Allow / Deny and
- * answer controls the composer and the Inbox show, deciding through the session's own approval
- * custody. Hosts choose which requests to show (a subagent's, the Voice conversation's); nothing here
- * answers a prompt any other way.
- */
-export const SessionPendingPromptCards = React.memo(function SessionPendingPromptCards(props: Readonly<{
+type SessionPendingPromptCardsProps = Readonly<{
     testID: string;
     sessionId: string;
     serverId?: string | null;
@@ -44,31 +40,22 @@ export const SessionPendingPromptCards = React.memo(function SessionPendingPromp
     permissions: readonly PendingPermissionRequest[];
     userActions: readonly PendingPermissionRequest[];
     chrome?: 'card' | 'inline';
+}>;
+
+const SessionPendingPromptCardsBody = React.memo(function SessionPendingPromptCardsBody(props: SessionPendingPromptCardsProps & Readonly<{
+    resolvedServerId: string | undefined;
+    sourceServerId: string | null;
+    locations: ReadonlyMap<string, PermissionToolCallMessageLocation | null>;
 }>) {
     const styles = stylesheet;
-    const { session } = props;
+    const { session, locations, resolvedServerId: serverId, sourceServerId } = props;
     const metadata = React.useMemo(() => readSessionOwnerMetadataView(session), [session]);
     const interaction = React.useMemo(() => deriveTranscriptInteractionFromSession({
         access: session.access,
         active: session.active,
         presence: session.presence,
     }), [session.access, session.active, session.presence]);
-    const serverId = props.serverId ?? undefined;
-    const source = useSessionTranscriptSource();
-    const messageIdsOldestFirst = source.useMessageIdsOldestFirst();
-    const messagesById = source.useMessagesById();
-    const reducerState = source.useReducerState();
-    const locations = useRetainedToolCallLocations(React.useMemo(() => {
-        if (source.sessionId !== props.sessionId || (serverId !== undefined && source.serverId !== serverId)) return EMPTY_LOCATIONS;
-        return resolvePermissionToolCallLocations({
-            permissionIds: [...props.permissions, ...props.userActions].map((request) => request.id),
-            messageIdsOldestFirst,
-            messagesById,
-            toolIdToMessageId: reducerState?.toolIdToMessageId,
-            resolveRouteMessageId: (messageId) => buildSessionMessageRouteId({ messageId, messagesById, reducerState }),
-        });
-    }, [messageIdsOldestFirst, messagesById, props.permissions, props.sessionId, props.userActions, reducerState, serverId, source]));
-    const address = normalizeSessionAddress(serverId ?? source.serverId, props.sessionId);
+    const address = normalizeSessionAddress(serverId ?? sourceServerId, props.sessionId);
     const chrome = props.chrome ?? 'inline';
     return (
         <View testID={props.testID} style={styles.prompts}>
@@ -105,5 +92,69 @@ export const SessionPendingPromptCards = React.memo(function SessionPendingPromp
                 </React.Fragment>
             ))}
         </View>
+    );
+});
+
+const SessionPendingPromptCardsWithLocations = React.memo(function SessionPendingPromptCardsWithLocations(props: SessionPendingPromptCardsProps & Readonly<{
+    resolvedServerId: string | undefined;
+    source: SessionTranscriptSource;
+}>) {
+    const { source, resolvedServerId } = props;
+    const messageIdsOldestFirst = source.useMessageIdsOldestFirst();
+    const messagesById = source.useMessagesById(NO_TEXT_UPDATES);
+    const reducerState = source.useReducerState(NO_TEXT_UPDATES);
+    const locations = useRetainedToolCallLocations(React.useMemo(() => {
+        return resolvePermissionToolCallLocations({
+            permissionIds: [...props.permissions, ...props.userActions].map((request) => request.id),
+            messageIdsOldestFirst,
+            messagesById,
+            toolIdToMessageId: reducerState?.toolIdToMessageId,
+            resolveRouteMessageId: (messageId) => buildSessionMessageRouteId({ messageId, messagesById, reducerState }),
+        });
+    }, [messageIdsOldestFirst, messagesById, props.permissions, props.userActions, reducerState]));
+    return (
+        <SessionPendingPromptCardsBody
+            testID={props.testID}
+            sessionId={props.sessionId}
+            serverId={props.serverId}
+            session={props.session}
+            permissions={props.permissions}
+            userActions={props.userActions}
+            chrome={props.chrome}
+            resolvedServerId={resolvedServerId}
+            sourceServerId={source.serverId}
+            locations={locations}
+        />
+    );
+});
+
+/**
+ * A Session's waiting prompts drawn through the canonical prompt owners — the same Allow / Deny and
+ * answer controls the composer and the Inbox show, deciding through the session's own approval
+ * custody. Hosts choose which requests to show (a subagent's, the Voice conversation's); nothing here
+ * answers a prompt any other way.
+ */
+export const SessionPendingPromptCards = React.memo(function SessionPendingPromptCards(props: SessionPendingPromptCardsProps) {
+    const serverId = props.serverId ?? undefined;
+    const source = useSessionTranscriptSource();
+    const needsLocations = (props.permissions.length > 0 || props.userActions.length > 0)
+        && source.sessionId === props.sessionId
+        && (serverId === undefined || source.serverId === serverId);
+    if (!needsLocations) {
+        return (
+            <SessionPendingPromptCardsBody
+                {...props}
+                resolvedServerId={serverId}
+                sourceServerId={source.serverId}
+                locations={EMPTY_LOCATIONS}
+            />
+        );
+    }
+    return (
+        <SessionPendingPromptCardsWithLocations
+            {...props}
+            resolvedServerId={serverId}
+            source={source}
+        />
     );
 });

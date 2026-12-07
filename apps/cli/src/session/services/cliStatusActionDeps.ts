@@ -134,38 +134,65 @@ export function createCliSessionStatusActionDeps(
           },
           readReadinessCredential: async ({ machineId, purpose, machineAccess, teamSelection }) => {
             const currentContext = context ?? { surface: 'cli' as const };
-            const described = DaemonContributionRegistryProjectionDescribeResponseSchema.parse(await callMachineAction({
+            const authorizeRequest = (request: Readonly<{ method: string; path: string; body?: unknown }>) =>
+              resolveServerRequestHeaders(currentContext, effectActionId, request);
+            const describePromise = callMachineAction({
               machineId, method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE,
               request: { machineId, selection: 'connectedAccountAdmission' },
               context: currentContext, effectActionId: 'session.status.get', exactMachine: true,
               ...(operationSignal ? { signal: operationSignal } : {}),
-            }));
-            const authorizeRequest = (request: Readonly<{ method: string; path: string; body?: unknown }>) =>
-              resolveServerRequestHeaders(currentContext, effectActionId, request);
-            const [{ createCliConnectedAccountCatalogStore }, { fetchAccountProfile }] = await Promise.all([import("@/settings/connectedAccounts/connectedAccountCatalogStore"), import("@/api/accountProfile")]);
-            const store = teamSelection ? null : createCliConnectedAccountCatalogStore({ credentials, operationContext: params.savedSecretOperationContext,
-              authorizeRequest, ...(operationSignal ? { signal: operationSignal } : {}) });
-            const catalog = store ? await store.readAdmittedCatalog('purposes') : null;
-            if (!teamSelection && (!catalog || catalog.status !== 'ready' || catalog.record.key !== 'purposes')) return { kind: 'unknown' as const };
-            const profile = teamSelection ? null : await fetchAccountProfile({ token: credentials.token, authorizeRequest,
-              ...(operationSignal ? { signal: operationSignal } : {}) });
-            store?.assertCurrent();
-            if (profile && homeAccountId && profile.id !== homeAccountId) return { kind: 'unknown' as const };
-            const team = teamSelection;
-            let resource: TeamCredentialResourceCatalogEntryV1 | null = null;
+            }).then(raw => DaemonContributionRegistryProjectionDescribeResponseSchema.parse(raw));
             const homeDomainAction = readHomeDomainAction();
-            if (team && homeDomainAction) {
+            const readTeamResource = async (): Promise<TeamCredentialResourceCatalogEntryV1 | null> => {
+              if (!teamSelection || !homeDomainAction) return null;
               let cursor: string | null = null;
+              let found: TeamCredentialResourceCatalogEntryV1 | null = null;
               do {
                 const page = TeamCredentialResourceEntitledPageV1Schema.parse(await homeDomainAction({
-                  actionId: 'teams.credentials.entitled.list', input: { teamId: team.teamId, ...(cursor ? { cursor } : {}) },
-                  context: currentContext, ...(operationSignal ? { signal: operationSignal } : {}),
+                  actionId: 'teams.credentials.entitled.list',
+                  input: {
+                    teamId: teamSelection.teamId,
+                    resourceId: teamSelection.selection.resourceId,
+                    ...(cursor ? { cursor } : {}),
+                  },
+                  context: currentContext,
+                  ...(operationSignal ? { signal: operationSignal } : {}),
                 }));
-                resource = page.resources.find(candidate => candidate.id === team.selection.resourceId) ?? null;
+                found = page.resources.find(candidate => candidate.id === teamSelection.selection.resourceId) ?? null;
                 cursor = page.nextCursor;
-              } while (!resource && cursor);
-            }
+              } while (!found && cursor);
+              return found;
+            };
+            const readPersonalContext = async () => {
+              if (teamSelection) return { store: null, catalog: null, profile: null };
+              const [{ createCliConnectedAccountCatalogStore }, { fetchAccountProfile }] = await Promise.all([
+                import("@/settings/connectedAccounts/connectedAccountCatalogStore"),
+                import("@/api/accountProfile"),
+              ]);
+              const store = createCliConnectedAccountCatalogStore({
+                credentials,
+                operationContext: params.savedSecretOperationContext,
+                authorizeRequest,
+                ...(operationSignal ? { signal: operationSignal } : {}),
+              });
+              const [catalog, profile] = await Promise.all([
+                store.readAdmittedCatalog('purposes'),
+                fetchAccountProfile({
+                  token: credentials.token,
+                  authorizeRequest,
+                  ...(operationSignal ? { signal: operationSignal } : {}),
+                }),
+              ]);
+              return { store, catalog, profile };
+            };
+            const [described, { store, catalog, profile }, resource] = await Promise.all([
+              describePromise,
+              readPersonalContext(),
+              readTeamResource(),
+            ]);
+            if (!teamSelection && (!catalog || catalog.status !== 'ready' || catalog.record.key !== 'purposes')) return { kind: 'unknown' as const };
             store?.assertCurrent();
+            if (profile && homeAccountId && profile.id !== homeAccountId) return { kind: 'unknown' as const };
             const descriptors = Object.values(described.projection.familiesById.connectedAccounts?.entriesById ?? {}).flatMap(entry => {
               const parsed = ConnectedAccountUiProjectionEntryV1Schema.safeParse(entry);
               return parsed.success && parsed.data.availability.state === 'available' ? [parsed.data] : [];

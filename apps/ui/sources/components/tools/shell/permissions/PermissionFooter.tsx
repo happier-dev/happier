@@ -260,7 +260,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
 }));
 
-export const PermissionFooter: React.FC<PermissionFooterProps> = ({
+export const PermissionFooter: React.FC<PermissionFooterProps> = React.memo(({
     permission,
     sessionId: sessionIdProp,
     executionRun,
@@ -277,11 +277,18 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
     const { theme } = useUnistyles();
     const source = useSessionTranscriptSource();
     const interaction = source.useInteraction();
-    const agentState = source.useAgentState();
-    const projectedRequest = source.usePendingRequests().permissionRequests.find(request => request.id === permission.id);
+    const requestPending = permission.status === 'pending';
+    const loadedRequest = source.useAgentStateSelection(
+        React.useCallback(
+            (state) => state?.requests?.[permission.id] ?? null,
+            [permission.id],
+        ),
+    );
+    const projectedRequest = source.usePendingPermissionRequest
+        ? source.usePendingPermissionRequest(requestPending && executionRun === undefined ? permission.id : null)
+        : source.usePendingRequests().permissionRequests.find(request => request.id === permission.id) ?? null;
     // A loaded request supersedes a retained transcript projection, including
     // clearing its source. Otherwise keep the request's projected scope.
-    const loadedRequest = agentState?.requests?.[permission.id];
     const requestSource = loadedRequest ? loadedRequest.source : permission.source;
     const nativeChoices = projectedRequest ? projectedRequest.nativeChoices : loadedRequest ? loadedRequest.nativeChoices : permission.nativeChoices;
     const nativeChoiceAvailability = projectedRequest?.nativeChoiceAvailability ?? permission.nativeChoiceAvailability;
@@ -294,12 +301,11 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
     disabledReason = disabledReason ?? (executionRun === undefined ? interaction.permissionDisabledReason : undefined);
     const styles = stylesheet;
     const historicalAgentId = useHistoricalTranscriptAgentId();
-    const accountScopeResolution = useServerCredentialAccountScopeResolution(serverId);
-    const accountScope = serverId === undefined ? undefined
-        : accountScopeResolution.kind === 'bound' ? accountScopeResolution.scope : null;
     // The catalog write targets the request's Home; a tray card may leave `serverId` to the transcript source.
+    // When `serverId` is defined, both accountScope and catalogScope resolve the exact same Home scope.
     const catalogScopeResolution = useServerCredentialAccountScopeResolution(serverId ?? source.serverId ?? undefined);
     const catalogScope = catalogScopeResolution.kind === 'bound' ? catalogScopeResolution.scope : null;
+    const accountScope = serverId === undefined ? undefined : catalogScope;
     const alignedButtonStyle = alignFirstButtonToStart ? styles.buttonAlignedToStart : null;
     // The shared narrow-row rule: where the decisions cannot share one line (a popover, a phone), they
     // stack one per line in their order instead of wrapping into staggered rows.
@@ -364,7 +370,6 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
     }, []);
 
     // The request settling is what ends the unconfirmed state; a new request id has its own key.
-    const requestPending = permission.status === 'pending';
     React.useEffect(() => {
         if (!requestPending) clearPermissionAnswerUnconfirmed(requestKey);
     }, [requestPending, requestKey]);
@@ -1449,4 +1454,4 @@ export const PermissionFooter: React.FC<PermissionFooterProps> = ({
             {actionFailureNode}
         </View>
     );
-};
+});

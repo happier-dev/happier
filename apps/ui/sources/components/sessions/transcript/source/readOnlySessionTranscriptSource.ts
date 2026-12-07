@@ -120,6 +120,8 @@ export function createReadOnlySessionTranscriptSource(input: ReadOnlySessionTran
         useForkSupportSource: () => null,
         useAuthorship: () => useSelected((snapshot) => snapshot.authorship),
         usePendingRequests: () => useSelected((snapshot) => snapshot.pending),
+        usePendingPermissionRequest: (requestId) => useSelected((snapshot) =>
+            requestId === null ? null : snapshot.pending.permissionRequests.find((request) => request.id === requestId) ?? null),
         useConnectionState: () => 'static',
         history: {
             useState: () => useSelected((snapshot) => snapshot.historyState),

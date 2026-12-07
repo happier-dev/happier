@@ -6,8 +6,8 @@ import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/se
 import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
 import { projectCliSessionAwarenessFromPresentationV1 } from '@/cli/output/session/sessionAwareness';
 import type { StoredCredentials } from '@/persistence';
-import { summarizeSessionRecord, type SessionSummary } from '@/cli/output/session/sessionSummary';
-import { decryptSessionPayload, readSessionPresentationContent, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { summarizeSessionRowWithMetadata, type SessionSummary } from '@/cli/output/session/sessionSummary';
+import { decryptSessionPayload, readSessionMetadataViews } from '@/session/transport/encryption/sessionEncryptionContext';
 import { ConnectedServiceBindingsV2IngressSchema, projectConnectedServiceBindingsForChild } from '@happier-dev/protocol/connect/connected-service-bindings';
 import {
   readLatestAgentStateSummaryViaSocket,
@@ -155,7 +155,7 @@ export async function getSessionStatus(params: Readonly<{
   }
 
   const openedAgentState = AgentStateSchema.safeParse(agentStateEvidence?.value);
-  const presentation = readSessionPresentationContent({
+  const { presentation, ownerMetadata } = readSessionMetadataViews({
     credentials: params.credentials,
     accountEncryptionMode: sessionTarget.accountEncryptionCurrentness.mode,
     recipientEnvelopeReadiness: sessionTarget.accountEncryptionCurrentness.recipientEnvelopeReadiness,
@@ -189,21 +189,36 @@ export async function getSessionStatus(params: Readonly<{
   }
   const pendingRequests = openRequests === null ? null : projectSessionStatusPendingRequestsV1(openRequests);
 
-  const ownerMetadata = tryDecryptSessionOwnerMetadataView({ credentials: params.credentials,
-    accountEncryptionMode: sessionTarget.accountEncryptionCurrentness.mode, rawSession: sessionTarget.rawSession });
   const connectedServices = ConnectedServiceBindingsV2IngressSchema.safeParse(ownerMetadata?.connectedServices);
   const agentTarget = resolveAgentExecutionTargetFromSessionMetadata(ownerMetadata);
   // A readable shared Session does not admit the viewing Account's private checkout census.
   const explicitAccess = sessionTarget.rawSession.effectiveAccess !== undefined || sessionTarget.rawSession.share !== undefined;
-  const workspaceContext = params.includeAcceptedWorkspace === true && ownerMetadata && explicitAccess
-    && readSessionAccessProjectionRoleV1(sessionTarget.rawSession) === 'owner'
-    ? await params.readAcceptedWorkspaceContext?.(ownerMetadata, sessionTarget.sessionId) : undefined;
   params.signal?.throwIfAborted();
   const awareness = projectCliSessionAwarenessFromPresentationV1({
     row: sessionTarget.rawSession,
     nowMs: Date.now(),
     ...(agentStateEvidence ? { agentState: agentStateEvidence } : {}),
   }, presentation);
+  const workspaceContextPromise = params.includeAcceptedWorkspace === true && ownerMetadata && explicitAccess
+    && readSessionAccessProjectionRoleV1(sessionTarget.rawSession) === 'owner'
+    && params.readAcceptedWorkspaceContext
+    ? params.readAcceptedWorkspaceContext(ownerMetadata, sessionTarget.sessionId)
+    : Promise.resolve(undefined);
+  const readinessPromise = params.readiness === true
+    ? readSessionReadiness({
+        credentials: params.credentials, session: sessionTarget.rawSession, metadata: ownerMetadata, awareness,
+        ...(params.operation ? { operation: params.operation } : {}), ...(params.credentialPurpose ? { credentialPurpose: params.credentialPurpose } : {}),
+        ...(params.credentialTeamSelection ? { credentialTeamSelection: params.credentialTeamSelection } : {}),
+        ...(params.readReadinessInventory ? { readInventory: params.readReadinessInventory } : {}),
+        ...(params.readReadinessCredential ? { readCredential: params.readReadinessCredential } : {}),
+        ...(params.readReadinessTeamProviderResources ? { readTeamProviderResources: params.readReadinessTeamProviderResources } : {}),
+        ...(params.serverHttpBaseUrl ? { serverHttpBaseUrl: params.serverHttpBaseUrl } : {}),
+        ...(params.signal ? { signal: params.signal } : {}),
+        ...(params.authorization ? { authorization: params.authorization } : {}),
+      })
+    : Promise.resolve(undefined);
+  const [workspaceContext, readiness] = await Promise.all([workspaceContextPromise, readinessPromise]);
+  params.signal?.throwIfAborted();
 
   return {
     ok: true,
@@ -213,24 +228,14 @@ export async function getSessionStatus(params: Readonly<{
     ...(agentTarget ? { agentTarget } : {}),
     ...(workspaceContext ?? (params.includeAcceptedWorkspace === true ? { projectContextSource: { kind: 'unavailable' as const } } : {})),
     ...(connectedServices.success ? { connectedServices: projectConnectedServiceBindingsForChild(connectedServices.data) } : {}),
-    session: summarizeSessionRecord({
+    session: summarizeSessionRowWithMetadata({
       credentials: params.credentials,
-      accountEncryptionMode: sessionTarget.accountEncryptionCurrentness.mode,
-      session: sessionTarget.rawSession,
+      row: sessionTarget.rawSession,
+      metadata: presentation.metadata,
     }),
     agentState: agentStateSummary,
     pendingRequests,
     awareness,
-    ...(params.readiness === true ? { readiness: await readSessionReadiness({
-      credentials: params.credentials, session: sessionTarget.rawSession, metadata: ownerMetadata, awareness,
-      ...(params.operation ? { operation: params.operation } : {}), ...(params.credentialPurpose ? { credentialPurpose: params.credentialPurpose } : {}),
-      ...(params.credentialTeamSelection ? { credentialTeamSelection: params.credentialTeamSelection } : {}),
-      ...(params.readReadinessInventory ? { readInventory: params.readReadinessInventory } : {}),
-      ...(params.readReadinessCredential ? { readCredential: params.readReadinessCredential } : {}),
-      ...(params.readReadinessTeamProviderResources ? { readTeamProviderResources: params.readReadinessTeamProviderResources } : {}),
-      ...(params.serverHttpBaseUrl ? { serverHttpBaseUrl: params.serverHttpBaseUrl } : {}),
-      ...(params.signal ? { signal: params.signal } : {}),
-      ...(params.authorization ? { authorization: params.authorization } : {}),
-    }) } : {}),
+    ...(readiness !== undefined ? { readiness } : {}),
   };
 }

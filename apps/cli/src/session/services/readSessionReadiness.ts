@@ -74,6 +74,20 @@ export async function readSessionReadiness(input: Readonly<{
   const definitionId = readAcpConfiguredBackendV1FromMetadata(metadata)?.backendId;
   const liveConversation = input.operation !== 'credential' && awareness.freshness === 'live'
     && (awareness.runtime === 'working' || (awareness.runtime === 'idle' && awareness.operational.primary === 'ready'));
+  let credentialPromise: Promise<SessionCredentialReadinessV1 | null> | null = null;
+  const startCredentialRead = (): Promise<SessionCredentialReadinessV1 | null> | null => {
+    if (input.operation === 'credential' && input.credentialPurpose && input.readCredential
+      && canReadCredential && (invocation?.level === 'owner'
+        || input.credentialTeamSelection && invocation?.capabilities.submitAgentInput === true)) {
+      return input.readCredential({ machineId: machineId!, purpose: input.credentialPurpose, machineAccess: credentialMachineAccess,
+        ...(input.credentialTeamSelection ? { teamSelection: input.credentialTeamSelection } : {}) })
+        .catch(() => {
+          input.signal?.throwIfAborted();
+          return null;
+        });
+    }
+    return null;
+  };
   if (machineId && agentId && invocation?.capabilities.submitAgentInput === true && liveConversation) {
     machine = { status: 'ready', machineId };
     agent = { agentId, ...(definitionId ? { definitionId } : {}), current: true,
@@ -102,15 +116,32 @@ export async function readSessionReadiness(input: Readonly<{
         credentialMachineAccess = target.access ?? null;
         machine = resolveMachineSpawnReadinessV1({ selectedMachineId: machineId, machine: target,
           machineReachable: reachable, requireExactSpawnReadiness: true, keyAvailable, rpcAvailable: 'unknown' });
+        // Start independent credential readiness concurrently with inventory/team-provider probes.
+        credentialPromise = startCredentialRead();
         if (!agentId) machineUnknownReason = 'session_agent_unknown';
         if (reachable && !target.revokedAt && !target.replacedByMachineId && keyAvailable !== false && agentId) {
           machineUnknownReason = 'agent_inventory_unavailable';
           let suppressConnectedServiceIds: readonly string[] = [];
-          const parsed = MachinesAgentsListOutputSchema.safeParse(await input.readInventory({ machineId, agentId,
+          const backendTarget = resolveBackendTargetFromSessionMetadata(metadata);
+          const teamBinding = session.acceptedTeamCredentialBinding;
+          const teamRevision = teamModel && canReadCredential && input.readTeamProviderResources
+            && backendTarget && buildBackendTargetKeyV2(backendTarget) === teamModel.agentTargetKey
+            && teamBinding?.slot.kind === 'provider_model' && teamBinding.resourceId !== null
+            ? resolveRetainedTeamProviderBindingRevisionV1(teamModel, teamBinding) : null;
+          const inventoryPromise = input.readInventory({ machineId, agentId,
             ...(definitionId ? { definitionId } : {}) }, teamModel ? {
             agentTargetKey: teamModel.agentTargetKey,
             reportSuppression: serviceIds => { suppressConnectedServiceIds = serviceIds; },
-          } : undefined));
+          } : undefined);
+          const teamResourcesPromise = teamModel && teamRevision !== null && input.readTeamProviderResources
+            ? input.readTeamProviderResources({ teamId: teamModel.teamId, resourceId: teamModel.resourceId })
+                .catch(() => {
+                  input.signal?.throwIfAborted();
+                  return null;
+                })
+            : Promise.resolve(null);
+          const [rawInventory, teamResources] = await Promise.all([inventoryPromise, teamResourcesPromise]);
+          const parsed = MachinesAgentsListOutputSchema.safeParse(rawInventory);
           if (!parsed.success) machineUnknownReason = 'agent_inventory_invalid';
           if (parsed.success) {
             // An authenticated inventory response proves this transport/key, not the Agent's auth.
@@ -122,38 +153,28 @@ export async function readSessionReadiness(input: Readonly<{
             if (unavailable) agentUnknownReason = 'agent_inventory_item_unavailable';
             else if (!facts) agentUnknownReason = 'agent_inventory_item_missing';
             // An unread owner/selection or connected route cannot borrow native login or the reader's defaults.
-            const backendTarget = resolveBackendTargetFromSessionMetadata(metadata);
             const ambientProvider = backendTarget ? resolveAmbientProviderConnectionForModelIntent({ metadata,
               agentTargetKey: buildBackendTargetKeyV2(backendTarget), sessionActive: session.active }) : null;
             const native = isSessionReadinessNativeSelectionV1({ metadata,
               providerConnectionId: ambientProvider?.status === 'resolved' ? ambientProvider.providerConnectionId : undefined });
             let teamProviderAuthReady = false;
-            if (teamModel && canReadCredential && input.readTeamProviderResources
-              && backendTarget && buildBackendTargetKeyV2(backendTarget) === teamModel.agentTargetKey) {
-              const binding = session.acceptedTeamCredentialBinding;
-              const revision = binding?.slot.kind === 'provider_model' && binding.resourceId !== null
-                ? resolveRetainedTeamProviderBindingRevisionV1(teamModel, binding) : null;
-              if (revision !== null) {
-                try {
-                  const resources = await input.readTeamProviderResources({ teamId: teamModel.teamId, resourceId: teamModel.resourceId });
-                  const resource = resources.find(row => row.id === teamModel.resourceId
-                    && row.teamId === teamModel.teamId && row.resourceRevision === revision);
-                  if (resource) {
-                    const readiness = readTeamCredentialDeliveryReadinessV1(resource.readiness, teamModel.deliveryMode);
-                    credential = { kind: 'team', teamId: teamModel.teamId, resourceId: teamModel.resourceId,
-                      readiness, recoveryAction: resource.recoveryAction };
-                    const connected = ConnectedServiceBindingsV2IngressSchema.safeParse(metadata?.connectedServices);
-                    teamProviderAuthReady = readiness.kind === 'available' && (metadata?.connectedServices === undefined
-                      || connected.success && Object.keys(connected.data.bindingsByServiceId).length === 0);
-                    if (!teamProviderAuthReady && readiness.kind === 'available'
-                      && connected.success && suppressConnectedServiceIds.length > 0) {
-                      const { filterSuppressedConnectedServiceBindings } = await import('@/providers/spawn/authorize');
-                      teamProviderAuthReady = filterSuppressedConnectedServiceBindings({
-                        bindings: connected.data, suppressConnectedServiceIds,
-                      }).bindings === null;
-                    }
-                  }
-                } catch { input.signal?.throwIfAborted(); }
+            if (teamModel && teamRevision !== null && teamResources) {
+              const resource = teamResources.find(row => row.id === teamModel.resourceId
+                && row.teamId === teamModel.teamId && row.resourceRevision === teamRevision);
+              if (resource) {
+                const readiness = readTeamCredentialDeliveryReadinessV1(resource.readiness, teamModel.deliveryMode);
+                credential = { kind: 'team', teamId: teamModel.teamId, resourceId: teamModel.resourceId,
+                  readiness, recoveryAction: resource.recoveryAction };
+                const connected = ConnectedServiceBindingsV2IngressSchema.safeParse(metadata?.connectedServices);
+                teamProviderAuthReady = readiness.kind === 'available' && (metadata?.connectedServices === undefined
+                  || connected.success && Object.keys(connected.data.bindingsByServiceId).length === 0);
+                if (!teamProviderAuthReady && readiness.kind === 'available'
+                  && connected.success && suppressConnectedServiceIds.length > 0) {
+                  const { filterSuppressedConnectedServiceBindings } = await import('@/providers/spawn/authorize');
+                  teamProviderAuthReady = filterSuppressedConnectedServiceBindings({
+                    bindings: connected.data, suppressConnectedServiceIds,
+                  }).bindings === null;
+                }
               }
             }
             const state = facts ? resolveMachineAgentExecutionStateV1({ ...facts,
@@ -172,12 +193,10 @@ export async function readSessionReadiness(input: Readonly<{
       // Incomplete inventory is unknown. A timeout or unsupported inventory never asserts offline.
     }
   }
-  if (input.operation === 'credential' && input.credentialPurpose && input.readCredential
-    && canReadCredential && (invocation?.level === 'owner'
-      || input.credentialTeamSelection && invocation?.capabilities.submitAgentInput === true)) {
-    try { credential = await input.readCredential({ machineId: machineId!, purpose: input.credentialPurpose, machineAccess: credentialMachineAccess,
-      ...(input.credentialTeamSelection ? { teamSelection: input.credentialTeamSelection } : {}) }); }
-    catch { input.signal?.throwIfAborted(); }
+  const pendingCredential = credentialPromise ?? startCredentialRead();
+  if (pendingCredential) {
+    const resolvedCredential = await pendingCredential;
+    if (resolvedCredential !== null) credential = resolvedCredential;
   }
   const readiness = composeSessionReadinessV1({ configured: true, operation: input.operation ?? 'conversation', machine, agent,
     invocation, credential }, { credentialRequiredForConversation: teamModel !== null || connectedAccountModel !== null,
