@@ -1502,6 +1502,32 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('runs a parked missing Action once its projection arrives while the Machine is still connecting', async () => {
+        storage.setState({ machineListByServerId: { [FACTS.serverId]: [createMachineFixture({ id: FACTS.machineId, isShared: false,
+            access: { role: 'manage', custodian: { accountId: 'owner', displayName: 'Owner' }, resourceMode: 'plain', accessState: 'ready' } })] } });
+        const executeContributedAction = vi.fn(async () => ({
+            supported: true as const, result: { ok: true as const, result: { refreshed: true } },
+        }));
+        const hook = await renderHook((projected: boolean) => useBoundPluginSurfaceController({ facts: {
+            ...FACTS, isDaemonConnectionPending: () => true,
+            resolveContributedAction: projected ? resolveDaemonTargetAction : () => null,
+        }, binding: { executeContributedAction } }), { initialProps: false });
+        try {
+            const controller = hook.getCurrent();
+            let settled = false;
+            const read = Promise.resolve(controller.hostApi.handleRequest(request('executeAction', { action: 'refresh-index', input: {} })));
+            void read.then(() => { settled = true; });
+            await act(async () => {});
+            expect(settled).toBe(false);
+            // The refusal was the absent projection; its arrival, not an unrelated Machine prerequisite, releases the call.
+            expect(await hook.rerender(true)).toBe(controller);
+            await act(async () => {});
+            expect(settled).toBe(true);
+            await expect(read).resolves.toEqual({ refreshed: true });
+            expect(executeContributedAction).toHaveBeenCalledTimes(1);
+        } finally { await hook.unmount(); }
+    });
+
     it.each(['equal', 'replacement'] as const)('fences Action admission by executable identity rather than descriptor allocation (%s)', async change => {
         let occurrenceId = 'daemon-action-occurrence-a';
         const controller = createBoundPluginSurfaceController({ facts: { ...FACTS,

@@ -93,7 +93,7 @@ import type { ActionApprovalRegistration } from '@/components/approvals/actionAp
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
-import { EMPTY_PLUGIN_UI_PROJECTION, readCompletePluginUiResourceDeclarations, readPluginUiResourceProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import { EMPTY_PLUGIN_UI_PROJECTION, isPluginProjectedActionExecutable, readCompletePluginUiResourceDeclarations, readPluginUiResourceProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { createPluginSurfaceActionFailurePayload } from './actionFailure';
 
@@ -1579,16 +1579,23 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                 return method.success && isDaemonOwnedPluginSurfaceMethod(method.data);
             });
     };
+    const readRequestedAction = (request?: PluginUiHostApiRequestEnvelopeV1) => {
+        if (request?.method !== 'executeAction') return null;
+        const payload = PluginUiExecuteActionRequestV1Schema.safeParse(request.payload);
+        return payload.success ? normalizePluginUiMountedContributedActionReferenceV1({
+            callerPluginId: surfaceContext.pluginId, action: payload.data.action,
+        }) : null;
+    };
+    const isRequestedActionProjected = (request?: PluginUiHostApiRequestEnvelopeV1): boolean => {
+        const identity = readRequestedAction(request);
+        return !!identity && isPluginProjectedActionExecutable(input.facts.resolveContributedAction?.(identity));
+    };
     const isClientExecutablePending = (diagnostics: readonly string[], request?: PluginUiHostApiRequestEnvelopeV1,
         options?: PluginSurfaceHostApiRequestOptions): boolean => {
-        if (request?.method !== 'executeAction' || !diagnostics.includes('plugin_surface_client_action_unavailable')) return false;
-        const admission = input.facts.readClientExecutableAdmission?.();
-        const payload = PluginUiExecuteActionRequestV1Schema.safeParse(request.payload);
-        if (!payload.success) return false;
-        const identity = normalizePluginUiMountedContributedActionReferenceV1({
-            callerPluginId: surfaceContext.pluginId, action: payload.data.action,
-        });
+        if (!diagnostics.includes('plugin_surface_client_action_unavailable')) return false;
+        const identity = readRequestedAction(request);
         if (!identity) return false;
+        const admission = input.facts.readClientExecutableAdmission?.();
         const currentAction = input.facts.resolveContributedAction?.(identity);
         const action = options?.expectedContributedAction ?? currentAction;
         return isPluginUiClientActionPending({ admission, accountLifetime, action, currentAction });
@@ -1599,8 +1606,11 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         || (input.facts.isDaemonConnectionPending?.() === true
             && (isMachineUnavailable(diagnostics, request)
                 // The Account renderer may precede its exact mounted Action
-                // projection even while its selected Machine is online.
-                || (request?.method === 'executeAction' && diagnostics.includes('plugin_surface_action_projection_unavailable'))));
+                // projection even while its selected Machine is online. That
+                // refusal holds only until the projection executes the Action;
+                // its arrival releases the call, not the Machine settling.
+                || (request?.method === 'executeAction' && diagnostics.includes('plugin_surface_action_projection_unavailable')
+                    && !isRequestedActionProjected(request))));
     let machineNoticeLent = false;
     const describeMachineNotice = (diagnostics: readonly string[], request?: PluginUiHostApiRequestEnvelopeV1): WidgetFrameBodyNotice | undefined => {
         // This mount's own Action ran on its Run-on Machine, so that is where its plugin is behind.
