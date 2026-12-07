@@ -3,7 +3,19 @@ import { USAGE_ACTION_SPECS } from '../actions/specs/usage.js';
 import { normalizeUsageQuery } from '../inputs/usageQuery.js';
 import { UiActionDispatchRequestV1Schema } from '../actions/clientDispatchV1.js';
 import { createUsageHistoryConversionFixture } from '../testing/usageHistoryConversionFixture.js';
-import { readUsageHistoryHttpFailure, readUsageHistorySelection, UsageHistoryEntry } from './usageHistoryRead.js';
+import { readUsageHistoryHttpFailure, readUsageHistorySelection, readsUnconvertedTranscriptsOnOpen, UsageHistoryEntry } from './usageHistoryRead.js';
+
+it('reads the opened Session across its entire history without eagerly reading a wide Account selection', () => {
+    const session = normalizeUsageQuery({
+        period: { relative: 'all' },
+        session: ['opened-session'],
+        includeTranscriptEvidence: true,
+    });
+    expect(readsUnconvertedTranscriptsOnOpen(session)).toBe(true);
+    expect(readsUnconvertedTranscriptsOnOpen(normalizeUsageQuery({ ...session, session: null }))).toBe(false);
+    expect(readsUnconvertedTranscriptsOnOpen(normalizeUsageQuery({ ...session, includeTranscriptEvidence: false }))).toBe(false);
+    expect(readsUnconvertedTranscriptsOnOpen(normalizeUsageQuery({ ...session, deferUnconvertedTranscripts: true }))).toBe(false);
+});
 
 it('classifies a Session evidence 503 and preserves a typed server cause', () => {
     expect(readUsageHistoryHttpFailure(503)).toMatchObject({
