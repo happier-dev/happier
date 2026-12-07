@@ -40,7 +40,7 @@ export const SESSION_CREATE_USAGE = [
   '    Compatible aliases include read-only, workspace_write, safe-yolo, accept-edits, and bypass-permissions.',
   '  [--mode <agent-mode-id>] [--config-option <id=value>]',
   '  [--reasoning-effort <value>] [--ultracode]',
-  '  [--config-overrides-json <json>] [--launch-profile <profile-id>]',
+  '  [--config-overrides-json <json>] [--launch-profile <id-or-name>]',
   '  [--env <KEY=VALUE>]',
   '  [--auth <default|native|cs:<id>>|--connected-services <selector>|--auth-json <json>]',
   '  [--mcp-selection-json <json>] [--transcript-storage <persisted|direct>]',
