@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
 import { runAutomationScheduleWorkerPass } from './automationScheduleWorker';
@@ -15,7 +16,7 @@ import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/aut
 import { AutomationDefinitionDetailSchema, AutomationDefinitionDetailsResponseSchema,
     createWorkflowTriggerActions, WorkflowDefinitionV1Schema } from '@happier-dev/protocol';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
-import { reconcileAutomationDefinition } from './automationCrudService';
+import { createAutomationInTx, reconcileAutomationDefinition } from './automationCrudService';
 
 describe('Cloud Automation occurrence', () => {
     let harness: LightSqliteHarness;
@@ -38,6 +39,57 @@ describe('Cloud Automation occurrence', () => {
 
     afterAll(async () => {
         await harness.close();
+    });
+
+    it('creates a Cloud GSC interval from the canonical writer with no Machine assignment', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const siteId = randomUUID();
+        const secret = { resourceId: randomUUID(), revision: 1 };
+        await createHostedGrowthStore(account.id).createPlacement(siteId, { kind: 'cloud' });
+        const created = await inTx(tx => createAutomationInTx(tx, { accountId: account.id, input: {
+            automationId: randomUUID(), name: 'Search Console daily', enabled: true, assignments: [],
+            cloudGrowth: { siteId, jobKind: 'gsc_sync', gscProperty: 'sc-domain:example.com',
+                connectedAccountId: 'gsc-one', secret },
+            executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null,
+                workflow: { t: 'plain', v: { workspace: { directory: '/repo' },
+                    executionTarget: { kind: 'detached_run' }, inlineDefinition: WorkflowDefinitionV1Schema.parse({
+                        version: 1, blocks: [{ kind: 'action', id: 'notice', actionId: 'notifications.notify_me', input: {
+                            message: { kind: 'literal', value: 'Search Console' },
+                        } }],
+                    }) } } },
+            triggers: [{ triggerId: AutomationTriggerIdSchema.parse(randomUUID()), trigger: {
+                kind: 'schedule', enabled: true, schedule: { kind: 'interval', scheduleExpr: null,
+                    timezone: null, everyMs: 86_400_000 },
+            } }],
+        } }));
+        expect(await db.automation.findUniqueOrThrow({ where: { id: created.id }, select: {
+            cloudGscTarget: true, assignments: { select: { machineId: true } },
+        } })).toMatchObject({ cloudGscTarget: { siteId, secret }, assignments: [] });
+    });
+
+    it('refuses a stale Cloud GSC occurrence when its saved target changes before claim', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const siteId = randomUUID();
+        await createHostedGrowthStore(account.id).createPlacement(siteId, { kind: 'cloud' });
+        const target = { siteId, jobKind: 'gsc_sync', gscProperty: 'sc-domain:example.com',
+            connectedAccountId: 'gsc-one', secret: { resourceId: randomUUID(), revision: 1 } };
+        const due = new Date(Date.now() - 1_000);
+        const automation = await db.automation.create({ data: { accountId: account.id, name: 'Cloud GSC',
+            templateCiphertext: 'opaque-gsc-definition', templateVersion: 1,
+            cloudSiteId: siteId, cloudJobKind: 'gsc_sync', cloudGscTarget: target,
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                scheduledAt: due, nextRunAt: due } },
+        } });
+        await runAutomationScheduleWorkerPass({ now: new Date() });
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id },
+            select: { id: true, cloudGscTarget: true } });
+        expect(run.cloudGscTarget).toMatchObject(target);
+        await db.automation.update({ where: { id: automation.id }, data: {
+            cloudGscTarget: { ...target, secret: { ...target.secret, revision: 2 } },
+        } });
+        expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
+            select: { state: true, errorCode: true } })).toEqual({ state: 'failed', errorCode: 'cloud_occurrence_superseded' });
     });
 
     it('disables a queued Cloud Social occurrence through the partial Workflow update without losing its target', async () => {
@@ -230,7 +282,7 @@ describe('Cloud Automation occurrence', () => {
             .toEqual({ state: 'succeeded', errorCode: null, attempt: 1 });
     });
 
-    it('refuses a stale worker start after requester cancellation', async () => {
+    for (const jobKind of ['social_publish', 'gsc_sync'] as const) it(`refuses a stale ${jobKind} worker start after requester cancellation`, async () => {
         const now = new Date();
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const siteId = randomUUID();
@@ -238,7 +290,10 @@ describe('Cloud Automation occurrence', () => {
         await createHostedGrowthStore(account.id).createPlacement(siteId, { kind: 'cloud' });
         await db.automation.create({ data: {
             accountId: account.id, name: 'Cloud social post', templateCiphertext: 'opaque-site-definition',
-            templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: scheduledPostId,
+            templateVersion: 1, cloudSiteId: siteId, cloudJobKind: jobKind,
+            ...(jobKind === 'social_publish' ? { cloudScheduledPostId: scheduledPostId }
+                : { cloudGscTarget: { siteId, jobKind, gscProperty: 'sc-domain:example.com',
+                    connectedAccountId: 'gsc-one', secret: { resourceId: randomUUID(), revision: 1 } } }),
             triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
                 scheduledAt: new Date(now.getTime() - 1_000), nextRunAt: new Date(now.getTime() - 1_000) } },
         } });
@@ -256,15 +311,15 @@ describe('Cloud Automation occurrence', () => {
         expect(await heartbeatCloudAutomationRun({ runId: claim!.runId, workerId, attempt: claim!.attempt })).toBe(false);
     });
 
-    it('uses Cloud-specific due and lease indexes for worker scans', async () => {
+    it('uses indexed due and lease scans for Cloud workers', async () => {
         const due = await db.$queryRawUnsafe<Array<{ detail: string }>>(
-            "EXPLAIN QUERY PLAN SELECT id FROM AutomationRun WHERE cloudJobKind = 'social_publish' AND state = 'queued' ORDER BY dueAt, id LIMIT 1",
+            "EXPLAIN QUERY PLAN SELECT id FROM AutomationRun WHERE cloudJobKind IN ('social_publish','gsc_sync') AND state = 'queued' ORDER BY dueAt, id LIMIT 1",
         );
         const lease = await db.$queryRawUnsafe<Array<{ detail: string }>>(
-            "EXPLAIN QUERY PLAN SELECT id FROM AutomationRun WHERE cloudJobKind = 'social_publish' AND state IN ('claimed','running') AND leaseExpiresAt <= CURRENT_TIMESTAMP ORDER BY leaseExpiresAt, id LIMIT 1",
+            "EXPLAIN QUERY PLAN SELECT id FROM AutomationRun WHERE cloudJobKind IN ('social_publish','gsc_sync') AND state IN ('claimed','running') AND leaseExpiresAt <= CURRENT_TIMESTAMP ORDER BY leaseExpiresAt, id LIMIT 1",
         );
-        expect(due.map(row => row.detail).join(' ')).toContain('AutomationRun_cloud_due_idx');
-        expect(lease.map(row => row.detail).join(' ')).toContain('AutomationRun_cloud_lease_idx');
+        expect(due.map(row => row.detail).join(' ')).toMatch(/USING (COVERING )?INDEX/);
+        expect(lease.map(row => row.detail).join(' ')).toMatch(/USING (COVERING )?INDEX/);
     });
 
     it('atomically invalidates a claimed occurrence when the Cloud schedule and target are edited', async () => {

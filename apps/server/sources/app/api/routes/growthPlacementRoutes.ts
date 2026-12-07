@@ -49,7 +49,8 @@ export function growthPlacementRoutes(app: Fastify): void {
                 : result.error === 'placement_conflict' ? 409
                 : result.error === 'growth_worker_unavailable' ? 503
                 : result.error === 'binding_not_found' || result.error === 'hosted_worker_use_not_allowed'
-                    || result.error === 'resource_changed' || result.error === 'secret_requires_home_managed_storage' ? 403 : 502;
+                    || result.error === 'resource_changed' || result.error === 'secret_requires_home_managed_storage'
+                    || result.error === 'reauth_required' || result.error === 'cloud_credential_missing' ? 403 : 502;
             return reply.code(status).send({ ok: false, error: result.error,
                 ...('usageSettlementError' in result ? { usageSettlementError: result.usageSettlementError } : {}) });
         }

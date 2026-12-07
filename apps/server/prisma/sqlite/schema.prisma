@@ -3420,6 +3420,8 @@ model Automation {
     cloudScheduledPostId String?
     cloudTeamId String?
     cloudMediaHandoffs Json?
+    /// Frozen, non-secret Search Console target for a hosted due occurrence.
+    cloudGscTarget Json?
     workflowDefinitionId String?
     scopeSessionId   String?
     deploymentEnvironmentId String?
@@ -3547,6 +3549,8 @@ model AutomationRun {
     cloudScheduledPostId String?
     cloudTeamId String?
     cloudMediaHandoffs Json?
+    /// Frozen, non-secret Search Console target for a hosted due occurrence.
+    cloudGscTarget Json?
     managedCreationId String?
     managedCreation ManagedMachine? @relation(fields: [managedCreationId], references: [id], onDelete: SetNull)
     originKind                 String   @default("automation")

@@ -1408,9 +1408,6 @@ export type ActionDtoShape_066fbdf66c0e153d = [
 export type ActionDtoShape_067b8a8fca04a989 = [
     ActionDtoShape_e76d6cc4d3de75e5 | ActionDtoShape_c49189c717354af2
 ][0];
-export type ActionDtoShape_0682cc6a2d47f80a = [
-    undefined | ActionDtoShape_8896fc09aec8daaa
-][0];
 export type ActionDtoShape_0690c8eca985d080 = [
     {
         query: ActionDtoShape_7ce6768cb5745e82;
@@ -2665,6 +2662,15 @@ export type ActionDtoShape_0c1ce8e4385bd820 = [
 ][0];
 export type ActionDtoShape_0c26c99389431ad6 = [
     ActionDtoShape_0bc753b4d05db092 & ActionDtoShape_0a542be32d842c8a
+][0];
+export type ActionDtoShape_0c2fc83004bbd7dc = [
+    {
+        siteId: string;
+        jobKind: 'gsc_sync';
+        gscProperty: string;
+        connectedAccountId: string;
+        secret: ActionDtoShape_3cef7695dc144f1d;
+    }
 ][0];
 export type ActionDtoShape_0c35574512085d4b = [
     {
@@ -27688,6 +27694,9 @@ export type ActionDtoShape_8c04958486c4dc75 = [
         code: 'auth_failure' | 'malformed' | 'missing_auth' | 'network' | 'provider_backoff';
         status?: number | undefined;
     }
+][0];
+export type ActionDtoShape_8c050b82b3d31dad = [
+    undefined | ActionDtoShape_0c2fc83004bbd7dc | ActionDtoShape_8896fc09aec8daaa
 ][0];
 export type ActionDtoShape_8c0c603973fd3a78 = [
     {

@@ -316,8 +316,10 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
   deploymentEnvironment: z.optional(z.omit(DeploymentEnvironmentRefV1Schema, { previewRole: true })),
   actionApproval: z.optional(z.enum(['automatic', 'ask'])),
 }).check(z.superRefine((value, ctx) => {
-  if (value.cloudGrowth && (value.trigger.kind !== 'schedule' || value.trigger.schedule.kind !== 'once' || value.target?.kind !== 'inline' || !value.project)) {
-    ctx.addIssue({ code: 'custom', path: ['cloudGrowth'], message: 'Cloud Growth requires an inline one-time schedule and an authoring project' });
+  if (value.cloudGrowth && (value.trigger.kind !== 'schedule'
+    || (value.cloudGrowth.jobKind === 'social_publish' && value.trigger.schedule.kind !== 'once')
+    || value.target?.kind !== 'inline' || !value.project)) {
+    ctx.addIssue({ code: 'custom', path: ['cloudGrowth'], message: 'Cloud Growth requires an inline schedule and an authoring project' });
   }
   if (value.deploymentEnvironment && (value.target?.kind !== 'inline' || value.trigger.kind !== 'pluginEvent'
     || value.deployment === undefined || value.deploymentPreview !== undefined || value.lifetimeSession !== undefined

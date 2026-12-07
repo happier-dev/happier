@@ -108,7 +108,9 @@ async function siteFixture({ interceptSitemap = false } = {}) {
     return { baseUrl, requests, regress: () => { regressed = true; } };
 }
 
-function storageAndHttpFixture(baseUrl: string, request?: HttpService['request'], vendorRequest?: HttpService['request']) {
+function storageAndHttpFixture(baseUrl: string, request?: HttpService['request'], vendorRequest?: HttpService['request'],
+    cloudPlacement = false) {
+    const placementState = { cloud: cloudPlacement };
     useCrawlNetworkFixture(request);
     const sqlite = createCaptureSqliteFixture();
     disposals.push(sqlite.close);
@@ -240,7 +242,8 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
             searchMaterializations.push(args);
             return { kind: 'httpHeaders', headers: { authorization: 'Bearer fixture-token', 'x-api-key': 'fixture-key' } };
         } },
-        growthPlacement: { async read() { return null; } },
+        growthPlacement: { async read() { return placementState.cloud
+            ? { revision: 1, placement: { kind: 'cloud' as const } } : null; } },
         http: { async request(request: Parameters<HttpService['request']>[0], options?: Parameters<HttpService['request']>[1]) {
             if (vendorRequest) return vendorRequest(request, options);
             if (request.url.startsWith('https://www.googleapis.com/')) {
@@ -261,12 +264,16 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
             throw new Error(`Unexpected host HTTP request to ${request.url}`);
         } },
     };
-    return { services, sqlite, artifacts, searchRequests, searchMaterializations, searchBoundary, receiptReads, notifications, siteWrites, triggers, fail, auditContributors, auditCalls };
+    return { services, sqlite, artifacts, searchRequests, searchMaterializations, searchBoundary, receiptReads,
+        notifications, siteWrites, triggers, fail, auditContributors, auditCalls, placementState };
 }
 
-async function hostFixture(baseUrl: string, options: { request?: HttpService['request']; sitemapPageLimit?: number; vendorRequest?: HttpService['request']; siteOptions?: Record<string, JsonValue> } = {}) {
-    const { services, ...state } = storageAndHttpFixture(baseUrl, options.request, options.vendorRequest);
-    const fixture = services as unknown as PluginTestServicesFixture;
+async function hostFixture(baseUrl: string, options: { request?: HttpService['request']; sitemapPageLimit?: number;
+    vendorRequest?: HttpService['request']; siteOptions?: Record<string, JsonValue>; cloudPlacement?: boolean;
+    placementUnavailable?: boolean } = {}) {
+    const { services, ...state } = storageAndHttpFixture(baseUrl, options.request, options.vendorRequest,
+        options.cloudPlacement);
+    const fixture = { ...services, ...(options.placementUnavailable ? { growthPlacement: undefined } : {}) } as unknown as PluginTestServicesFixture;
     const host = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: fixture });
     disposals.push(() => host.dispose());
     const action = (id: string, input: JsonValue = {}) => host.invokeAction(id, input, placement);
@@ -942,6 +949,53 @@ describe('SEO daemon Actions', () => {
         await action('sites/remove', { siteId: site.id });
         expect(triggers.size).toBe(0);
         expect(await action('sites/list')).toMatchObject({ items: [] });
+    });
+
+    it('saves a Cloud Search Console daily trigger with the selected consented credential', async () => {
+        const { baseUrl } = await siteFixture();
+        const { site, action, triggers } = await hostFixture(baseUrl, { cloudPlacement: true });
+        const secret = { resourceId: 'gsc-secret', revision: 2 };
+        await action('sites/save', { id: site.id, displayName: 'Site', baseUrl,
+            homeMachineId: 'history', serverId: 'server', gscProperty: baseUrl,
+            gscConnectedAccountId: 'search', cloudGscSecret: secret,
+            workspaceTarget: { machineId: 'history', directory: '/workspace' }, syncGscDaily: true });
+        expect([...triggers.values()]).toEqual([expect.objectContaining({
+            cloudGrowth: { siteId: site.id, jobKind: 'gsc_sync', gscProperty: baseUrl,
+                connectedAccountId: 'search', secret },
+        })]);
+        expect(await action('sites/list')).toMatchObject({ items: [expect.objectContaining({
+            id: site.id, cloudGscSecret: secret,
+        })] });
+    });
+
+    it('refuses daily enrolment when the Home placement service is unavailable', async () => {
+        const { baseUrl } = await siteFixture();
+        const { site, action, triggers } = await hostFixture(baseUrl, { cloudPlacement: true, placementUnavailable: true });
+        await expect(action('sites/save', { id: site.id, displayName: 'Site', baseUrl,
+            homeMachineId: 'history', serverId: 'server', gscProperty: baseUrl,
+            gscConnectedAccountId: 'search', cloudGscSecret: { resourceId: 'gsc-secret', revision: 1 },
+            workspaceTarget: { machineId: 'history', directory: '/workspace' }, syncGscDaily: true,
+        })).rejects.toMatchObject({ code: 'gsc_placement_unavailable' });
+        expect(triggers.size).toBe(0);
+    });
+
+    it('replaces an existing Machine daily trigger when the site moves to Cloud', async () => {
+        const { baseUrl } = await siteFixture();
+        const { site, action, triggers, placementState } = await hostFixture(baseUrl);
+        const secret = { resourceId: 'gsc-secret', revision: 2 };
+        const input = { id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server',
+            gscProperty: baseUrl, gscConnectedAccountId: 'search', cloudGscSecret: secret,
+            workspaceTarget: { machineId: 'history', directory: '/workspace' }, syncGscDaily: true };
+        await action('sites/save', input);
+        const machineRef = [...triggers.keys()][0];
+        expect([...triggers.values()][0]).not.toHaveProperty('cloudGrowth');
+        placementState.cloud = true;
+        await action('sites/save', input);
+        expect(triggers.has(machineRef)).toBe(false);
+        expect([...triggers.values()]).toEqual([expect.objectContaining({
+            cloudGrowth: { siteId: site.id, jobKind: 'gsc_sync', gscProperty: baseUrl,
+                connectedAccountId: 'search', secret },
+        })]);
     });
 
     it('retains the document around unmatched streaming markers and projects only HTTP images', () => {

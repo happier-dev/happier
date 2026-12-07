@@ -27,7 +27,6 @@ const verifiedCloud = {
     gsc_sync: {
         input: gscSyncInput,
         metric: 'growth_gsc_syncs',
-        admission: 'direct',
         async execute(job: z.infer<typeof gscSyncInput>, accessToken: string, signal: AbortSignal, latestFinalDate?: string) {
             const { fetchHostedGscSync } = await import('@happier-dev/plugins-seo/hosted');
             const { createFetchPluginHttpRuntime } = await import('@happier-dev/cli-common/plugins/http');
@@ -48,9 +47,7 @@ function isKnownCloudGrowthJobKind(kind: unknown): kind is keyof typeof verified
 export const verifiedCloudGrowthJobKinds = Object.keys(verifiedCloud).filter(isVerifiedCloudGrowthJobKind);
 
 export function isVerifiedCloudGrowthJobKind(kind: unknown): kind is keyof typeof verifiedCloud {
-    if (!isKnownCloudGrowthJobKind(kind)) return false;
-    const entry = verifiedCloud[kind];
-    return !('admission' in entry && entry.admission === 'direct');
+    return isKnownCloudGrowthJobKind(kind);
 }
 
 export function selectVerifiedCloudGrowthJob<K extends keyof typeof verifiedCloud>(kind: K): (typeof verifiedCloud)[K];

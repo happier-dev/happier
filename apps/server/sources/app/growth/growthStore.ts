@@ -10,6 +10,9 @@ import { decryptString, encryptString } from '@/modules/encrypt';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { isPrismaErrorCode } from '@/storage/prisma';
 import { resolveGrantableTeamForActorInTx } from '@/app/teams/queries';
+import { markAccountChanged } from '@/app/changes/markAccountChanged';
+import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
+import { SEO_PLUGIN_ID } from '@happier-dev/plugins-seo/identity';
 
 export const growthPlacementDestinationSchema = z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('machine'), machineId: z.string().min(1) }),
@@ -412,6 +415,9 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             for (let offset = 0; offset < dimensions.length; offset += 100) {
                 await tx.userKVStore.createMany({ data: dimensions.slice(offset, offset + 100) });
             }
+            const hint = { pluginDomain: 'dataKv' as const, pluginId: SEO_PLUGIN_ID, full: true as const };
+            await markAccountChanged(tx, { accountId, kind: 'pluginDomain',
+                entityId: buildPluginDomainAccountChangeEntityId(hint), hint });
             return { ok: true };
         }),
         listSiteRows: (siteId, kind, page) => list(`${historyPrefix(siteId)}${kind}/`, page),

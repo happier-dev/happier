@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
 import type { LookupAddress } from 'node:dns';
 import dns from 'node:dns/promises';
 import { EventEmitter } from 'node:events';
@@ -15,6 +15,7 @@ import { sealAesGcmPayloadWebCrypto } from '@happier-dev/protocol/crypto/session
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
+import { mutateQualifiedConnectedServiceCredential, readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { admitScheduledArtifactBlobInTx } from '@/app/artifacts/scheduledArtifactBlobCustody';
 import { registerGrowthMediaDeliveryRoute } from '@/app/api/routes/growthMediaDelivery';
@@ -36,6 +37,7 @@ import * as execution from './growthWorker';
 
 const env = {
     HAPPIER_PUBLIC_SERVER_URL: 'https://worker.example',
+    HAPPIER_GSC_OAUTH_WEB_CLIENT: JSON.stringify({ clientId: 'gsc-client', clientSecret: 'gsc-secret' }),
     HAPPIER_GROWTH_MEDIA_MAX_STORED_BYTES: '4096',
     HAPPIER_GROWTH_MEDIA_MAX_PLAINTEXT_BYTES: '4096',
     HAPPIER_GROWTH_MEDIA_CONCURRENT_BODIES: '1',
@@ -44,7 +46,8 @@ const env = {
     v: 1, graceDays: 30, supporter: null,
     plans: [{ id: 'pro', name: 'Pro', limits: {
         sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null,
-        pinnedSessions: null, artifactStorageBytes: null, growthCrawlPagesPerMonth: 3, growthSocialJobsPerMonth: 2,
+        pinnedSessions: null, artifactStorageBytes: null, growthCrawlPagesPerMonth: 3, growthGscSyncsPerMonth: 2,
+        growthSocialJobsPerMonth: 2,
     }, prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }] }],
     teams: { freeSeats: 0, limitsFromPlanId: 'pro', seatPrices: [{ interval: 'month', amountMinor: 2400, currency: 'usd' }] },
 }) };
@@ -97,7 +100,7 @@ describe('Growth worker SQLite execution', () => {
     afterAll(async () => { await harness?.close(); });
 
     it('accepts only the deployed crawl kind and rejects caller-supplied entry points', () => {
-        expect(isVerifiedCloudGrowthJobKind('gsc_sync')).toBe(false);
+        expect(isVerifiedCloudGrowthJobKind('gsc_sync')).toBe(true);
         expect(selectVerifiedCloudGrowthJob('gsc_sync')).not.toBeNull();
         expect(selectVerifiedCloudGrowthJob('account.entry')).toBeNull();
         expect(selectVerifiedCloudGrowthJob('__proto__')).toBeNull();
@@ -205,6 +208,123 @@ describe('Growth worker SQLite execution', () => {
         expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 0, settled: 0 });
         expect(await store.listSiteRows(siteId, 'crawl', { take: 1 })).toEqual([]);
         await expect(execution.runHostedGrowthSeoCrawl(job)).resolves.toEqual({ ok: false, error: 'growth_worker_unavailable' });
+    });
+
+    it('settles a due Cloud GSC sync with zero Machines and refuses another Account credential', async () => {
+        const requester = await account('pro');
+        const otherAccount = await account('pro');
+        const { store, siteId } = await cloudSite(requester.id);
+        const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+        const credential = JSON.stringify({ client_email: 'gsc@example.com',
+            private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }) });
+        const secret = async (ownerAccountId: string, value = credential) => {
+            const resourceId = randomUUID();
+            const storedContent = encodeSensitiveContentForAtRestStorage({
+                contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+                content: { t: 'plain', v: { v: 1, name: 'Search Console', kind: 'token', value,
+                    hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_gsc_sync' }] } },
+                contentSchema: SavedSecretResourceStoredContentV1Schema,
+            });
+            await db.savedSecretResource.create({ data: { id: resourceId, ownerAccountId,
+                displayName: 'Search Console', kind: 'token', encryptionMode: 'plain', revision: 1, storedContent } });
+            return { resourceId, revision: 1 };
+        };
+        const ownedSecret = await secret(requester.id);
+        const foreignSecret = await secret(otherAccount.id);
+        const californiaParts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles',
+            year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(Date.now());
+        const today = ['year', 'month', 'day'].map(type => californiaParts.find(part => part.type === type)?.value).join('-');
+        const previousFinalDate = new Date(Date.parse(today) - 7 * 86_400_000).toISOString().slice(0, 10);
+        const nextFinalDate = new Date(Date.parse(previousFinalDate) + 86_400_000).toISOString().slice(0, 10);
+        expect(await store.writeSiteRows(siteId, 1, [{ kind: 'site',
+            id: 'gsc-sync-state:sc-domain:example.com',
+            value: { property: 'sc-domain:example.com', latestFinalDate: previousFinalDate },
+        }])).toEqual({ ok: true });
+        const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (request, init) => {
+            const url = String(request);
+            if (url.includes('oauth2.googleapis.com/token')) return new Response(JSON.stringify({ access_token: 'gsc-token',
+                refresh_token: 'rotated-refresh', token_type: 'Bearer', expires_in: 3600 }), { status: 200 });
+            expect(url).toContain('/searchAnalytics/query');
+            const body = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array)) as {
+                dimensions: string[]; startDate: string; endDate: string;
+            };
+            if (body.dimensions[0] === 'date') {
+                expect(body.startDate >= nextFinalDate).toBe(true);
+                expect(body.endDate >= body.startDate).toBe(true);
+            }
+            const key = body.dimensions[0] === 'date' ? body.startDate
+                : body.dimensions[0] === 'query' ? 'happier' : 'https://example.com/';
+            return new Response(JSON.stringify({ rows: [{ keys: [key], clicks: 2, impressions: 10,
+                ctr: 0.2, position: 3 }] }), { status: 200 });
+        });
+        const due = new Date(Date.now() - 1_000);
+        const create = (name: string, selected: { resourceId: string; revision: number }) =>
+            db.automation.create({ data: { accountId: requester.id, name,
+                templateCiphertext: 'opaque-gsc-definition', templateVersion: 1,
+                cloudSiteId: siteId, cloudJobKind: 'gsc_sync',
+                cloudGscTarget: { siteId, jobKind: 'gsc_sync', gscProperty: 'sc-domain:example.com',
+                    connectedAccountId: 'gsc-one', secret: selected },
+                triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                    scheduledAt: due, nextRunAt: due } },
+            } });
+        const admitted = await create('Requester GSC', ownedSecret);
+        expect(requester.id).not.toBe(otherAccount.id);
+        expect(await db.machine.count()).toBe(0);
+        expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: admitted.id },
+            select: { id: true, cloudGscTarget: true, assignments: { select: { machineId: true } } } });
+        expect(run.assignments).toEqual([]);
+        expect(run.cloudGscTarget).toMatchObject({ secret: ownedSecret });
+        await vi.waitFor(async () => expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
+            select: { state: true, errorCode: true } })).toEqual({ state: 'succeeded', errorCode: null }), { timeout: 3_000 });
+        expect((await store.readSiteRow(siteId, 'site', 'gsc-sync-state:sc-domain:example.com'))?.value)
+            .toMatchObject({ latestFinalDate: nextFinalDate });
+        expect(await store.listSiteRows(siteId, 'gscDay', { take: 10 })).toHaveLength(1);
+        expect(await db.accountChange.count({ where: { accountId: requester.id, kind: 'pluginDomain' } })).toBe(1);
+        expect(fetch).toHaveBeenCalledTimes(4);
+        const refused = await create('Foreign GSC', foreignSecret);
+        expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+        await vi.waitFor(async () => expect(await db.automationRun.findFirstOrThrow({ where: { automationId: refused.id },
+            select: { state: true, errorCode: true } })).toEqual({ state: 'failed', errorCode: 'binding_not_found' }), { timeout: 3_000 });
+        expect(fetch).toHaveBeenCalledTimes(4);
+        const legacyOAuth = await secret(requester.id, JSON.stringify({ type: 'oauth',
+            clientId: 'gsc-client', refreshToken: 'legacy-refresh' }));
+        const legacyRun = await create('Legacy standalone OAuth', legacyOAuth);
+        expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+        await vi.waitFor(async () => expect(await db.automationRun.findFirstOrThrow({ where: { automationId: legacyRun.id },
+            select: { state: true, errorCode: true } })).toEqual({ state: 'failed', errorCode: 'reauth_required' }), { timeout: 3_000 });
+        expect(fetch).toHaveBeenCalledTimes(4);
+        const ref = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'gsc-one' };
+        const created = await mutateQualifiedConnectedServiceCredential({ accountId: requester.id, ref,
+            expectedCredentialRevision: null, authenticationModeId: 'oauth',
+            content: { t: 'plain', v: { v: 1, values: { oauthClientId: 'gsc-client', refreshToken: 'old-refresh',
+                accessToken: 'expired-token', expiresAtMs: '1' } } },
+            metadata: { scopes: ['https://www.googleapis.com/auth/webmasters.readonly'],
+                providerIdentity: { accountId: ref.accountId } },
+        });
+        expect(created.status).toBe('written');
+        const qualifiedId = randomUUID();
+        await db.savedSecretResource.create({ data: { id: qualifiedId, ownerAccountId: requester.id,
+            displayName: 'Search Console OAuth', kind: 'token', encryptionMode: 'plain', revision: 1,
+            storedContent: encodeSensitiveContentForAtRestStorage({
+                contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', qualifiedId, 'v1'],
+                content: { t: 'plain', v: { v: 3, name: 'Search Console OAuth', kind: 'token',
+                    source: { kind: 'qualified-connected-account', ref },
+                    hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_gsc_sync' }] } },
+                contentSchema: SavedSecretResourceStoredContentV1Schema,
+            }),
+        } });
+        const oauthRun = await create('Qualified GSC OAuth', { resourceId: qualifiedId, revision: 1 });
+        const tokenRequestsBeforeOauth = fetch.mock.calls.filter(([request]) =>
+            String(request).includes('oauth2.googleapis.com/token')).length;
+        expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+        await vi.waitFor(async () => expect(await db.automationRun.findFirstOrThrow({ where: { automationId: oauthRun.id },
+            select: { state: true, errorCode: true } })).toEqual({ state: 'succeeded', errorCode: null }), { timeout: 3_000 });
+        const rotated = await readQualifiedConnectedServiceCredential({ accountId: requester.id, ref });
+        expect(rotated.status).toBe('resolved');
+        if (rotated.status === 'resolved') expect(JSON.stringify(rotated.credential.content)).toContain('rotated-refresh');
+        expect(fetch.mock.calls.filter(([request]) =>
+            String(request).includes('oauth2.googleapis.com/token'))).toHaveLength(tokenRequestsBeforeOauth + 1);
     });
 
     it('publishes a due Cloud Social post from one sealed row with zero Machine assignments', async () => {

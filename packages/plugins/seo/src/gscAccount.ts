@@ -1,6 +1,7 @@
 import { createPrivateKey, sign } from 'node:crypto';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
+import type { ConnectedAccountRuntime, ConnectedAccountMutationContext,
+    ConnectedAccountRuntimeConfiguration } from '@happier-dev/plugin-sdk/connected-accounts';
 import { buildOAuthAuthorizationCodeUrl, publicOAuthClientUnavailable } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
@@ -211,3 +212,40 @@ export const gscAccount = {
         }],
     } }, runtime,
 };
+
+/** Host adapter for the same Search Console refresh callback used by a Machine connection. */
+export async function invokeHostedGscCredential(input: Readonly<{
+    operation: 'refresh' | 'materialize';
+    authenticationModeId: string;
+    credentialValues: Readonly<Record<string, string | null>>;
+    configurationValues: Readonly<Record<string, string | null>>;
+    http: PluginInvocationContext['services']['http'];
+    signal: AbortSignal;
+    stagedCredentials?: (key: string, value: string) => Promise<void>;
+    exchangeConfidentialOAuth?: NonNullable<ConnectedAccountRuntimeConfiguration['exchangeConfidentialOAuth']>;
+}>): Promise<Awaited<ReturnType<ConnectedAccountRuntime['refresh']>> | string> {
+    // The host supplies only the Connected Account fields the deployed runtime callbacks read.
+    const context = {
+        signal: input.signal,
+        services: { http: input.http },
+        configuration: { target: { kind: 'service', service: { pluginId: SEO_PLUGIN_ID, localId: GSC_SERVICE },
+            modeId: input.authenticationModeId }, values: input.configurationValues,
+            exchangeConfidentialOAuth: input.exchangeConfidentialOAuth },
+        credentials: { get: async (key: string) => input.credentialValues[key] ?? null },
+        stagedCredentials: { set: async (key: string, value: string) => input.stagedCredentials?.(key, value) },
+    } as unknown as ConnectedAccountMutationContext;
+    if (input.operation === 'refresh') return runtime.refresh(context, { signal: input.signal });
+    if (input.authenticationModeId === oauthMode) {
+        const accessToken = input.credentialValues.accessToken;
+        const expiresAtMs = Number(input.credentialValues.expiresAtMs);
+        if (!accessToken || !Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
+            throw new PluginError({ code: 'reconnect_required' });
+        }
+        return accessToken;
+    }
+    const result = await runtime.materialize({ kind: 'httpHeaders', origin: GSC_API_ORIGIN,
+        headerNames: ['authorization'] }, context, { signal: input.signal });
+    const authorization = result.kind === 'httpHeaders' ? result.headers.authorization : null;
+    if (!authorization?.startsWith('Bearer ')) throw new PluginError({ code: 'reconnect_required' });
+    return authorization.slice('Bearer '.length);
+}

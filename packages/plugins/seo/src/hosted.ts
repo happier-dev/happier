@@ -4,7 +4,8 @@ import { httpUrl } from './sites.js';
 
 export { auditCrawl } from './audit.js';
 export { fetchHostedGscSync } from './gsc.js';
-export { exchangeGscServiceAccountToken, parseHostedGscServiceAccount, parseHostedGscCredential } from './gscAccount.js';
+export { exchangeGscServiceAccountToken, parseHostedGscServiceAccount, parseHostedGscCredential,
+    invokeHostedGscCredential } from './gscAccount.js';
 
 /** Hosted crawls always use the crawler's public-address, connection-pinned transport. */
 export function crawlSite(input: { baseUrl: string; maxPages: number; signal: AbortSignal; onPage?: (current: number) => void }) {

@@ -216,13 +216,23 @@ export const AutomationCloudGrowthMediaHandoffSchema = lazyZodSchema(() => z.str
   bindingTag: z.string().check(z.minLength(1)),
 }));
 export type AutomationCloudGrowthMediaHandoff = z.infer<typeof AutomationCloudGrowthMediaHandoffSchema>;
-export const AutomationCloudGrowthTargetSchema = lazyZodSchema(() => z.strictObject({
+const AutomationCloudSocialTargetSchema = z.strictObject({
   siteId: z.string().check(z.minLength(1)),
   jobKind: z.literal('social_publish'),
   scheduledPostId: z.string().check(z.minLength(1)),
   teamId: z.nullable(z.string().check(z.minLength(1))),
   mediaHandoffs: z.optional(z.array(AutomationCloudGrowthMediaHandoffSchema)),
-}));
+});
+export const AutomationCloudGscTargetSchema = z.strictObject({
+  siteId: z.string().check(z.minLength(1)),
+  jobKind: z.literal('gsc_sync'),
+  gscProperty: z.string().check(z.trim(), z.minLength(1)),
+  connectedAccountId: z.string().check(z.minLength(1)),
+  secret: z.strictObject({ resourceId: z.string().check(z.minLength(1)), revision: z.number().check(z.int(), z.positive()) }),
+});
+export const AutomationCloudGrowthTargetSchema = lazyZodSchema(() => z.discriminatedUnion('jobKind', [
+  AutomationCloudSocialTargetSchema, AutomationCloudGscTargetSchema,
+]));
 export type AutomationCloudGrowthTarget = z.infer<typeof AutomationCloudGrowthTargetSchema>;
 
 const AutomationDefinitionCreateRequestBaseSchema = lazyZodSchema(() => z.strictObject({

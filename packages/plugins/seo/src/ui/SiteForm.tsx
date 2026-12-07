@@ -1,6 +1,9 @@
 import { useState } from 'react';
-import { Button, ErrorState, Heading, LoadingState, Row, Select, Stack, Text, TextField,
+import { Button, ErrorState, Heading, LoadingState, Row, Select, Stack, Text, TextField, Toggle,
   useExecutePluginAction, usePluginHostApi } from '@happier-dev/plugin-ui';
+import { SavedSecretChoiceList, type SavedSecretChoiceSelection } from '@happier-dev/plugin-ui/components';
+import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1,
+  SharedSavedSecretReferenceSelectionV1Schema } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { gscServiceRef, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import type { Site } from '../sites.js';
 import { errorCode, errorMessage, useSeoRead } from './useSeoRead.js';
@@ -31,6 +34,8 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
   const [machineId, setMachineId] = useState(site?.homeMachineId ?? '');
   const [gscProperty, setGscProperty] = useState(site?.gscProperty ?? '');
   const [gscAccount, setGscAccount] = useState(site?.gscConnectedAccountId ?? null);
+  const [cloudGscSecret, setCloudGscSecret] = useState(site?.cloudGscSecret ?? null);
+  const [syncGscDaily, setSyncGscDaily] = useState(site?.syncGscDaily ?? false);
   const [directory, setDirectory] = useState(site?.workspaceTarget?.directory ?? '');
   const [indexNowKey, setIndexNowKey] = useState(site?.indexNowKey ?? '');
   const [failure, setFailure] = useState<{ code: string; message: string } | null>(null);
@@ -49,6 +54,8 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
     const result = await save.execute({
       ...old, displayName: name.trim(), baseUrl: url.trim(), serverId: machine.serverId, homeMachineId: machineId,
       gscProperty: gscProperty.trim() || null, gscConnectedAccountId: gscAccount,
+      ...(cloudGscSecret ? { cloudGscSecret } : {}),
+      syncGscDaily,
       indexNowKey: key || null,
       workspaceTarget: directory.trim()
         ? { machineId, directory: directory.trim(), ...(site?.workspaceTarget?.directory === directory.trim()
@@ -68,6 +75,20 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
     }
   }
 
+  function chooseCloudSecret(selection: SavedSecretChoiceSelection) {
+    if (!SharedSavedSecretReferenceSelectionV1Schema.safeParse(selection).success) {
+      setFailure({ code: 'cloud_credential_missing', message: 'Choose a shared Saved Secret for Cloud sync.' });
+      return;
+    }
+    const ref = parseSavedSecretRefV1(selection.ref);
+    if (ref.kind !== 'shared_resource') {
+      setFailure({ code: 'cloud_credential_missing', message: 'Choose a shared Saved Secret for Cloud sync.' });
+      return;
+    }
+    setFailure(null);
+    setCloudGscSecret({ resourceId: ref.resourceId, revision: selection.resourceRevision });
+  }
+
   const execution = save.execution;
   const pending = execution.status === 'pending';
   return (
@@ -82,6 +103,13 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
       <TextField label="Project directory" value={directory} onChange={setDirectory} />
       <TextField label="Search Console property" value={gscProperty} onChange={setGscProperty} />
       <Button title={gscAccount ? 'Change Search Console account' : 'Choose Search Console account'} variant="secondary" onPress={chooseSearchAccount} />
+      <Toggle label="Sync Search Console daily" value={syncGscDaily} onChange={setSyncGscDaily} testID="seo-gsc-daily" />
+      {syncGscDaily ? <Stack gap="xsmall">
+          <Text value="For Cloud daily sync, choose a Saved Secret you permit this Home to read and use while your devices are offline. Revoke that permission in Saved Secrets to stop Cloud use." tone="secondary" />
+          <SavedSecretChoiceList testIDPrefix="seo-gsc-cloud-secret"
+            selectedRef={cloudGscSecret ? formatSharedSavedSecretRefV1(cloudGscSecret.resourceId) : null}
+            onSelect={chooseCloudSecret} />
+        </Stack> : null}
       <Stack gap="xsmall">
         <TextField label="IndexNow key" value={indexNowKey} onChange={setIndexNowKey}
           autoCapitalize="none" autoCorrect={false} />

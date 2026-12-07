@@ -222,6 +222,7 @@ export type AutomationListItem = Readonly<{
     cloudJobKind: string | null;
     cloudScheduledPostId: string | null;
     cloudMediaHandoffs: import('@prisma/client').Prisma.JsonValue;
+    cloudGscTarget: import('@prisma/client').Prisma.JsonValue;
     cloudTeamId: string | null;
     workflowDefinitionId: string | null;
     scopeSessionId: string | null;
@@ -309,6 +310,7 @@ export type AutomationRunItem = Readonly<{
     cloudJobKind: string | null;
     cloudScheduledPostId: string | null;
     cloudMediaHandoffs: import('@prisma/client').Prisma.JsonValue;
+    cloudGscTarget: import('@prisma/client').Prisma.JsonValue;
     cloudTeamId: string | null;
     claimedByWorkerId: string | null;
     originKind: 'automation';

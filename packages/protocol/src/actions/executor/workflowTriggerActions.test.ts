@@ -95,6 +95,16 @@ it('keeps Cloud Social placement on the Automation while authoring from a Machin
   expect(create).toHaveBeenCalledWith(expect.objectContaining({ cloudGrowth, assignments: [] }), undefined, undefined);
 });
 
+it('admits a Cloud Search Console interval without a Machine assignment', async () => {
+  const f = fixture();
+  const create = vi.fn(f.deps.automations.create);
+  const actions = createWorkflowTriggerActions({ ...f.deps, automations: { ...f.deps.automations, create } });
+  const cloudGrowth = { siteId: 'site-one', jobKind: 'gsc_sync', gscProperty: 'sc-domain:example.com', connectedAccountId: 'gsc-one',
+    secret: { resourceId: 'saved-gsc', revision: 1 } } as const;
+  await actions.add({ target: { kind: 'inline', definition }, project, cloudGrowth, trigger });
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ cloudGrowth, assignments: [] }), undefined, undefined);
+});
+
 const capturedBackup = () => WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {},
   inputs: [{ name: 'backupTarget', valueType: 'json', required: true }],
   blocks: [{ kind: 'action', id: 'backup', actionId: 'deployments.backups.run', input: Object.fromEntries(

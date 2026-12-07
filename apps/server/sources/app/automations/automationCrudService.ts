@@ -91,6 +91,7 @@ import type { MachineDaemonPresenceSocketServer } from "@/app/machines/machineDa
 import type { WorkflowLifecyclePoolSelections } from "./automationRunLifecycleAdmission";
 import { isHomeMonitorTrigger, readStoredHomeMonitor } from '@/app/workers/homeMonitorStorage';
 import { isVerifiedCloudGrowthJobKind } from '@/app/growth/verifiedCloudGrowthJobs';
+import { prismaRuntime } from '@/storage/prisma';
 import { readGrowthPlacementForAdmissionInTx } from '@/app/growth/growthStore';
 import { admitScheduledArtifactBlobInTx } from '@/app/artifacts/scheduledArtifactBlobCustody';
 import { readConfiguredGrowthMediaDeliveryLimits } from '@/app/growth/growthMediaDelivery';
@@ -5117,23 +5118,25 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
         if (!isVerifiedCloudGrowthJobKind(cloudGrowth.jobKind)
             || triggerInputs.length !== 1
             || triggerInputs[0]?.trigger.kind !== 'schedule'
-            || triggerInputs[0].trigger.schedule.kind !== 'once'
-            || (cloudGrowth.jobKind === 'social_publish' && !cloudGrowth.scheduledPostId)) {
+            || (cloudGrowth.jobKind === 'social_publish'
+                && (triggerInputs[0].trigger.schedule.kind !== 'once' || !cloudGrowth.scheduledPostId))) {
             throw new AutomationValidationError('Cloud Growth job or schedule is unavailable');
         }
-        if (cloudGrowth.teamId && !await resolveGrantableTeamForActorInTx(tx, {
+        if (cloudGrowth.jobKind === 'social_publish' && cloudGrowth.teamId && !await resolveGrantableTeamForActorInTx(tx, {
             actorAccountId: params.accountId, teamId: cloudGrowth.teamId,
         })) throw new AutomationValidationError('Selected Team is unavailable');
-        const scheduledAt = triggerInputs[0].trigger.schedule.scheduledAt;
-        const mediaLimits = (cloudGrowth.mediaHandoffs?.length ?? 0) > 0
+        const scheduledAt = triggerInputs[0].trigger.schedule.kind === 'once'
+            ? triggerInputs[0].trigger.schedule.scheduledAt : null;
+        const social = cloudGrowth.jobKind === 'social_publish' ? cloudGrowth : null;
+        const mediaLimits = (social?.mediaHandoffs?.length ?? 0) > 0
             ? readConfiguredGrowthMediaDeliveryLimits(process.env) : null;
-        if ((cloudGrowth.mediaHandoffs?.length ?? 0) > 0 && !mediaLimits) {
+        if ((social?.mediaHandoffs?.length ?? 0) > 0 && !mediaLimits) {
             throw new AutomationValidationError('growth_media_delivery_unavailable');
         }
-        for (const handoff of cloudGrowth.mediaHandoffs ?? []) {
+        for (const handoff of social?.mediaHandoffs ?? []) {
             if (handoff.binding.requesterAccountId !== params.accountId
-                || handoff.binding.teamId !== (cloudGrowth.teamId ?? null)
-                || handoff.binding.scheduledPostId !== cloudGrowth.scheduledPostId
+                || handoff.binding.teamId !== (social?.teamId ?? null)
+                || handoff.binding.scheduledPostId !== social?.scheduledPostId
                 || handoff.binding.scheduledAt !== scheduledAt) {
                 throw new AutomationValidationError('Cloud media handoff does not match the scheduled occurrence');
             }
@@ -5182,8 +5185,9 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
             cloudSiteId: cloudGrowth?.siteId ?? null,
             cloudJobKind: cloudGrowth?.jobKind ?? null,
             cloudScheduledPostId: cloudGrowth?.jobKind === 'social_publish' ? cloudGrowth.scheduledPostId : null,
-            cloudTeamId: cloudGrowth?.teamId ?? null,
+            cloudTeamId: cloudGrowth?.jobKind === 'social_publish' ? cloudGrowth.teamId : null,
             cloudMediaHandoffs: cloudGrowth ? storedCloudMediaHandoffs : undefined,
+            cloudGscTarget: cloudGrowth?.jobKind === 'gsc_sync' ? cloudGrowth : undefined,
             ...automationDispatchChanges(params.input),
             targetType: definition.targetType,
             workflowDefinitionId: params.input.workflowDefinitionId ?? null,
@@ -5903,22 +5907,24 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 : trigger?.kind === 'schedule' && trigger.scheduleKind === 'once' ? trigger.scheduledAt?.getTime() : null;
             if (!isVerifiedCloudGrowthJobKind(cloudGrowth.jobKind)
                 || params.input.triggers.length !== 1 || params.input.removedTriggers.length !== 0
-                || scheduledAt === null || !cloudGrowth.scheduledPostId
+                || (cloudGrowth.jobKind === 'social_publish' && (scheduledAt === null || !cloudGrowth.scheduledPostId))
+                || (cloudGrowth.jobKind === 'gsc_sync' && !schedule && trigger?.kind !== 'schedule')
                 || params.input.assignments.length !== 0) {
                 throw new AutomationValidationError('Cloud Growth job or schedule is unavailable');
             }
-            if (cloudGrowth.teamId && !await resolveGrantableTeamForActorInTx(tx, {
+            if (cloudGrowth.jobKind === 'social_publish' && cloudGrowth.teamId && !await resolveGrantableTeamForActorInTx(tx, {
                 actorAccountId: params.accountId, teamId: cloudGrowth.teamId,
             })) throw new AutomationValidationError('Selected Team is unavailable');
-            const mediaLimits = (cloudGrowth.mediaHandoffs?.length ?? 0) > 0
+            const social = cloudGrowth.jobKind === 'social_publish' ? cloudGrowth : null;
+            const mediaLimits = (social?.mediaHandoffs?.length ?? 0) > 0
                 ? readConfiguredGrowthMediaDeliveryLimits(process.env) : null;
-            if ((cloudGrowth.mediaHandoffs?.length ?? 0) > 0 && !mediaLimits) {
+            if ((social?.mediaHandoffs?.length ?? 0) > 0 && !mediaLimits) {
                 throw new AutomationValidationError('growth_media_delivery_unavailable');
             }
-            for (const handoff of cloudGrowth.mediaHandoffs ?? []) {
+            for (const handoff of social?.mediaHandoffs ?? []) {
                 if (handoff.binding.requesterAccountId !== params.accountId
-                    || handoff.binding.teamId !== cloudGrowth.teamId
-                    || handoff.binding.scheduledPostId !== cloudGrowth.scheduledPostId
+                    || handoff.binding.teamId !== social?.teamId
+                    || handoff.binding.scheduledPostId !== social?.scheduledPostId
                     || handoff.binding.scheduledAt !== scheduledAt) {
                     throw new AutomationValidationError('Cloud media handoff does not match the scheduled occurrence');
                 }
@@ -5977,8 +5983,10 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             scopeSessionId: params.input.scopeSessionId === undefined
                 ? existing.scopeSessionId : params.input.scopeSessionId,
             ...(cloudGrowth ? { cloudSiteId: cloudGrowth.siteId, cloudJobKind: cloudGrowth.jobKind,
-                cloudScheduledPostId: cloudGrowth.scheduledPostId, cloudTeamId: cloudGrowth.teamId,
-                cloudMediaHandoffs: storedCloudMediaHandoffs } : {}),
+                cloudScheduledPostId: cloudGrowth.jobKind === 'social_publish' ? cloudGrowth.scheduledPostId : null,
+                cloudTeamId: cloudGrowth.jobKind === 'social_publish' ? cloudGrowth.teamId : null,
+                cloudMediaHandoffs: storedCloudMediaHandoffs,
+                cloudGscTarget: cloudGrowth.jobKind === 'gsc_sync' ? cloudGrowth : null } : {}),
         };
         assertAutomationTriggerKindsForDefinition(effectiveAutomation.templateCiphertext,
             params.input.triggers.map(item => item.trigger?.kind
@@ -6060,8 +6068,10 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 ...dispatchUpdate,
                 ...revisionUpdate,
                 ...(cloudGrowth ? { cloudSiteId: cloudGrowth.siteId, cloudJobKind: cloudGrowth.jobKind,
-                    cloudScheduledPostId: cloudGrowth.scheduledPostId, cloudTeamId: cloudGrowth.teamId,
-                    cloudMediaHandoffs: storedCloudMediaHandoffs } : {}),
+                    cloudScheduledPostId: cloudGrowth.jobKind === 'social_publish' ? cloudGrowth.scheduledPostId : null,
+                    cloudTeamId: cloudGrowth.jobKind === 'social_publish' ? cloudGrowth.teamId : null,
+                    cloudMediaHandoffs: storedCloudMediaHandoffs,
+                    cloudGscTarget: cloudGrowth.jobKind === 'gsc_sync' ? cloudGrowth : prismaRuntime.DbNull } : {}),
                 ...(params.input.workflowDefinitionId !== undefined ? { workflowDefinitionId: params.input.workflowDefinitionId } : {}),
                 ...(params.input.scopeSessionId !== undefined ? { scopeSessionId: params.input.scopeSessionId } : {}),
                 ...(currentDefinition ? {

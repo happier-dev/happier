@@ -10,7 +10,9 @@ import { createHostedGrowthStore } from '@/app/growth/growthStore';
 import { exchangeGscOAuthGrant, readGscOAuthWebClient } from '@/app/growth/gscOAuth';
 import { mintGrowthWorkerSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
 import type { GrowthWorkerSecretPurpose } from '@/app/account/savedSecrets/admittedSecretUse';
-import { readHostedWorkerSavedSecretInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { readHostedWorkerMaterialInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { acquireHostedQualifiedCredential } from '@/app/growth/hostedQualifiedConnectedAccount';
+import { gscServiceRef } from '@happier-dev/plugins-seo/identity';
 import { acquireHostedSocialCredential } from '@/app/growth/hostedSocialCredential';
 import { startHostedGrowthMediaDelivery } from '@/app/growth/hostedGrowthMediaDelivery';
 import { selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
@@ -33,7 +35,9 @@ type SeoCrawlJob = Readonly<{
 type GscSyncJob = Readonly<{
     requesterAccountId: string;
     siteId: string;
+    jobId?: string;
     gscProperty: string;
+    connectedAccountId?: string;
     secret: Readonly<{ resourceId: string; revision: number }>;
     signal: AbortSignal;
 }>;
@@ -135,6 +139,21 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
             }) || signal.aborted) return;
             cancelHeartbeat = armDeadlineTimer(Date.now() + CLOUD_AUTOMATION_LEASE_MS / 2,
                 () => { void heartbeat(); }, { unref: true });
+            if (claim.jobKind === 'gsc_sync') {
+                const target = claim.gscTarget;
+                const result = target ? await worker.syncGsc({
+                    requesterAccountId: claim.requesterAccountId, siteId: claim.siteId,
+                    jobId: claim.runId, gscProperty: target.gscProperty,
+                    connectedAccountId: target.connectedAccountId, secret: target.secret, signal,
+                }) : { ok: false as const, error: 'invalid_input' };
+                if (signal.aborted) return;
+                await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
+                    outcome: result.ok
+                        ? { kind: 'succeeded', ...(result.usageSettlementError ? { errorCode: result.usageSettlementError } : {}) }
+                        : { kind: 'failed', errorCode: result.error },
+                });
+                return;
+            }
             const result = await worker.publish({ claim, signal, occurrenceSignal: occurrence.signal });
             if (signal.aborted) return;
             if (result.usageSettlementError) warn({ module: 'growth-worker', runId: claim.runId },
@@ -276,10 +295,10 @@ async function executeGscSync(job: GscSyncJob, env: NodeJS.ProcessEnv, signal: A
     const grant = await inReadSnapshot(async tx => {
         const minted = await mintGrowthWorkerSecretUseInTx(tx, {
             requesterAccountId: job.requesterAccountId, resourceId: parsed.data.secret.resourceId,
-            expectedRevision: parsed.data.secret.revision, purpose: 'growth_gsc_sync', jobId: randomUUID(),
+            expectedRevision: parsed.data.secret.revision, purpose: 'growth_gsc_sync', jobId: job.jobId ?? randomUUID(),
             expiresAt: new Date(Date.now() + 30_000),
         });
-        return minted.ok ? readHostedWorkerSavedSecretInTx(tx, minted.value) : minted;
+        return minted.ok ? readHostedWorkerMaterialInTx(tx, minted.value) : minted;
     });
     if (!grant.ok) return grant;
     const reservation = await inTx(tx => reserveHostedGrowthUsageInTx(tx, {
@@ -297,15 +316,30 @@ async function executeGscSync(job: GscSyncJob, env: NodeJS.ProcessEnv, signal: A
             ? previousValue.latestFinalDate : undefined;
         const { exchangeGscServiceAccountToken, parseHostedGscCredential } = await import('@happier-dev/plugins-seo/hosted');
         const { createFetchPluginHttpRuntime } = await import('@happier-dev/cli-common/plugins/http');
-        const credential = parseHostedGscCredential(grant.value.secretValue);
         let accessToken: string;
-        if (credential.kind === 'oauth') {
-            const client = readGscOAuthWebClient(process.env);
-            if (!client || client.clientId !== credential.clientId) throw new PluginError({ code: 'reconnect_required' });
-            const token = await exchangeGscOAuthGrant({ client, grant: { kind: 'refreshToken',
-                refreshToken: credential.refreshToken }, fetcher: globalThis.fetch, signal });
-            accessToken = token.accessToken;
+        if ('ref' in grant.value) {
+            const ref = grant.value.ref;
+            if (ref.service.pluginId !== gscServiceRef.pluginId || ref.service.localId !== gscServiceRef.localId
+                || !job.connectedAccountId || ref.accountId !== job.connectedAccountId) {
+                throw new PluginError({ code: 'cloud_credential_missing' });
+            }
+            const { invokeHostedGscCredential } = await import('@happier-dev/plugins-seo/hosted');
+            const client = readGscOAuthWebClient(env);
+            const acquired = await acquireHostedQualifiedCredential({
+                ownerAccountId: grant.value.ownerAccountId, ref, jobId: job.jobId ?? randomUUID(), signal,
+                invoke: value => invokeHostedGscCredential({ ...value,
+                    ...(client ? { exchangeConfidentialOAuth: async ({ clientId, grant: oauthGrant }, options) => {
+                        if (client.clientId !== clientId) throw new PluginError({ code: 'reconnect_required' });
+                        return exchangeGscOAuthGrant({ client, grant: oauthGrant, fetcher: globalThis.fetch,
+                            signal: options?.signal ?? signal });
+                    } } : {}),
+                }),
+            });
+            if (!acquired.ok) throw new PluginError({ code: acquired.error });
+            accessToken = acquired.value;
         } else {
+            const credential = parseHostedGscCredential(grant.value.secretValue);
+            if (credential.kind === 'oauth') throw new PluginError({ code: 'reauth_required' });
             accessToken = await exchangeGscServiceAccountToken({ ...credential,
                 http: createFetchPluginHttpRuntime(globalThis.fetch), signal });
         }

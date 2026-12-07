@@ -2,7 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { prismaRuntime } from "@/storage/prisma";
 import { randomUUID } from "node:crypto";
 import { AutomationRunCauseSchema, type AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
-import { AutomationRunExecutionInputV1Schema, toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationCloudGscTargetSchema, AutomationRunExecutionInputV1Schema, toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { deriveAutomationManualOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
@@ -238,7 +238,7 @@ function findExistingRun(params: Readonly<{
 const automationAdmissionDefinitionSelect = {
     id: true,
     accountId: true,
-    cloudSiteId: true, cloudJobKind: true, cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true,
+    cloudSiteId: true, cloudJobKind: true, cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true, cloudGscTarget: true,
     enabled: true,
     scopeSessionId: true,
     workflowDefinitionId: true,
@@ -466,10 +466,18 @@ function prepareAutomationRunAdmission(params: Readonly<{
     const cloud = automation.cloudSiteId !== null;
     if (cloud) {
         if (!params.cloudPlacementReady) return { kind: 'ineligible', reason: 'target_unavailable' };
-        if (automation.cloudJobKind !== 'social_publish'
-            || !isVerifiedCloudGrowthJobKind(automation.cloudJobKind)
-            || !automation.cloudScheduledPostId
+        if (!isVerifiedCloudGrowthJobKind(automation.cloudJobKind)
+            || (automation.cloudJobKind !== 'social_publish' && automation.cloudJobKind !== 'gsc_sync')
             || cause.kind !== 'trigger' || cause.triggerKind !== 'schedule') {
+            return { kind: 'ineligible', reason: 'definitionInvalid' };
+        }
+        if (automation.cloudJobKind === 'gsc_sync') {
+            const target = AutomationCloudGscTargetSchema.safeParse(automation.cloudGscTarget);
+            if (!target.success || target.data.siteId !== automation.cloudSiteId
+                || automation.cloudScheduledPostId !== null || automation.cloudTeamId !== null) {
+                return { kind: 'ineligible', reason: 'definitionInvalid' };
+            }
+        } else if (!automation.cloudScheduledPostId || automation.cloudGscTarget !== null) {
             return { kind: 'ineligible', reason: 'definitionInvalid' };
         }
         const handoffs = StoredCloudMediaHandoffsSchema.safeParse(automation.cloudMediaHandoffs ?? []);
@@ -687,6 +695,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             cloudScheduledPostId: automation.cloudScheduledPostId,
             cloudTeamId: automation.cloudTeamId,
             cloudMediaHandoffs: automation.cloudMediaHandoffs ?? prismaRuntime.DbNull,
+            cloudGscTarget: automation.cloudGscTarget ?? prismaRuntime.DbNull,
             automationScopeCaptured: true,
             automationScopeSessionId: automation.scopeSessionId,
             accountId: params.accountId,

@@ -168,6 +168,9 @@ describe('the site surface', () => {
     mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: 'site-fathom' });
     await settle(mounted, '11.7k');
     await selectSiteAction(mounted, 'Edit site');
+    await act(async () => mounted!.kit.press(await mounted!.kit.getByRole('switch', { name: 'Sync Search Console daily' })));
+    expect(mounted.text()).toContain('you permit this Home to read and use while your devices are offline');
+    expect(mounted.text()).toContain('Revoke that permission in Saved Secrets to stop Cloud use.');
     await act(async () => {
       const field = document.querySelector<HTMLInputElement>('input[aria-label="Site name"]');
       expect(field).not.toBeNull();
@@ -177,7 +180,7 @@ describe('the site surface', () => {
     await mounted.pressByName('Save site');
     await settle(mounted, 'Edited site');
     expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({ action: expect.objectContaining({ localId: SEO_ACTION_IDS.siteSave }),
-      input: expect.objectContaining({ id: 'site-fathom', displayName: 'Edited site' }) }));
+      input: expect.objectContaining({ id: 'site-fathom', displayName: 'Edited site', syncGscDaily: true }) }));
     await selectSiteAction(mounted, 'Remove site');
     await settle(mounted, 'See how search finds your site');
     expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({ action: expect.objectContaining({ localId: SEO_ACTION_IDS.siteRemove }),

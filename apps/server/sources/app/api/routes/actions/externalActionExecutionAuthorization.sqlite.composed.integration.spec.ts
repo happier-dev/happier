@@ -641,6 +641,157 @@ describe("external Action execution authorization", () => {
         }
     });
 
+    it('keeps a Cloud GSC due occurrence with its Agent Session requester across a foreign installation', async () => {
+        const { createHostedGrowthStore } = await import('@/app/growth/growthStore');
+        const { registerAutomationV3Routes } = await import('@/app/api/routes/automations/registerAutomationV3Routes');
+        const { runAutomationScheduleWorkerPass } = await import('@/app/automations/automationScheduleWorker');
+        const { claimNextCloudAutomationRun } = await import('@/app/automations/automationCloudClaimService');
+        const { WorkflowDefinitionV1Schema } = await import('@happier-dev/protocol');
+        const fixture = await createFixture({ qualifiedPat: false });
+        const requester = fixture.account.id;
+        const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        await db.machine.update({ where: { id: fixture.machine.id }, data: { accountId: custodian.id,
+            active: true, lastActiveAt: new Date() } });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            actorAccountId: custodian.id, machineId: fixture.machine.id,
+            principal: { kind: 'account', accountId: requester }, level: 'admin',
+        }))).toMatchObject({ kind: 'saved' });
+        const token = await auth.createToken(requester, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const credentials = { token, encryption: null };
+        const metadata = createTestMetadata({ machineId: fixture.machine.id, path: '/repo' });
+        const fields = buildSessionMetadataEnvelopeCreateFields({ credentials, accountEncryptionMode: 'plain',
+            storedContentMode: 'plain', metadata, agentState: null });
+        const session = await db.session.create({ data: { accountId: requester, tag: crypto.randomUUID(),
+            encryptionMode: 'plain', metadataLayoutVersion: fields.metadataLayoutVersion,
+            metadata: fields.sharedMetadata.ciphertext, ownerMetadata: JSON.stringify(fields.ownerMetadata),
+            agentState: fields.agentState, active: true, lastActiveAt: new Date() } });
+        await db.accessKey.create({ data: { accountId: requester, machineId: fixture.machine.id,
+            sessionId: session.id, data: 'opaque-requester-key' } });
+        const siteId = crypto.randomUUID();
+        await createHostedGrowthStore(requester).createPlacement(siteId, { kind: 'cloud' });
+        const target = { siteId, jobKind: 'gsc_sync' as const, gscProperty: 'sc-domain:example.com',
+            connectedAccountId: 'gsc-one', secret: { resourceId: crypto.randomUUID(), revision: 1 } };
+        const definition = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{ kind: 'wait', id: 'notice',
+            document: { text: 'Search Console' } }] });
+        const due = Date.now() - 1_000;
+        const trigger = { kind: 'schedule' as const, enabled: true as const,
+            schedule: { kind: 'once' as const, scheduledAt: due } };
+        const input = getActionSpec('workflow.trigger.add').inputSchema.parse({
+            project: { machineId: fixture.machine.id, directory: '/repo' }, executionTarget: { kind: 'detached_run' },
+            target: { kind: 'inline', definition }, trigger, cloudGrowth: target,
+        });
+        const { app } = await createApp(fixture.team.id, false, async ({ sessionId }) =>
+            sessionId === session.id ? fixture.machine.id : null, undefined, false, routes => {
+                artifactsRoutes(routes);
+                registerAutomationV3Routes(routes);
+                registerAutomationActionIndexRoutes(routes);
+                startSocket(routes);
+                routes.resolveCurrentSessionMachine = async ({ sessionId: currentSessionId }) =>
+                    currentSessionId === session.id ? fixture.machine.id : null;
+            }, true);
+        const requestId = crypto.randomUUID();
+        const origin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId,
+            sourceTurnId: 'gsc-daily-turn', callerPermissionMode: 'default',
+            caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 } });
+        const source = { machineId: fixture.machine.id, installationId: fixture.machine.installationId! };
+        const homeId = await getOrCreateServerIdentityId();
+        try {
+            const serverHttpBaseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            const authorization = await prepareExternalActionRequesterAccountAuthorization({
+                actionId: 'workflow.trigger.add', input, requestId,
+                target: { kind: 'machine', machineId: source.machineId,
+                    project: { machineId: source.machineId, directory: '/repo' } }, machineId: source.machineId,
+                sourceMachineId: source.machineId, accountId: requester, accountEncryptionMode: 'plain',
+                tokenEpochHint: fixture.account.tokenEpoch, token, serverId: homeId,
+                serverIdentityId: homeId, serverHttpBaseUrl, installationId: source.installationId,
+                privateKey: fixture.keyPair.secretKey, sessionActionOrigin: origin,
+                isCurrent: async () => true,
+            });
+            if (!authorization) throw new Error('Expected the signed Session authorization');
+            expect(authorization.binding).toMatchObject({ accountId: requester, custodianAccountId: custodian.id,
+                sessionActionSource: source });
+            const sealed = sealExternalActionRequesterAccountContextV1({ authorization,
+                credentials: cliPersistence.encodeStoredCredentials(credentials), purpose: { kind: 'external_action' },
+                invocation: { caller: { kind: 'host' }, surface: 'agent', authority: 'account_automation',
+                    defaultSessionId: session.id, callerPermissionMode: origin.callerPermissionMode },
+                installationPublicKey: fixture.keyPair.publicKey, randomBytes: tweetnacl.randomBytes });
+            const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: {},
+                approvalWaivedSurfaces: { 'workflow.trigger.add': ['agent'] } });
+            await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+                await bootstrapAccountSettingsContext({ credentials, mode: 'blocking' });
+                const prepared = await prepareRequesterAccountActionContext({ authorization: sealed,
+                    purpose: { kind: 'external_action' }, machineId: source.machineId,
+                    installationId: source.installationId, installationPrivateKey: fixture.keyPair.secretKey,
+                    serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl,
+                    isCurrent: async () => true,
+                    createExecutor: custody => createCliActionExecutor({ token: custody.credentials.token,
+                    credentials: custody.credentials, sessionId: session.id,
+                    getCurrentSessionMetadata: () => metadata,
+                    mode: 'plain', ctx: null, serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl,
+                    runtimeActionMachineId: source.machineId, externalActionMachineInstallationId: source.installationId,
+                    externalActionMachineRequestPrivateKey: fixture.keyPair.secretKey,
+                    machineActionDirectTargetTransport: { machineId: source.machineId,
+                        invoke: async method => { throw new Error(`GSC_MACHINE_METHOD:${method}`); } },
+                    actionsSettingsProvider: { getActionsSettings: () => actionsSettings },
+                    resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
+                        features: FeaturesResponseSchema.parse({ features: {
+                            automations: { enabled: true }, workflows: { enabled: true },
+                        }, capabilities: {} }) }),
+                    }),
+                });
+                if (!prepared) throw new Error('Requester Account context unavailable');
+                const result = await prepared.executor.execute('workflow.trigger.add', input, {
+                    surface: 'agent', authority: 'account_automation', serverId: homeId,
+                    serverIdentityId: homeId, runtimeAccountId: requester,
+                    defaultSessionId: session.id, defaultSessionMachineId: source.machineId,
+                    actionCaller: origin.caller, actionRequestId: requestId,
+                    callerPermissionMode: origin.callerPermissionMode,
+                    sessionAgentSpawnPolicyV1: { v: 1 },
+                    agentStartContext: { caller: origin.caller,
+                        baseline: { machineId: source.machineId, directory: '/repo' },
+                        ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {},
+                        callerPermissionCeiling: 'default' },
+                    sessionInputSource: { sourceSessionId: session.id, sourceTurnId: origin.sourceTurnId, via: 'action' },
+                    externalActionTarget: prepared.authorization.binding.target,
+                    externalActionExecutionAuthorization: prepared.authorization,
+                });
+                expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+                await prepared.dispose();
+            });
+            const automation = await db.automation.findFirstOrThrow({ where: { accountId: requester,
+                cloudSiteId: siteId }, select: { id: true, accountId: true,
+                    assignments: { select: { machineId: true } } } });
+            expect(automation).toMatchObject({ accountId: requester, assignments: [] });
+            expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+            const claimed = await claimNextCloudAutomationRun({ workerId: crypto.randomUUID() });
+            expect(claimed).toMatchObject({ automationId: automation.id, requesterAccountId: requester,
+                jobKind: 'gsc_sync', gscTarget: target });
+            expect(claimed?.requesterAccountId).not.toBe(custodian.id);
+            const recipe = JSON.parse((await db.automation.findUniqueOrThrow({ where: { id: automation.id },
+                select: { templateCiphertext: true } })).templateCiphertext);
+            const createAtHome = async (asToken: string, cloudGrowth: unknown) => axios.post(`${serverHttpBaseUrl}/v3/automations`, {
+                automationId: crypto.randomUUID(), name: 'Cloud Growth', enabled: true,
+                workflowDefinitionId: null, scopeSessionId: null, executionRecipe: recipe,
+                cloudGrowth, assignments: [], triggers: [{ triggerId: crypto.randomUUID(), trigger }],
+            }, { headers: { Authorization: `Bearer ${asToken}` }, validateStatus: () => true });
+            const custodianToken = await auth.createToken(custodian.id, undefined,
+                { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            const denied = await createAtHome(custodianToken, target);
+            expect(denied.status).toBe(400);
+            expect(denied.data).toMatchObject({ error: 'Cloud Growth site is unavailable' });
+            expect(await db.automation.count({ where: { accountId: custodian.id, cloudSiteId: siteId } })).toBe(0);
+            const socialSiteId = crypto.randomUUID();
+            await createHostedGrowthStore(requester).createPlacement(socialSiteId, { kind: 'cloud' });
+            const social = await createAtHome(token, { siteId: socialSiteId, jobKind: 'social_publish',
+                scheduledPostId: crypto.randomUUID(), teamId: null });
+            expect(social.status, JSON.stringify(social.data)).toBe(200);
+            expect(await db.automation.findFirstOrThrow({ where: { accountId: requester, cloudSiteId: socialSiteId },
+                select: { cloudJobKind: true, assignments: { select: { machineId: true } } } }))
+                .toMatchObject({ cloudJobKind: 'social_publish', assignments: [] });
+        } finally { await app.close(); }
+    });
+
     it('admits the signed Artifact audience review query and refuses altered or undeclared query operands', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const reader = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });

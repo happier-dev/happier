@@ -5,6 +5,7 @@ import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWork
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
 import { isVerifiedCloudGrowthJobKind } from '@/app/growth/verifiedCloudGrowthJobs';
+import { AutomationCloudGscTargetSchema, type AutomationCloudGrowthTarget } from '@happier-dev/protocol/automations/automationApiV3';
 import { readScheduledSocialPostInTx } from '@/app/growth/growthStore';
 import { StoredCloudMediaHandoffsSchema, type StoredCloudMediaHandoff } from './automationCloudMediaHandoffs';
 import { applyAutomationRunTerminalEffectsTx } from './automationRunSucceeded';
@@ -16,7 +17,8 @@ export type CloudAutomationClaim = Readonly<{
     automationId: string;
     requesterAccountId: string;
     siteId: string;
-    jobKind: 'social_publish';
+    jobKind: 'social_publish' | 'gsc_sync';
+    gscTarget: Extract<AutomationCloudGrowthTarget, { jobKind: 'gsc_sync' }> | null;
     scheduledPostId: string | null;
     teamId: string | null;
     mediaHandoffs: readonly StoredCloudMediaHandoff[];
@@ -30,7 +32,7 @@ export type CloudAutomationClaim = Readonly<{
 
 const cloudRunSelect = {
     id: true, accountId: true, automationId: true, cloudSiteId: true, cloudJobKind: true,
-    cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true,
+    cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true, cloudGscTarget: true,
     state: true, dueAt: true, leaseExpiresAt: true, claimedByWorkerId: true,
     attempt: true, revision: true, triggerId: true, causeTriggerRevision: true,
     causeScheduledFor: true, occurrenceKey: true,
@@ -59,10 +61,10 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
     while (true) {
         const now = new Date();
         const [queued, leased] = await Promise.all([
-            db.automationRun.findFirst({ where: { cloudJobKind: 'social_publish',
+            db.automationRun.findFirst({ where: { cloudJobKind: { in: ['social_publish', 'gsc_sync'] },
                 state: 'queued', dueAt: { lte: now }, id: { notIn: [...visited] } },
             orderBy: [{ dueAt: 'asc' }, { id: 'asc' }], select: cloudRunSelect }),
-            db.automationRun.findFirst({ where: { cloudJobKind: 'social_publish',
+            db.automationRun.findFirst({ where: { cloudJobKind: { in: ['social_publish', 'gsc_sync'] },
                 state: { in: ['claimed', 'running'] }, leaseExpiresAt: workerLeaseExpiredWhere(now),
                 id: { notIn: [...visited] } },
             orderBy: [{ leaseExpiresAt: 'asc' }, { id: 'asc' }], select: cloudRunSelect }),
@@ -79,7 +81,8 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
             if (fence.status !== 'ready') return { kind: 'skip' as const };
             const run = await tx.automationRun.findFirst({ where: { id: candidate.id, accountId: candidate.accountId },
                 select: cloudRunSelect });
-            if (!run || run.cloudSiteId === null || run.cloudJobKind !== 'social_publish'
+            if (!run || run.cloudSiteId === null
+                || (run.cloudJobKind !== 'social_publish' && run.cloudJobKind !== 'gsc_sync')
                 || !isVerifiedCloudGrowthJobKind(run.cloudJobKind)
                 || run.automationId === null
                 || run.triggerId === null || run.causeTriggerRevision === null
@@ -116,15 +119,22 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
             }
             const automation = await tx.automation.findFirst({ where: { id: run.automationId, accountId: run.accountId },
                 select: { enabled: true, deletedAt: true, cloudSiteId: true, cloudJobKind: true,
-                    cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true } });
+                    cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true, cloudGscTarget: true } });
             const trigger = await tx.automationTrigger.findFirst({ where: { id: run.triggerId,
                 automationId: run.automationId }, select: { revision: true, enabled: true, deletedAt: true } });
             const handoffs = StoredCloudMediaHandoffsSchema.safeParse(run.cloudMediaHandoffs ?? []);
+            const gscTarget = run.cloudJobKind === 'gsc_sync'
+                ? AutomationCloudGscTargetSchema.safeParse(run.cloudGscTarget) : null;
             const current = automation?.enabled === true && automation.deletedAt === null
                 && automation.cloudSiteId === run.cloudSiteId && automation.cloudJobKind === run.cloudJobKind
                 && automation.cloudScheduledPostId === run.cloudScheduledPostId
                 && automation.cloudTeamId === run.cloudTeamId
                 && JSON.stringify(automation.cloudMediaHandoffs ?? []) === JSON.stringify(run.cloudMediaHandoffs ?? [])
+                && JSON.stringify(automation.cloudGscTarget) === JSON.stringify(run.cloudGscTarget)
+                && (run.cloudJobKind === 'social_publish'
+                    ? run.cloudScheduledPostId !== null && run.cloudGscTarget === null
+                    : gscTarget?.success === true && gscTarget.data.siteId === run.cloudSiteId
+                        && run.cloudScheduledPostId === null && run.cloudTeamId === null && handoffs.data?.length === 0)
                 && trigger?.enabled === true && trigger.deletedAt === null
                 && trigger.revision === run.causeTriggerRevision && handoffs.success;
             if (!current) {
@@ -144,6 +154,7 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
             return { kind: 'claimed' as const, claim: {
                 runId: run.id, automationId: run.automationId, requesterAccountId: run.accountId,
                 siteId: run.cloudSiteId, jobKind: run.cloudJobKind, scheduledPostId: run.cloudScheduledPostId,
+                gscTarget: gscTarget?.success ? gscTarget.data : null,
                 teamId: run.cloudTeamId, mediaHandoffs: handoffs.data!, triggerId: run.triggerId,
                 causeTriggerRevision: run.causeTriggerRevision, causeScheduledFor: run.causeScheduledFor.getTime(),
                 occurrenceKey: run.occurrenceKey, attempt: run.attempt + 1, leaseExpiresAt,
@@ -232,10 +243,10 @@ export async function cancelCloudAutomationRunInTx(tx: Tx, input: {
 export async function readNextCloudAutomationRunDeadline(): Promise<Date | null> {
     const [queued, leased] = await Promise.all([
         db.automationRun.findFirst({
-            where: { cloudJobKind: 'social_publish', state: 'queued' },
+            where: { cloudJobKind: { in: ['social_publish', 'gsc_sync'] }, state: 'queued' },
             orderBy: [{ dueAt: 'asc' }, { id: 'asc' }], select: { dueAt: true },
         }),
-        db.automationRun.findFirst({ where: { cloudJobKind: 'social_publish', state: { in: ['claimed', 'running'] },
+        db.automationRun.findFirst({ where: { cloudJobKind: { in: ['social_publish', 'gsc_sync'] }, state: { in: ['claimed', 'running'] },
             leaseExpiresAt: { not: null } }, orderBy: [{ leaseExpiresAt: 'asc' }, { id: 'asc' }],
             select: { leaseExpiresAt: true } }),
     ]);

@@ -18,14 +18,17 @@ export const integer = defineProtocolNumber({ integer: true, minimum: 0 });
 const nullableText = defineProtocolUnion([text, defineProtocolLiteral(null)]);
 const boolean = defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]);
 const workspaceTarget = defineProtocolObject({ machineId: text, directory: text, workspaceRefId: text.optional() }, { policy: 'closed' });
-const triggerRef = defineProtocolObject({ automationId: text, triggerId: text }, { policy: 'closed' });
+const triggerRef = defineProtocolObject({ automationId: text, triggerId: text,
+    placementKind: defineProtocolUnion([defineProtocolLiteral('machine'), defineProtocolLiteral('cloud')]).optional() }, { policy: 'closed' });
 const triggerRefs = defineProtocolObject({ deploy: triggerRef.optional(), daily: triggerRef.optional() }, { policy: 'closed' });
+const cloudGscSecret = defineProtocolObject({ resourceId: text, revision: defineProtocolNumber({ integer: true, minimum: 1 }) }, { policy: 'closed' });
 const keywordTarget = defineProtocolObject({ termId: text, targetUrl: text }, { policy: 'closed' });
 const keywordAttachment = defineProtocolObject({ listId: text, targets: defineProtocolArray(keywordTarget) }, { policy: 'closed' });
 const settings = {
     displayName: text, baseUrl: text, homeMachineId: text, serverId: text,
     environmentId: nullableText.optional(), gscProperty: nullableText.optional(),
     gscConnectedAccountId: nullableText.optional(),
+    cloudGscSecret: cloudGscSecret.optional(),
     bingProperty: nullableText.optional(), bingConnectedAccountId: nullableText.optional(),
     indexNowKey: nullableText.optional(),
     crawlAfterDeploy: boolean.optional(), syncGscDaily: boolean.optional(),
@@ -111,10 +114,12 @@ function wantsTrigger(site: Site, kind: TriggerKind) {
 }
 
 function triggerScope(site: Site, kind: TriggerKind) {
-    return kind === 'deploy' ? [site.serverId, site.environmentId, Boolean(site.indexNowKey)] : [site.gscConnectedAccountId];
+    return kind === 'deploy' ? [site.serverId, site.environmentId, Boolean(site.indexNowKey)]
+        : [site.gscConnectedAccountId, site.gscProperty, site.cloudGscSecret];
 }
 
-async function addTrigger(kind: TriggerKind, site: Site, project: NonNullable<Site['workspaceTarget']>, context: PluginInvocationContext) {
+async function addTrigger(kind: TriggerKind, site: Site, project: NonNullable<Site['workspaceTarget']>,
+    context: PluginInvocationContext, dailyCloud: boolean) {
     const { actions } = context.services;
     const { signal } = context;
     let input: AddTrigger;
@@ -139,6 +144,8 @@ async function addTrigger(kind: TriggerKind, site: Site, project: NonNullable<Si
                 filter: null, maximumObservationAgeMs: null },
         };
     } else {
+        const cloud = dailyCloud;
+        if (cloud && !site.cloudGscSecret) throw new PluginError({ code: 'cloud_credential_missing' });
         input = {
             project, executionTarget: { kind: 'detached_run' },
             display: { name: `Sync Search Console · ${site.displayName}`, description: null },
@@ -146,13 +153,17 @@ async function addTrigger(kind: TriggerKind, site: Site, project: NonNullable<Si
             inputs: { siteId: site.id, connectedAccount: {
                 service: { pluginId: SEO_PLUGIN_ID, localId: GSC_SERVICE }, accountId: site.gscConnectedAccountId,
             } },
+            ...(cloud ? { cloudGrowth: { siteId: site.id, jobKind: 'gsc_sync' as const,
+                gscProperty: site.gscProperty!, connectedAccountId: site.gscConnectedAccountId!,
+                secret: site.cloudGscSecret! } } : {}),
             trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', scheduleExpr: null, timezone: null, everyMs: 86_400_000 } },
         };
     }
     const result = await actions.execute('workflow.trigger.add', input, { signal });
     if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
     if (!result.triggerId) throw new PluginError({ code: 'seo_trigger_id_unavailable' });
-    return { automationId: result.set.automationId, triggerId: result.triggerId };
+    return { automationId: result.set.automationId, triggerId: result.triggerId,
+        ...(kind === 'daily' ? { placementKind: dailyCloud ? 'cloud' as const : 'machine' as const } : {}) };
 }
 
 async function removeTrigger(ref: TriggerRef, context: PluginInvocationContext) {
@@ -174,6 +185,7 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
     const now = Date.now();
     const crawlAfterDeploy = input.crawlAfterDeploy ?? old?.crawlAfterDeploy;
     const syncGscDaily = input.syncGscDaily ?? old?.syncGscDaily;
+    const cloudGscSecret = input.cloudGscSecret ?? old?.cloudGscSecret;
     const workspaceTarget = input.workspaceTarget === undefined ? old?.workspaceTarget : input.workspaceTarget;
     const sitemapPageLimit = input.sitemapPageLimit ?? old?.sitemapPageLimit;
     const indexNowKey = input.indexNowKey === undefined ? old?.indexNowKey : input.indexNowKey;
@@ -185,6 +197,7 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
         homeMachineId: input.homeMachineId, serverId: input.serverId,
         environmentId: input.environmentId ?? null, gscProperty: input.gscProperty ?? null,
         gscConnectedAccountId: input.gscConnectedAccountId ?? null,
+        ...(cloudGscSecret === undefined ? {} : { cloudGscSecret }),
         noSitemapPageLimit: input.noSitemapPageLimit ?? SITE_PAGE_LIMIT,
         ...(sitemapPageLimit === undefined ? {} : { sitemapPageLimit }),
         ...(crawlAfterDeploy === undefined ? {} : { crawlAfterDeploy }),
@@ -203,7 +216,12 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
     }
     if (site.crawlAfterDeploy && !site.environmentId) throw new PluginError({ code: 'seo_trigger_environment_required' });
     if (site.syncGscDaily && (!site.gscConnectedAccountId || !site.gscProperty)) throw new PluginError({ code: 'seo_trigger_gsc_required' });
+    const placementService = context.services.growthPlacement;
+    if (site.syncGscDaily && !placementService) throw new PluginError({ code: 'gsc_placement_unavailable' });
     const refs: SiteTriggers = { ...old?.workflowTriggers };
+    const placement = site.syncGscDaily || refs.daily
+        ? await placementService?.read(site.id, { signal: context.signal }) : null;
+    const dailyCloud = placement?.placement.kind === 'cloud';
     const store = collection(context);
     const save = (value: Site) => store.put({ ...value, ...(Object.keys(refs).length || old?.workflowTriggers ? { workflowTriggers: refs } : {}), updatedAt: now },
         { expectedRevision: previous?.revision ?? 'absent', signal: context.signal });
@@ -212,7 +230,8 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
         for (const kind of triggerKinds) {
             const ref = refs[kind];
             if (ref && (!wantsTrigger(site, kind) || !isDeepStrictEqual(old?.workspaceTarget, project)
-                || !isDeepStrictEqual(old && triggerScope(old, kind), triggerScope(site, kind)))) {
+                || !isDeepStrictEqual(old && triggerScope(old, kind), triggerScope(site, kind))
+                || (kind === 'daily' && (ref.placementKind ?? 'machine') !== (dailyCloud ? 'cloud' : 'machine')))) {
                 await removeTrigger(ref, context);
                 delete refs[kind];
             }
@@ -220,7 +239,7 @@ async function saveSiteRecord(input: ReturnType<typeof saveSiteInput.parse>, con
         pending = site;
         if (project) {
             for (const kind of triggerKinds) {
-                if (wantsTrigger(site, kind) && !refs[kind]) refs[kind] = await addTrigger(kind, site, project, context);
+                if (wantsTrigger(site, kind) && !refs[kind]) refs[kind] = await addTrigger(kind, site, project, context, dailyCloud);
             }
         }
     } catch (error) {

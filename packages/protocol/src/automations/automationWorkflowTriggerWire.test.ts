@@ -67,6 +67,22 @@ describe('workflow trigger wire contract', () => {
     }).success).toBe(true);
   });
 
+  it('accepts a frozen Cloud Search Console target with a credential reference and no Machine assignment', () => {
+    const request = {
+      automationId: 'fbd3d978-0c53-47f9-a708-86bf36fe27b4', name: 'Daily Search Console', enabled: true,
+      executionRecipe: { v: 2, templateVersion: 0, workflow: { t: 'plain', v: {
+        workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+      } }, triggerEvidence: null },
+      cloudGrowth: { siteId: 'site-one', jobKind: 'gsc_sync', gscProperty: 'sc-domain:example.com', connectedAccountId: 'gsc-one',
+        secret: { resourceId: 'saved-gsc', revision: 3 } },
+      assignments: [], triggers: [],
+    } as const;
+    expect(AutomationDefinitionCreateRequestSchema.safeParse(request).success).toBe(true);
+    expect(AutomationDefinitionCreateRequestSchema.safeParse({ ...request, cloudGrowth: {
+      ...request.cloudGrowth, secret: { resourceId: 'saved-gsc', revision: 0 },
+    } }).success).toBe(false);
+  });
+
   it('retains scoped conversation trigger identity and frozen cause depth through claim parsing', () => {
     const cause = { kind: 'conversation', triggerId: 'trigger', occurrenceKey: 'A'.repeat(43), occurredAt: 10 };
     expect(AutomationRunCauseSchema.safeParse(cause).success).toBe(true);

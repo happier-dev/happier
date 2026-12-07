@@ -363,6 +363,7 @@ export function registerAutomationV3Routes(
                         : { executionRecipe: body.executionRecipe }),
                     ...(body.workflowDefinitionId !== undefined ? { workflowDefinitionId: body.workflowDefinitionId } : {}),
                     ...(body.scopeSessionId !== undefined ? { scopeSessionId: body.scopeSessionId } : {}),
+                    ...(body.cloudGrowth !== undefined ? { cloudGrowth: body.cloudGrowth } : {}),
                     triggers: body.triggers,
                     ...(body.assignments !== undefined ? { assignments: body.assignments } : {}),
                 },
@@ -404,6 +405,7 @@ export function registerAutomationV3Routes(
                 maxConcurrentRuns: body.maxConcurrentRuns,
                 ...(body.workflowDefinitionId !== undefined ? { workflowDefinitionId: body.workflowDefinitionId } : {}),
                 ...(body.scopeSessionId !== undefined ? { scopeSessionId: body.scopeSessionId } : {}),
+                ...(body.cloudGrowth !== undefined ? { cloudGrowth: body.cloudGrowth } : {}),
                 ...(body.assignments !== undefined ? { assignments: body.assignments } : {}),
             };
             const input: AutomationPatchInput = body.executionRecipe !== undefined
