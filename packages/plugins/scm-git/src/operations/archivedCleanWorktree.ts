@@ -20,7 +20,8 @@ export async function gitWorktreeRemoveArchivedClean(input: Readonly<{
   signal?: AbortSignal;
 }>): Promise<ScmArchivedCleanWorktreeResult> {
   const { context, request, signal } = input;
-  if (!context.beforeFilesystemMutation || !request.expectedBranchName || !request.expectedRemoteUrl
+  const beforeFilesystemMutation = context.beforeFilesystemMutation;
+  if (!beforeFilesystemMutation || !request.expectedBranchName || !request.expectedRemoteUrl
       || !request.worktreePath || !parseScmRemoteUrl(request.expectedRemoteUrl)) return unavailable;
   return withGitWorktreeMutation(context.cwd, async () => {
     try {
@@ -67,7 +68,7 @@ export async function gitWorktreeRemoveArchivedClean(input: Readonly<{
       };
       const first = await clean();
       if (first) return first;
-      try { await context.beforeFilesystemMutation(); }
+      try { await beforeFilesystemMutation(); }
       catch { return retained('in_use'); }
       const second = await clean();
       if (second) return second;

@@ -5,7 +5,8 @@ import { normalizeScmBranchSourceRef as canonicalNormalizeScmBranchSourceRef, no
 import { normalizeScmHostingRepositoryIdentity as canonicalNormalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity as canonicalSameScmHostingRepositoryIdentity, gitlabRepositoryEventSourceInstanceId as canonicalGitlabRepositoryEventSourceInstanceId } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { resolveScmScopedChangedPaths as canonicalResolveScmScopedChangedPaths } from '@happier-dev/protocol/scm/pathScope';
 import { SCM_OPERATION_ERROR_CODES as canonicalScmOperationErrorCodes } from './operationError.js';
-export type { ScmCredentialFreeRepositorySelectorV1 } from '@happier-dev/protocol/scm/repositoryClone';
+import type { ScmRepositoryCloneOutput } from '@happier-dev/protocol/scm/repositoryClone';
+export type { ScmCredentialFreeRepositorySelectorV1, ScmRepositoryCloneInput, ScmRepositoryCloneOutput } from '@happier-dev/protocol/scm/repositoryClone';
 import { ScmRepositoryProvisioningFailureResponseSchema as canonicalProvisioningFailure } from '@happier-dev/protocol/scm';
 import { SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN as canonicalScmWorktreeRemoveAuthorizationToken } from '@happier-dev/protocol/scm/worktrees';
 import { ProviderRefreshPolicySchema as canonicalScmRefreshPolicySchema } from '@happier-dev/protocol/scm/freshness';
@@ -985,29 +986,6 @@ export type ScmRepositoryRemoveIndexLockResponse =
     })
     | ScmRepositoryProvisioningFailureResponse;
 
-export type ScmRepositoryCloneInput = {
-    provider: ScmHostingProviderRef;
-    repository: {
-        [key: string]: unknown;
-        nameWithOwner: string;
-        webUrl?: string;
-        cloneUrl?: string;
-        sshUrl?: string;
-        defaultBranch?: string | null;
-        visibility?: ScmHostingRepositoryVisibility;
-    };
-    destinationParentPath: string;
-    destinationDirectoryName: string;
-    protocol: ScmCloneProtocol;
-    authentication?: 'connected_account';
-    initialCheckout?:
-        | { branch: 'main' | null; commit: string }
-        | { branch: 'main'; revision: 'latest-stable' }
-        | { branch: string };
-    confirmed: true;
-    authorizationToken: 'clone-repository';
-};
-
 export type ScmRepositoryCloneTarget = {
     protocol: 'ssh' | 'https';
     url: string;
@@ -1022,20 +1000,6 @@ export type ScmRepositoryCloneTargetDescription = {
     /** Resolved by the hosting provider when latest-stable was requested. */
     initialCheckoutRef?: string;
 };
-
-export type ScmRepositoryCloneOutput =
-    | ({
-        [key: string]: unknown;
-        success: true;
-        destinationPath: string;
-        cloneProtocol: 'ssh' | 'https';
-        cloneUrl: string;
-        repository: ScmHostingRepositorySummary;
-        snapshot?: ScmWorkingSnapshot;
-        stdout?: string;
-        stderr?: string;
-    })
-    | (ScmRepositoryProvisioningFailureResponse & { destinationPath?: string });
 
 /** Parse with the Protocol owner; no plugin-owned failure validator. */
 export const ScmRepositoryProvisioningFailureResponseSchema: {

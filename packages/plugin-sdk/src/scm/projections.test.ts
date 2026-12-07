@@ -161,6 +161,8 @@ const TRANSITIVE_DECLARATION_CLOSURE_TYPES = [
 
 const ROOT_TYPE_EXPORTS = [
     'PluginScmRegistrationApi',
+    'ScmArchivedCleanWorktreeRequest',
+    'ScmArchivedCleanWorktreeResult',
     'ScmComparison',
     'ScmComparisonSource',
     'ScmFileViewedStateV1',
