@@ -15,13 +15,15 @@ export function insertWorkflowEditorBlock(draft: WorkflowEditorDraft, params: Re
   request: Readonly<{ kind: WorkflowBlockKind }> | WorkflowLeafBlockSeed;
   list: WorkflowBlockListRef;
   afterBlockId?: string;
+  /** A canvas slot's place in the list (`WorkflowBlockSlot`); wins over `afterBlockId`. */
+  index?: number;
 }>): Readonly<{ draft: WorkflowEditorDraft; block: WorkflowBlock }> {
-  const { request, list, afterBlockId } = params;
+  const { request, list, afterBlockId, index } = params;
   const takenIds = collectWorkflowBlockIds(draft);
   const created = request.kind === 'action' || request.kind === 'workflow' || request.kind === 'wait'
     ? createWorkflowLeafBlock(request, takenIds)
     : createWorkflowBlock(request.kind, takenIds);
-  const position = { list, ...(afterBlockId === undefined ? {} : { afterBlockId }) };
+  const position = { list, ...(index !== undefined ? { index } : afterBlockId === undefined ? {} : { afterBlockId }) };
   const previousResult = created.kind === 'step' ? resolvePreviousResultInputForInsertion(draft, position) : null;
   const block: WorkflowBlock = previousResult === null || created.kind !== 'step'
     ? created : { ...created, input: [previousResult] };

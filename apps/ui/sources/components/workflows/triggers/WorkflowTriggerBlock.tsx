@@ -1,7 +1,10 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import {
+  AUTOMATION_SESSION_LIFECYCLE_POLICY_KINDS_V1,
   AUTOMATION_SESSION_LIFECYCLE_SUBJECT_KINDS_V1,
+  AutomationSessionLifecyclePolicySchema,
+  type AutomationSessionLifecyclePolicy,
   type AutomationSessionLifecycleSubjectV1,
 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { AutomationActionOutcomeV1Schema } from '@happier-dev/protocol/automations/automationActionIdentityV1';
@@ -441,6 +444,7 @@ function ActionTrackRows(
     when.phase,
     { enabled: needsCatalog },
   );
+  // The Action's own declaration decides which resource kind the trigger is about (B1 primary subject).
   // A saved subject of another matching kind (a resource's Link) reads as its own kind rather than as Any.
   const declared = (catalog.specs.find((spec) => spec.id === selectedId) ?? authoredHostSpec)?.operand;
   const operand = when.subject !== undefined && !isActionOperandSubject(declared, when.subject)
@@ -1085,31 +1089,15 @@ function SessionEventTrackRows(
     } else props.onChange(next);
   };
 
-  // "This turn" exists only for a trigger bound to a turn; the others are the policy the Session's events follow.
-  const howOften =
-    when.kind === 'turnEnds' && when.sourceTurnId !== undefined
-      ? 'thisTurn'
-      : when.nextTimeOnly
-        ? 'nextTime'
-        : 'everyTime';
-  const howOftenTabs = [
-    ...(howOften === 'thisTurn'
-      ? [
-          {
-            id: 'thisTurn' as const,
-            label: t('workflows.triggers.card.howOftenKind.thisTurn'),
-          },
-        ]
-      : []),
-    {
-      id: 'nextTime' as const,
-      label: t('workflows.triggers.card.howOftenKind.nextTime'),
-    },
-    {
-      id: 'everyTime' as const,
-      label: t('workflows.triggers.card.howOftenKind.everyTime'),
-    },
-  ];
+  const hasCurrentTurn = when.kind === 'turnEnds' && when.sourceTurnId !== undefined && when.subject?.kind === 'session';
+  const policy = hasCurrentTurn ? 'currentTurn' : when.policy?.kind ?? (when.nextTimeOnly ? 'firstMatch' : 'everyMatch');
+  const policyLabels = {
+    currentTurn: 'thisTurn', firstMatch: 'nextTime', nextMatches: 'nextMatches', everyMatch: 'everyTime',
+  } as const satisfies Record<AutomationSessionLifecyclePolicy['kind'], string>;
+  const howOftenTabs = AUTOMATION_SESSION_LIFECYCLE_POLICY_KINDS_V1
+    .filter(kind => kind !== 'currentTurn' || hasCurrentTurn)
+    .map(kind => ({ id: policyLabels[kind], label: t(`workflows.triggers.card.howOftenKind.${policyLabels[kind]}`) }));
+
   return (
     <>
       <TrackRow label={t('workflows.triggers.card.source')} trackKey={`${props.testID}-session`}>
@@ -1156,22 +1144,15 @@ function SessionEventTrackRows(
       <TrackRow label={t('workflows.triggers.card.howOften')} trackKey={`${props.testID}-how-often`}>
         <SegmentedTabBar
           tabs={howOftenTabs}
-          activeTabId={howOften}
-          onSelectTab={(next) => {
-            if (next === howOften || next === 'thisTurn') return;
-            const { nextTimeOnly: _nextTimeOnly, ...rest } = when;
-            const unbound = (
-              rest.kind === 'turnEnds'
-                ? (({ sourceTurnId: _turn, ...withoutTurn }) => withoutTurn)(
-                    rest,
-                  )
-                : rest
-            ) as SessionEventWhen;
-            props.onChange(
-              next === 'nextTime'
-                ? ({ ...unbound, nextTimeOnly: true } as SessionEventWhen)
-                : unbound,
-            );
+          activeTabId={policyLabels[policy]}
+          onSelectTab={next => {
+            if (next === policyLabels[policy] || next === 'thisTurn') return;
+            const { nextTimeOnly: _once, policy: _policy, policyCountDraft: _count, ...rest } = when;
+            const unbound = rest.kind === 'turnEnds'
+              ? (({ sourceTurnId: _turn, ...draft }) => draft)(rest)
+              : rest;
+            props.onChange(next === 'nextMatches' ? { ...unbound, policy: { kind: 'nextMatches', count: 2 } }
+              : next === 'nextTime' ? { ...unbound, nextTimeOnly: true } : unbound);
           }}
           segmentSizing="content"
           role="radiogroup"
@@ -1179,6 +1160,26 @@ function SessionEventTrackRows(
           testIDPrefix={`${props.testID}-how-often`}
         />
       </TrackRow>
+      {when.policy?.kind === 'nextMatches' ? (
+        <TrackRow label={t('workflows.triggers.card.matchCount')} trackKey={`${props.testID}-match-count-row`}>
+          <View style={styles.selectBox}>
+            <FieldTextInput
+              testID={`${props.testID}-match-count`}
+              accessibilityLabel={t('workflows.triggers.card.matchCount')}
+              inputMode="numeric"
+              value={when.policyCountDraft ?? String(when.policy.count)}
+              invalid={when.policyCountDraft !== undefined}
+              onChangeText={text => {
+                const { policyCountDraft: _count, ...rest } = when;
+                const parsed = AutomationSessionLifecyclePolicySchema.safeParse({ kind: 'nextMatches', count: Number(text) });
+                props.onChange(parsed.success && parsed.data.kind === 'nextMatches' && /^\d+$/.test(text)
+                  ? { ...rest, policy: parsed.data }
+                  : { ...rest, policyCountDraft: text });
+              }}
+            />
+          </View>
+        </TrackRow>
+      ) : null}
       <TrackRow label={t('automations.form.trigger.eventFilter')} trackKey={`${props.testID}-only-when`} labelAlign="control">
         <SessionLifecycleFilterFields when={when} onChange={props.onChange} />
       </TrackRow>

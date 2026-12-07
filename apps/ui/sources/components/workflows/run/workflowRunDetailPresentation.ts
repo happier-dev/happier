@@ -7,8 +7,7 @@ import type {
     WorkflowRunInvocationIndexV1,
     WorkflowRunSummaryV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import type {
-    WorkflowDefinitionV1} from '@happier-dev/protocol/workflows/workflowV1';
+import { walkWorkflowBlocks, type WorkflowBlock, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type {
     WorkflowRunStateV1} from '@happier-dev/protocol/workflows';
 
@@ -31,7 +30,6 @@ import type { WorkflowFlowProjection } from '../flow/workflowFlowProjection';
 import type { WorkflowRunPublicationRequest } from './useWorkflowRunPublicationRequests';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowFailureRemedy } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { readWorkflowSetupInstallPackagesV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
@@ -634,6 +632,24 @@ export type WorkflowRunAttentionLead = Readonly<{
     reviewCount?: number;
 }>;
 
+function compareDecimalAttempts(left: string, right: string): number {
+    if (left.length !== right.length) return left.length - right.length;
+    return left < right ? -1 : left > right ? 1 : 0;
+}
+
+const definitionBlocksByIdCache = new WeakMap<WorkflowDefinitionV1, ReadonlyMap<string, WorkflowBlock>>();
+
+function indexWorkflowDefinitionBlocks(definition: WorkflowDefinitionV1): ReadonlyMap<string, WorkflowBlock> {
+    let cached = definitionBlocksByIdCache.get(definition);
+    if (cached) return cached;
+    const byId = new Map<string, WorkflowBlock>();
+    for (const block of walkWorkflowBlocks(definition.blocks)) {
+        byId.set(block.id, block);
+    }
+    definitionBlocksByIdCache.set(definition, byId);
+    return byId;
+}
+
 /** The quiet second outcome line, derived from frozen structure and exact live rows. */
 export function formatWorkflowRunConsequenceSentence(params: Readonly<{
     run: WorkflowRunSummaryV1;
@@ -652,7 +668,7 @@ export function formatWorkflowRunConsequenceSentence(params: Readonly<{
     for (const row of params.invocations) {
         const slot = `${row.parentRecordId}:${row.memberOrdinal}`;
         const prior = currentBySlot.get(slot);
-        if (!prior || BigInt(row.attempt) > BigInt(prior.attempt)) currentBySlot.set(slot, row);
+        if (!prior || compareDecimalAttempts(row.attempt, prior.attempt) > 0) currentBySlot.set(slot, row);
     }
     const rows = [...currentBySlot.values()].filter(row => row.lifecycle !== 'superseded');
     const children = new Map<string, WorkflowRunInvocationIndexV1[]>();
@@ -668,20 +684,23 @@ export function formatWorkflowRunConsequenceSentence(params: Readonly<{
         let definition: WorkflowDefinitionV1 | undefined = params.definition;
         for (const coordinate of entry.occurrence) {
             if (coordinate.kind !== 'workflow' || !definition) continue;
-            const call = findWorkflowBlock(definition, coordinate.blockId);
+            const call = indexWorkflowDefinitionBlocks(definition).get(coordinate.blockId);
             definition = call?.kind === 'workflow' ? params.frozenChildren?.[call.workflowRef] : undefined;
         }
         if (!definition) continue;
-        const draft = { ...definition, name: '' };
-        const block = findWorkflowBlock(draft, entry.blockId);
+        const block = indexWorkflowDefinitionBlocks(definition).get(entry.blockId);
         if (block?.kind !== 'parallel') continue;
         const branchFrames = children.get(row.id) ?? [];
+        const branchFrameByOrdinal = new Map<string, WorkflowRunInvocationIndexV1>();
+        for (const candidate of branchFrames) {
+            if (candidate.memberOrdinal !== null) branchFrameByOrdinal.set(candidate.memberOrdinal, candidate);
+        }
         const runningLanes: string[] = [];
         let intervention = false;
         let failure = false;
         let unresolved = false;
         for (const [ordinal, branch] of block.branches.entries()) {
-            const frame = branchFrames.find(candidate => candidate.memberOrdinal === String(ordinal));
+            const frame = branchFrameByOrdinal.get(String(ordinal));
             if (!frame) continue;
             const descendants = [frame];
             let live = false;
@@ -701,6 +720,7 @@ export function formatWorkflowRunConsequenceSentence(params: Readonly<{
         // stop requests also do not support a promise about what will run next.
         if (!runningLanes.length || (!intervention && !failure) || unresolved
             || (failure && block.failurePolicy === 'fail_stop')) continue;
+        const draft = { ...definition, name: '' };
         const listRef = findWorkflowBlockListRef(draft, block.id);
         const siblings = listRef ? getWorkflowBlockList(draft, listRef) : null;
         const next = siblings?.[siblings.findIndex(candidate => candidate.id === block.id) + 1];

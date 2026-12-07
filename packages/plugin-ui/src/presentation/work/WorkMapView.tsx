@@ -6,7 +6,7 @@ import { createMapSelection } from './mapSelection.js';
 import type { HappierGestureResponderEvent, HappierLayoutChangeEvent } from '../portableTypes.js';
 import { formatHappierWorkMapNodeName, type HappierWorkMap, type HappierWorkMapNode } from './workMap.js';
 import { useHappierTextPresentation } from '../text/Text.js';
-import type { HappierWorkStatusTone } from './workStatus.js';
+import { resolveHappierWorkStatusWordColor, type HappierWorkStatusTone } from './workStatus.js';
 import {
   resolveHappierWorkHost,
   useHappierWorkTheme,
@@ -53,12 +53,37 @@ export type HappierWorkMapNodePresentation = Readonly<{
   alternatives?: string;
   /** A caption under the children saying how they rejoin ("All 3 lanes finish"), on a bar that closes the lanes. */
   join?: string;
+  /**
+   * `edit` mode: the children are a list the person edits, so each of its connections (and an empty
+   * list's one place) carries the producer's `renderSlot`.
+   */
+  slots?: boolean;
+}>;
+
+/**
+ * A connection of an editable list (`edit` mode): before its first item, between two, or after its last.
+ * The producer decides what sits there (an insert control, a drop target) and what it means.
+ */
+export type HappierWorkMapSlot = Readonly<{
+  /** The node whose children the slot sits among; `null` for the map's roots. */
+  parentNodeId: string | null;
+  /** 0 is before the first item and `count` after the last. */
+  index: number;
+  count: number;
 }>;
 
 export type HappierWorkMapDensity = 'regular' | 'compact';
+export type HappierWorkMapMode = 'view' | 'compare' | 'edit';
+export type HappierWorkMapNodeStatus = Readonly<{ label: string; tone?: HappierWorkStatusTone }>;
 
 export type HappierWorkMapViewProps<TNode extends HappierWorkMapNode> = Readonly<{
   map: HappierWorkMap<TNode>;
+  /** The host's presentation mode. Opening remains a separate caller-supplied action. */
+  mode?: HappierWorkMapMode;
+  /** Force lanes into a vertically ordered list when the host uses a phone layout. */
+  layout?: 'map' | 'list';
+  /** Comparisons and other hosts supply status words keyed by the node's stable identity. */
+  nodeStatus?: ReadonlyMap<string, HappierWorkMapNodeStatus>;
   selectedNodeId: string | null;
   testIDPrefix: string;
   /** The producer's accessible name for a node, including any structure and state words. */
@@ -73,6 +98,16 @@ export type HappierWorkMapViewProps<TNode extends HappierWorkMapNode> = Readonly
   presentNode?: (node: TNode) => HappierWorkMapNodePresentation;
   /** Content a node owns below its row and above its children. */
   renderDetail?: (node: TNode) => ReactNode;
+  /**
+   * `edit` only: what sits on a connection of the roots (a `sequence`) or of a node presented with
+   * `slots`. Drawn centred on the rail; `null` leaves the connection plain.
+   */
+  renderSlot?: (slot: HappierWorkMapSlot) => ReactNode;
+  /**
+   * `edit` only: a node's title in place, such as a rename field. `undefined` keeps the title; while it
+   * is shown the card does not open on press.
+   */
+  renderLabel?: (node: TNode) => ReactNode | undefined;
   isNodeDisabled?: (node: TNode) => boolean;
   /**
    * Opening forwards the node (and its open target); the press event lets callers restore focus.
@@ -140,6 +175,11 @@ const GEOMETRY: Readonly<Record<HappierWorkMapDensity, WorkMapGeometry>> = {
     cardGap: 8, cardPaddingVertical: 4, cardPaddingRight: 9, headerMinHeight: 26, framePadding: 8,
   },
 };
+/**
+ * An editable map (`edit` with slots) spaces its steps so each connection holds its control on the rail
+ * (lab Workflow canvas: a + between every two cards). Every connector reads these, so rails stay joined.
+ */
+const EDIT_GEOMETRY: WorkMapGeometry = { ...GEOMETRY.regular, itemGap: 36, stepGap: 40 };
 const LANE_GAP = 8;
 /** The width of the dashed rule and its word between two alternatives. */
 const ALTERNATIVE_RULE_WIDTH = 20;
@@ -150,8 +190,7 @@ const GLYPH_MIN_WIDTH = 18;
 const DEFAULT_PRESENTATION: HappierWorkMapNodePresentation = Object.freeze({});
 
 /** The node and connector styles one density draws with, from the Work theme. */
-function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDensity) {
-  const g = GEOMETRY[density];
+function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDensity, g: WorkMapGeometry = GEOMETRY[density]) {
   const compact = density === 'compact';
   const hairline = StyleSheet.hairlineWidth;
   const connector: ViewStyle = { position: 'absolute', backgroundColor: theme.colors.border };
@@ -242,6 +281,11 @@ function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDen
     alternativeRule: { width: ALTERNATIVE_RULE_WIDTH, alignSelf: 'stretch', alignItems: 'center', gap: theme.spacing.xsmall },
     alternativeDash: { flexGrow: 1, width: 0, borderLeftWidth: 1, borderStyle: 'dashed', borderColor: theme.colors.border },
     alternativeStacked: { paddingLeft: g.railIndent - g.markX + theme.spacing.small, paddingVertical: 2 },
+    // A slot is a point on the rail: the producer's control centres on it and takes no room of its own.
+    slot: { position: 'absolute', width: 0, height: 0, alignItems: 'center', justifyContent: 'center', overflow: 'visible', zIndex: 1 },
+    // The connection after a list's last item: its gap, the rail running down into it.
+    slotTrailing: { paddingBottom: g.stepGap },
+    slotTrailingSpine: { ...connector, left: g.markX, bottom: g.stepGap / 2, height: g.stepGap / 2, width: hairline },
   });
 }
 
@@ -254,7 +298,10 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
   const { Text } = host;
   const density = props.density ?? 'regular';
   const compact = density === 'compact';
-  const g = GEOMETRY[density];
+  const mode = props.mode ?? 'view';
+  const list = props.layout === 'list';
+  const editing = mode === 'edit' && props.renderSlot !== undefined && !compact;
+  const g = editing ? EDIT_GEOMETRY : GEOMETRY[density];
   // A lane card's name keeps its mark beside it while it has the width the narrowest lane gives a name beside
   // one mark (lab map-M1 wraps "Retry states and copy" there, QA-DESIGN-R2 M1). The width is measured in text:
   // at a larger text size the name needs proportionally more before it drops under its mark. A full-width
@@ -262,7 +309,11 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
   const { metricScale } = useHappierTextPresentation({ ...(host.textScale === undefined ? {} : { textScale: host.textScale }) });
   const laneCardCopyFloor = (HAPPIER_WORK_MAP_LANE_MIN_WIDTH - (g.markX - g.mark / 2 + g.cardPaddingRight + 2 * CARD_BORDER_WIDTH)
     - g.mark - g.cardGap) * metricScale;
-  const styles = useMemo(() => createWorkMapStyles(theme, density), [theme, density]);
+  const styles = useMemo(() => createWorkMapStyles(theme, density, g), [theme, density, g]);
+  // One slot element per connection; null keeps the rail plain.
+  const slotPoint = (key: string, element: ReactNode, position: ViewStyle): ReactNode => element === null || element === undefined ? null : (
+    <View key={`slot:${key}`} style={[styles.slot, position]}>{element}</View>
+  );
   const [selection] = useState(() => createMapSelection(props.selectedNodeId));
   useLayoutEffect(() => { selection.select(props.selectedNodeId); }, [selection, props.selectedNodeId]);
   const openRef = useRef(props.onOpen);
@@ -329,7 +380,9 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
   const renderNode = (nodeId: string, inLane = false, availableWidth = width, compressed = false, rootSequencePosition?: number): ReactElement | null => {
     const node = props.map.nodesById.get(nodeId);
     if (node === undefined) return null;
-    const presentation = props.presentNode?.(node) ?? DEFAULT_PRESENTATION;
+    const grammar = props.presentNode?.(node) ?? DEFAULT_PRESENTATION;
+    const status = props.nodeStatus?.get(node.nodeId);
+    const presentation = status?.tone === undefined ? grammar : { ...grammar, tone: status.tone };
     const appearance = presentation.appearance ?? 'card';
     const readOnly = props.onOpen === undefined;
     const disabled = readOnly || props.isNodeDisabled?.(node) === true;
@@ -355,7 +408,7 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
     const join = presentation.join;
     // Between two alternatives sits their dashed rule, so each gap holds it as well as the lane gaps.
     const laneGutter = alternatives === undefined ? LANE_GAP : 2 * LANE_GAP + ALTERNATIVE_RULE_WIDTH;
-    const lanes = presentation.childLayout === 'lanes'
+    const lanes = !list && presentation.childLayout === 'lanes'
       && node.childNodeIds.length > 1
       && lanesFit(node.childNodeIds, rowWidth, laneGutter);
     const detailRole = compact ? 'mapDetailCompact' : 'mapDetail';
@@ -378,8 +431,20 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
     // does a lane: its card is narrow, so the fact line would only truncate (lab `map-M2`). Stacked
     // lanes (a phone, `phone-P5m`) are full width again and keep it.
     const subtitle = compact || inLane ? null : props.renderSubtitle?.(node) ?? null;
+    // An editable list's connections, 0 (before the first item) to count (after the last).
+    const count = node.childNodeIds.length;
+    const slots = editing && presentation.slots === true
+      ? Array.from({ length: count + 1 }, (_, index) => props.renderSlot!({ parentNodeId: node.nodeId, index, count }) ?? null)
+      : null;
+    const stackRail = appearance === 'lane' ? g.markX : railGeometry?.left ?? g.markX - g.railIndent;
+    const trailingSlot = slots?.[count] ?? null;
 
-    const children = node.childNodeIds.length === 0 ? null : lanes ? (
+    const children = count === 0 ? (slots === null || slots[0] === null ? null : (
+      // An empty list keeps its one place to add, inline under its owner.
+      <View testID={`${testIDPrefix}-group-${node.nodeId}`} style={appearance === 'lane' ? styles.laneStack : styles.sequence}>
+        {slots[0]}
+      </View>
+    )) : lanes ? (
       <WorkMapLanes
         testID={`${testIDPrefix}-group-${node.nodeId}`}
         accessibilityLabel={formatHappierWorkMapNodeName(node)}
@@ -415,8 +480,12 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
         accessibilityLabel={formatHappierWorkMapNodeName(node)}
         style={appearance === 'lane' ? styles.laneStack : [styles.sequence, scale === 1 ? null : { paddingLeft: indent }]}
       >
-        {node.childNodeIds.map((childNodeId, index) => (
-          <View key={childNodeId} style={appearance === 'lane' ? null : styles.sequenceItem}>
+        {node.childNodeIds.map((childNodeId, index) => {
+          const last = index === count - 1;
+          // After the last item the rail runs on to its trailing connection instead of ending at the tick.
+          const trailing = last && trailingSlot !== null;
+          return (
+          <View key={childNodeId} style={[appearance === 'lane' ? null : styles.sequenceItem, trailing ? styles.slotTrailing : null]}>
             {index === 0 ? null : alternativeWord(childNodeId, true)}
             {appearance === 'lane' ? (index === 0 ? null : <WorkMapSpine style={styles.spine} />) : (
               <>
@@ -424,9 +493,9 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
                   testID={`${testIDPrefix}-rail-${childNodeId}`}
                   accessibilityElementsHidden
                   importantForAccessibility="no-hide-descendants"
-                  style={[index === node.childNodeIds.length - 1
+                  style={[last && !trailing
                     ? [styles.railEnd, index === 0 ? styles.railEndFirst : null]
-                    : [styles.rail, index === 0 ? styles.railFirst : null], railGeometry]}
+                    : [styles.rail, index === 0 ? styles.railFirst : null, trailing ? { bottom: g.stepGap / 2 } : null], railGeometry]}
                 />
                 <View
                   accessibilityElementsHidden
@@ -435,9 +504,13 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
                 />
               </>
             )}
+            {slotPoint(`${node.nodeId}:${index}`, slots?.[index], { left: stackRail, top: -(index === 0 ? g.itemGap : g.stepGap) / 2 })}
             {renderNode(childNodeId, inLane, rowWidth === null ? null : rowWidth - indent, compressedNode)}
+            {trailing && appearance === 'lane' ? <WorkMapSpine style={styles.slotTrailingSpine} /> : null}
+            {trailing ? slotPoint(`${node.nodeId}:${count}`, trailingSlot, { left: stackRail, bottom: g.stepGap / 2 }) : null}
           </View>
-        ))}
+          );
+        })}
       </View>
     );
 
@@ -456,7 +529,8 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
         selection={selection}
         readOnly={readOnly}
         disabled={disabled}
-        accessibilityLabel={props.accessibilityLabelForNode(node)}
+        accessibilityLabel={status === undefined ? props.accessibilityLabelForNode(node)
+          : `${props.accessibilityLabelForNode(node)}, ${status.label}`}
         onOpen={openNode}
         theme={theme}
         Text={Text}
@@ -473,8 +547,14 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
         scale={scale}
         rootSequencePosition={rootSequencePosition}
         leading={leading}
+        labelEditor={editing ? props.renderLabel?.(node) : undefined}
         subtitle={subtitle}
-        status={props.renderStatus?.(node)}
+        status={status === undefined ? props.renderStatus?.(node) : (
+          <Text role={detailRole} strong={status.tone !== undefined && status.tone !== 'neutral'}
+            style={{ color: resolveHappierWorkStatusWordColor(status.tone ?? 'neutral', theme.colors) ?? theme.colors.secondaryText }}>
+            {status.label}
+          </Text>
+        )}
         detail={props.renderDetail?.(node)}
         children={children}
         joinCaption={joinCaption}
@@ -482,11 +562,35 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
     );
   };
 
+  // The roots of an editable sequence: a slot on every connection, including the one under the header
+  // (the map's first) and the one after the last root, where the footer follows.
+  const renderEditableRoots = (): ReactNode => {
+    const rootIds = props.map.rootNodeIds;
+    const count = rootIds.length;
+    const slots = Array.from({ length: count + 1 }, (_, index) => props.renderSlot!({ parentNodeId: null, index, count }) ?? null);
+    if (count === 0) return slots[0];
+    const hasHeader = props.header !== undefined && props.header !== null;
+    return rootIds.map((rootNodeId, index) => {
+      const trailing = index === count - 1 && slots[count] !== null;
+      const leading = index === 0 && hasHeader && slots[0] !== null;
+      return (
+        <View key={rootNodeId} style={trailing ? styles.slotTrailing : null}>
+          {leading ? <WorkMapSpine style={styles.spine} /> : null}
+          {index === 0 && !leading ? null : slotPoint(`root:${index}`, slots[index], { left: g.markX, top: -g.stepGap / 2 })}
+          {renderNode(rootNodeId, false, width, false, index)}
+          {trailing ? <WorkMapSpine style={styles.slotTrailingSpine} /> : null}
+          {trailing ? slotPoint(`root:${count}`, slots[count], { left: g.markX, bottom: g.stepGap / 2 }) : null}
+        </View>
+      );
+    });
+  };
+
   return (
-    <View testID={testIDPrefix} accessibilityRole="list" style={styles.container} onLayout={onLayout}>
+    <View testID={testIDPrefix} accessibilityRole="list" style={styles.container} onLayout={onLayout}
+      {...{ dataSet: { mode, layout: list ? 'list' : 'map' } }}>
       {props.header}
       {props.rootLayout === 'sequence' && props.map.relationships === 'authored'
-        ? props.map.rootNodeIds.map((rootNodeId, index) => renderNode(rootNodeId, false, width, false, index))
+        ? editing ? renderEditableRoots() : props.map.rootNodeIds.map((rootNodeId, index) => renderNode(rootNodeId, false, width, false, index))
         : props.map.rootNodeIds.map((rootNodeId) => renderNode(rootNodeId))}
       {props.footer}
     </View>

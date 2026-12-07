@@ -1,5 +1,5 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { WorkflowInvocationCompleteReviewRequestV1Schema, WorkflowInvocationCompleteReviewResultV1Schema, WorkflowInvocationGetResultV1Schema, WorkflowInvocationListRequestV1Schema, WorkflowInvocationListResultV1Schema, WorkflowInvocationPublishDraftRequestV1Schema, WorkflowInvocationPublishDraftResultV1Schema, WorkflowInvocationRetryResultV1Schema, WorkflowRunControlResultV1Schema, WorkflowRunDeleteResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunGetRequestV1Schema, type WorkflowInvocationCompleteReviewRequestV1, type WorkflowInvocationListResultV1, type WorkflowInvocationPublishDraftRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowInvocationCompleteReviewRequestV1Schema, WorkflowInvocationCompleteReviewResultV1Schema, WorkflowInvocationGetResultV1Schema, WorkflowInvocationListRequestV1Schema, WorkflowInvocationListResultV1Schema, WorkflowInvocationPublishDraftRequestV1Schema, WorkflowInvocationPublishDraftResultV1Schema, WorkflowInvocationRetryResultV1Schema, WorkflowRunControlResultV1Schema, WorkflowRunDeleteResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunGetRequestV1Schema, type WorkflowInvocationCompleteReviewRequestV1, type WorkflowInvocationGetResultV1, type WorkflowInvocationListResultV1, type WorkflowInvocationPublishDraftRequestV1, type WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { WorkflowInvocationLifecycleV1, WorkflowInvocationRetryInputV1, WorkflowResumeInputV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
@@ -57,7 +57,10 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
             context?: Omit<ActionExecutorContext, 'surface' | 'signal'>,
         ) =>
             call('workflow.run.get', WorkflowRunGetRequestV1Schema.parse({ runId, ...options }),
-                value => WorkflowRunGetResultV1Schema.parse(value), signal, context),
+                (value) => dependencies.execute === undefined
+                    ? value as WorkflowRunGetResultV1
+                    : WorkflowRunGetResultV1Schema.parse(value),
+                signal, context),
         markFailureSeen: (input: Readonly<{ runId: string; revision: number; failedAt: string }>, signal?: AbortSignal) =>
             call('workflow.run.read_state.set', WorkflowRunReadStateSetRequestV1Schema.parse(input),
                 value => WorkflowRunReadStateSetResultV1Schema.parse(value), signal),
@@ -113,7 +116,11 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
             signal?: AbortSignal,
             context?: Omit<ActionExecutorContext, 'surface' | 'signal'>,
         ) =>
-            call('workflow.run.invocations.get', input, (value) => WorkflowInvocationGetResultV1Schema.parse(value), signal, context),
+            call('workflow.run.invocations.get', input,
+                (value) => dependencies.execute === undefined
+                    ? value as WorkflowInvocationGetResultV1
+                    : WorkflowInvocationGetResultV1Schema.parse(value),
+                signal, context),
 
         pauseRun: (input: Readonly<{ runId: string; expectedRevision: number }>, signal?: AbortSignal) =>
             call('workflow.run.pause', input, (value) => WorkflowRunControlResultV1Schema.parse(value), signal),

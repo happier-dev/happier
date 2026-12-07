@@ -386,7 +386,6 @@ describe('Run a workflow trigger inputs', () => {
         expect(retained).not.toHaveBeenCalled();
     });
 
-
     it('shows two When choices side by side and switches with one press', async () => {
         const screen = await renderScreen(<TriggerPopover testID="when-choice" anchorRef={React.createRef()}
             onRequestClose={vi.fn()} whenKinds={['schedule', 'pluginEvent']} sessionId={null}
@@ -654,7 +653,7 @@ describe('Run a workflow trigger inputs', () => {
             .toBeGreaterThan(0);
     });
     // NF-29: a session event's summary only restates its start ("A session finishes a turn" / "When a turn ends"),
-    // so the Sentence's detail chip names the rows it opens instead of saying the trigger twice.
+    // so the Sentence's detail chip says where it listens, from the trigger's stored subject ("in this session").
     it('the Sentence view states a session trigger once', async () => {
         const subject = { kind: 'session' as const, serverId, sessionId: 'session-a' };
         const trigger = { kind: 'sessionLifecycle' as const, enabled: true, subject,
@@ -1106,6 +1105,27 @@ describe('Run a workflow trigger inputs', () => {
             inputs: { request: 'Review the changes', maxRounds: 5, useJudge: false } });
     });
 
+    it.each([null, 'launcher-session'])('saves lifecycle Review parameters without fixing the initial Session (%s)', async sessionId => {
+        const { buildReviewStartWorkflowDraftSeed } = await import('@/components/sessions/runs/launcher/reviewStartWorkflowDraft');
+        const { validateWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowAuthoring');
+        const seed = buildReviewStartWorkflowDraftSeed({ input: { sessionId: 'launcher-session', scope: 'repository',
+            reviewers: [{ kind: 'engine', engineId: 'codex', includeSessionTranscript: true }] },
+            instructions: 'Review the current changes.', sourceSession: { serverId, sessionId: 'launcher-session' }, name: 'Review habit',
+            project: { machineId: 'machine-1', directory: '/repo' }, executionTarget: 'session' });
+        if (!seed.draft) throw new Error('Expected Review draft');
+        const definition = validateWorkflowEditorDraft(seed.draft).normalizedDefinition;
+        if (!definition) throw new Error('Expected saved Review definition');
+        const submit = vi.fn<ExistingTriggerSubmit>(async () => {});
+        const screen = await renderScreen(<TriggerPopover testID="lifecycle-review-trigger" anchorRef={React.createRef()}
+            onRequestClose={vi.fn()} whenKinds={['turnEnds']} sessionId={sessionId} serverId={serverId}
+            initial={{ when: { kind: 'turnEnds' }, enabled: true,
+                then: { kind: 'kept', target: { kind: 'inline', definition }, inputs: {} } }}
+            workflowOptions={[]} onSubmit={submit} />);
+        expect(screen.findByTestId('lifecycle-review-trigger-submit')?.props.disabled).toBe(false);
+        await screen.pressByTestIdAsync('lifecycle-review-trigger-submit');
+        expect(submit).toHaveBeenCalled();
+        expect(submit.mock.calls[0]?.[1].inputs).not.toHaveProperty('sourceSession');
+    });
 
     it('leaves an origin Session default for the new-session trigger claim to bind', async () => {
         const submit = vi.fn<Extract<React.ComponentProps<typeof TriggerPopover>, { creatingSession: true }>['onSubmit']>(async () => {});

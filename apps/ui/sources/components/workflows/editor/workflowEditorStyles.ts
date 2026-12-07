@@ -612,6 +612,24 @@ export const workflowEditorStyles = StyleSheet.create((theme) => ({
         height: StyleSheet.hairlineWidth,
         backgroundColor: theme.colors.border.default,
     },
+    /**
+     * The canvas's (+) on a connection (lab wcv2 `canvas-authoring`): a small paper disc on the line,
+     * always shown while authoring, centred on the point the map gives it.
+     */
+    connectionAdd: {
+        width: theme.space.s20,
+        height: theme.space.s20,
+        borderRadius: theme.space.s20,
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderWidth: 1,
+        borderColor: theme.colors.border.default,
+        backgroundColor: theme.colors.surface.base,
+    },
+    /** A connection that takes the block being moved: the same disc, in the ink of a choice. */
+    connectionTarget: {
+        borderColor: theme.colors.text.primary,
+    },
     addLabel: {
         ...Typography.variant('label', 'semiBold'),
         color: theme.colors.text.primary,

@@ -19,7 +19,9 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { useOptionalSessionSurfacePresenceSignal } from '@/components/sessions/shell/sessionSurfacePresence';
 import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import { workflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
+import { refreshWorkflowRunInvocationHistory } from '@/sync/domains/workflows/workflowInvocationReads';
 import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
+import { publishOpenedWorkflowRunDetail } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { discussionWorkflowRunListFilterId, selectWorkflowRunWindowInvocations, sessionWorkflowRunListFilterId } from '@/sync/store/domains/workflowRuns';
 import {
     projectWorkflowFlow,
@@ -199,6 +201,38 @@ export type SessionManagedWorkflowRunFlow = Readonly<{
 }>;
 
 const EMPTY_INVOCATIONS: readonly WorkflowRunInvocationIndexV1[] = Object.freeze([]);
+const pendingFlowRunDefinitions = new WeakMap<ServerAccountScopeLifetime, Map<string, Promise<WorkflowDefinitionV1 | null>>>();
+
+function readFlowRunDefinitionOnce(
+    lifetime: ServerAccountScopeLifetime,
+    runId: string,
+    signal: AbortSignal,
+): Promise<WorkflowDefinitionV1 | null> {
+    let byRunId = pendingFlowRunDefinitions.get(lifetime);
+    if (!byRunId) {
+        byRunId = new Map();
+        pendingFlowRunDefinitions.set(lifetime, byRunId);
+    }
+    const inFlight = byRunId.get(runId);
+    if (inFlight) return inFlight;
+    const abort = new AbortController();
+    const retirement = lifetime.onRetire(() => abort.abort());
+    const pending = workflowRunDetailActions.getRun(runId, abort.signal, { includeUsage: false }).then(
+        (detail) => {
+            if (!lifetime.isCurrent()) return null;
+            publishOpenedWorkflowRunDetail(detail, lifetime.scope);
+            return detail.definition;
+        },
+        () => null,
+    ).finally(() => {
+        retirement.dispose();
+        if (byRunId?.get(runId) === pending) byRunId.delete(runId);
+    });
+    byRunId.set(runId, pending);
+    // Keep caller cancellation local without aborting a shared in-flight read for sibling rows.
+    if (signal.aborted) return Promise.resolve(null);
+    return pending;
+}
 
 /**
  * One managed Run's live flow: the compact map a Work row draws under it (INT §6 I4).
@@ -228,14 +262,26 @@ export function useSessionManagedWorkflowRunFlowRead(
     const lifetime = useActiveServerAccountScopeLifetime();
     const accountScopeKey = accountScope === null ? null : serverAccountScopeKeySuffix(accountScope);
     const contentKey = accountScopeKey === null ? null : `${accountScopeKey}\u0000${runId}`;
+    const storeKey = accountScope === null ? null : workflowRunStoreKey(runId, accountScope);
+    const invocationSubscriptionScope = React.useMemo(
+        () => storeKey === null ? undefined : ({ workflowRunInvocationsByRunId: [storeKey] as const }),
+        [storeKey],
+    );
+    const runDetailSubscriptionScope = React.useMemo(
+        () => storeKey === null || openedDefinition !== undefined ? undefined : ({ workflowRunsById: [storeKey] as const }),
+        [openedDefinition, storeKey],
+    );
+    const cachedDetailDefinition = useStorage((state) => (
+        storeKey === null || openedDefinition !== undefined ? null : state.workflowRunsById[storeKey]?.detail?.definition ?? null
+    ), runDetailSubscriptionScope);
     const [definition, setDefinition] = React.useState<Readonly<{ key: string; value: WorkflowDefinitionV1 }> | null>(null);
     const [invalidationToken, setInvalidationToken] = React.useState(0);
     const invocations = useStorage((state) => (
-        contentKey === null ? EMPTY_INVOCATIONS : selectWorkflowRunWindowInvocations(state.workflowRunInvocationsByRunId[workflowRunStoreKey(runId)], 'history')
-    ));
+        storeKey === null ? EMPTY_INVOCATIONS : selectWorkflowRunWindowInvocations(state.workflowRunInvocationsByRunId[storeKey], 'history')
+    ), invocationSubscriptionScope);
 
-    const invocationsLoaded = useStorage((state) => contentKey !== null
-        && state.workflowRunInvocationsByRunId[workflowRunStoreKey(runId)]?.history.loaded === true);
+    const invocationsLoaded = useStorage((state) => storeKey !== null
+        && state.workflowRunInvocationsByRunId[storeKey]?.history.loaded === true, invocationSubscriptionScope);
     const [failure, setFailure] = React.useState<Readonly<{
         key: string;
         lifetime: ServerAccountScopeLifetime;
@@ -243,7 +289,7 @@ export function useSessionManagedWorkflowRunFlowRead(
     }> | null>(null);
 
     React.useEffect(() => {
-        if (openedDefinition !== undefined) return;
+        if (openedDefinition !== undefined || cachedDetailDefinition !== null) return;
         if (contentKey === null) {
             setDefinition(null);
             return;
@@ -251,10 +297,10 @@ export function useSessionManagedWorkflowRunFlowRead(
         if (lifetime === null || serverAccountScopeKeySuffix(lifetime.scope) !== accountScopeKey) return;
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
-        void workflowRunDetailActions.getRun(runId, controller.signal).then(
-            (detail) => {
-                if (controller.signal.aborted || !lifetime.isCurrent()) return;
-                setDefinition({ key: contentKey, value: detail.definition });
+        void readFlowRunDefinitionOnce(lifetime, runId, controller.signal).then(
+            (loaded) => {
+                if (loaded === null || controller.signal.aborted || !lifetime.isCurrent()) return;
+                setDefinition({ key: contentKey, value: loaded });
             },
             // A Run this device cannot open keeps its row, without a map.
             () => undefined,
@@ -263,33 +309,25 @@ export function useSessionManagedWorkflowRunFlowRead(
             controller.abort();
             retirement.dispose();
         };
-    }, [accountScopeKey, contentKey, lifetime, openedDefinition, runId]);
+    }, [accountScopeKey, cachedDetailDefinition, contentKey, lifetime, openedDefinition, runId]);
 
     React.useEffect(() => {
         if (contentKey === null) return;
         if (lifetime === null || serverAccountScopeKeySuffix(lifetime.scope) !== accountScopeKey) return;
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
-        void workflowRunDetailActions.listInvocations({ runId }, controller.signal).then(
-            (page) => {
-                if (controller.signal.aborted || !lifetime.isCurrent()) return;
-                const state = getStorage().getState();
-                // A traversal Run detail already paged keeps its later pages; this restates the first.
-                state.applyWorkflowRunInvocationPage({
-                    runId,
-                    invocations: page.invocations,
-                    nextCursor: page.nextCursor ?? null,
-                    parentRevision: page.parentRevision,
-                    mode: state.workflowRunInvocationsByRunId[workflowRunStoreKey(runId)]?.history.loaded === true ? 'refresh' : 'replace',
-                });
-            },
+        // Use the delta history reader (knownContentRevisions) so live step ticks
+        // transfer only changed invocations instead of re-reading the entire page.
+        void refreshWorkflowRunInvocationHistory({
+            runId,
+            accountLifetime: lifetime,
+            signal: controller.signal,
+        }).catch((error: unknown) => {
             // A failed restatement keeps last-known lifecycles. A cold fold has no map to show yet.
-            (error: unknown) => {
-                if (openedDefinition !== undefined && !controller.signal.aborted && lifetime.isCurrent()) {
-                    setFailure({ key: contentKey, lifetime, error });
-                }
-            },
-        );
+            if (openedDefinition !== undefined && !controller.signal.aborted && lifetime.isCurrent()) {
+                setFailure({ key: contentKey, lifetime, error });
+            }
+        });
         return () => {
             controller.abort();
             retirement.dispose();
@@ -309,7 +347,7 @@ export function useSessionManagedWorkflowRunFlowRead(
     }, [accountScopeKey, contentKey, lifetime, runId]);
 
     const definitionValue = contentKey === null ? null
-        : openedDefinition ?? (definition?.key === contentKey ? definition.value : null);
+        : openedDefinition ?? cachedDetailDefinition ?? (definition?.key === contentKey ? definition.value : null);
     const projection = React.useMemo(
         () => (definitionValue === null ? null : projectWorkflowFlow(definitionValue, undefined, undefined, { presentation: 'run' })),
         [definitionValue],

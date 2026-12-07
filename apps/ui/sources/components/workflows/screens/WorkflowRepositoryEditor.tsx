@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { serializeWorkflowDocumentYamlV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CodeEditor } from '@/components/ui/code/editor/CodeEditor';
@@ -14,7 +15,8 @@ import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { getRepositoryWorkflow } from '@/sync/domains/workflows/workflowRepositoryActions';
-import { buildWorkflowEditorDraftFromDefinition, type WorkflowDraftValidation } from '@/sync/domains/workflows/workflowAuthoring';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition, type WorkflowDraftValidation } from '@/sync/domains/workflows/workflowAuthoring';
 import { readRepositoryWorkflowEditorSeed } from '@/sync/domains/workflows/workflowRepositoryEditorSeed';
 import { useWorkflowEditorDraftSeed } from '@/sync/domains/workflows/workflowEditorDraftSeed';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -40,6 +42,7 @@ import { showTextComparison } from '@/components/ui/code/diff/TextComparisonModa
 
 type Seed = NonNullable<ReturnType<typeof readRepositoryWorkflowEditorSeed>>;
 type Document = Awaited<ReturnType<typeof getRepositoryWorkflow>>;
+type ComparisonDocument = Document | Readonly<{ yaml: string }>;
 
 export function WorkflowRepositoryEditorRoute(props: Readonly<{ seedId: string; lifetime: ServerAccountScopeLifetime }>) {
     const { seed } = useWorkflowEditorDraftSeed(props.seedId, readRepositoryWorkflowEditorSeed, props.lifetime);
@@ -145,13 +148,18 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
         retry();
     };
     /** The file as it is on disk now, for comparing an unsaved draft with it (never adopted as the baseline). */
-    const readFile = async (): Promise<Document | null> => {
+    const readFile = async (): Promise<ComparisonDocument | null> => {
         if (!isCurrent()) return null;
         try {
             const current = await getRepositoryWorkflow({ ...seed, accountLifetime: lifetime });
             return isCurrent() ? current : null;
         } catch (error) {
-            if (isCurrent()) setFailure(resolveRepositoryWorkflowProblem(error));
+            if (!isCurrent()) return null;
+            const details = error instanceof WorkflowActionError && error.rawCode === 'invalid_input' ? error.rawDetails : null;
+            if (details && typeof details === 'object' && 'yaml' in details && typeof details.yaml === 'string') {
+                return { yaml: details.yaml };
+            }
+            setFailure(resolveRepositoryWorkflowProblem(error));
             return null;
         }
     };
@@ -237,7 +245,7 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     setDirty: (dirty: boolean) => void;
     onSave: (definition: WorkflowDefinitionV1) => Promise<boolean>;
     onRun: () => void;
-    readFile: () => Promise<Document | null>;
+    readFile: () => Promise<ComparisonDocument | null>;
     menuActions: WorkflowEditorBodyProps['menuActions'];
 }>) {
     const [baseline] = React.useState(() => buildWorkflowEditorDraftFromDefinition({
@@ -256,6 +264,17 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
     const compareWithFile = useEventCallback(async () => {
         const current = await props.readFile();
         if (current === null) return;
+        if (!('document' in current)) {
+            const definition = validation.current?.normalizedDefinition;
+            const yaml = definition
+                ? await serializeWorkflowDocumentYamlV1({ ...props.baseline.document, definition })
+                : (await import('yaml')).stringify({ ...props.baseline.document,
+                    definition: buildWorkflowDefinitionCandidate(draftStore.get()) }, { aliasDuplicateObjects: false });
+            if (!props.lifetime.isCurrent()) return;
+            showTextComparison({ oldText: current.yaml, newText: yaml, filePath: props.baseline.path,
+                subtitle: t('workflows.destination.repository.compareFileSubtitle') });
+            return;
+        }
         setComparison({ localDraft: draftStore.get(), currentRevision: null, savedBy: null,
             currentDraft: buildWorkflowEditorDraftFromDefinition({ draftId: props.seed.workflow, name: props.title,
                 definition: current.document.definition }) });

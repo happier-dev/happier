@@ -14,10 +14,18 @@ export async function refreshWorkflowRunInvocationHistory(input: Readonly<{
 }>): Promise<void> {
     const { runId, accountLifetime, signal } = input;
     const known = storage.getState().workflowRunInvocationsByRunId[workflowRunStoreKey(runId, accountLifetime.scope)];
-    const knownContentRevisions = Object.fromEntries((known?.history.invocationIds ?? []).flatMap((id): [string, string][] => {
-        const fact = known?.factsById[id];
-        return !fact || input.includeContent && fact.opened?.index.contentRevision !== fact.contentRevision ? [] : [[fact.id, fact.contentRevision]];
-    }));
+    const knownContentRevisions: Record<string, string> = {};
+    if (known) {
+        const recordKnown = (id: string) => {
+            if (id in knownContentRevisions) return;
+            const fact = known.factsById[id];
+            if (!fact || (input.includeContent && fact.opened?.index.contentRevision !== fact.contentRevision)) return;
+            knownContentRevisions[fact.id] = fact.contentRevision;
+        };
+        for (const id of known.history.invocationIds) recordKnown(id);
+        for (const id of known.attention.invocationIds) recordKnown(id);
+        if (known.firstFailedId !== null) recordKnown(known.firstFailedId);
+    }
     const actions = createWorkflowRunDetailActions({ accountLifetime });
     const invocations: WorkflowInvocationListResultV1['invocations'] = [];
     const invocationDetails: NonNullable<WorkflowInvocationListResultV1['invocationDetails']> = [];
@@ -50,8 +58,13 @@ export async function readWorkflowRunInvocationProgress(input: Readonly<{
     const { accountLifetime, signal, runId, invocationId } = input;
     const page = await createWorkflowRunDetailActions({ accountLifetime }).listInvocations({ runId, invocationId, includeContent: true }, signal);
     if (signal.aborted || !accountLifetime.isCurrent()) return;
-    for (const opened of page.invocationDetails ?? []) {
-        storage.getState().upsertWorkflowRunInvocation({ scope: accountLifetime.scope, runId,
-            invocation: { ...opened.index, opened }, parentRevision: page.parentRevision });
+    const openedList = page.invocationDetails ?? [];
+    if (openedList.length > 0) {
+        storage.getState().upsertWorkflowRunInvocations({
+            scope: accountLifetime.scope,
+            runId,
+            invocations: openedList.map(opened => ({ ...opened.index, opened })),
+            parentRevision: page.parentRevision,
+        });
     }
 }

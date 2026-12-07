@@ -96,6 +96,31 @@ describe('Action trigger catalog read presentation', () => {
         expect(changes.at(-1)).not.toHaveProperty('filter');
     });
 
+    it('offers each lifecycle scope and saves a counted policy from the mounted trigger', async () => {
+        const { buildTriggerDefinition } = await import('./sessionTriggerForm');
+        const changes: import('./sessionTriggerForm').TriggerWhenValue[] = [];
+        function Habit() {
+            const [when, setWhen] = React.useState<import('./sessionTriggerForm').TriggerWhenValue>({ kind: 'turnEnds' });
+            return <WorkflowTriggerBlock testID="habit" title="Habit" when={when} enabled incomplete={false}
+                startOptions={[]} onSelectStart={() => {}} onChangeWhen={next => { changes.push(next); setWhen(next); }}
+                onRemove={() => {}} machineId={null} serverId={serverId} />;
+        }
+        const screen = await renderScreen(<Habit />);
+        const scope = screen.findAllByType(ValueFieldSelect).find(node => node.props.testID === 'habit-session');
+        expect.soft(scope?.props.items.map((item: { id: string }) => item.id)).toEqual([
+            'any-session', 'scope-session', 'scope-project', 'scope-machine',
+        ]);
+        await screen.pressByTestIdAsync('habit-how-often:nextMatches');
+        const countField = () => screen.findAll(node => node.props.testID === 'habit-match-count'
+            && typeof node.props.onChangeText === 'function')[0]!;
+        await act(async () => countField().props.onChangeText(''));
+        expect(buildTriggerDefinition({ when: changes.at(-1)!, enabled: true, sessionId: null })).toBeNull();
+        await act(async () => countField().props.onChangeText('3'));
+        expect(buildTriggerDefinition({ when: changes.at(-1)!, enabled: true, sessionId: null })).toMatchObject({ policy: { kind: 'nextMatches', count: 3 } });
+        await screen.pressByTestIdAsync('habit-how-often:everyTime');
+        expect(buildTriggerDefinition({ when: changes.at(-1)!, enabled: true, sessionId: null })).toMatchObject({ policy: { kind: 'everyMatch' } });
+    });
+
     it('settles a lifecycle resource browse when the host withholds Account scope', async () => {
         const screen = await renderScreen(<WorkflowTriggerBlock testID="habit" title="Habit" when={{ kind: 'turnEnds' }}
             enabled incomplete={false} startOptions={[]} onSelectStart={vi.fn()} onChangeWhen={vi.fn()} onRemove={vi.fn()}

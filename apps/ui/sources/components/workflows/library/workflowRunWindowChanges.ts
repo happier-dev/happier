@@ -29,8 +29,13 @@ export async function refreshWorkflowRunWindowChanges(
     if (!window) return 'changed';
     const sources = change.sourceArtifactIds;
     const sourceIds = new Set(sources);
+    const windowRunIdSet = new Set(window.runIds);
     const filter = buildWorkflowRunListFilter(windowId);
-    const attentionOnly = filter.attention === 'required' && Object.keys(filter).every(key => key === 'attention');
+    const filterKeys = Object.keys(filter);
+    const attentionOnly = filter.attention === 'required' && filterKeys.every(key => key === 'attention');
+    const statesOnly = filter.states !== undefined && filterKeys.every(key => key === 'states');
+    const stateSet = statesOnly ? new Set(filter.states) : null;
+    const unfilteredAll = filterKeys.length === 0;
     // A server-confirmed non-attention write cannot change membership of an attention-only window.
     if (attentionOnly && change.attentionUnchanged === true && !sources?.length) return 'current';
     // A materialized origin is the same immutable relation used by the server query.
@@ -38,19 +43,32 @@ export async function refreshWorkflowRunWindowChanges(
     if (change.summaryCurrent && !sources?.length && change.runIds?.length) {
         const clearedWaitRunIds = new Set<string>();
         // The materialized summary carries the server's own attention predicate
-        // (`attentionRequired`), so an attention-only window changes membership
-        // only when that fact flips; a flip still reads the server's ordered answer.
+        // (`attentionRequired`) and state (`summary.state`), so attention-only and
+        // states-only ('active') windows change membership only when that predicate flips.
         const current = change.runIds.every(id => {
-            const summary = before.workflowRunsById[workflowRunStoreKey(id, lifetime.scope)]?.summary;
+            const row = before.workflowRunsById[workflowRunStoreKey(id, lifetime.scope)];
+            const summary = row?.summary;
             if (!summary) return false;
+            const inWindow = windowRunIdSet.has(id);
             if (filter.originSessionId !== undefined && summary.origin.originSessionId !== filter.originSessionId) return true;
-            if (attentionOnly) return summary.attentionRequired === window.runIds.includes(id);
+            if (attentionOnly) return summary.attentionRequired === inWindow;
+            if (stateSet !== null) {
+                const matchesState = stateSet.has(summary.state);
+                if (matchesState === inWindow) return true;
+                // A newly active Run strictly beyond the loaded page's frontier cannot enter this span.
+                return matchesState && !inWindow && window.nextCursor !== null && window.frontier !== undefined
+                    && isBeyondWorkflowRunListSpan(row, window.frontier);
+            }
+            if (unfilteredAll) {
+                return inWindow || (window.nextCursor !== null && window.frontier !== undefined
+                    && isBeyondWorkflowRunListSpan(row, window.frontier));
+            }
             if (filter.includeActiveWaits) {
                 if (summary.invocationAttentionRequired) return false;
                 clearedWaitRunIds.add(id);
             }
-            return window.runIds.includes(id) && (filter.originSessionId !== undefined
-                || Object.keys(filter).every(key => key === 'runIds' || key === 'targetSessionId'));
+            return inWindow && (filter.originSessionId !== undefined
+                || filterKeys.every(key => key === 'runIds' || key === 'targetSessionId'));
         });
         if (current) {
             if (clearedWaitRunIds.size > 0 && window.activeWaits?.length) {
@@ -131,11 +149,22 @@ export async function refreshWorkflowRunWindowChanges(
     const current = after.workflowRunListWindows[storeId];
     if (current !== window) return 'changed';
     const left = new Set([...previousIds].filter(id => !currentIds.has(id)));
-    const entered = [...currentIds].filter(id => !previousIds.has(id) && !window.runIds.includes(id)).map(id => fetched.get(id)!);
+    const entered = [...currentIds].filter(id => !previousIds.has(id) && !windowRunIdSet.has(id)).map(id => fetched.get(id)!);
     const kept = window.runIds.filter(id => !left.has(id)).map(id => fetched.get(id) ?? after.workflowRunsById[workflowRunStoreKey(id, lifetime.scope)]);
-    if (kept.some(row => row === undefined || workflowRunListFrontier(row) === undefined)) return 'changed';
-    const ordered = [...(kept as NonNullable<(typeof kept)[number]>[]), ...entered]
-        .sort((a, b) => isBeyondWorkflowRunListSpan(a, b) ? 1 : isBeyondWorkflowRunListSpan(b, a) ? -1 : 0);
+    const sortable: Array<{ row: WorkflowRunRow; frontier: NonNullable<ReturnType<typeof workflowRunListFrontier>> }> = [];
+    for (const row of kept) {
+        if (row === undefined) return 'changed';
+        const frontier = workflowRunListFrontier(row);
+        if (frontier === undefined) return 'changed';
+        sortable.push({ row, frontier });
+    }
+    for (const row of entered) {
+        const frontier = workflowRunListFrontier(row);
+        if (frontier === undefined) return 'changed';
+        sortable.push({ row, frontier });
+    }
+    sortable.sort((a, b) => isBeyondWorkflowRunListSpan(a.frontier, b.frontier) ? 1 : isBeyondWorkflowRunListSpan(b.frontier, a.frontier) ? -1 : 0);
+    const ordered = sortable.map(entry => entry.row);
     after.applyWorkflowRunListMembershipPatch({ scope: lifetime.scope, windowId: storeId, runIds: ordered.map(row => row.id),
         entered, activeWaits: waitFacts, sourceArtifactIdsByRunId: Object.fromEntries(entered.flatMap(row => row.summary?.sourceArtifactId
             ? [[row.id, row.summary.sourceArtifactId] as const] : [])) });

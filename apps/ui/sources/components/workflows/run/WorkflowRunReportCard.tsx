@@ -14,7 +14,10 @@ import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { t } from '@/text';
 
 import { WorkflowReviewValue } from './WorkflowReviewCard';
-import type { WorkflowRunReport } from './workflowRunReport';
+import {
+  readWorkflowRunReportDecision,
+  type WorkflowRunReport,
+} from './workflowRunReport';
 
 type ReportFormat = 'fields' | 'json';
 
@@ -22,7 +25,7 @@ type ReportFormat = 'fields' | 'json';
  * A finished Run's Report (Plan D `UD4`, lab `journeys › control › Finished`): the workflow's authored final
  * output, read in the person's terms right under the outcome. Markdown reads as formatted text and structured
  * values as their named fields (both through the result reading owner, `WorkflowReviewValue`); a Decision is
- * its chosen value. **Raw JSON** shows the value as stored and **Copy** copies it. A Run whose report is a
+ * its chosen value with the reason the step gave, when it gave one. **Raw JSON** shows the value as stored and **Copy** copies it. A Run whose report is a
  * Review keeps `WorkflowRunReview` in this place instead; the host decides which one draws.
  */
 export function WorkflowRunReportCard(
@@ -42,8 +45,7 @@ export function WorkflowRunReportCard(
     typeof value === 'string' && contract?.kind !== 'json'
       ? value
       : JSON.stringify(value, null, 2);
-  const decision =
-    contract?.kind === 'decision' && typeof value === 'string' ? value : null;
+  const decision = readWorkflowRunReportDecision(props.report);
   // A Decision or a plain answer has no second reading: only a structured value offers its stored form.
   const structured =
     decision === null && typeof value === 'object' && value !== null;
@@ -90,11 +92,22 @@ export function WorkflowRunReportCard(
           {decision !== null ? (
             <SectionContentRow>
               <View style={styles.decision}>
-                <StatusPill
-                  testID={`${prefix}-decision`}
-                  variant="neutral"
-                  label={decision}
-                />
+                <View style={styles.decisionChoice}>
+                  <StatusPill
+                    testID={`${prefix}-decision`}
+                    variant="neutral"
+                    label={decision.value}
+                  />
+                </View>
+                {decision.reason !== null ? (
+                  <Text
+                    selectable
+                    testID={`${prefix}-decision-reason`}
+                    style={styles.decisionReason}
+                  >
+                    {decision.reason}
+                  </Text>
+                ) : null}
               </View>
             </SectionContentRow>
           ) : structured && format === 'json' ? (
@@ -123,7 +136,14 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space.s4,
   },
   decision: {
+    gap: theme.space.s8,
+  },
+  decisionChoice: {
     flexDirection: 'row',
+  },
+  decisionReason: {
+    ...Typography.variant('body', 'regular'),
+    color: theme.colors.text.secondary,
   },
   raw: {
     ...Typography.variant('label', 'regular'),

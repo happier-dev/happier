@@ -139,12 +139,14 @@ export function WorkflowRunsPage(props: Readonly<{
   const { readPluginDetail } = model;
   const router = useRouter();
   const language = usePreferredLanguage();
+  const rowsRef = React.useRef(model.rows);
+  rowsRef.current = model.rows;
   const open = React.useCallback(
     (key: string | null) => {
-      const row = model.rows.find(candidate => candidate.key === key);
+      const row = rowsRef.current.find(candidate => candidate.key === key);
       if (row) router.push(row.route as never);
     },
-    [router, model.rows],
+    [router],
   );
   const collection = useHappierCollection<WorkflowRunCollectionRow>({
     selection: 'multiple',
@@ -272,6 +274,14 @@ export function WorkflowRunsPage(props: Readonly<{
     label={t('workflows.destination.columns.view')}
     beforeColumns={<><WorkflowListExtensionDemand /><WorkflowRunsViewGroupBy groupBy={model.display.groupBy} onGroupBy={model.display.setGroupBy} testID="workflow-runs:view" /></>}
   /> : null;
+  const retainedSelectionKeys = React.useMemo(
+    () => model.runs.rows.map(row => row.id),
+    [model.runs.rows],
+  );
+  const collectionSelection = React.useMemo(
+    () => ({ multiple: { store: collection.selectionStore!, retainedSelectionKeys } }),
+    [collection.selectionStore, retainedSelectionKeys],
+  );
   return (
     <View style={styles.frame}>
     <ItemList pageColumn="wide">
@@ -281,8 +291,7 @@ export function WorkflowRunsPage(props: Readonly<{
           <Collection<WorkflowRunCollectionRow>
             testID="workflow-runs:collection"
             model={collection}
-            selection={{ multiple: { store: collection.selectionStore!,
-              retainedSelectionKeys: model.runs.rows.map(row => row.id) } }}
+            selection={collectionSelection}
             anatomy={anatomy}
             accessibilityLabel={t('workflows.tabs.runs')}
             presentation="table"

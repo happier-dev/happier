@@ -1,10 +1,11 @@
 /// <reference lib="dom" />
 
-import { createElement, useMemo } from 'react';
+import { createElement, useMemo, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
     buildHappierWorkMap,
     formatHappierWorkMapNodeName,
+    HAPPIER_VIEWPORT_CLASS_MIN_EDGE_BREAKPOINTS_PX,
     HappierWorkMapView,
     resolveHappierWorkflowMapNodePresentation,
     resolveHappierWorkMapNodePosition,
@@ -28,8 +29,21 @@ function ReadOnlyWorkflowMap(props: Readonly<{
 }>) {
     const map = useMemo(() => buildHappierWorkMap({ relationships: 'authored', nodes: props.nodes }), [props.nodes]);
     const theme = useMemo(() => resolveHappierWorkTheme(readPublicViewerTheme(props.root)), [props.root]);
+    const phone = useMemo(() => {
+        const browser = props.root.ownerDocument.defaultView;
+        const query = browser?.matchMedia?.(`(width < ${HAPPIER_VIEWPORT_CLASS_MIN_EDGE_BREAKPOINTS_PX.tabletMin}px)`);
+        return {
+            subscribe(listener: () => void) {
+                query?.addEventListener('change', listener);
+                return () => query?.removeEventListener('change', listener);
+            },
+            getSnapshot: () => query?.matches ?? false,
+        };
+    }, [props.root]);
+    const narrow = useSyncExternalStore(phone.subscribe, phone.getSnapshot);
     return createElement(HappierWorkMapView<HappierWorkMapPlaced<BrowserMapNode>>, {
-        map, theme, testIDPrefix: 'workflow-preview', selectedNodeId: null, rootLayout: 'sequence', presentNode,
+        map, theme, testIDPrefix: 'workflow-preview', selectedNodeId: null, mode: 'view',
+        layout: narrow ? 'list' : 'map', rootLayout: 'sequence', presentNode,
         accessibilityLabelForNode: (node) => {
             const { parent, position, total } = resolveHappierWorkMapNodePosition(map, node);
             const step = `${formatHappierWorkMapNodeName(node)}, ${position} of ${total}`;

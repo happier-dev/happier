@@ -6219,4 +6219,54 @@ describe('WorkflowRunContent Report card (Plan D UD4)', () => {
     expect(screen.findByTestId('workflow-run-report-format:json')).toBeNull();
     await screen.unmount();
   });
+
+  it('reads a Decision returned with its reason as the choice and why, not as raw fields', async () => {
+    const definition = createWorkflowDefinitionFixture({
+      blocks: [{ kind: 'step', id: 'judge', name: 'Judge', document: { text: 'Decide', references: [] }, input: [],
+        result: { kind: 'decision', decisions: ['ship', 'hold'] } }],
+      finalOutput: { kind: 'result', producer: { blockId: 'judge', scope: { kind: 'current' } }, path: [] },
+    });
+    const result = { decision: 'hold', reason: 'Two release blockers are still open' };
+    const screen = await finished({ definition, result, resultLabel: 'hold', finalOutputInvocationId: 'inv-judge',
+      invocations: [createWorkflowInvocationIndexFixture({ id: 'inv-judge', sequence: '1', lifecycle: 'completed' })] });
+    expect(screen.findAllByType(StatusPill).some((pill) => pill.props.testID === 'workflow-run-report-decision' && pill.props.label === 'hold')).toBe(true);
+    expect(screen.findByTestId('workflow-run-report-decision-reason')?.props.children).toBe('Two release blockers are still open');
+    expect(screen.findByTestId('workflow-run-report-format:json')).toBeNull();
+    await screen.unmount();
+  });
+});
+
+describe('WorkflowRunContent Debug in editor (Plan D UD4)', () => {
+  const failedStep = () => {
+    const invocation = createWorkflowInvocationIndexFixture({ id: 'inv-1', lifecycle: 'failed' });
+    const progress = {
+      kind: 'happier.workflow-progress.v1' as const,
+      invocationPath: { blockId: 'analyze', scope: [] },
+      blockKind: 'step' as const,
+      attempt: '0',
+      logicalInvocationRecordId: invocation.id,
+      reason: { code: 'reported_failure', message: 'Lint failed' },
+    };
+    return {
+      invocations: [invocation],
+      selectedInvocationId: invocation.id,
+      selectedInvocationProgress: progress as never,
+      invocationProgressById: new Map([[invocation.id, progress as never]]),
+      run: createWorkflowRunSummaryFixture({ state: 'failed', availability: { cancel: false } as never }),
+    };
+  };
+
+  it('offers Debug in editor on a failed step and hands the selection to the page', async () => {
+    const onDebugInEditor = vi.fn();
+    const screen = await renderContent({ ...failedStep(), onDebugInEditor });
+    await screen.pressByTestIdAsync('workflow-run-recovery-debug-in-editor');
+    expect(onDebugInEditor).toHaveBeenCalledOnce();
+    await screen.unmount();
+  });
+
+  it('offers no Debug in editor when the page cannot open the workflow', async () => {
+    const screen = await renderContent(failedStep());
+    expect(screen.findByTestId('workflow-run-recovery-debug-in-editor')).toBeNull();
+    await screen.unmount();
+  });
 });

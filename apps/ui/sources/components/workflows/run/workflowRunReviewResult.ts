@@ -76,10 +76,9 @@ export function workflowStepResultShownByRunReview(
  */
 export function workflowRunReviewIsResult(params: Readonly<{
   reviewId: string;
-  finalOutputInvocationId: string | null | undefined;
   result: JsonValue | undefined;
 }>): boolean {
-  return params.finalOutputInvocationId == null || workflowResultNamesReview(params.result, params.reviewId);
+  return params.result === undefined || workflowResultNamesReview(params.result, params.reviewId);
 }
 
 function jsonContainsReviewIdKey(value: JsonValue | undefined): boolean {

@@ -10,13 +10,36 @@ import {
 } from '@/sync/runtime/orchestration/homeAccountChange';
 import { retainWorkflowRunReadDemand } from './workflowRunReadDemand';
 
-function accountChangeAffectsWorkflowRunList(event: HomeAccountChangeEvent, runId?: string, source: 'workflow' | 'automation' = 'workflow'): boolean {
+const entityIdSetCache = new WeakMap<readonly string[], ReadonlySet<string>>();
+
+function readEntityIdSet(entityIds: readonly string[] | undefined): ReadonlySet<string> | undefined {
+    if (entityIds === undefined) return undefined;
+    let cached = entityIdSetCache.get(entityIds);
+    if (cached === undefined) {
+        cached = new Set(entityIds);
+        entityIdSetCache.set(entityIds, cached);
+    }
+    return cached;
+}
+
+function accountChangeAffectsWorkflowRunList(
+    event: HomeAccountChangeEvent,
+    entityIdSet: ReadonlySet<string> | undefined,
+    runId?: string,
+    source: 'workflow' | 'automation' = 'workflow',
+): boolean {
     if (source === 'automation' && event.automationRunsAffect === false) return false;
-    return event.entityIds === undefined
-        || (source === 'automation' && event.changeKinds?.includes('automation') === true)
-        || event.entityIds.some((entityId) => runId === undefined
-            ? entityId.startsWith(source === 'automation' ? 'automation:' : 'workflow-run:')
-            : entityId === `workflow-run:${runId}`);
+    if (event.entityIds === undefined || (source === 'automation' && event.changeKinds?.includes('automation') === true)) {
+        return true;
+    }
+    if (runId !== undefined) {
+        return entityIdSet!.has(`workflow-run:${runId}`);
+    }
+    const prefix = source === 'automation' ? 'automation:' : 'workflow-run:';
+    for (const entityId of event.entityIds) {
+        if (entityId.startsWith(prefix)) return true;
+    }
+    return false;
 }
 
 export type WorkflowRunListInvalidation = Readonly<{
@@ -60,6 +83,7 @@ export function subscribeVisibleWorkflowRunListInvalidation(params: Readonly<{
     invalidate: (options: WorkflowRunListInvalidation) => void;
 }>): () => void {
     const readNotCurrent = params.occurrence?.readNotCurrent ?? params.readNotCurrent;
+    const watchedRunIds = params.runIds ? new Set(params.runIds) : undefined;
     const releaseDemand = params.retainDemand !== false && params.source !== 'automation'
         ? retainWorkflowRunReadDemand(params.lifetime)
         : () => {};
@@ -69,20 +93,35 @@ export function subscribeVisibleWorkflowRunListInvalidation(params: Readonly<{
         if (isArtifactWakeAwaitingClassifiedFeed(event)) return;
         // Grant changes publish the source Artifact, and membership changes publish
         // Teams; neither needs to mutate the Run or advance its revision.
-        const teamsChanged = event.entityIds?.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1) === true;
+        const entityIdSet = readEntityIdSet(event.entityIds);
+        const teamsChanged = entityIdSet?.has(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1) === true;
         const hasArtifactChanges = event.changeKinds?.includes('artifact') === true;
         const demandedSources = hasArtifactChanges || teamsChanged
             ? params.sourceArtifactIds?.() ?? (params.sourceArtifactId ? [params.sourceArtifactId] : [])
             : [];
         const changedSources = hasArtifactChanges ? [...new Set([
-            ...demandedSources.filter(id => event.entityIds?.includes(id)),
+            ...(entityIdSet ? demandedSources.filter(id => entityIdSet.has(id)) : []),
             ...(params.discoverSourceArtifacts === true && homeAccountChangeAffectsArtifactKinds(event,
                 [workflowDefinitionArtifactSharingAdapterV1.kind]) ? event.changedWorkflowDefinitionIds ?? [] : []),
         ])] : [];
         const accessChanged = (params.source ?? 'workflow') === 'workflow'
             && (changedSources.length > 0 || (teamsChanged && (params.runId === undefined || demandedSources.length > 0)));
-        if (!accessChanged && params.runIds && event.entityIds !== undefined && event.source !== 'connected'
-            && !params.runIds.some(runId => event.entityIds?.includes(`workflow-run:${runId}`))) return;
+        if (!accessChanged && watchedRunIds && entityIdSet !== undefined && event.source !== 'connected') {
+            let matchedRun = false;
+            if (watchedRunIds.size <= entityIdSet.size) {
+                for (const runId of watchedRunIds) {
+                    if (entityIdSet.has(`workflow-run:${runId}`)) { matchedRun = true; break; }
+                }
+            } else {
+                for (const entityId of event.entityIds!) {
+                    if (entityId.startsWith('workflow-run:') && watchedRunIds.has(entityId.slice('workflow-run:'.length))) {
+                        matchedRun = true;
+                        break;
+                    }
+                }
+            }
+            if (!matchedRun) return;
+        }
         const occurrence = params.occurrence;
         const occurrenceChanged = occurrence !== undefined && params.runId !== undefined && event.entityIds?.some(id =>
             // The old coalescing key is still readable from retained change feeds.
@@ -91,12 +130,16 @@ export function subscribeVisibleWorkflowRunListInvalidation(params: Readonly<{
             // Clearing history or deleting the Automation can remove this occurrence.
             || (id === occurrence.automationId && event.changeKinds?.includes('automation') === true)
             || isAccountCurrentnessEntityIdV1(id)) === true;
-        if (!accessChanged && !occurrenceChanged && !accountChangeAffectsWorkflowRunList(event, params.runId, params.source)) return;
+        if (!accessChanged && !occurrenceChanged && !accountChangeAffectsWorkflowRunList(event, entityIdSet, params.runId, params.source)) return;
         if (!params.isVisibleWindowLoaded()) return;
         const runIds = !accessChanged && event.entityIds !== undefined && event.source !== 'connected'
-            ? event.entityIds.filter(id => id.startsWith('workflow-run:')).map(id => id.slice('workflow-run:'.length))
-                .filter(id => params.runId === undefined || params.runId === id)
-                .filter(id => params.runIds === undefined || params.runIds.includes(id)) : undefined;
+            ? event.entityIds.flatMap(id => {
+                if (!id.startsWith('workflow-run:')) return [];
+                const runId = id.slice('workflow-run:'.length);
+                if (params.runId !== undefined && params.runId !== runId) return [];
+                if (watchedRunIds !== undefined && !watchedRunIds.has(runId)) return [];
+                return [runId];
+            }) : undefined;
         const impacts = event.workflowRunChanges;
         const exactImpacts = !accessChanged && !occurrenceChanged && impacts && runIds?.length
             ? runIds.map(id => impacts.get(`workflow-run:${id}`)) : [];

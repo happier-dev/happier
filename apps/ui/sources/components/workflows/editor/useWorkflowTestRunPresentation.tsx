@@ -9,18 +9,21 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { WorkflowLifecycleStatus } from '@/components/workflows/presentation/WorkflowLifecycleStatus';
 import { WorkflowAgentDetail } from '@/components/workflows/presentation/WorkflowAgentDetail';
 import { workflowRunStyles } from '@/components/workflows/run/workflowRunStyles';
-import { projectWorkflowInvocationStructure } from '@/components/workflows/run/workflowInvocationStructure';
+import type { WorkflowRunInvocationHistoryRead } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
+import { formatWorkflowOccurrenceLabel, projectWorkflowInvocationStructure } from '@/components/workflows/run/workflowInvocationStructure';
 import { resolveWorkflowFlowScopedNodeId } from '@/components/workflows/flow/workflowFlowProjection';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { findWorkflowBlockListRef } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
-import { readWorkflowRunInvocationProgress, refreshWorkflowRunInvocationHistory } from '@/sync/domains/workflows/workflowInvocationReads';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readWorkflowRunInvocationProgress } from '@/sync/domains/workflows/workflowInvocationReads';
 import { createWorkflowInvocationRoute } from '@/sync/domains/workflows/workflowRunRoute';
-import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import type { WorkflowRunInvocationFact, WorkflowRunInvocations } from '@/sync/store/domains/workflowRuns';
 import { useHostActivelyViewedEffect } from '@/utils/runtime/useHostActivelyViewed';
@@ -30,15 +33,17 @@ import type { WorkflowDocumentPresentation } from './workflowDocumentPresentatio
 
 // One projection per changed fact map, shared by all step subscriptions. A leaf
 // subscribes to its own retained fact reference, not to the whole run or editor.
-const projections = new WeakMap<WorkflowRunInvocations['factsById'], WeakMap<WorkflowDefinitionV1, ReadonlyMap<string, WorkflowRunInvocationFact>>>();
+type StepOccurrence = Readonly<{ fact: WorkflowRunInvocationFact; path: WorkflowInvocationPathV1; label: string | undefined }>;
+const EMPTY_OCCURRENCES: readonly StepOccurrence[] = [];
+const projections = new WeakMap<WorkflowRunInvocations['factsById'], WeakMap<WorkflowDefinitionV1, ReadonlyMap<string, readonly StepOccurrence[]>>>();
 
-export function selectWorkflowTestStep(invocations: WorkflowRunInvocations | undefined, definition: WorkflowDefinitionV1, blockId: string): WorkflowRunInvocationFact | null {
-    if (!invocations) return null;
+function selectWorkflowTestStepOccurrences(invocations: WorkflowRunInvocations | undefined, definition: WorkflowDefinitionV1, blockId: string): readonly StepOccurrence[] {
+    if (!invocations) return EMPTY_OCCURRENCES;
     let definitions = projections.get(invocations.factsById);
     if (!definitions) { definitions = new WeakMap(); projections.set(invocations.factsById, definitions); }
     let projection = definitions.get(definition);
     if (!projection) {
-        const latest = new Map<string, WorkflowRunInvocationFact>();
+        const byBlock = new Map<string, StepOccurrence[]>();
         const facts = Object.values(invocations.factsById);
         const structure = projectWorkflowInvocationStructure({ definition, invocations: facts,
             progressByInvocationId: new Map(facts.flatMap((fact) => fact.opened?.index.contentRevision === fact.contentRevision
@@ -48,18 +53,44 @@ export function selectWorkflowTestStep(invocations: WorkflowRunInvocations | und
             const id = entry?.blockId;
             // The incumbent structure owner separates child workflow namespaces
             // and never guesses an ambiguous unopened conditional row.
-            if (!id || id === '$root' || entry.isFrame || entry.nodeId !== resolveWorkflowFlowScopedNodeId(id, [])) continue;
-            const known = latest.get(id);
-            if (!known || BigInt(fact.sequence) > BigInt(known.sequence)
-                || (fact.sequence === known.sequence && fact.id > known.id)) latest.set(id, fact);
+            if (!id || id === '$root' || entry.isFrame || !entry.invocationPath || entry.nodeId !== resolveWorkflowFlowScopedNodeId(id, [])) continue;
+            const occurrences = byBlock.get(id) ?? [];
+            occurrences.push({ fact, path: entry.invocationPath, label: formatWorkflowOccurrenceLabel(entry.occurrence, null, 'repetition') });
+            byBlock.set(id, occurrences);
         }
-        projection = latest;
+        for (const [blockId, occurrences] of byBlock) {
+            occurrences.sort((left, right) => left.fact.sequence === right.fact.sequence
+                ? right.fact.id.localeCompare(left.fact.id) : BigInt(left.fact.sequence) > BigInt(right.fact.sequence) ? -1 : 1);
+            const seen = new Set<string>();
+            byBlock.set(blockId, occurrences.filter(occurrence => {
+                const key = JSON.stringify(occurrence.path);
+                if (seen.has(key)) return false;
+                seen.add(key);
+                return true;
+            }));
+        }
+        projection = byBlock;
         definitions.set(definition, projection);
     }
-    return projection.get(blockId) ?? null;
+    return projection.get(blockId) ?? EMPTY_OCCURRENCES;
 }
 
-type StepProps = Readonly<{ runId: string; blockId: string; definition: WorkflowDefinitionV1 }>;
+export function selectWorkflowTestStep(invocations: WorkflowRunInvocations | undefined, definition: WorkflowDefinitionV1, blockId: string): WorkflowRunInvocationFact | null {
+    return selectWorkflowTestStepOccurrences(invocations, definition, blockId)[0]?.fact ?? null;
+}
+
+export function useWorkflowStepOccurrences(input: Readonly<{
+    runId: string | null;
+    definition: WorkflowDefinitionV1 | null;
+    blockId: string;
+    lifetime: ServerAccountScopeLifetime | null;
+}>): readonly StepOccurrence[] {
+    const { runId, definition, blockId, lifetime } = input;
+    return useStorage(state => runId === null || definition === null || lifetime === null ? EMPTY_OCCURRENCES
+        : selectWorkflowTestStepOccurrences(state.workflowRunInvocationsByRunId[workflowRunStoreKey(runId, lifetime.scope)], definition, blockId));
+}
+
+type StepProps = Readonly<{ runId: string; blockId: string; definition: WorkflowDefinitionV1; lifetime?: ServerAccountScopeLifetime | null }>;
 
 /** An unopened conditional ancestor owns the private branch choice. */
 function selectWorkflowTestStepRead(invocations: WorkflowRunInvocations | undefined, definition: WorkflowDefinitionV1, blockId: string): WorkflowRunInvocationFact | null {
@@ -68,34 +99,65 @@ function selectWorkflowTestStepRead(invocations: WorkflowRunInvocations | undefi
         const fact = selectWorkflowTestStep(invocations, definition, current);
         if (fact) return fact.opened?.index.contentRevision === fact.contentRevision ? null : fact;
         const list = findWorkflowBlockListRef(definition, current);
-        if (!list || list.kind === 'root') return null;
-        current = list.kind === 'loopBody' ? list.loopId : list.kind === 'parallelBranch' ? list.parallelId : list.ifId;
+        if (!list || list.kind === 'root' || list.kind === 'alwaysAtEnd' || list.kind === 'onRunFailure') return null;
+        if (list.kind === 'loopBody') current = list.loopId;
+        else if (list.kind === 'parallelBranch') current = list.parallelId;
+        else if (list.kind === 'groupBody' || list.kind === 'groupAlways') current = list.groupId;
+        else if (list.kind === 'stepFailure') current = list.stepId;
+        else current = list.ifId;
     }
 }
 
 function WorkflowTestStepState(props: StepProps): React.ReactElement | null {
-    const fact = useStorage((state) => selectWorkflowTestStep(state.workflowRunInvocationsByRunId[workflowRunStoreKey(props.runId)], props.definition, props.blockId));
+    const fact = useStorage((state) => selectWorkflowTestStep(state.workflowRunInvocationsByRunId[workflowRunStoreKey(props.runId, props.lifetime?.scope)], props.definition, props.blockId));
     if (!fact) return null;
     return <WorkflowLifecycleStatus lifecycle={fact.lifecycle} blockKind={fact.opened?.progress.blockKind}
         testID={`workflow-editor-test-${props.blockId}-status`} />;
 }
 
-function WorkflowTestStepOutput(props: StepProps & Readonly<{ serverId: string | null; readAttempt: number; onReadFailure: (error: unknown) => void }>): React.ReactElement | null {
-    const router = useRouter();
-    const lifetime = useActiveServerAccountScopeLifetime();
+/**
+ * A step's latest occurrence in one Run, opened while its host is viewed: the exact on-demand content read for
+ * that occurrence alone. The in-place test results and the Step I/O Output pane both read through here.
+ */
+function useWorkflowStepOccurrenceRead(props: Readonly<{
+    runId: string | null;
+    definition: WorkflowDefinitionV1 | null;
+    blockId: string;
+    readAttempt: number;
+    onReadFailure: (error: unknown) => void;
+    invocationId?: string | undefined;
+    lifetime?: ServerAccountScopeLifetime | null | undefined;
+}>): WorkflowRunInvocationFact | null {
+    const activeLifetime = useActiveServerAccountScopeLifetime();
+    const lifetime = props.lifetime === undefined ? activeLifetime : props.lifetime;
     const visible = useDestinationVisibility();
-    const fact = useStorage((state) => selectWorkflowTestStep(state.workflowRunInvocationsByRunId[workflowRunStoreKey(props.runId)], props.definition, props.blockId));
-    const read = useStorage((state) => selectWorkflowTestStepRead(state.workflowRunInvocationsByRunId[workflowRunStoreKey(props.runId)], props.definition, props.blockId));
-    const invocationId = read?.id;
-    const contentRevision = read?.contentRevision;
+    const { runId, definition, blockId } = props;
+    const key = runId === null || lifetime === null ? null : workflowRunStoreKey(runId, lifetime.scope);
+    const fact = useStorage((state) => {
+        const invocations = key === null ? undefined : state.workflowRunInvocationsByRunId[key];
+        if (props.invocationId !== undefined) return invocations?.factsById[props.invocationId] ?? null;
+        return definition === null ? null : selectWorkflowTestStep(invocations, definition, blockId);
+    });
+    const read = useStorage((state) => key === null || definition === null || props.invocationId !== undefined ? null
+        : selectWorkflowTestStepRead(state.workflowRunInvocationsByRunId[key], definition, blockId));
+    const requestedFact = props.invocationId === undefined ? read
+        : fact && fact.opened?.index.contentRevision !== fact.contentRevision ? fact : null;
+    const invocationId = requestedFact?.id;
+    const contentRevision = requestedFact?.contentRevision;
     useHostActivelyViewedEffect((activelyViewed) => {
-        if (!invocationId || !lifetime || !visible || !activelyViewed) return;
+        if (runId === null || !invocationId || !lifetime || !visible || !activelyViewed) return;
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
-        void readWorkflowRunInvocationProgress({ runId: props.runId, invocationId, accountLifetime: lifetime, signal: controller.signal })
+        void readWorkflowRunInvocationProgress({ runId, invocationId, accountLifetime: lifetime, signal: controller.signal })
             .catch(error => { if (!controller.signal.aborted && lifetime.isCurrent()) props.onReadFailure(error); });
         return () => { controller.abort(); retirement.dispose(); };
-    }, [contentRevision, invocationId, lifetime, props.onReadFailure, props.readAttempt, props.runId, visible]);
+    }, [contentRevision, invocationId, lifetime, props.onReadFailure, props.readAttempt, runId, visible]);
+    return fact;
+}
+
+function WorkflowTestStepOutput(props: StepProps & Readonly<{ serverId: string | null; readAttempt: number; onReadFailure: (error: unknown) => void }>): React.ReactElement | null {
+    const router = useRouter();
+    const fact = useWorkflowStepOccurrenceRead(props);
     if (!fact?.opened || fact.opened.index.contentRevision !== fact.contentRevision) return null;
     const progress = fact.opened.progress;
     const output = progress.result === undefined ? progress.reason?.message : typeof progress.result === 'string'
@@ -117,29 +179,48 @@ function WorkflowTestStepOutput(props: StepProps & Readonly<{ serverId: string |
     </View>;
 }
 
+export type WorkflowRunStepOutput = Readonly<{
+    state: 'none' | 'loading' | 'ready' | 'failed';
+    /** The occurrence's result value; absent when it ended without one. */
+    output?: JsonValue;
+    /** The result as words: text as written, a value as JSON, or the reason it ended without one. */
+    text?: string;
+    failure?: unknown;
+    retry: () => void;
+}>;
+
+/**
+ * Open one occurrence's output using the editor's shared bodyless invocation history.
+ */
+export function useWorkflowRunStepOutput(input: Readonly<{
+    runId: string | null; definition: WorkflowDefinitionV1 | null; blockId: string;
+    history: WorkflowRunInvocationHistoryRead; invocationId?: string | undefined; lifetime?: ServerAccountScopeLifetime | null | undefined;
+}>): WorkflowRunStepOutput {
+    const { runId } = input;
+    const { history } = input;
+    const fact = useWorkflowStepOccurrenceRead({ ...input, readAttempt: history.attempt, onReadFailure: history.reportFailure });
+    const progress = fact?.opened !== undefined && fact.opened.index.contentRevision === fact.contentRevision ? fact.opened.progress : null;
+    const { failure, pending, retry } = history;
+    return React.useMemo((): WorkflowRunStepOutput => {
+        if (runId === null) return { state: 'none', retry };
+        if (progress !== null) {
+            const text = progress.result === undefined ? progress.reason?.message
+                : typeof progress.result === 'string' ? progress.result : JSON.stringify(progress.result, null, 2);
+            return { state: 'ready', ...(progress.result === undefined ? {} : { output: progress.result }),
+                ...(text === undefined ? {} : { text }), retry };
+        }
+        if (failure !== null) return { state: 'failed', failure, retry };
+        return { state: fact !== null || pending ? 'loading' : 'none', retry };
+    }, [failure, fact, pending, progress, retry, runId]);
+}
+
 /** In-place results consume the same paged Action, fact store and Home wake as Run detail. */
-export function useWorkflowTestRunPresentation(input: Readonly<{ runId: string | null; definition: WorkflowDefinitionV1 | null; editable: boolean }>): WorkflowDocumentPresentation {
-    const lifetime = useActiveServerAccountScopeLifetime();
-    const visible = useDestinationVisibility();
-    const [refresh, setRefresh] = React.useState(0);
-    const [failure, setFailure] = React.useState<unknown>(null);
-    const [pending, setPending] = React.useState(false);
-    useHostActivelyViewedEffect((activelyViewed) => {
-        const runId = input.runId;
-        if (runId === null || !visible || !activelyViewed) return;
-        if (lifetime === null) return;
-        const controller = new AbortController();
-        const isCurrent = () => !controller.signal.aborted && lifetime.isCurrent();
-        const retirement = lifetime.onRetire(() => controller.abort());
-        const unsubscribe = subscribeVisibleWorkflowRunListInvalidation({ lifetime, runId, isVisibleWindowLoaded: () => true,
-            invalidate: () => setRefresh((value) => value + 1) });
-        setPending(true);
-        setFailure(null);
-        void refreshWorkflowRunInvocationHistory({ runId, accountLifetime: lifetime, signal: controller.signal })
-            .catch((error: unknown) => { if (isCurrent()) setFailure(error); })
-            .finally(() => { if (isCurrent()) setPending(false); });
-        return () => { controller.abort(); retirement.dispose(); unsubscribe(); };
-    }, [input.runId, lifetime, refresh, visible]);
+export function useWorkflowTestRunPresentation(input: Readonly<{
+    runId: string | null; definition: WorkflowDefinitionV1 | null; editable: boolean;
+    history: WorkflowRunInvocationHistoryRead; lifetime: ServerAccountScopeLifetime | null;
+}>): WorkflowDocumentPresentation {
+    const { lifetime } = input;
+    const { attempt: refresh, pending, failure, retry, reportFailure: setFailure } = input.history;
 
     return React.useMemo(() => ({
         editable: input.editable,
@@ -147,16 +228,16 @@ export function useWorkflowTestRunPresentation(input: Readonly<{ runId: string |
             note: <View style={styles.output}>
                 <Text style={styles.detail}>{t('workflows.testRun.resultsNotice')}</Text>
                 {failure !== null ? <SurfaceStateCard kind="error" size="line" title={formatWorkflowProblemMessage(failure)}
-                    action={{ label: t('common.retry'), onPress: () => setRefresh((value) => value + 1) }} />
+                    action={{ label: t('common.retry'), onPress: retry }} />
                     : pending ? <SurfaceStateCard kind="loading" size="line" title={t('workflows.testRun.loading')} /> : null}
             </View>,
             step: (blockId: string) => ({
-                state: <WorkflowTestStepState runId={input.runId!} definition={input.definition!} blockId={blockId} />,
+                state: <WorkflowTestStepState runId={input.runId!} definition={input.definition!} blockId={blockId} lifetime={lifetime} />,
                 footer: <WorkflowTestStepOutput runId={input.runId!} definition={input.definition!} blockId={blockId} serverId={lifetime?.scope.serverId ?? null}
-                    readAttempt={refresh} onReadFailure={setFailure} />,
+                    readAttempt={refresh} onReadFailure={setFailure} lifetime={lifetime} />,
             }),
         }),
-    }), [failure, input.editable, input.runId, input.definition, lifetime?.scope.serverId, pending, refresh]);
+    }), [failure, input.editable, input.runId, input.definition, lifetime, pending, refresh, retry, setFailure]);
 }
 
 const styles = StyleSheet.create((theme) => ({

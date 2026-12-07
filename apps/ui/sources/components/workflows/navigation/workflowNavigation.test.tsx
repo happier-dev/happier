@@ -56,7 +56,7 @@ it.each(['workflowEditor', 'workflowRun'] as const)('detail-navigation.%s resolv
         const [, bump] = React.useReducer(n => n + 1, 0);
         rerender = bump;
         const navigation = useWorkflowNavigation({ pageKind, identity: 'one', scope: null, phone: true, presented: true,
-            activeId, agentAvailable: pageKind === 'workflowEditor', selectPage, companion: pageKind === 'workflowEditor' ? { activeId: null, select: selectCompanion, close: closeCompanion } : undefined });
+            activeId, selectPage, companion: pageKind === 'workflowEditor' ? { activeId: null, select: selectCompanion, close: closeCompanion } : undefined });
         model = navigation.model;
         presentation = useWorkflowCockpitBarPresentation({ model, onSelect: () => {} }, true);
         return <WorkflowPageNavigation navigation={navigation} phone onSelect={() => {}} testIDPrefix="workflow-pages" />;
@@ -101,7 +101,7 @@ it.each(['workflowEditor', 'workflowRun'] as const)('detail-navigation.%s floati
     } }));
     function Fixture() {
         const { model } = useWorkflowNavigation({ pageKind, identity: 'menu', scope: null, phone: true, presented: true,
-            activeId: 'flow', agentAvailable: pageKind === 'workflowEditor', selectPage,
+            activeId: 'flow', selectPage,
             companion: pageKind === 'workflowEditor' ? { activeId: null, select: selectCompanion, close: () => {} } : undefined });
         floating = useWorkflowCockpitBarPresentation({ model, onSelect: selectPage });
         native = useWorkflowCockpitBarPresentation({ model, onSelect: selectPage }, true);
@@ -165,14 +165,13 @@ it('keeps the desktop page tabs still while the page around them re-renders for 
     await screen.unmount();
 });
 
-it('offers Live Events independently of the authoring agent and keeps both companions in phone More', () => {
-    const all = catalog.resolveDetailNavigationItems({ scope: 'workflowEditor', agentAvailable: true });
+it('keeps Live Events in phone More after moving authoring to Side Chat', () => {
+    const all = catalog.resolveDetailNavigationItems({ scope: 'workflowEditor' });
     // Flow remains a page and a companion, while Settings stays out of the companion rail.
     expect(all.find(item => item.id === 'flow')?.navigation.kind).toBe('both');
-    expect(all.filter(item => item.navigation.kind === 'companion').map(item => item.id)).toEqual(['agent', 'events']);
+    expect(all.filter(item => item.navigation.kind === 'companion').map(item => item.id)).toEqual(['events']);
     expect(all.filter(item => item.navigation.kind === 'companion').every(item => item.phonePlacement === 'more')).toBe(true);
-    const quiet = catalog.resolveDetailNavigationItems({ scope: 'workflowEditor' });
-    expect(quiet.map(item => item.id)).toEqual(['steps', 'flow', 'sentence', 'events']);
+    expect(all.some(item => item.id === 'agent')).toBe(false);
 });
 
 it('reports the page navigation as shown exactly when it draws something, so its row never keeps an empty band (QA-WAVE-1115)', async () => {
@@ -180,7 +179,7 @@ it('reports the page navigation as shown exactly when it draws something, so its
     let shown: boolean | undefined;
     function Fixture(props: Readonly<{ phone: boolean }>) {
         const navigation = useWorkflowNavigation({ pageKind: 'workflowEditor', identity: 'one', scope: null, phone: props.phone, presented: true,
-            activeId: 'steps', agentAvailable: true, selectPage: () => {}, companion: { activeId: null, select: () => {}, close: () => {} } });
+            activeId: 'steps', selectPage: () => {}, companion: { activeId: null, select: () => {}, close: () => {} } });
         shown = useWorkflowPageNavigationShown(navigation, props.phone);
         return <WorkflowPageNavigation navigation={navigation} phone={props.phone} onSelect={() => {}} testIDPrefix="workflow-pages" />;
     }
@@ -221,7 +220,7 @@ it('lets an agent invoke the mounted editor pages and companion through opaque c
         const [activeId, changePage] = React.useState('steps');
         setPresented = changePresented;
         ({ model } = useWorkflowNavigation({ pageKind: 'workflowEditor', identity: 'opaque-editor', scope,
-            phone: false, presented, activeId, agentAvailable: true,
+            phone: false, presented, activeId,
             selectPage: id => { selectPage(id); changePage(id); },
             companion: { activeId: null, select: selectCompanion, close: () => {} } }));
         return null;
@@ -243,7 +242,7 @@ it('lets an agent invoke the mounted editor pages and companion through opaque c
         });
         expect(selectPage).not.toHaveBeenCalled();
         await act(async () => storage.getState().applySettingsForScope(scope, settings, 3));
-        for (const id of ['sentence', 'steps', 'agent']) {
+        for (const id of ['sentence', 'steps', 'events']) {
             const item = model!.items.find(candidate => candidate.id === id)!;
             const command = commands().find(candidate => candidate.title === item.title);
             expect(command, `Mounted navigation choice ${id}`).toBeDefined();
@@ -253,7 +252,7 @@ it('lets an agent invoke the mounted editor pages and companion through opaque c
             });
         }
         expect(selectPage.mock.calls.map(call => call[0])).toEqual(['sentence', 'steps']);
-        expect(selectCompanion).toHaveBeenCalledExactlyOnceWith('agent');
+        expect(selectCompanion).toHaveBeenCalledExactlyOnceWith('events');
         const retired = commands().find(candidate => candidate.title === model!.items.find(item => item.id === 'sentence')!.title)!;
         await act(async () => setPresented(false));
         expect(commands().some(command => command.id === retired.id)).toBe(false);

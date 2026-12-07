@@ -14,6 +14,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
@@ -27,8 +28,6 @@ import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEdito
 import { t } from '@/text';
 
 import {
-    findWorkflowBlockListRef,
-    getWorkflowBlockList,
     setWorkflowBlockOnlyWhen,
     setWorkflowLeafPauseForReview,
     setWorkflowStepExecutionField,
@@ -39,7 +38,6 @@ import {
 import type {
     WorkflowBlock,
     WorkflowLeafExecutionTargetV1,
-    WorkflowRunWhenV1,
     WorkflowStep,
 } from '@happier-dev/protocol/workflows/workflowV1';
 import { WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS } from '@happier-dev/protocol/workflows/workflowV1';
@@ -69,7 +67,7 @@ import { NO_DISCLOSURE, WorkflowInspectorGroup } from './workflowInspectorGroup'
 import { renderWorkflowCardFieldRow } from './workflowCardFieldRow';
 import { WorkflowStepWorkspaceField } from './WorkflowProjectTargetControl';
 import { buildWorkflowStepWorkspace } from './workflowStepWorkspace';
-import { WorkflowRunWhenOption } from './WorkflowRunWhenConnector';
+import { WorkflowStepFailureOptions } from './WorkflowStepFailureOptions';
 import {
     readWorkflowNotifyReportOffer,
     setWorkflowNotifyReportOffer,
@@ -114,7 +112,8 @@ const styles = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s8,
-        paddingHorizontal: theme.space.s16,
+        // One text edge with the groups and rows below it, in the popover and its phone sheet (D8).
+        paddingHorizontal: MENU_ROW_METRICS.paddingHorizontalPx,
         paddingTop: theme.space.s12,
         paddingBottom: theme.space.s8,
         borderBottomWidth: RNStyleSheet.hairlineWidth,
@@ -211,6 +210,8 @@ export function WorkflowSettingsFrame(props: Readonly<{
     location?: string;
     onBack?: () => void;
     onDone?: () => void;
+    /** The host already names the subject (the Step I/O header): the pinned header is drawn only on a sub-page. */
+    headerOnSubPageOnly?: boolean;
     /** Changes with each page, so a page opens at its top. */
     pageKey: string;
     testIDPrefix: string;
@@ -232,6 +233,7 @@ export function WorkflowSettingsFrame(props: Readonly<{
     return (
         <PopoverBoundaryProvider boundaryRef={frameRef} axis="horizontal">
         <View ref={frameRef} collapsable={false} testID={`${testIDPrefix}-options`} style={styles.root}>
+            {props.headerOnSubPageOnly === true && props.onBack === undefined ? null : (
             <View style={[styles.subjectHeader, scrolled ? styles.subjectHeaderScrolled : null]}>
                 {props.onBack === undefined ? null : (
                     <HeaderAction label={t('workflows.page.inspector.back')} onPress={props.onBack} testID={`${testIDPrefix}-back`} />
@@ -246,6 +248,7 @@ export function WorkflowSettingsFrame(props: Readonly<{
                     <HeaderAction label={t('common.done')} onPress={props.onDone} testID={`${testIDPrefix}-done`} trailing />
                 )}
             </View>
+            )}
             <ScrollView
                 key={props.pageKey}
                 testID={`${testIDPrefix}-options-page`}
@@ -279,6 +282,8 @@ export function WorkflowBlockOptions(props: WorkflowInspectorProps & Readonly<{ 
                     : {})}
             {...(page === 'main' ? {} : { onBack: () => setPage('main') })}
             {...(props.presentation === 'popover' && props.onDone !== undefined ? { onDone: props.onDone } : {})}
+            // In the Step I/O overlay the header above names the step; only a pushed page needs its Back.
+            headerOnSubPageOnly={props.presentation === 'pane'}
             pageKey={page}
             testIDPrefix={testIDPrefix}
         >
@@ -313,15 +318,6 @@ export function WorkflowBlockOptions(props: WorkflowInspectorProps & Readonly<{ 
             )}
         </WorkflowSettingsFrame>
     );
-}
-
-/** A block's Run when: the default ("success") is no value of its own. */
-function writeWorkflowRunWhen(draft: WorkflowEditorDraft, blockId: string, next: WorkflowRunWhenV1): WorkflowEditorDraft {
-    return updateWorkflowBlock(draft, blockId, (current) => {
-        if (next !== 'success') return { ...current, runWhen: next };
-        const { runWhen: _dropped, ...rest } = current as WorkflowBlock & { runWhen?: WorkflowRunWhenV1 };
-        return rest as WorkflowBlock;
-    });
 }
 
 /**
@@ -363,13 +359,6 @@ function StepOptionPushValue(props: Readonly<{ label: string; value: string; onP
     );
 }
 
-/** Whether a block follows another in its list, so the previous step's outcome can decide it. */
-function followsAnotherBlock(draft: WorkflowEditorDraft, blockId: string): boolean {
-    const ref = findWorkflowBlockListRef(draft, blockId);
-    const list = ref === null ? null : getWorkflowBlockList(draft, ref);
-    return (list?.findIndex((candidate) => candidate.id === blockId) ?? 0) > 0;
-}
-
 /**
  * When the block runs, in one group: the previous step's outcome (Run when) and its own condition
  * (Only run when), plus Notify me's "only if the agent reported something" offer over that same
@@ -384,18 +373,10 @@ function WhenItRunsGroup(props: Readonly<{
     children?: React.ReactNode;
 }>): React.ReactElement {
     const { draft, block, onChange, testIDPrefix } = props;
-    const runWhen = 'runWhen' in block ? block.runWhen : undefined;
-    const offersRunWhen = block.kind !== 'if' && (runWhen !== undefined || followsAnotherBlock(draft, block.id));
     return (
         <ItemGroup>
             {props.children}
-            {offersRunWhen ? (
-                <WorkflowRunWhenOption
-                    value={runWhen}
-                    testIDPrefix={`${testIDPrefix}-run-when`}
-                    onChange={(next: WorkflowRunWhenV1) => onChange(writeWorkflowRunWhen(draft, block.id, next))}
-                />
-            ) : null}
+            <WorkflowStepFailureOptions draft={draft} block={block} onChange={onChange} testIDPrefix={testIDPrefix} />
             <OnlyRunWhenRow draft={draft} block={block} onOpen={props.onOpenCondition} testIDPrefix={testIDPrefix} />
             {block.kind === 'action' && block.actionId === WORKFLOW_NOTIFY_ME_ACTION_ID
                 ? <NotifyReportRow draft={draft} block={block} onChange={onChange} testIDPrefix={testIDPrefix} /> : null}
@@ -659,31 +640,11 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
     // chip opens its own picker, quiet while inherited, marked once changed, its picker leading with "Use
     // workflow's"), then where it runs and works, then this step's own choices (FIN-DESIGN-ACCEPT-2 F3: eight
     // field selects ahead of Workspace pushed This step below the fold). The engine is the card header's chip.
-    const changedSessionFields = new Set(listWorkflowStepSessionChanges(step));
-    return (
-        <>
-            {/* Every group's rows stand on the menu's text edge with no row padding of their own (BareSectionContent), so a
-                row is its label-track line alone: one pitch in all three groups, and the gap under a group's title is the
-                gap between its rows (WF-ACCEPT-1119 item 1). */}
-            <ItemGroup title={t('workflows.page.sections.groupWho')}>
-                <BareSectionContent><View testID={`${testIDPrefix}-session-chips`}>
-                    <SessionAuthoringControls
-                        presentation="chips"
-                        fields={WORKFLOW_SESSION_FIELD_IDS_BESIDE_ENGINE}
-                        values={effectiveExecution}
-                        overriddenFields={changedSessionFields}
-                        engineChipBeside
-                        overriddenAccessibilityHint={t('workflows.page.changedForStep')}
-                        resetOverride={{ label: t('workflows.page.useWorkflowsValue'),
-                            onResetField: (field) => onChange(setWorkflowStepExecutionField(draft, step.id, field, undefined)) }}
-                        onChangeField={(field, value) => onChange(setWorkflowStepExecutionField(draft, step.id, field, value))}
-                        {...(props.authoringFacts === undefined ? {} : { facts: props.authoringFacts })}
-                        testIDPrefix={`${testIDPrefix}-control`}
-                    />
-                </View></BareSectionContent>
-            </ItemGroup>
-
-            <ItemGroup title={t('workflows.page.sections.whereTitle')}>
+    // In the Step I/O overlay (`pane`) who runs the step is the Step tab's and Result is Output › Result's; this page
+    // is the Settings tab: Where, then When & failure (Plan D OD-D3/OD-D5).
+    const settingsTab = props.presentation === 'pane';
+    const whereSet = ownTarget !== undefined || step.execution?.conversation !== undefined || step.execution?.workspace !== undefined;
+    const whereRows = (
                 <BareSectionContent>
                     {/* Where the value comes from reads in the control, as the chips do: the bar is quiet while it follows the
                         workflow, set once the step chooses, and the way back stands beside it then. */}
@@ -754,19 +715,34 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                         testIDPrefix={`${testIDPrefix}-continuity`}
                     />
                 </BareSectionContent>
-            </ItemGroup>
+    );
+    return (
+        <>
+            {settingsTab ? null : <WorkflowStepWhoChips {...props} />}
+
+            {settingsTab && !whereSet ? (
+                // Everything here follows the workflow: one line says what it uses; opening it shows the rows,
+                // and changing one makes it this step's own (then the group stays open).
+                <WorkflowInspectorGroup
+                    disclosure={props.groupDisclosure ?? NO_DISCLOSURE}
+                    {...(props.onChangeGroupDisclosure === undefined ? {} : { onChangeDisclosure: props.onChangeGroupDisclosure })}
+                    groupId="where"
+                    title={t('workflows.page.sections.whereTitle')}
+                    summary={t('workflows.run.stepIo.usesWorkflows', { value: `${runsInLabel(workflowTarget)} · ${formatWorkflowContinuitySummary({ draft,
+                        conversation: effectiveExecution.conversation, workspace: effectiveExecution.workspace, existingSessions: props.existingSessions,
+                        sessionLabel: continuedSessionLabel })}` })}
+                    attention={false}
+                    valueSet={false}
+                    testID={`${testIDPrefix}-group-where`}
+                >{whereRows}</WorkflowInspectorGroup>
+            ) : (
+                <ItemGroup title={t('workflows.page.sections.whereTitle')}>{whereRows}</ItemGroup>
+            )}
 
             {/* This step (lab round 1116b bstep-v-Aopen): when it runs, then its own choices, each on the label track. */}
-            <ItemGroup title={t('workflows.page.sections.thisStepTitle')}>
+            <ItemGroup title={settingsTab ? t('workflows.run.stepIo.whenAndFailure') : t('workflows.page.sections.thisStepTitle')}>
                 <BareSectionContent>
-                    {step.runWhen !== undefined || followsAnotherBlock(draft, step.id) ? (
-                        <WorkflowRunWhenOption
-                            layout="track"
-                            value={step.runWhen}
-                            testIDPrefix={`${testIDPrefix}-run-when`}
-                            onChange={(next) => onChange(writeWorkflowRunWhen(draft, step.id, next))}
-                        />
-                    ) : null}
+                    <WorkflowStepFailureOptions draft={draft} block={step} onChange={onChange} testIDPrefix={testIDPrefix} />
                     <StepOptionRow trackKey="only-when" label={t('workflows.condition.onlyWhen')}>
                         <StepOptionPushValue
                             testID={`${testIDPrefix}-only-when`}
@@ -793,14 +769,16 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                         onChange={(timeoutMs) => onChange(setWorkflowStepTimeout(draft, step.id, timeoutMs))}
                         testIDPrefix={testIDPrefix}
                     />
-                    <StepOptionRow trackKey="result" label={t('workflows.page.inspector.resultTitle')}>
-                        <StepOptionPushValue
-                            testID={`${testIDPrefix}-result`}
-                            label={t('workflows.page.inspector.resultTitle')}
-                            value={formatWorkflowResultSummary(step.result)}
-                            onPress={() => props.onOpenPage('result')}
-                        />
-                    </StepOptionRow>
+                    {settingsTab ? null : (
+                        <StepOptionRow trackKey="result" label={t('workflows.page.inspector.resultTitle')}>
+                            <StepOptionPushValue
+                                testID={`${testIDPrefix}-result`}
+                                label={t('workflows.page.inspector.resultTitle')}
+                                value={formatWorkflowResultSummary(step.result)}
+                                onPress={() => props.onOpenPage('result')}
+                            />
+                        </StepOptionRow>
+                    )}
                     {/* Adding an input lives with Result (named results), not on the step's footer, so selecting a step never
                         reveals a row (DESIGN-7 N27): the editor's "+" action on the label edge, its own line under Returns
                         (WF-ACCEPT-1119B fix 2). The new input is edited in the document, where bound inputs read. */}
@@ -817,6 +795,39 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                 </BareSectionContent>
             </ItemGroup>
         </>
+    );
+}
+
+/**
+ * Who runs the step: the step's Session settings beside its engine as one compact chip set (owner-approved round
+ * 1116b A), each chip opening its own picker, quiet while inherited and marked once changed. Step options lead with
+ * it; the Step I/O overlay's Step tab shows it under the Agent field.
+ */
+export function WorkflowStepWhoChips(props: WorkflowInspectorProps & Readonly<{ step: WorkflowStep; title?: string | null }>): React.ReactElement {
+    const { draft, onChange, step, testIDPrefix } = props;
+    const effectiveExecution = resolveEffectiveWorkflowStepExecution(draft, step);
+    const changedSessionFields = new Set(listWorkflowStepSessionChanges(step));
+    return (
+        // Every group's rows stand on the menu's text edge with no row padding of their own (BareSectionContent), so a
+        // row is its label-track line alone: one pitch in all three groups, and the gap under a group's title is the
+        // gap between its rows (WF-ACCEPT-1119 item 1).
+        <ItemGroup {...(props.title === null ? {} : { title: props.title ?? t('workflows.page.sections.groupWho') })}>
+            <BareSectionContent><View testID={`${testIDPrefix}-session-chips`}>
+                <SessionAuthoringControls
+                    presentation="chips"
+                    fields={WORKFLOW_SESSION_FIELD_IDS_BESIDE_ENGINE}
+                    values={effectiveExecution}
+                    overriddenFields={changedSessionFields}
+                    engineChipBeside
+                    overriddenAccessibilityHint={t('workflows.page.changedForStep')}
+                    resetOverride={{ label: t('workflows.page.useWorkflowsValue'),
+                        onResetField: (field) => onChange(setWorkflowStepExecutionField(draft, step.id, field, undefined)) }}
+                    onChangeField={(field, value) => onChange(setWorkflowStepExecutionField(draft, step.id, field, value))}
+                    {...(props.authoringFacts === undefined ? {} : { facts: props.authoringFacts })}
+                    testIDPrefix={`${testIDPrefix}-control`}
+                />
+            </View></BareSectionContent>
+        </ItemGroup>
     );
 }
 

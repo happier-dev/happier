@@ -25,7 +25,7 @@ export function WorkflowEditorRoute(): React.ReactElement {
         id?: string | string[]; intent?: string | string[]; importJson?: string;
         reviewedRunSeedId?: string; newSessionDraftSeedId?: string; triggerWorkflowSeedId?: string;
         definitionDraftSeedId?: string; repositoryEditorSeedId?: string; example?: string; builtin?: string;
-        agentRevisionSeedId?: string;
+        agentRevisionSeedId?: string; debugRunSeedId?: string;
         serverId?: string | string[];
     }>();
     const serverId = readSessionRouteServerId(params);
@@ -88,6 +88,8 @@ export function WorkflowEditorRoute(): React.ReactElement {
             kind: 'saved', definitionId,
             ...(intent === undefined ? {} : { intent }),
             ...(typeof params.agentRevisionSeedId === 'string' ? { agentRevisionSeedId: params.agentRevisionSeedId } : {}),
+            ...(typeof params.debugRunSeedId === 'string' && params.debugRunSeedId.length > 0
+                ? { debugRunSeedId: params.debugRunSeedId } : {}),
         };
     }
     return <WorkflowsGate><WorkflowEditorHostScreen source={source}

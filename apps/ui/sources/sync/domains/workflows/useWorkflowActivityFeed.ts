@@ -4,7 +4,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { presentSocketStatus } from '@/sync/api/session/socketStatusPresentation';
 import { storage } from '@/sync/domains/state/storageStore';
-import { retainDeep } from '@/sync/domains/state/structuralSharing';
+import { retainShallow } from '@/sync/domains/state/structuralSharing';
 import { createWorkflowActivityProjection } from '@/sync/engine/workflows/workflowActivityProjection';
 import { getWorkflowActivitySource } from '@/sync/engine/workflows/workflowActivitySource';
 import type { WorkflowActivityPageInput, WorkflowActivitySource } from './workflowActivityTypes';
@@ -32,7 +32,7 @@ function createFeed(lifetime: ServerAccountScopeLifetime, source: WorkflowActivi
     let close: (() => void) | null = null;
     let continuation: Promise<void> | null = null;
     const publish = (next: FeedState) => {
-        next = retainDeep(state, next);
+        next = retainShallow(state, next);
         if (next === state) return;
         state = next;
         for (const listener of listeners) listener();
@@ -93,7 +93,7 @@ function createFeed(lifetime: ServerAccountScopeLifetime, source: WorkflowActivi
                 const unsubscribeConnection = storage.subscribe((next, previous) => {
                     if (next.socketStatus !== previous.socketStatus && state.error === null)
                         publish({ ...state, status: connectionStatus() });
-                });
+                }, { socketStatus: true });
                 close = () => { release(); unsubscribeConnection(); };
                 publish({ ...state, status: connectionStatus(), listeningSince: source.listeningSince() });
             }

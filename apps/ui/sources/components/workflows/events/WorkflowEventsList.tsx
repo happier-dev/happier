@@ -196,20 +196,29 @@ const ScopedWorkflowEventsRows = React.memo(function ScopedWorkflowEventsRows(
   );
   const lifetime = useActiveServerAccountScopeLifetime();
   const serverId = props.scope?.serverId;
-  const [visibleSessions, setVisibleSessions] = React.useState<ReadonlyMap<string, number>>(() => new Map());
+  const visibleSessionCountsRef = React.useRef<Map<string, number>>(new Map());
+  const [visibleSessionIds, setVisibleSessionIds] = React.useState<readonly string[]>(() => []);
   const retainSession = React.useCallback((sessionId: string) => {
-    setVisibleSessions(current => new Map(current).set(sessionId, (current.get(sessionId) ?? 0) + 1));
-    return () => setVisibleSessions(current => {
-      const next = new Map(current);
-      const count = next.get(sessionId);
-      if (count === 1) next.delete(sessionId);
-      else if (count !== undefined) next.set(sessionId, count - 1);
-      return next;
-    });
+    const counts = visibleSessionCountsRef.current;
+    const prev = counts.get(sessionId) ?? 0;
+    counts.set(sessionId, prev + 1);
+    if (prev === 0) {
+      setVisibleSessionIds([...counts.keys()].sort());
+    }
+    return () => {
+      const current = counts.get(sessionId);
+      if (current === undefined) return;
+      if (current <= 1) {
+        counts.delete(sessionId);
+        setVisibleSessionIds([...counts.keys()].sort());
+      } else {
+        counts.set(sessionId, current - 1);
+      }
+    };
   }, []);
-  const sessionAddresses = React.useMemo(() => serverId
-    ? [...visibleSessions.keys()].sort().map(sessionId => ({ serverId, sessionId }))
-    : [], [serverId, visibleSessions]);
+  const sessionAddresses = React.useMemo(() => serverId && visibleSessionIds.length > 0
+    ? visibleSessionIds.map(sessionId => ({ serverId, sessionId }))
+    : [], [serverId, visibleSessionIds]);
   useSessionContentDemand(sessionAddresses, {
     tag: 'workflow-events-session-display',
     hydrate: 'unsettled',

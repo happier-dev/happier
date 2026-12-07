@@ -29,7 +29,7 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useMachinePresenceSummaries } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 
-import { useAccountWorkflowEditor } from './AccountTriggersSection';
+import { useAccountWorkflowEditor } from './useAccountWorkflowEditor';
 import { projectAccountTriggerRows, projectAlsoRunsHereRows, type AccountTriggerRow, type TriggerSubject } from './accountTriggerRows';
 import { useWorkflowTriggerSets } from './useWorkflowTriggerSets';
 import { useSessionWorkflowContext, type SessionWorkflowContextRead } from './useSessionWorkflowContext';

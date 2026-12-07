@@ -26,7 +26,7 @@ let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefi
 
 await loadSyncSingletonForTests();
 
-const definition = createWorkflowDefinitionFixture({ defaults: { engine: { role: 'portable_builder' } }, roles: [{
+const definition = createWorkflowDefinitionFixture({ defaults: { roleId: 'portable_builder' }, roles: [{
     roleId: 'portable_builder', name: 'Accepted builder', instructions: 'Build carefully', runsAs: { kind: 'session' },
 }] });
 
@@ -90,7 +90,7 @@ describe('workflow run role controls', () => {
     // F-JOURNEY-UI live: "Keep going until done" listed its review role as "Second opinion" while Work, Run and
     // Roles settings read "Independent check"; the role's display name has one owner.
     it('names the second_opinion role through the shared role display name, editable and frozen', async () => {
-        const reviewDefinition = createWorkflowDefinitionFixture({ defaults: { engine: { role: 'second_opinion' } }, roles: [{
+        const reviewDefinition = createWorkflowDefinitionFixture({ defaults: { roleId: 'second_opinion' }, roles: [{
             roleId: 'second_opinion', name: 'Second opinion', instructions: 'Check the work', runsAs: { kind: 'session' },
         }] });
         const editable = await renderScreen(<WorkflowRunRoles definition={reviewDefinition} roleIds={['second_opinion']}

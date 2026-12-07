@@ -97,8 +97,8 @@ describe('saved editor Start through the real front door and Account admission',
                 execution: { acpSessionModeId: 'default', connectedServices: { v: 2, bindingsByServiceId: {
                     'happier.agent.claude/claude-subscription': { source: 'connected', selection: 'profile', profileId: '00ae5eea-6286-48bc-b82a-30a5f8492864' },
                     'happier.agent.claude/anthropic': { source: 'native' },
-                } }, engine: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-                    modelSelection: { v: 1, ref: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'claude-haiku-4-5' }, updatedAt: 1791577000000 }, effort: 'low' } }, input: [], result: { kind: 'text' } }],
+                } }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+                    modelSelection: { v: 1, ref: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'claude-haiku-4-5' }, updatedAt: 1791577000000 }, sessionConfigOptionOverrides: { v: 1 as const, updatedAt: 0, overrides: { reasoning_effort: { value: 'low', updatedAt: 0 } } } }, input: [], result: { kind: 'text' } }],
         }) : savedWaitDefinition;
         const reviewedDefinition = { ...savedDefinition, blocks: [{ ...savedDefinition.blocks[0],
             document: { text: 'Reviewed unsaved prompt', references: [], attachments: [] } }] };

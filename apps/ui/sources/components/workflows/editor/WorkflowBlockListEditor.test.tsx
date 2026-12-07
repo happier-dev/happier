@@ -479,24 +479,49 @@ it('keeps the default run-when edge quiet and names only a non-default one in th
     expect(caption?.props.onPress).toBeUndefined();
 });
 
-it('edits run when in Step options and preserves an independent only-when condition', async () => {
+it('authors a step\'s own failure handling and retries in Step options, never a positional run-when edge', async () => {
     const harness = await loadHarness();
     const onlyWhen = { kind: 'exists' as const, value: { kind: 'literal' as const, value: true } };
     const agent = { kind: 'step' as const, id: 'work', document: { text: 'Work', references: [], attachments: [] }, input: [], result: { kind: 'text' as const } };
     const draft = buildDraft(harness, [agent, { ...agent, id: 'next', onlyWhen }]);
     let updated = draft;
     const options = await renderStepOptions(harness, { draft, blockId: 'next', onChange: (next) => { updated = next; } });
-    await options.pressByTestIdAsync('workflow-editor-inspector-run-when:failure');
-    expect(updated.blocks[1]).toMatchObject({ runWhen: 'failure', onlyWhen });
-    await options.unmount();
-    // Back to the default deletes the field rather than writing the default.
-    const reset = await renderStepOptions(harness, { draft: updated, blockId: 'next', onChange: (next) => { updated = next; } });
-    await reset.pressByTestIdAsync('workflow-editor-inspector-run-when:success');
+    // The retired positional rule is not offered for a step that follows another.
+    expect(options.findByTestId('workflow-editor-inspector-run-when:failure')).toBeNull();
+    await options.pressByTestIdAsync('workflow-editor-inspector-on-failure:continue');
+    expect(updated.blocks[1]).toMatchObject({ onFailure: { then: 'continue' }, onlyWhen });
     expect(updated.blocks[1]).not.toHaveProperty('runWhen');
+    await options.unmount();
+    // Back to the default (stop the run, no handler steps) deletes the field rather than writing the default.
+    const reset = await renderStepOptions(harness, { draft: updated, blockId: 'next', onChange: (next) => { updated = next; } });
+    await reset.pressByTestIdAsync('workflow-editor-inspector-on-failure:stop');
+    expect(updated.blocks[1]).not.toHaveProperty('onFailure');
     await reset.unmount();
-    // The first block has no previous step, so there is no edge to choose.
-    const first = await renderStepOptions(harness, { draft, blockId: 'work' });
-    expect(first.findByTestId('workflow-editor-inspector-run-when:failure')).toBeNull();
+    // More than one attempt is the explicit opt-in to repeat what the step did; clearing it removes the retry.
+    const retry = await renderStepOptions(harness, { draft: updated, blockId: 'next', onChange: (next) => { updated = next; } });
+    await act(async () => retry.changeTextByTestId('workflow-editor-inspector-retry', '3'));
+    expect(updated.blocks[1]).toMatchObject({ retry: { maxAttempts: 3, allowSideEffects: true } });
+    await retry.unmount();
+    const cleared = await renderStepOptions(harness, { draft: updated, blockId: 'next', onChange: (next) => { updated = next; } });
+    await act(async () => cleared.changeTextByTestId('workflow-editor-inspector-retry', ''));
+    expect(updated.blocks[1]).not.toHaveProperty('retry');
+    await cleared.unmount();
+});
+
+it('reads an older positional run-when in Step options and updates it through the canonical migration, not a segment', async () => {
+    const harness = await loadHarness();
+    const agent = { kind: 'step' as const, id: 'work', document: { text: 'Work', references: [], attachments: [] }, input: [], result: { kind: 'text' as const } };
+    const draft = buildDraft(harness, [agent, { ...agent, id: 'rescue', runWhen: 'failure' as const }]);
+    let updated = draft;
+    const options = await renderStepOptions(harness, { draft, blockId: 'rescue', onChange: (next) => { updated = next; } });
+    expect(options.findByTestId('workflow-editor-inspector-run-when:failure')).toBeNull();
+    expect(options.findByTestId('workflow-editor-inspector-legacy-run-when')).not.toBeNull();
+    await options.pressByTestIdAsync('workflow-editor-inspector-legacy-run-when-update');
+    // The rescue becomes the previous step's own failure handler: one ordered list, no positional field left.
+    expect(JSON.stringify(updated)).not.toContain('runWhen');
+    expect(updated.blocks).toHaveLength(1);
+    expect(updated.blocks[0]).toMatchObject({ id: 'work', onFailure: { steps: [expect.objectContaining({ id: 'rescue' })] } });
+    await options.unmount();
 });
 
 it('reads a step\'s compound Only when line as one sentence with its values as tokens, not as raw arms', async () => {

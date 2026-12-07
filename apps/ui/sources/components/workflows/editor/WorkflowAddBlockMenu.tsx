@@ -52,9 +52,10 @@ export function WorkflowAddBlockMenu(props: Readonly<{
      * `row`: the end-of-list "+ Add". `inserter`: the gap between two blocks —
      * a hairline with a centred (+), revealed on hover or keyboard focus, and
      * shown on touch while a block in this list is selected (`revealed`). Both
-     * open the same menu at the exact insertion position the caller binds.
+     * open the same menu at the exact insertion position the caller binds. `connection`: the canvas's
+     * (+) on a line between two cards, always shown while authoring.
      */
-    variant?: 'row' | 'inserter';
+    variant?: 'row' | 'inserter' | 'connection';
     revealed?: boolean;
     /** `row` only: the host's own bar holds Add (a phone), so this row offers only Start from an example. */
     examplesOnly?: boolean;
@@ -91,6 +92,38 @@ export function WorkflowAddBlockMenu(props: Readonly<{
                     />
                 ) : null}
             </>
+        );
+    }
+
+    if (props.variant === 'connection') {
+        return (
+            <View ref={anchorRef} collapsable={false}>
+                <HappierPressable
+                    testID={props.testID}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('workflows.editor.addAccessibility')}
+                    accessibilityHint={props.scopeLabel}
+                    onPress={() => setOpen((value) => !value)}
+                    expanded={open}
+                    hasPopup="menu"
+                    style={(state) => [workflowEditorStyles.connectionAdd,
+                        open || state.hovered ? workflowEditorStyles.connectionTarget : null,
+                        state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
+                        focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}
+                >
+                    <Icon name="plus" size={ICON_SIZE.xxs} color={theme.colors.text.secondary} />
+                </HappierPressable>
+                {open ? (
+                    <WorkflowAddBlockMenuPopover
+                        composerScope={props.composerScope}
+                        anchorRef={anchorRef}
+                        onAdd={props.onAdd}
+                        onClose={close}
+                        {...(props.currentWorkflowRef === undefined ? {} : { currentWorkflowRef: props.currentWorkflowRef })}
+                        {...(props.testID === undefined ? {} : { testID: props.testID })}
+                    />
+                ) : null}
+            </View>
         );
     }
 

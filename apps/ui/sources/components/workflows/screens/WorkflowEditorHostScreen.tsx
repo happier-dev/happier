@@ -18,6 +18,9 @@ import { Modal } from '@/modal';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useActiveMachineFacts, useSetting } from '@/sync/domains/state/storage';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
@@ -85,6 +88,7 @@ import { resolveWorkflowStarter } from '@/sync/domains/workflows/resolveWorkflow
 import { EMPTY_WORKFLOW_ANNOUNCEMENT_STATE, selectWorkflowAnnouncement } from '../accessibility/workflowAnnouncementSelection';
 import { formatWorkflowAnnouncement } from '../accessibility/useWorkflowAnnouncements';
 import { useWorkflowRunNowController } from '../run/useWorkflowRunNowController';
+import { WorkflowStartRefusal } from '../run/WorkflowStartRefusal';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import {
     resolveAdmittedWorkflowExecutionTarget,
@@ -96,6 +100,7 @@ import { resolveContextualWorkflowProjectTarget, resolveWorkflowProjectTargetOnM
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { enrollWorkflowNativeTriggers } from '../triggers/prepareWorkflowNativeTrigger';
 import { readWorkflowReviewedRunSeed } from '@/sync/domains/workflows/workflowReviewedRunSeed';
+import { readWorkflowDebugRunSeed, type WorkflowDebugOccurrence, type WorkflowDebugRunSeed } from '@/sync/domains/workflows/workflowDebugRunSeed';
 import { deriveWorkflowPlanRunId, readWorkflowPlanResult, startWorkflowPlanReview } from '@/sync/domains/workflows/workflowPlanReview';
 import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
@@ -144,7 +149,7 @@ import { useWorkflowAgentAuthoring, workflowSideChatRecord } from '../authoring/
 import { useSideChat, useSideChatRecordSession } from '@/components/sessions/sideChat/SideChatProvider';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
 import { useWorkflowAgentRevision } from '../authoring/useWorkflowAgentRevision';
-import { useWorkflowTestRunPresentation } from '../editor/useWorkflowTestRunPresentation';
+import type { WorkflowTestStepRequest } from '../editor/stepIo/WorkflowStepIoOverlay';
 import { buildWorkflowAgentAuthoringSeed } from '@/sync/domains/workflows/workflowAgentAuthoringSeed';
 import { glassSurfaceBackgroundColor } from '@/components/ui/glass/glassSurfacePaint';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
@@ -159,6 +164,11 @@ const styles = StyleSheet.create((theme) => ({
     root: {
         flex: 1,
         backgroundColor: glassSurfaceBackgroundColor(theme.colors.surface.base, 'content', true),
+    },
+    // "Debug in editor": why Re-run from here waits, in the row's quiet caption voice.
+    debugSaveFirst: {
+        ...Typography.variant('label', 'regular'),
+        color: theme.colors.text.secondary,
     },
 }));
 
@@ -230,6 +240,8 @@ export type WorkflowEditorSource =
         intent?: WorkflowSavedEntryIntent;
         agentRevision?: WorkflowAgentRevision;
         agentRevisionSeedId?: string;
+        /** Opaque handle to a failed Run's step opened with "Debug in editor" (`workflowDebugRunSeed`). */
+        debugRunSeedId?: string;
     }>;
 
 type SavedRevision = Readonly<{ definitionId: string; revision: WorkflowArtifactRevisionV1 }>;
@@ -427,6 +439,21 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     // only the seed for this logical source; the committed editor consumes it.
     const reviewedRunSeedState = useWorkflowEditorDraftSeed(reviewedRunSeedId, readWorkflowReviewedRunSeed, props.accountLifetime);
     const reviewedRunSeed = reviewedRunSeedState.seed;
+    // "Debug in editor": a failed Run's step, only ever for the saved workflow that Run came from.
+    const debugRunSeedState = useWorkflowEditorDraftSeed(props.source.kind === 'saved' ? props.source.debugRunSeedId ?? null : null,
+        readWorkflowDebugRunSeed, props.accountLifetime);
+    const debugRunSeed = props.source.kind === 'saved' && debugRunSeedState.seed?.definitionId === props.source.definitionId
+        ? debugRunSeedState.seed : null;
+    const [selectedDebugOccurrence, setSelectedDebugOccurrence] = React.useState<Readonly<{
+        seed: WorkflowDebugRunSeed;
+        occurrence: WorkflowDebugOccurrence;
+    }> | null>(null);
+    const debugOccurrence = selectedDebugOccurrence !== null && selectedDebugOccurrence.seed === debugRunSeed
+        ? selectedDebugOccurrence.occurrence : debugRunSeed;
+    const debugRun = React.useMemo(() => debugRunSeed === null || debugOccurrence === null ? null
+        : { runId: debugRunSeed.sourceRunId, fromOccurrencePath: debugOccurrence.fromOccurrencePath,
+            sourceAttemptId: debugOccurrence.sourceAttemptId }, [debugOccurrence, debugRunSeed]);
+    const rerunFromHere = useWorkflowRunNowController(accountLifetime, debugRunSeed === null ? undefined : `rerun:${debugRunSeed.sourceRunId}`);
 
     /**
      * A private seed belongs to the exact server and Account that opened it.
@@ -525,6 +552,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const [testSource, setTestSource] = React.useState<Awaited<ReturnType<typeof getWorkflowDefinition>> | null>(null);
     const [testSourcePending, setTestSourcePending] = React.useState(false);
     const [testRun, setTestRun] = React.useState<Readonly<{ runId: string; definition: Awaited<ReturnType<typeof getWorkflowDefinition>>['definition'] }> | null>(null);
+    /** The Step I/O overlay's Test step under review: the draft runs from that occurrence, pins as mock outputs. */
+    const [testStep, setTestStep] = React.useState<WorkflowTestStepRequest | null>(null);
     const [definitionAccess, setDefinitionAccess] = React.useState<ArtifactCallerAccessV1 | null>(null);
     const accessResolved = (props.source.kind === 'new' && saved === null) || definitionAccess !== null;
     const canEditDefinition = accessResolved && definitionAccess !== 'view';
@@ -988,8 +1017,12 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const source = retained?.input.source ?? (normalizedDefinition === undefined ? null : testSource === null ? {
             kind: 'inline' as const,
             ...(saved?.definitionId ? { sourceArtifactId: saved.definitionId } : {}),
-            ...(visibleTeamId === undefined ? {} : { visibleTeamId }),
+            // A test step runs this person's private draft: it is never a Team's (the start schema refuses both).
+            ...(visibleTeamId === undefined || testStep !== null ? {} : { visibleTeamId }),
             definition: { ...normalizedDefinition, inputs: [...normalizedDefinition.inputs], blocks: [...normalizedDefinition.blocks] },
+            ...(testStep === null ? {} : { testStep: { fromOccurrencePath: testStep.fromOccurrencePath,
+                ...(testStep.seed === undefined ? {} : { seed: testStep.seed }),
+                ...(testStep.mockOutputs.length === 0 ? {} : { mockOutputs: [...testStep.mockOutputs] }) } }),
         } : { kind: 'saved' as const, definitionId: testSource.definitionId, revision: testSource.revision,
             ...(visibleTeamId === undefined ? {} : { visibleTeamId }) });
         if (source === null) return;
@@ -1089,8 +1122,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         pendingRunIdRef.current = null;
         setInputSheetOpen(false);
         const testedDefinition = retained !== null
-            ? retained.input.source.kind === 'saved' ? retained.reviewedDefinition : undefined
-            : testSource?.definition;
+            ? retained.input.source.kind === 'saved' ? retained.reviewedDefinition
+                : retained.input.source.kind === 'inline' && retained.input.source.testStep !== undefined ? normalizedDefinition : undefined
+            : testSource?.definition ?? (testStep !== null ? normalizedDefinition : undefined);
+        // A tested step's results read in place, in its Step I/O Output, never on a Run page.
+        if (testStep !== null) setTestStep(null);
         if (testedDefinition !== undefined) {
             setTestRun({ runId: admitted.run.id, definition: testedDefinition });
             return;
@@ -1101,7 +1137,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const openRun = () => router.pushRetainingCurrent(createWorkflowRunRoute(admitted.run.id, lifetime.scope.serverId) as never);
         if (focusReturn) focusReturn.navigate(openRun);
         else openRun();
-    }, [accountLifetime, captureSourceGeneration, draftStore, executionTarget, pendingRunId, projectTarget, router, runAsTargets, runNow, planReview, reviewedRunSeed, ownedPlanOriginId, reportBack, saved?.definitionId, setProjectTarget, testSource]);
+    }, [accountLifetime, captureSourceGeneration, draftStore, executionTarget, pendingRunId, projectTarget, router, runAsTargets, runNow, planReview, reviewedRunSeed, ownedPlanOriginId, reportBack, saved?.definitionId, setProjectTarget, testSource, testStep]);
 
     const handleRunNow = React.useCallback(() => {
         if (draftStore.get() === null || testSourcePending || runNow.isPending(pendingRunId ?? '')) return;
@@ -1117,8 +1153,22 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             setProjectTarget({ ...projectTarget, directory: reviewInputSeed.directory });
         }
         setTestSource(null);
+        setTestStep(null);
         setInputSheetOpen(true);
     }, [draftStore, navigateWithFocusReturn, pendingRunId, projectTarget, reviewInputSeed.directory, runNow, setProjectTarget, testSourcePending]);
+
+    // Test step (Plan D `OD-D1`): the same reviewed start as Run now, for the draft from one occurrence, with this
+    // device's pins as that request's mock outputs.
+    const handleTestStep = React.useCallback((request: WorkflowTestStepRequest) => {
+        if (draftStore.get() === null || testSourcePending || runNow.isPending(pendingRunId ?? '')) return;
+        if (runNow.hasUnsettledAdmission(pendingRunId ?? '')) {
+            setInputSheetOpen(true);
+            return;
+        }
+        setTestSource(null);
+        setTestStep(request);
+        setInputSheetOpen(true);
+    }, [draftStore, pendingRunId, runNow, testSourcePending]);
 
     const handleTestRun = React.useCallback(() => {
         if (saved === null || testSourcePending || runNow.isPending(pendingRunId ?? '')) return;
@@ -1129,6 +1179,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const lifetime = accountLifetime;
         if (lifetime === null) return;
         const sourceIsCurrent = captureSourceGeneration();
+        setTestStep(null);
         setTestSourcePending(true);
         void getWorkflowDefinition({ definitionId: saved.definitionId, accountLifetime }).then((result) => {
             if (!lifetime.isCurrent() || !sourceIsCurrent()) return;
@@ -1307,7 +1358,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const runComposer = useWorkflowRunComposerModal({ open: inputSheetOpen, props: inputModalProps,
         anchorRef: testSource === null && !retainedTest ? runNowAnchorRef : testRunAnchorRef,
         ...(testSource === null && !retainedTest ? { placementRef: runNowPlacementRef } : {}) });
-    const testRunPresentation = useWorkflowTestRunPresentation({ runId: testRun?.runId ?? null, definition: testRun?.definition ?? null, editable: canEditDefinition });
+    const documentPresentation = React.useMemo(() => ({ editable: canEditDefinition }), [canEditDefinition]);
 
     const handleSave = React.useCallback(async (caller?: WorkflowActionCallerContext, asCopy = false, operation?: WorkflowActionOperation): Promise<WorkflowDraftMutationResultV1 | ActionApprovalRequestCreatedResult> => {
         const snapshot = snapshotRef.current;
@@ -1930,6 +1981,48 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         return { kind: 'saved', savedAtMs, ...(savedByAgent ? { byAgent: true } : {}), ...(discarded ? { discarded: true } : {}) };
     }, [cancelAutomationCheck, discardUndoLabel, draftIsEmpty, routeDraftDirty, saveFailure, savePending, saved, savedAtMs, savedByAgent]);
 
+    /**
+     * "Re-run from here" (Plan D `UD4`): a new Run of this saved revision that reuses the debugged Run's results
+     * before the failed step and runs from it. The Run admission owner checks source read and destination use;
+     * this asks for exactly one cut, from the saved bytes, so unsaved edits are saved first.
+     */
+    const rerunDebuggedStep = React.useCallback(async () => {
+        const draft = draftStore.get();
+        const lifetime = accountLifetime;
+        if (debugRunSeed === null || debugRun === null || saved === null || routeDraftDirty || draft === null || lifetime === null) return;
+        const definition = validateWorkflowEditorDraft(draft).normalizedDefinition;
+        if (definition === undefined || rerunFromHere.isPending(rerunFromHere.pendingRunId ?? '')) return;
+        const sourceIsCurrent = captureSourceGeneration();
+        const isCurrent = () => lifetime.isCurrent() && sourceIsCurrent();
+        let admitted: Awaited<ReturnType<typeof rerunFromHere.runNow>>;
+        try {
+            admitted = await rerunFromHere.runNow({
+                runId: rerunFromHere.pendingRunId ?? randomUUID(),
+                executionTarget: debugRunSeed.executionTarget,
+                project: debugRunSeed.project,
+                inputs: debugRunSeed.inputs,
+                source: { kind: 'inline', sourceArtifactId: saved.definitionId,
+                    definition: { ...definition, inputs: [...definition.inputs], blocks: [...definition.blocks] },
+                    replay: { runId: debugRun.runId, intent: 'from_occurrence',
+                        fromOccurrencePath: debugRun.fromOccurrencePath, sourceAttemptId: debugRun.sourceAttemptId,
+                        targetRevision: saved.revision } },
+                isInvocationCurrent: isCurrent,
+                refusal: 'inline',
+            });
+        } catch (cause) {
+            if (isCurrent()) Modal.alert(t('common.error'), formatWorkflowProblemMessage(cause));
+            return;
+        }
+        if (admitted === null || !isCurrent()) return;
+        router.pushRetainingCurrent(createWorkflowRunRoute(admitted.run.id, lifetime.scope.serverId) as never);
+    }, [accountLifetime, captureSourceGeneration, debugRun, debugRunSeed, draftStore, rerunFromHere, routeDraftDirty, router, saved]);
+    const rerunPending = rerunFromHere.isPending(rerunFromHere.pendingRunId ?? '');
+    const selectDebugOccurrence = (occurrence: WorkflowDebugOccurrence) => {
+        if (debugRunSeed === null || rerunFromHere.hasUnsettledAdmission(rerunFromHere.pendingRunId ?? '')) return;
+        setSelectedDebugOccurrence({ seed: debugRunSeed, occurrence });
+        rerunFromHere.clearRefusal();
+    };
+
     const requestPageSave = React.useCallback(async (): Promise<boolean> => {
         editorCommandsRef.current?.save();
         return false;
@@ -2537,8 +2630,39 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 draftStore={bodyDraftStore}
                 onBack={draftNavigation.requestBack}
                 focusNameOnMount={newCatalogSource !== null && (catalogSeed !== undefined || newCatalogSource.exampleKey !== undefined)}
-                documentPresentation={testRunPresentation}
+                documentPresentation={documentPresentation}
                 {...(!canEditDefinition || saved === null || !detailsPaneAvailable ? {} : { onEditWithAgent: editWithAgent })}
+                debugRun={debugRun}
+                {...(debugRunSeed === null ? {} : {
+                    onSelectDebugOccurrence: selectDebugOccurrence,
+                    reviewNotice: (
+                        <View testID="workflow-editor-debug-run-notice">
+                            <ItemGroup title={t('workflows.run.debugRun.title')}>
+                                <Item
+                                    title={t('workflows.run.debugRun.failedAt', { step: debugRunSeed.stepLabel })}
+                                    subtitle={t('workflows.run.debugRun.reuseNote')}
+                                    subtitleLines={0}
+                                    showChevron={false}
+                                    rightElement={routeDraftDirty || saved === null ? (
+                                        <Text testID="workflow-editor-debug-save-first" style={styles.debugSaveFirst}>
+                                            {t('workflows.run.debugRun.saveFirst')}
+                                        </Text>
+                                    ) : (
+                                        <RoundButton testID="workflow-editor-debug-rerun" size="small"
+                                            title={t('workflows.run.debugRun.rerunFromHere')}
+                                            loading={rerunPending} disabled={rerunPending}
+                                            onPress={() => { void rerunDebuggedStep(); }} />
+                                    )}
+                                />
+                            </ItemGroup>
+                            <WorkflowStartRefusal refusal={rerunFromHere.refusal} testID="workflow-editor-debug-refusal" />
+                        </View>
+                    ),
+                    onBackToRun: () => {
+                        if (!debugRunSeedState.lifetime?.isCurrent()) return;
+                        router.push(createWorkflowRunRoute(debugRunSeed.sourceRunId, debugRunSeedState.lifetime.scope.serverId) as never);
+                    },
+                })}
                 {...(reviewedRunSeed === null ? {} : {
                     reviewNotice: (
                         <ItemGroup>
@@ -2622,6 +2746,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 }}
                 onRunNow={handleRunNow}
                 {...(saved === null ? {} : { onTestRun: handleTestRun, testRunPending: testSourcePending })}
+                testRunId={testRun?.runId ?? null}
+                testRunDefinition={testRun?.definition ?? null}
+                onTestStep={handleTestStep}
+                testStepPending={testSourcePending || runNow.isPending(pendingRunId ?? '')}
                 runNowAnchorRef={runNowAnchorRef}
                 runNowPlacementRef={runNowPlacementRef}
                 testRunAnchorRef={testRunAnchorRef}

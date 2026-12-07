@@ -33,7 +33,7 @@ import type { WorkflowRunAcceptedContextV1 } from '@happier-dev/protocol/workflo
 import { createWorkflowRunUsageAccumulatorV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ClipboardWriteResultSchema } from '@happier-dev/protocol/actions/clipboardActionFamily';
-import { WorkflowResultContractSchema } from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowResultContractSchema, workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { parseWorkflowDefinitionRefV1, resolveBuiltinWorkflowDefinitionV1, prepareWorkflowRunStartV1 } from '@happier-dev/protocol/workflows';
 import { readWorkflowPlanResult } from '@/sync/domains/workflows/workflowPlanReview';
 import { canStartWorkflowAnotherRound, canStartWorkflowRunAgain } from '@/components/workflows/presentation/workflowLifecyclePresentation';
@@ -101,6 +101,7 @@ import {
     buildWorkflowReviewedRunSeed,
     storeWorkflowReviewedRunSeed,
 } from '@/sync/domains/workflows/workflowReviewedRunSeed';
+import { storeWorkflowDebugRunSeed } from '@/sync/domains/workflows/workflowDebugRunSeed';
 import { useWorkflowCompletionMoment } from '../run/useWorkflowCompletionMoment';
 import { useWorkflowAnnouncements } from '../accessibility/useWorkflowAnnouncements';
 import type { WorkflowAnnouncementTerminalKind } from '../accessibility/workflowAnnouncementSelection';
@@ -1209,7 +1210,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
     }), [allInvocations, visibleAcceptedContext?.frozenChildren, visibleDefinition, visibleResult]);
     // The Review this Run produced and whether it is the Run's result (a Hunt): the page shows that Review in place.
     const resultReview = useWorkflowRunResultReview({ runId, scope: activeAccountScope,
-        result: visibleResult, finalOutputInvocationId: visibleFinalOutputInvocationId, enabled: activelyViewed && mayProduceReview });
+        result: visibleResult, enabled: activelyViewed && mayProduceReview });
     const visibleFirstFailedInvocation = selectWorkflowRunFirstFailedInvocation(visibleInvocations);
     const visibleUsageLabel = contentBelongsToActiveScope ? usageLabel : null;
     const visibleProgressByInvocationId = contentBelongsToActiveScope
@@ -2103,6 +2104,31 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
         void admitRunAgain(undefined, 'another_round');
     }, [admitRunAgain, anotherRoundStart]);
 
+    // The failed occurrence is the cut; Run admission owns access to the saved destination.
+    const canDebugInEditor = summary !== null && summary.sourceArtifactId !== null
+        && isTerminalWorkflowRunState(summary.state) && visibleAcceptedContext !== null && visibleDefinition !== null
+        && selectedProgress !== null && selectedProgress !== undefined && selectedInvocationId !== null;
+    const debugInEditor = React.useCallback(() => {
+        if (summary?.sourceArtifactId == null || !visibleAcceptedContext || !visibleDefinition || !selectedProgress
+            || selectedInvocationId === null || !accountLifetime?.isCurrent() || !isContentIdentityCurrent(contentIdentity)) return;
+        const prepared = prepareWorkflowRunStartV1({ definition: visibleDefinition, acceptedContext: visibleAcceptedContext });
+        const block = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(visibleDefinition))
+            .find((candidate) => candidate.id === selectedProgress.invocationPath.blockId);
+        router.push({ pathname: '/workflows/[id]', params: {
+            id: summary.sourceArtifactId,
+            debugRunSeedId: storeWorkflowDebugRunSeed({
+                sourceRunId: summary.id, definitionId: summary.sourceArtifactId,
+                fromOccurrencePath: selectedProgress.invocationPath, sourceAttemptId: selectedInvocationId,
+                stepLabel: block ? workflowBlockReferenceLabel(block) : selectedProgress.invocationPath.blockId,
+                inputs: prepared.inputs ?? {},
+                project: projectAcceptedWorkflowRunTarget(visibleAcceptedContext.workspaceTarget.project),
+                executionTarget: visibleAcceptedContext.executionTarget,
+            }, exactServerId ? accountLifetime : undefined),
+            ...(exactServerId ? { serverId: exactServerId } : {}),
+        } } as never);
+    }, [accountLifetime, contentIdentity, exactServerId, isContentIdentityCurrent, router, selectedInvocationId, selectedProgress,
+        summary, visibleAcceptedContext, visibleDefinition]);
+
     const requestRunWithAnotherAgent = React.useCallback(() => {
         if (runNow.hasUnsettledAdmission(runNow.pendingRunId ?? '')) {
             setRunAgainInputOpen(true);
@@ -2586,6 +2612,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                     ? () => { void requestRunAgain(); }
                     : undefined}
                 runAgainAnchorRef={runAgainAnchorRef}
+                onDebugInEditor={canDebugInEditor ? debugInEditor : undefined}
                 // A failure only a Machine setting can fix leads to that Machine's page for it: admin access lives on
                 // Security, a setup the Machine can't support on Setup.
                 onOpenMachineRemedy={activeAccountScope === null ? undefined : (remedy) => router.push(machinePageHref({

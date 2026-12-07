@@ -48,6 +48,22 @@ function byTestId(root: Element, testID: string): HTMLElement | null {
 const ATTENTION = SURFACE_THEME_FIXTURE.colors.attention;
 
 describe('Work primitives for plugin authors', () => {
+  it('shows a comparison status without making the compared nodes editable', () => {
+    const map = buildHappierWorkMap({ relationships: 'authored', nodes: [{
+      nodeId: 'amend', label: 'Amend the checklist', parentNodeId: null,
+    }] });
+    const mounted = mountThroughReactNativeWeb(inSurface(
+      <HappierWorkMapView map={map} mode="compare" selectedNodeId={null} testIDPrefix="compare"
+        accessibilityLabelForNode={(node) => node.label}
+        nodeStatus={new Map([['amend', { label: 'Changed', tone: 'attention' }]])} />,
+    ));
+    try {
+      expect(mounted.container.textContent).toContain('Changed');
+      expect(mounted.container.querySelector('[aria-label="Amend the checklist, Changed"]')).not.toBeNull();
+      expect(mounted.container.querySelector('[role="button"]')).toBeNull();
+    } finally { mounted.unmount(); }
+  });
+
   it('separates page-section event groups without adding row dividers', () => {
     const mounted = mountThroughReactNativeWeb(
       inSurface(

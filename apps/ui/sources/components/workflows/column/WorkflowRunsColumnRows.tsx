@@ -144,7 +144,7 @@ export const WorkflowRunsColumnRows = React.memo(
                       time={time}
                       display={rowDisplay}
                       testID={`${props.testIDPrefix}:row:${row.key}`}
-                      onOpen={() => router.push(row.route as never)}
+                      router={router}
                     />
                   </CollectionRowSelectionWindow>
                 </CollectionRowOrder>
@@ -165,10 +165,11 @@ const WorkflowRunColumnRow = React.memo(function WorkflowRunColumnRow(
     time: Intl.DateTimeFormat;
     display: RunRowDisplay;
     testID: string;
-    onOpen: () => void;
+    router: ReturnType<typeof useRouter>;
   }>,
 ) {
-  const { row } = props;
+  const { row, router } = props;
+  const onOpen = React.useCallback(() => router.push(row.route as never), [router, row.route]);
   const { status } = row;
   const queued = status?.state === 'queued' ? describeWorkflowRunState('queued') : null;
   const mark = queued !== null ? (
@@ -220,7 +221,7 @@ const WorkflowRunColumnRow = React.memo(function WorkflowRunColumnRow(
       // spoken with the name, so the time stays whole and the name keeps the row's width (round 16 SHOULD 1).
       accessibilityLabel={[row.title, row.setUpBy, queued?.label ?? stateWord, lineThree].filter(Boolean).join(', ')}
       selected={props.selected}
-      onPress={props.onOpen}
+      onPress={onOpen}
     />
   );
 });

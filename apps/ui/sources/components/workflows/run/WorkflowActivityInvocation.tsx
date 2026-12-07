@@ -39,31 +39,157 @@ export type WorkflowActivityInvocationPresentation = Readonly<{
 type Present = (value: WorkflowActivityInvocationPresentation) => React.ReactElement;
 
 const subscribeInactive = () => () => {};
-const selectSelf = (fact: WorkflowRunInvocationFact | undefined) => fact;
-const selectParentRecordId = (fact: WorkflowRunInvocationFact | undefined) => fact?.parentRecordId;
+const EMPTY_ADDRESSES: readonly Readonly<{ sessionId: string; serverId: string | undefined }>[] = Object.freeze([]);
 
-/** The store already publishes immutable per-id facts; parked rows withdraw only their subscription. */
-function useInvocationValue<Value>(runId: string, invocationId: string, scope: ServerAccountScope | null, select: (fact: WorkflowRunInvocationFact | undefined) => Value) {
+type AncestorState = Readonly<{
+    id: string;
+    rawFact: WorkflowRunInvocationFact | undefined;
+    parentId: string | null | undefined;
+    blockId: unknown;
+    scopeKey: unknown;
+    ownsFrame: unknown;
+    selectedBranch: unknown;
+    labelScope: string | undefined;
+    label: string | undefined;
+}>;
+
+type RowSnapshotCache = Readonly<{
+    key: string;
+    invocationId: string;
+    fallbackInvocation: WorkflowRunInvocationIndexV1;
+    project: WorkflowActivityPresentation['project'];
+    selfRawFact: WorkflowRunInvocationFact | undefined;
+    labelScopes: readonly string[] | null;
+    ancestors: readonly AncestorState[];
+    facts: readonly WorkflowRunInvocationFact[];
+}>;
+
+function readAncestorState(
+    id: string,
+    rawFact: WorkflowRunInvocationFact | undefined,
+    project: WorkflowActivityPresentation['project'],
+    labelScopes: readonly string[] | null,
+): AncestorState {
+    const needStructure = labelScopes === null;
+    let labelScope: string | undefined;
+    let label: string | undefined;
+    if (rawFact !== undefined && labelScopes?.length !== 0) {
+        const frameLabel = project.itemFrameLabel(rawFact, rawFact.opened);
+        if (frameLabel && (labelScopes === null || labelScopes.includes(frameLabel.scopeKey))) {
+            labelScope = frameLabel.scopeKey;
+            label = frameLabel.label;
+        }
+    }
+    return {
+        id,
+        rawFact,
+        parentId: rawFact?.parentRecordId,
+        blockId: needStructure ? project.ancestorStructureInput(rawFact, 'blockId') : undefined,
+        scopeKey: needStructure ? project.ancestorStructureInput(rawFact, 'scopeKey') : undefined,
+        ownsFrame: needStructure ? project.ancestorStructureInput(rawFact, 'ownsFrame') : undefined,
+        selectedBranch: needStructure ? project.ancestorStructureInput(rawFact, 'selectedBranch') : undefined,
+        labelScope,
+        label,
+    };
+}
+
+function ancestorStatesMatch(left: readonly AncestorState[], right: readonly AncestorState[]): boolean {
+    if (left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i += 1) {
+        const a = left[i]!;
+        const b = right[i]!;
+        if (
+            a.id !== b.id
+            || !Object.is(a.parentId, b.parentId)
+            || !Object.is(a.blockId, b.blockId)
+            || !Object.is(a.scopeKey, b.scopeKey)
+            || !Object.is(a.ownsFrame, b.ownsFrame)
+            || !Object.is(a.selectedBranch, b.selectedBranch)
+            || !Object.is(a.labelScope, b.labelScope)
+            || !Object.is(a.label, b.label)
+        ) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * Subscribe once per mounted row to its own fact and only the consumed ancestor
+ * structure/item-label scalars, avoiding 1 + 7*depth root store listeners.
+ */
+function useRowInvocationFacts(
+    invocation: WorkflowRunInvocationIndexV1,
+    scope: ServerAccountScope | null,
+    project: WorkflowActivityPresentation['project'],
+): readonly WorkflowRunInvocationFact[] {
     const presented = useLayoutPresentationActive();
     const store = getStorage();
-    const key = workflowRunStoreKey(runId, scope);
-    const cacheRef = React.useRef<Readonly<{
-        key: string;
-        invocationId: string;
-        fact: WorkflowRunInvocationFact | undefined;
-        select: (fact: WorkflowRunInvocationFact | undefined) => Value;
-        value: Value;
-    }> | null>(null);
+    const key = workflowRunStoreKey(invocation.runId, scope);
+    const cacheRef = React.useRef<RowSnapshotCache | null>(null);
     const read = () => {
-        const fact = store.getState().workflowRunInvocationsByRunId[key]?.factsById[invocationId];
+        const factsById = store.getState().workflowRunInvocationsByRunId[key]?.factsById;
+        const selfRawFact = factsById?.[invocation.id];
         const cached = cacheRef.current;
-        if (cached !== null && cached.key === key && cached.invocationId === invocationId
-            && cached.fact === fact && cached.select === select) {
-            return cached.value;
+        const sameContext = cached !== null
+            && cached.key === key
+            && cached.invocationId === invocation.id
+            && cached.fallbackInvocation === invocation
+            && cached.project === project
+            && cached.selfRawFact === selfRawFact;
+        if (sameContext) {
+            let allRawIdentical = true;
+            for (let i = 0; i < cached.ancestors.length; i += 1) {
+                const anc = cached.ancestors[i]!;
+                if (factsById?.[anc.id] !== anc.rawFact) {
+                    allRawIdentical = false;
+                    break;
+                }
+            }
+            if (allRawIdentical) return cached.facts;
         }
-        const value = select(fact);
-        cacheRef.current = { key, invocationId, fact, select, value };
-        return value;
+
+        const selfFact: WorkflowRunInvocationFact = selfRawFact ?? invocation;
+        const labelScopes = sameContext ? cached.labelScopes : project.ancestorLabelScopes(selfRawFact?.opened);
+        const ancestors: AncestorState[] = [];
+        const seen = new Set<string>([selfFact.id]);
+        let nextParentId = selfFact.parentRecordId;
+        while (nextParentId !== null && !seen.has(nextParentId)) {
+            seen.add(nextParentId);
+            const rawFact = factsById?.[nextParentId];
+            const state = readAncestorState(nextParentId, rawFact, project, labelScopes);
+            ancestors.push(state);
+            nextParentId = state.parentId ?? null;
+        }
+
+        if (sameContext && ancestorStatesMatch(cached.ancestors, ancestors)) {
+            cacheRef.current = { ...cached, ancestors };
+            return cached.facts;
+        }
+
+        const facts: WorkflowRunInvocationFact[] = [];
+        for (let i = ancestors.length - 1; i >= 0; i -= 1) {
+            const anc = ancestors[i]!;
+            if (anc.rawFact === undefined) continue;
+            let fact = anc.rawFact;
+            if (labelScopes !== null && (anc.labelScope === undefined || anc.label === undefined)) {
+                const { opened: _opened, ...index } = fact;
+                fact = index;
+            }
+            facts.push(fact);
+        }
+        facts.push(selfFact);
+        cacheRef.current = {
+            key,
+            invocationId: invocation.id,
+            fallbackInvocation: invocation,
+            project,
+            selfRawFact,
+            labelScopes,
+            ancestors,
+            facts,
+        };
+        return facts;
     };
     return React.useSyncExternalStore(presented ? store.subscribe : subscribeInactive, read, read);
 }
@@ -77,21 +203,33 @@ function InvocationPresentation(props: Readonly<{
     const { facts, presentation } = props;
     const presented = useLayoutPresentationActive();
     const invocation = facts[facts.length - 1]!;
-    const evidence = new Map(facts.flatMap(fact => fact.opened ? [[fact.id, fact.opened] as const] : []));
-    const progress = new Map([...evidence].map(([id, opened]) => [id, opened.progress]));
-    const sessionIds = new Set<string>();
-    const inputs = { invocations: facts, progressByInvocationId: progress, invocationEvidenceById: evidence };
-    const unnamed = presentation.project({ ...inputs, sessionDisplayLabelsById: {
-        get(id) { sessionIds.add(id); return undefined; },
-    } });
-    const addresses = [...sessionIds].map(sessionId => ({ sessionId, serverId: presentation.scope?.serverId }));
-    const titles = useSessionDisplayTitles(presented ? addresses : []);
+    const baseProjection = React.useMemo(() => {
+        const evidence = new Map(facts.flatMap(fact => fact.opened ? [[fact.id, fact.opened] as const] : []));
+        const progress = new Map([...evidence].map(([id, opened]) => [id, opened.progress]));
+        const sessionIds = new Set<string>();
+        const inputs = { invocations: facts, progressByInvocationId: progress, invocationEvidenceById: evidence };
+        const unnamed = presentation.project({ ...inputs, sessionDisplayLabelsById: {
+            get(id) { sessionIds.add(id); return undefined; },
+        } });
+        const addresses = sessionIds.size === 0
+            ? EMPTY_ADDRESSES
+            : [...sessionIds].map(sessionId => ({ sessionId, serverId: presentation.scope?.serverId }));
+        return { progress, inputs, unnamed, addresses };
+    }, [facts, presentation.project, presentation.scope?.serverId]);
+
+    const { progress, inputs, unnamed, addresses } = baseProjection;
+    const activeAddresses = presented ? addresses : EMPTY_ADDRESSES;
+    const titles = useSessionDisplayTitles(activeAddresses);
     const visible = useSessionRecordingVisibility(presented && addresses.length > 0);
-    const labels = new Map(addresses.flatMap((address, index) => {
-        const title = visible(address) ? titles[index] : t('message.sessionReferenceUnavailable');
-        return title == null ? [] : [[address.sessionId, title] as const];
-    }));
-    const entry = (addresses.length === 0 ? unnamed : presentation.project({ ...inputs, sessionDisplayLabelsById: labels })).get(invocation.id);
+    const entry = React.useMemo(() => {
+        if (addresses.length === 0) return unnamed.get(invocation.id);
+        const labels = new Map(addresses.flatMap((address, index) => {
+            const title = visible(address) ? titles[index] : t('message.sessionReferenceUnavailable');
+            return title == null ? [] : [[address.sessionId, title] as const];
+        }));
+        return presentation.project({ ...inputs, sessionDisplayLabelsById: labels }).get(invocation.id);
+    }, [addresses, inputs, invocation.id, presentation.project, titles, unnamed, visible]);
+
     const node = entry?.nodeId == null ? undefined : presentation.projection?.nodesById.get(entry.nodeId);
     let label = node?.label ?? (entry?.blockId === '$root' ? t('workflows.run.untitled') : null);
     const block = node?.kind !== 'if' || entry?.blockId == null || presentation.definition === null
@@ -108,73 +246,12 @@ function InvocationPresentation(props: Readonly<{
     });
 }
 
-/**
- * Keep parent-link topology across exact opens. The canonical mapper declares which
- * ancestor content is consumed; opened paths select only qualified item-label scalars.
- */
-function InvocationAncestry(props: Readonly<{
-    parentId: string;
-    labelScopes: readonly string[] | null;
-    runId: string;
-    facts: readonly WorkflowRunInvocationFact[];
-    presentation: WorkflowActivityPresentation;
-    children: Present;
-}>): React.ReactElement {
-    const { project, scope } = props.presentation;
-    const { labelScopes } = props;
-    const needStructure = labelScopes === null;
-    const structureSelectors = React.useMemo(() => ({
-        blockId: (fact: WorkflowRunInvocationFact | undefined) => needStructure ? project.ancestorStructureInput(fact, 'blockId') : undefined,
-        scopeKey: (fact: WorkflowRunInvocationFact | undefined) => needStructure ? project.ancestorStructureInput(fact, 'scopeKey') : undefined,
-        ownsFrame: (fact: WorkflowRunInvocationFact | undefined) => needStructure ? project.ancestorStructureInput(fact, 'ownsFrame') : undefined,
-        selectedBranch: (fact: WorkflowRunInvocationFact | undefined) => needStructure ? project.ancestorStructureInput(fact, 'selectedBranch') : undefined,
-    }), [project, needStructure]);
-    const labelSelectors = React.useMemo(() => {
-        const readLabel = (fact: WorkflowRunInvocationFact | undefined) => {
-            if (labelScopes?.length === 0) return undefined;
-            const label = fact === undefined ? undefined : project.itemFrameLabel(fact, fact.opened);
-            return label && (labelScopes === null || labelScopes.includes(label.scopeKey)) ? label : undefined;
-        };
-        return {
-            scopeKey: (fact: WorkflowRunInvocationFact | undefined) => readLabel(fact)?.scopeKey,
-            label: (fact: WorkflowRunInvocationFact | undefined) => readLabel(fact)?.label,
-        };
-    }, [project, labelScopes]);
-    const parentId = useInvocationValue(props.runId, props.parentId, scope, selectParentRecordId);
-    useInvocationValue(props.runId, props.parentId, scope, structureSelectors.blockId);
-    useInvocationValue(props.runId, props.parentId, scope, structureSelectors.scopeKey);
-    useInvocationValue(props.runId, props.parentId, scope, structureSelectors.ownsFrame);
-    useInvocationValue(props.runId, props.parentId, scope, structureSelectors.selectedBranch);
-    const labelScope = useInvocationValue(props.runId, props.parentId, scope, labelSelectors.scopeKey);
-    const label = useInvocationValue(props.runId, props.parentId, scope, labelSelectors.label);
-    // Immutable links keep the mapper's physical ancestry intact without subscribing
-    // an opened child to unrelated ancestor progress or lifecycle facts.
-    const current = getStorage().getState().workflowRunInvocationsByRunId[workflowRunStoreKey(props.runId, scope)]?.factsById[props.parentId];
-    let fact = current;
-    if (fact !== undefined && props.labelScopes !== null && (labelScope === undefined || label === undefined)) {
-        const { opened: _opened, ...index } = fact;
-        fact = index;
-    }
-    const facts = fact === undefined ? props.facts : [fact, ...props.facts];
-    return parentId == null
-        ? <InvocationPresentation facts={facts} presentation={props.presentation}>{props.children}</InvocationPresentation>
-        : <InvocationAncestry {...props} parentId={parentId} facts={facts} />;
-}
-
 /** Raw facts already keep per-id identity at the store; the recycler needs no whole-map invalidator. */
 export function WorkflowActivityInvocation(props: Readonly<{
     invocation: WorkflowRunInvocationIndexV1;
     presentation: WorkflowActivityPresentation;
     children: Present;
 }>): React.ReactElement {
-    const stored = useInvocationValue(props.invocation.runId, props.invocation.id, props.presentation.scope, selectSelf);
-    const fact = stored ?? props.invocation;
-    const labelScopes = React.useMemo(
-        () => props.presentation.project.ancestorLabelScopes(stored?.opened),
-        [props.presentation.project, stored?.opened],
-    );
-    return fact.parentRecordId === null
-        ? <InvocationPresentation facts={[fact]} presentation={props.presentation}>{props.children}</InvocationPresentation>
-        : <InvocationAncestry parentId={fact.parentRecordId} runId={fact.runId} facts={[fact]} labelScopes={labelScopes}
-            presentation={props.presentation}>{props.children}</InvocationAncestry>;
+    const facts = useRowInvocationFacts(props.invocation, props.presentation.scope, props.presentation.project);
+    return <InvocationPresentation facts={facts} presentation={props.presentation}>{props.children}</InvocationPresentation>;
 }

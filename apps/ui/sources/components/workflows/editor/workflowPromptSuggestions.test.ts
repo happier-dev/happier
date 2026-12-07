@@ -2,12 +2,25 @@ import { describe, expect, it, vi } from 'vitest';
 import type { WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
-import { validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
+import { resolveWorkflowSaveBlockedReason, validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
 import { createWorkflowPromptSuggestions, resolveWorkflowPromptReferenceStates } from './workflowPromptSuggestions';
 
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 
 describe('workflow prompt picker', () => {
+    it('renders a missing Event token as removed while allowing the draft to save', () => {
+        const step: WorkflowStep = { kind: 'step', id: 'review',
+            document: { text: 'Review @number', references: [{ kind: 'happier.workflowInput', ref: 'workflowInput:0', token: '@number' }], attachments: [] },
+            input: [{ kind: 'trigger_event', event: { pluginId: 'com.acme.events', localId: 'pull-request' }, path: ['number'] }],
+            result: { kind: 'text' } };
+        const draft = createWorkflowEditorDraft({ draftId: 'removed-event-token', name: 'Review', blocks: [step],
+            defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } });
+        const validation = validateWorkflowEditorDraft(draft, { triggerEvents: [] });
+        expect(validation.issues).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'missing_reference', severity: 'warning' })]));
+        expect(resolveWorkflowPromptReferenceStates(step, validation.issues)?.get('workflowInput:0')).toBe('removed');
+        expect(resolveWorkflowSaveBlockedReason({ draft, validation })).toBeNull();
+    });
+
     it('projects the validator’s moved and removed producer facts onto the same prompt token', () => {
         const previous: WorkflowStep = { kind: 'step', id: 'analyze', name: 'Analysis',
             document: { text: 'Analyze', references: [], attachments: [] }, input: [], result: { kind: 'text' } };

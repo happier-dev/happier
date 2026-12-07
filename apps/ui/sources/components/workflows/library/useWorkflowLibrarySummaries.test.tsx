@@ -22,6 +22,8 @@ const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, p
 const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { resetWorkflowLibraryReadsForTests } = await import('./workflowLibraryReads');
 const { useWorkflowLibrarySummaries, useWorkflowAutomationSummaries } = await import('./useWorkflowLibrarySummaries');
+const { WorkflowLastRun } = await import('../editor/WorkflowRecentRuns');
+const { t } = await import('@/text');
 /** Each answered Automation's last Run, as the summary owner reports it (null when it has none). */
 function lastRuns(read: Readonly<{ summaries: ReadonlyMap<string, Readonly<{ lastRun: unknown }>> | null | undefined }>) {
     return Object.fromEntries([...(read.summaries ?? new Map())].map(([id, summary]) => [id, summary.lastRun]));
@@ -128,6 +130,22 @@ describe('workflow library run summaries', () => {
             ...(sourceReads ? [{ sourceArtifactIds: sources.slice(0, sourceReads) }] : []),
             ...(automationReads ? [{ automationIds: automationReads === 1 ? ['automation-1'] : automations }] : []),
         ]);
+    });
+
+    it('keeps a typed storage refusal distinct from unreadable content in the editor last Run', async () => {
+        const route = '/v3/automations/runs/workflow-storage';
+        home.answer(serverId, route, { status: 503, body: { error: 'storage_unavailable', failureCause: {
+            phase: 'workflow.storage.summaries', errorClass: 'AxiosError',
+            errorCode: 'database_transaction_timeout', httpStatus: 503,
+        } } });
+        const screen = await renderScreen(<WorkflowLastRun definitionId={sourceArtifactId} testID="last-run" />);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).not.toContain(t('common.loading')));
+        expect(screen.getTextContent()).toContain(t('workflows.readState.storageBody'));
+        expect(screen.getTextContent()).not.toContain(t('workflows.contentUnavailable'));
+
+        home.answer(serverId, route, { body: reply.result });
+        await act(async () => publishHomeAccountChange(serverId, ['workflow-run:recovered']));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('workflows.page.inspector.noRunsYet')));
     });
 
     it('reads the editor Home summaries without borrowing the focused Home', async () => {
@@ -567,6 +585,7 @@ describe('workflow library run summaries', () => {
         expect(hook.getCurrent()).toBe(before);
         await act(async () => { storage.setState({ workflowRunsById: { ...storage.getState().workflowRunsById } }); });
         expect(renders).toBe(afterWake);
+
         executeMock.mockImplementation(async () => structuredClone({ ok: true, result: {
             summaries: [{ ...item, needsYouCount: 0, needsYouRunId: null }], remainingSourceArtifactIds: [],
         } }));

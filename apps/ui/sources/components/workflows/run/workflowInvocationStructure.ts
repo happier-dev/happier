@@ -2,7 +2,7 @@ import type {
     WorkflowBlock,
     WorkflowDefinitionV1,
 } from '@happier-dev/protocol/workflows/workflowV1';
-import { projectWorkflowWaitMetadataV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { projectWorkflowWaitMetadataV1, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readWorkflowValuePathV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
@@ -82,6 +82,7 @@ export type WorkflowInvocationStructureEntry = Readonly<{
     nodeId: string | null;
     /** The authored block, `'$root'` for the structural root, or `null` when unresolved. */
     blockId: string | null;
+    invocationPath?: WorkflowInvocationPathV1 | null;
     /** Scoped occurrence coordinates, outermost first. */
     occurrence: readonly WorkflowOccurrenceCoordinate[];
     /** True for a structural frame row (root, parallel branch body, loop iteration body). */
@@ -147,15 +148,16 @@ function childContextForBlock(block: WorkflowBlock, scope: Scope, frozenChildren
     switch (block.kind) {
         case 'step':
         case 'action':
-        case 'wait': return null;
+        case 'wait': return block.onFailure?.steps ? { kind: 'list', blocks: block.onFailure.steps, scope } : null;
         case 'workflow': {
             const child = frozenChildren[block.workflowRef];
-            return child === undefined ? null : { kind: 'list', blocks: child.blocks,
+            return child === undefined ? null : { kind: 'list', blocks: workflowDefinitionInvocationBlocksV1(child),
                 scope: [...scope, { kind: 'workflow', blockId: block.id }] };
         }
         case 'parallel': return { kind: 'branchFrames', block, scope };
         case 'loop': return { kind: 'memberFrames', block, scope };
         case 'if': return { kind: 'conditionalBlocks', block, scope };
+        case 'group': return { kind: 'list', blocks: workflowGroupInvocationBlocksV1(block), scope };
     }
 }
 
@@ -271,6 +273,9 @@ function collectWorkflowBlocksById(
     };
     for (const block of blocks) {
         record(block);
+        if ('onFailure' in block && block.onFailure?.steps) {
+            collectWorkflowBlocksById(block.onFailure.steps, into, frozenChildren, workflowPath, refs, defaultParticipant, itemParticipantNodes, acceptedItemParticipants, sourceRefsByNode);
+        }
         switch (block.kind) {
             case 'step':
             case 'action':
@@ -278,7 +283,7 @@ function collectWorkflowBlocksById(
             case 'workflow': {
                 const child = frozenChildren[block.workflowRef];
                 if (child !== undefined && !refs.includes(block.workflowRef)) {
-                    collectWorkflowBlocksById(child.blocks, into, frozenChildren, [...workflowPath, block.id], [...refs, block.workflowRef],
+                    collectWorkflowBlocksById(workflowDefinitionInvocationBlocksV1(child), into, frozenChildren, [...workflowPath, block.id], [...refs, block.workflowRef],
                         child.defaults.participant, itemParticipantNodes, acceptedItemParticipants, sourceRefsByNode);
                 }
                 break;
@@ -293,6 +298,10 @@ function collectWorkflowBlocksById(
             case 'if':
                 collectWorkflowBlocksById(block.then, into, frozenChildren, workflowPath, refs, defaultParticipant, itemParticipantNodes, acceptedItemParticipants, sourceRefsByNode);
                 collectWorkflowBlocksById(block.otherwise, into, frozenChildren, workflowPath, refs, defaultParticipant, itemParticipantNodes, acceptedItemParticipants, sourceRefsByNode);
+                break;
+            case 'group':
+                collectWorkflowBlocksById(workflowGroupInvocationBlocksV1(block), into, frozenChildren, workflowPath, refs,
+                    defaultParticipant, itemParticipantNodes, acceptedItemParticipants, sourceRefsByNode);
                 break;
         }
     }
@@ -317,7 +326,7 @@ export function resolveWorkflowInvocationBlockContext(params: Readonly<{
     const blocks = new Map<string, WorkflowBlock>();
     const sourceRefs = new Map<string, string | null>();
     const frozenChildren = params.frozenChildren ?? {};
-    collectWorkflowBlocksById(params.definition.blocks, blocks, frozenChildren, [], [], undefined, undefined, undefined, sourceRefs);
+    collectWorkflowBlocksById(workflowDefinitionInvocationBlocksV1(params.definition), blocks, frozenChildren, [], [], undefined, undefined, undefined, sourceRefs);
     const nodeId = scopedBlockId(params.invocationPath.blockId, params.invocationPath.scope);
     const block = blocks.get(nodeId);
     if (block === undefined) return undefined;
@@ -342,7 +351,7 @@ export function projectUnconfirmedWorkflowWaitReview(params: Readonly<{
     if (!definition || !invocation || invocation.lifecycle !== 'waiting_for_review'
         || structure?.invocationId !== invocation.id || !structure.nodeId || structure.isFrame) return null;
     const blocks = new Map<string, WorkflowBlock>();
-    collectWorkflowBlocksById(definition.blocks, blocks, params.frozenChildren ?? {});
+    collectWorkflowBlocksById(workflowDefinitionInvocationBlocksV1(definition), blocks, params.frozenChildren ?? {});
     const block = blocks.get(structure.nodeId);
     if (block?.kind !== 'wait') return null;
     const wait = projectWorkflowWaitMetadataV1(block);
@@ -377,7 +386,7 @@ function childContextFromProgress(
     frozenChildren: FrozenChildren,
 ): MemberContext | null {
     const path = progress.invocationPath;
-    if (path.blockId === '$root') return { kind: 'list', blocks: definition.blocks, scope: [] };
+    if (path.blockId === '$root') return { kind: 'list', blocks: workflowDefinitionInvocationBlocksV1(definition), scope: [] };
     const block = blocksById.get(scopedBlockId(path.blockId, path.scope));
     if (block === undefined) return null;
     if (ownsProgressFrame(progress) && (block.kind === 'parallel' || block.kind === 'loop')) {
@@ -502,7 +511,7 @@ export function createWorkflowInvocationStructureProjector(context: Omit<Workflo
         return leaf.kind === 'step' && reference?.kind === 'item' && (reference.path?.length ?? 0) === 0
             ? [JSON.stringify([leaf.sourceKey, leaf.blockId])] : [];
     }));
-    if (definition !== null) collectWorkflowBlocksById(definition.blocks, blocksById, frozenChildren, [], [], definition.defaults.participant, itemParticipantNodes, acceptedItemParticipants);
+    if (definition !== null) collectWorkflowBlocksById(workflowDefinitionInvocationBlocksV1(definition), blocksById, frozenChildren, [], [], definition.defaults.participant, itemParticipantNodes, acceptedItemParticipants);
     const loopsById = new Map<string, LoopBlock>();
     for (const [key, block] of blocksById) if (block.kind === 'loop') loopsById.set(key, block);
     const project = (observation: WorkflowInvocationStructureObservation): ReadonlyMap<string, WorkflowInvocationStructureEntry> => {
@@ -601,6 +610,7 @@ export function createWorkflowInvocationStructureProjector(context: Omit<Workflo
             invocationId,
             nodeId: block === undefined ? null : resolveWorkflowFlowNodeIdForInvocation(resolved),
             blockId: resolved.blockId,
+            invocationPath: resolved.blockId === null ? null : { blockId: resolved.blockId, scope: resolved.scope },
             occurrence,
             isFrame: resolved.isFrame,
             coverageKind: classifyWorkflowInvocationCoverage(blockKind, resolved.isFrame || resolved.blockId === '$root'),
@@ -649,7 +659,7 @@ export function createWorkflowInvocationStructureProjector(context: Omit<Workflo
 
     const queue: Array<Readonly<{ invocationId: string; children: MemberContext | null }>> = [{
         invocationId: rootInvocation.id,
-        children: { kind: 'list', blocks: definition.blocks, scope: [] },
+        children: { kind: 'list', blocks: workflowDefinitionInvocationBlocksV1(definition), scope: [] },
     }];
 
     // Breadth-first over loaded ancestry only: a row whose parent page is not

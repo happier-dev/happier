@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { useWorkflowRunAgentReadiness } from './useWorkflowRunAgentReadiness';
-import type { WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
+import { resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { useWindowDimensions, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -612,11 +613,14 @@ export function WorkflowRunComposer(
     };
     return [...(hostStatusBadges ?? []), readiness];
   }, [neededMarked, composerHosted, hostStatusBadges, prefix, readinessOnly, reason]);
+  const visibilityProblem = visibility.error instanceof WorkflowActionError
+    ? resolveWorkflowProblemPresentation(visibility.error)
+    : null;
   const visibilityHint =
     retained !== null || visibility.status === 'ready'
       ? undefined
       : visibility.status === 'failed'
-        ? t('workflows.start.visibility.loadFailed')
+        ? visibilityProblem?.message ?? t('workflows.start.visibility.loadFailed')
         : t('common.loading');
   const changeText = React.useCallback(
     (name: string, text: string) => {
@@ -1208,15 +1212,13 @@ export function WorkflowRunComposer(
               <View style={styles.readiness}>
                 <Text
                   accessibilityRole={
-                    visibility.status === 'failed' ? 'alert' : undefined
+                    visibility.status === 'failed' ? visibilityProblem?.accessibilitySemantics ?? 'alert' : undefined
                   }
                   style={styles.visibilityStatus}
                 >
-                  {visibility.status === 'failed'
-                    ? t('workflows.start.visibility.loadFailed')
-                    : t('common.loading')}
+                  {visibilityHint}
                 </Text>
-                {visibility.status === 'failed' ? (
+                {visibility.status === 'failed' && (!visibilityProblem || visibilityProblem.repair === 'retry') ? (
                   <RoundButton
                     testID={`${prefix}-visibility-retry`}
                     size="small"

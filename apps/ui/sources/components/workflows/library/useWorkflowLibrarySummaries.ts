@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import type { WorkflowRunSourceSummariesResultV1, WorkflowRunAutomationSummariesResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
@@ -10,6 +11,7 @@ import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionErro
 import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
+import { resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 
 import { WORKFLOW_RUN_STRIP_LENGTH } from './workflowRunStrip';
 
@@ -18,7 +20,13 @@ export type WorkflowAutomationRunSummary = WorkflowRunAutomationSummariesResultV
 type SummaryKind = 'source' | 'automation';
 type Summary = WorkflowLibraryRunSummary | WorkflowAutomationRunSummary;
 type SummaryMap<T> = ReadonlyMap<string, T>;
-export type SummaryRead<T> = Readonly<{ summaries: SummaryMap<T> | null; failed: boolean; failedIds: ReadonlySet<string>; retry: () => void }>;
+export type SummaryRead<T> = Readonly<{
+    summaries: SummaryMap<T> | null;
+    failuresById: SummaryMap<WorkflowProblemPresentation>;
+    failed: boolean;
+    failedIds: ReadonlySet<string>;
+    retry: () => void;
+}>;
 type SummarySelection<T> = Readonly<{ kind: SummaryKind; empty: SummaryMap<T>; select: (summary: Summary) => T | undefined }>;
 const EMPTY_SUMMARIES: SummaryMap<WorkflowLibraryRunSummary> = new Map();
 const SOURCE_SELECTION: SummarySelection<WorkflowLibraryRunSummary> = {
@@ -40,7 +48,7 @@ function isCombinedSummaryValidationRefusal(error: unknown): boolean {
  * Runs; the existing Run store remains authoritative for Run records. */
 function createSummaryOwner(lifetime: ActiveServerAccountScopeLifetime) {
     let summaries: SummaryMap<Summary> = EMPTY_SUMMARIES;
-    const failed = new Set<string>();
+    const failures = new Map<string, WorkflowProblemPresentation>();
     const listeners = new Set<() => void>();
     const demands = new Map<string, number>();
     const pending = new Set<string>();
@@ -99,7 +107,13 @@ function createSummaryOwner(lifetime: ActiveServerAccountScopeLifetime) {
         }
     }
 
-    function settleBatch(keys: readonly string[], collected: ReadonlyMap<string, Summary>, controller: AbortController): void {
+    function settleBatch(
+        keys: readonly string[],
+        collected: ReadonlyMap<string, Summary>,
+        keyFailures: ReadonlyMap<string, WorkflowProblemPresentation>,
+        fallbackFailure: WorkflowProblemPresentation | null,
+        controller: AbortController,
+    ): void {
         if (lifetime.isCurrent() && !controller.signal.aborted) {
             const next = new Map(summaries);
             let changed = false;
@@ -109,10 +123,14 @@ function createSummaryOwner(lifetime: ActiveServerAccountScopeLifetime) {
                     const stored = summaries.get(key);
                     const retained = retainDeep(stored, incoming);
                     if (retained !== stored) { next.set(key, retained); changed = true; }
-                    if (failed.delete(key)) changed = true;
-                } else if (!failed.has(key)) {
+                    if (failures.delete(key)) changed = true;
+                } else {
                     // Missing, empty and failed continuations never establish lastRun:null.
-                    failed.add(key); changed = true;
+                    const failure = keyFailures.get(key) ?? (fallbackFailure ??= resolveWorkflowProblemPresentation(undefined));
+                    const stored = failures.get(key);
+                    if (!stored || !sameStrictJsonValue(stored, failure)) {
+                        failures.set(key, failure); changed = true;
+                    }
                 }
             }
             if (changed) { summaries = next; publish(); }
@@ -123,18 +141,22 @@ function createSummaryOwner(lifetime: ActiveServerAccountScopeLifetime) {
 
     async function read(kind: SummaryKind, keys: readonly string[], controller: AbortController) {
         const collected = new Map<string, Summary>();
+        let failure: WorkflowProblemPresentation | null = null;
         try {
             await collectSingleKind(kind, keys.map(key => key.slice(kind.length + 1)), controller, collected);
-        } catch {
+        } catch (error) {
             // Retain admitted page facts and last-known answers; unanswered ids fail below.
+            failure = resolveWorkflowProblemPresentation(error);
         } finally {
-            settleBatch(keys, collected, controller);
+            settleBatch(keys, collected, new Map(), failure, controller);
         }
     }
 
     async function readCombined(sourceKeys: readonly string[], automationKeys: readonly string[], controller: AbortController) {
         const allKeys = [...sourceKeys, ...automationKeys];
         const collected = new Map<string, Summary>();
+        const keyFailures = new Map<string, WorkflowProblemPresentation>();
+        let sharedFailure: WorkflowProblemPresentation | null = null;
         try {
             let remainingSources = sourceKeys.map(key => key.slice('source:'.length));
             let remainingAutomations = automationKeys.map(key => key.slice('automation:'.length));
@@ -165,17 +187,23 @@ function createSummaryOwner(lifetime: ActiveServerAccountScopeLifetime) {
             if (!stalled && lifetime.isCurrent() && !controller.signal.aborted) {
                 const followUps: Promise<void>[] = [];
                 if (remainingSources.length > 0) {
-                    followUps.push(collectSingleKind('source', remainingSources, controller, collected).catch(() => {}));
+                    followUps.push(collectSingleKind('source', remainingSources, controller, collected).catch(error => {
+                        const failure = resolveWorkflowProblemPresentation(error);
+                        for (const id of remainingSources) keyFailures.set(`source:${id}`, failure);
+                    }));
                 }
                 if (remainingAutomations.length > 0) {
-                    followUps.push(collectSingleKind('automation', remainingAutomations, controller, collected).catch(() => {}));
+                    followUps.push(collectSingleKind('automation', remainingAutomations, controller, collected).catch(error => {
+                        const failure = resolveWorkflowProblemPresentation(error);
+                        for (const id of remainingAutomations) keyFailures.set(`automation:${id}`, failure);
+                    }));
                 }
                 if (followUps.length > 0) await Promise.all(followUps);
             }
-        } catch {
-            // Retain admitted page facts and last-known answers; unanswered ids fail below.
+        } catch (error) {
+            sharedFailure = resolveWorkflowProblemPresentation(error);
         } finally {
-            settleBatch(allKeys, collected, controller);
+            settleBatch(allKeys, collected, keyFailures, sharedFailure, controller);
         }
     }
 
@@ -183,7 +211,7 @@ function createSummaryOwner(lifetime: ActiveServerAccountScopeLifetime) {
         unsubscribeWake?.(); unsubscribeWake = null;
         for (const controller of inFlight.values()) controller.abort();
         inFlight.clear();
-        demands.clear(); pending.clear(); failed.clear();
+        demands.clear(); pending.clear(); failures.clear();
         summaries = EMPTY_SUMMARIES;
         // Capturing a replacement scope can retire this lifetime during another consumer's render.
         queueMicrotask(publish);
@@ -191,7 +219,7 @@ function createSummaryOwner(lifetime: ActiveServerAccountScopeLifetime) {
     return {
         subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
         get: () => summaries,
-        hasFailed: (key: string) => failed.has(key),
+        getFailure: (key: string) => failures.get(key),
         retry(keys: readonly string[]) {
             const superseded = new Set(keys.flatMap(key => {
                 const controller = inFlight.get(key);
@@ -280,7 +308,14 @@ function useWorkflowSummaries<T>(requestedIds: readonly string[], selector: Summ
         const get = (): SummaryRead<T> => {
             const current = owner?.get() ?? EMPTY_SUMMARIES;
             const readable = owner && lifetime?.isCurrent();
-            const nextFailedIds = readable ? ids.filter((_id, index) => owner?.hasFailed(keys[index]!)) : [];
+            const failureEntries = readable ? ids.flatMap((id, index) => {
+                const failure = owner?.getFailure(keys[index]!);
+                return failure ? [[id, failure] as const] : [];
+            }) : [];
+            const failuresById = snapshot && snapshot.failuresById.size === failureEntries.length
+                && failureEntries.every(([id, failure]) => snapshot!.failuresById.get(id) === failure)
+                ? snapshot.failuresById : new Map(failureEntries);
+            const nextFailedIds = failureEntries.map(([id]) => id);
             const failedIds = snapshot && snapshot.failedIds.size === nextFailedIds.length
                 && nextFailedIds.every(id => snapshot!.failedIds.has(id)) ? snapshot.failedIds : new Set(nextFailedIds);
             if (ids.length === 0) selected = selector.empty;
@@ -295,8 +330,8 @@ function useWorkflowSummaries<T>(requestedIds: readonly string[], selector: Summ
                     return summary ? [[id, summary] as const] : [];
                 }));
             }
-            if (!snapshot || snapshot.summaries !== selected || snapshot.failedIds !== failedIds) {
-                snapshot = { summaries: selected, failed: failedIds.size > 0, failedIds, retry };
+            if (!snapshot || snapshot.summaries !== selected || snapshot.failedIds !== failedIds || snapshot.failuresById !== failuresById) {
+                snapshot = { summaries: selected, failuresById, failed: failedIds.size > 0, failedIds, retry };
             }
             return snapshot;
         };

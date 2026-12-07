@@ -1913,6 +1913,43 @@ describe('Workflow Run windows through real Account storage', () => {
             .toEqual({ spanReads: 0, hasMore: false, entered: true });
     });
 
+    it('publishes the refreshed Run bodies together after an exact selection crosses storage pages', async () => {
+        const selected = ['changed-a', 'changed-b', 'changed-c'].map(id => run(id));
+        const untouched = run('untouched');
+        home.answer(serverId, route, { body: await runPage([...selected, untouched]) });
+        const hook = await renderHook(() => useWorkflowRunWindow('all'));
+        await waitLoaded(hook);
+        const previousRows = hook.getCurrent().rows;
+        const changed = selected.map(row => ({ ...row, state: 'succeeded' as const, revision: row.revision + 1 }));
+        const pages = await Promise.all(changed.map((row, index) => runPage([row], index < 2 ? `page-${index + 1}` : undefined)));
+        const lastPage = createDeferred<void>();
+        home.answer(serverId, route, { select: input => {
+            const request = WorkflowRunListRequestV1Schema.parse((input as { request: unknown }).request);
+            const index = request.cursor === 'page-2' ? 2 : request.cursor === 'page-1' ? 1 : 0;
+            return { body: pages[index], ...(index === 2 ? { respondAfter: lastPage.promise } : {}) };
+        } });
+        const keys = selected.map(row => workflowRunStoreKey(row.id, { serverId, accountId }));
+        const publications: (number | undefined)[][] = [];
+        const unsubscribe = storage.subscribe(state => {
+            publications.push(keys.map(key => state.workflowRunsById[key]?.revision));
+        }, { workflowRunsById: keys });
+        try {
+            await act(async () => publishHomeAccountChange(serverId, selected.map(row => `workflow-run:${row.id}`)));
+            await waitForHomeGovernance(() => expect(home.requestsFor(route)).toHaveLength(4));
+            expect(publications).toEqual([]);
+            expect(hook.getCurrent().rows).toBe(previousRows);
+            await act(async () => lastPage.resolve());
+            await waitForHomeGovernance(() => expect(hook.getCurrent().rows.slice(0, 3).map(row => row.revision))
+                .toEqual(changed.map(row => row.revision)));
+            expect(publications).toEqual([changed.map(row => row.revision)]);
+            expect(hook.getCurrent().rows[3]).toBe(previousRows[3]);
+            expect(home.requestsFor(route)).toHaveLength(4);
+        } finally {
+            lastPage.resolve();
+            unsubscribe();
+        }
+    });
+
     it('settles 1,000 complete Runs in one byte-bounded request and keeps a genuine arrival current', async () => {
         const summaries = Array.from({ length: 1000 }, (_, index) => createWorkflowRunSummaryFixture({
             ...run(`complete-${index}`), createdAt: new Date(1_000_000 - index).toISOString(),

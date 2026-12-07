@@ -11,7 +11,7 @@ import {
 } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { useUnistyles } from 'react-native-unistyles';
 
-import { formatHappierWorkMapNodeName, resolveHappierWorkMapNodePosition, type HappierWorkMapDensity } from '@happier-dev/plugin-ui/presentation';
+import { formatHappierWorkMapNodeName, resolveHappierWorkMapNodePosition, type HappierWorkMapDensity, type HappierWorkMapSlot } from '@happier-dev/plugin-ui/presentation';
 import { useWorkflowFlowLoopScope } from './useWorkflowFlowLoopScope';
 import { useWorkflowFlowNodeSlots, workflowFlowStyles as styles } from './useWorkflowFlowNodeSlots';
 import { WorkMapView } from '@/components/work/map/WorkMapView';
@@ -38,6 +38,24 @@ import {
  * accessible order is the linear DOM order, connectors are decorative and
  * motionless, and every node action has a non-drag equivalent.
  */
+
+/**
+ * Authoring on the canvas (the desktop editor): the editor supplies the (+) on every connection of a
+ * list it owns, a title field for the step being renamed, a configured fact beside a node's state, and
+ * the map's two ends. The map stays the one renderer; these are only its producer slots.
+ */
+export type WorkflowFlowCanvasEdit = Readonly<{
+    /** Whether a node holds a block list this draft can add to (its connections get the editor's slot). */
+    holdsList: (node: WorkflowFlowNode) => boolean;
+    renderSlot: (slot: HappierWorkMapSlot) => React.ReactNode;
+    renderLabel?: (node: WorkflowFlowNode) => React.ReactNode | undefined;
+    /** An authored fact read beside the node's run state (a configured retry), never in its place. */
+    renderFact?: (node: WorkflowFlowNode) => React.ReactNode;
+    /** The node's mark as the editor holds it (the step's grip), around the map's own mark. */
+    bindLeading?: (node: WorkflowFlowNode, leading: React.ReactNode) => React.ReactNode;
+    header: React.ReactNode;
+    footer: React.ReactNode;
+}>;
 
 /**
  * The structural context a node's accessible name has to carry.
@@ -95,13 +113,16 @@ export function WorkflowFlowView(props: Readonly<{
     runSucceeded?: boolean;
     /** The Agent mark of a step's accepted selection, when the caller knows it; else a neutral mark. */
     agentMarkForNode?: (node: WorkflowFlowNode) => React.ReactNode | null;
+    /** Canvas authoring; its owner opens the selected step itself, so the map draws no Edit action. */
+    canvasEdit?: WorkflowFlowCanvasEdit;
 }>): React.ReactElement {
     const testIDPrefix = props.testIDPrefix ?? 'workflow-flow';
     const { theme } = useUnistyles();
     // Slots consume colours, whose identity survives Unistyles' per-render outer Proxy.
     const nodeTheme = React.useMemo(() => ({ colors: theme.colors }), [theme.colors]);
     const compact = props.density === 'compact';
-    const editTarget = props.onEditStep === undefined || props.selectedNodeId === null
+    const canvasEdit = compact ? undefined : props.canvasEdit;
+    const editTarget = props.onEditStep === undefined || props.selectedNodeId === null || canvasEdit !== undefined
         ? null
         : resolveWorkflowFlowEditTarget(props.projection, props.selectedNodeId);
     const editLabel = editTarget?.kind === 'prompt' ? t('workflows.a11y.editStep') : t('workflows.a11y.editBlock');
@@ -153,10 +174,13 @@ export function WorkflowFlowView(props: Readonly<{
     return (
         <WorkMapView<WorkflowFlowNode>
             map={projection}
+            mode={props.onEditStep === undefined ? 'view' : 'edit'}
             selectedNodeId={props.selectedNodeId}
             testIDPrefix={testIDPrefix}
             {...(props.density === undefined ? {} : { density: props.density })}
-            header={projection.relationships === 'unknown' && !compact ? (
+            {...(canvasEdit === undefined ? {} : { renderSlot: canvasEdit.renderSlot,
+                ...(canvasEdit.renderLabel === undefined ? {} : { renderLabel: canvasEdit.renderLabel }) })}
+            header={canvasEdit !== undefined ? canvasEdit.header : projection.relationships === 'unknown' && !compact ? (
                 <Text testID={`${testIDPrefix}-observed-note`} style={styles.incomplete}>
                     {t('workflows.run.observedActivityBody')}
                 </Text>
@@ -164,11 +188,17 @@ export function WorkflowFlowView(props: Readonly<{
             accessibilityLabelForNode={(node) => nodeSlots.get(node.nodeId)!.accessibilityLabelForNode}
             // A definition's top-level blocks run one after another; observed activity proves no order.
             rootLayout={projection.source === 'definition' ? 'sequence' : 'separate'}
-            renderLeading={(node) => nodeSlots.get(node.nodeId)!.renderLeading}
+            renderLeading={(node) => {
+                const leading = nodeSlots.get(node.nodeId)!.renderLeading;
+                return canvasEdit?.bindLeading === undefined ? leading : canvasEdit.bindLeading(node, leading);
+            }}
             renderSubtitle={(node) => nodeSlots.get(node.nodeId)!.renderSubtitle}
-            presentNode={(node) => nodeSlots.get(node.nodeId)!.presentNode}
+            presentNode={(node) => {
+                const presentation = nodeSlots.get(node.nodeId)!.presentNode;
+                return canvasEdit?.holdsList(node) === true ? { ...presentation, slots: true } : presentation;
+            }}
             isNodeDisabled={(node) => selectsOccurrence && occurrencesOf(node).length !== 1}
-            onOpen={(node, event) => {
+            onOpen={!selectsOccurrence && props.onSelectNode === undefined ? undefined : (node, event) => {
                 if (selectsOccurrence) {
                     const occurrences = occurrencesOf(node);
                     const onlyOccurrence = occurrences[0];
@@ -179,9 +209,13 @@ export function WorkflowFlowView(props: Readonly<{
                 }
                 props.onSelectNode?.(node.nodeId);
             }}
-            renderStatus={(node) => nodeSlots.get(node.nodeId)!.renderStatus}
+            renderStatus={(node) => {
+                const status = nodeSlots.get(node.nodeId)!.renderStatus;
+                const fact = canvasEdit?.renderFact?.(node);
+                return fact === undefined || fact === null ? status : <View style={styles.statusRow}>{fact}{status}</View>;
+            }}
             renderDetail={(node) => nodeSlots.get(node.nodeId)!.renderDetail}
-            footer={editTarget === null ? null : (
+            footer={canvasEdit !== undefined ? canvasEdit.footer : editTarget === null ? null : (
                 <HappierPressable
                     testID={`${testIDPrefix}-edit-step`}
                     accessibilityRole="button"

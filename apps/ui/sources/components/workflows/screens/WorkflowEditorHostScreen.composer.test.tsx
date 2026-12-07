@@ -777,16 +777,18 @@ describe('editor workflow composer', () => {
         }
     });
 
-    it('compares an edited repository draft with the file on disk through the shared draft comparison (Plan D UD3)', async () => {
+    it.each([false, true])('compares an edited repository draft with the file on disk (invalid YAML: %s)', async (invalidYaml) => {
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
         const { WorkflowRepositoryEditorRoute } = await import('./WorkflowRepositoryEditor');
         const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const { Modal } = await import('@/modal');
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Expected the active Account');
         const path = '.happier/workflows/compare.yaml';
         const workflow = `repo:${path}`;
         const project = { machineId: 'repository-machine', directory: '/repository' };
+        const invalidDisk = 'version: [broken\n';
         let reads = 0;
         runBoundaries.set(new URL(appliedHome.serverUrl).origin, await answerExternalActionAccountForHome(home, appliedHome.serverId, {
             machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.get',
@@ -795,10 +797,13 @@ describe('editor workflow composer', () => {
                 return { workflow, path, digest: 'a'.repeat(64), consent: 'review_required',
                     document: { kind: 'happier.workflow', version: 1, definition: savedAgentDefinition() }, yaml: 'version: 1\n' };
             },
+            failure: () => invalidYaml && reads > 1 ? { errorCode: 'invalid_input', error: 'invalid_input',
+                details: { code: 'workflow_document_invalid_yaml', issues: [], yaml: invalidDisk } } : null,
         }));
         const screen = await renderScreen(<AppPaneProvider>
             <WorkflowRepositoryEditorRoute seedId={storeRepositoryWorkflowTargetSeed({ workflow, project }, lifetime)} lifetime={lifetime} />
         </AppPaneProvider>);
+        const openModal = vi.spyOn(Modal, 'show');
         try {
             await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowEditorBody)).toHaveLength(1));
             const body = () => screen.root.findByType(WorkflowEditorBody);
@@ -806,11 +811,17 @@ describe('editor workflow composer', () => {
             expect(body().props.menuActions?.find((action: { id: string }) => action.id === 'compareFile')?.disabled).toBe(true);
             await act(async () => body().props.onChange({ ...body().props.draftStore.get(), name: 'Local edit' }));
             await act(async () => { await body().props.menuActions?.find((action: { id: string }) => action.id === 'compareFile')?.onSelect(); });
-            // Compare reads the file as it is now, then opens the one draft comparison with no invented saver.
-            await waitForHomeGovernance(() => expect(screen.root.findAll((node) =>
-                node.props.testID === 'workflow-repository-editor-comparison-sheet').length).toBeGreaterThan(0));
+            if (invalidYaml) {
+                await waitForHomeGovernance(() => expect(openModal).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({
+                    oldText: invalidDisk, filePath: path, newText: expect.stringContaining('kind: happier.workflow'),
+                }) })));
+            } else {
+                await waitForHomeGovernance(() => expect(screen.root.findAll((node) =>
+                    node.props.testID === 'workflow-repository-editor-comparison-sheet').length).toBeGreaterThan(0));
+            }
             expect(reads).toBe(2);
         } finally {
+            openModal.mockRestore();
             await screen.unmount();
         }
     });
@@ -1066,6 +1077,48 @@ describe('editor workflow composer', () => {
             && 'operation' in input && input.operation === 'invocations.get')).toHaveLength(0);
         await screen.pressByTestIdAsync('workflow-editor-test-review-open');
         expect(router.push).toHaveBeenLastCalledWith(`/workflows/runs/${startRequests()[0]!.runId}?invocationId=review&serverId=${encodeURIComponent(getStorage().getState().profileScope!.serverId)}`);
+    });
+
+    it('starts Test step for the draft from the step occurrence, this device\'s pins sent unchanged as mock outputs (Plan D OD-D1)', async () => {
+        const definitionId = '8fab3a81-5e64-4000-8000-000000000003';
+        const definition = createWorkflowDefinitionFixture({ inputs: [], blocks: [{ kind: 'wait', id: 'review',
+            document: { text: 'Saved contents', references: [], attachments: [] } }] });
+        await seedSavedDefinition(definitionId, definition);
+        runStart.mockImplementation(async (request) => {
+            return { admission: 'created', run: createWorkflowRunSummaryFixture({ id: request.runId, sourceArtifactId: definitionId }) };
+        });
+        const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>, {
+            createNodeMock: () => ({ measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40) }),
+        });
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const body = screen.root.findByType(WorkflowEditorBody);
+        // The editor's active Home Account: where this device keeps the workflow's pins.
+        const scope = { serverId: getActiveServerSnapshot().serverId, accountId: 'account-a' };
+        // A pin is device-local editor state: it reaches the server only inside this start request.
+        const { pinWorkflowOutput, unpinWorkflowOutput } = await import('@/sync/domains/workflows/workflowPinnedOutputs');
+        const pin = { occurrencePath: { blockId: 'review', scope: [] }, output: { approved: true, note: 'Looks right' } };
+        await act(async () => { pinWorkflowOutput(scope, definitionId, pin); });
+        try {
+            const changeWhere = body.props.onChangeProjectTarget;
+            if (!changeWhere) throw new Error('Expected the editor target control');
+            await act(async () => { changeWhere({ machineId: 'machine-1', directory: '/repo' }); });
+            // A saved document opens with its steps as one-line summaries: open the Wait, then its Step options.
+            await screen.pressByTestIdAsync('workflow-editor-wait-review-summary-prompt');
+            if (screen.findByTestId('workflow-editor-step-io') === null) await screen.pressByTestIdAsync('workflow-editor-wait-review-options');
+            // The Output pane shows the pin standing in for the occurrence.
+            expect(screen.findByTestId('workflow-editor-step-io-output-pinned')).not.toBeNull();
+            await screen.pressByTestIdAsync('workflow-editor-step-io-test-step');
+            await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+            await screen.pressByTestIdAsync('workflow-run-inputs-run');
+            expect(startRequests()).toHaveLength(1);
+            expect(startRequests()[0]).toMatchObject({
+                source: { kind: 'inline', sourceArtifactId: definitionId,
+                    testStep: { fromOccurrencePath: { blockId: 'review', scope: [] }, mockOutputs: [pin] } },
+            });
+            expect(definitionWrites()).toHaveLength(0);
+        } finally {
+            unpinWorkflowOutput(scope, definitionId, pin.occurrencePath);
+        }
     });
 
     it('carries the Test Run footer onto an editable agent step (REVIEW-2 R6)', async () => {

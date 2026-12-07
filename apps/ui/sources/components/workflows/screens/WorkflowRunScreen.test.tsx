@@ -1636,6 +1636,23 @@ describe('WorkflowRunScreen', () => {
         expect(readContentProps()?.selectedInvocationId).toBe(failed.id);
         expect(screen.findAllByType(WorkflowInvocationDetail)[0]?.props.recovery).toBe(readContentProps()?.failurePresentation?.recovery);
     });
+    it('opens Debug in editor from a readable saved Team Run failure', async () => {
+        const definitionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled',
+            sourceArtifactId: definitionId, visibleTeamId: 'team-readable' });
+        const failed = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'failed', sequence: '1' });
+        const screen = await renderRunScreen({ run, failedInvocation: failed, canEdit: false,
+            failedInvocationDetails: [{ index: failed, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: failed.attempt,
+                logicalInvocationRecordId: failed.id, invocationPath: { blockId: 'analyze', scope: [] },
+                reason: { code: 'session_input_failed', message: 'Turn failed' },
+            }) }] });
+        await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBe(failed.id));
+        await act(async () => readContentProps()?.onDebugInEditor?.());
+        expect(routerSpy.push).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/workflows/[id]',
+            params: expect.objectContaining({ id: definitionId, debugRunSeedId: expect.any(String) }) }));
+        await screen.unmount();
+    });
     it('opens the exact detached execution inspector rather than an unclaimed destination', async () => {
         const screen = await renderSelectedPermissionRequests();
         await act(async () => { await readContentProps()?.onOpenExecutionRun?.('exec-exact'); });

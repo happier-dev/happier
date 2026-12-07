@@ -74,7 +74,7 @@ describe('draft validation through the canonical validator', () => {
 
   it('keeps portable role declarations in the current draft admitted by Run now', () => {
     const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [],
-      defaults: { engine: { role: 'portable_builder' } }, blocks: [step('build')],
+      defaults: { roleId: 'portable_builder' }, blocks: [step('build')],
       roles: [{ roleId: 'portable_builder', name: 'Builder', instructions: 'Build carefully', runsAs: { kind: 'session' } }],
     });
     const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'draft-1', name: 'Portable', definition });

@@ -118,9 +118,23 @@ const TRAILING_ACCESSORY_ROW_STYLE = {
 /**
  * How a Work row is sized: `pane` (the default) is the Work pane's compact live list; `page` is a page
  * made of Work rows (the Inbox, lab `inbox-I1`): the page row's text inset, height and type steps, so
- * the rows read at the scale of the page header and section titles around them.
+ * the rows read at the scale of the page header and section titles around them. `inline` is one line
+ * for a list inside a popover (lab session-orchestration `strip-S2-run`): a small mark, the title, its
+ * facts after it on the same line, and the state at the trailing edge, so a handful of rows scan at once.
  */
-export type HappierWorkRowDensity = 'pane' | 'page';
+export type HappierWorkRowDensity = 'pane' | 'page' | 'inline';
+
+/** An `inline` row's mark, its gap to the title, and its height: one line of text with breathing room. */
+const INLINE_MARK_PX = 16;
+const INLINE_MARK_GAP_PX = 8;
+const INLINE_ROW_STYLE: HappierPortableStyle = { minHeight: 32, paddingVertical: 4 };
+const INLINE_SUMMARY_STYLE: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', minWidth: 0, gap: INLINE_MARK_GAP_PX };
+const INLINE_MARK_STYLE: HappierPortableStyle = { width: INLINE_MARK_PX, height: INLINE_MARK_PX, alignItems: 'center', justifyContent: 'center' };
+const INLINE_TEXT_STYLE: HappierPortableStyle = { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'baseline', gap: INLINE_MARK_GAP_PX };
+/** The title stays whole before its facts give way; a very long title still leaves the facts a start. */
+const INLINE_TITLE_STYLE: HappierPortableStyle = { flexShrink: 0, maxWidth: '70%' };
+const INLINE_FACTS_STYLE: HappierPortableStyle = { flex: 1, minWidth: 0 };
+const INLINE_INDICATOR_STYLE: HappierPortableStyle = { width: 13, alignItems: 'center', justifyContent: 'center', flexShrink: 0 };
 
 /** A page row's text starts on the page sheet's row inset; its ring is part of that inset. */
 const PAGE_ROW_PADDING_PX = HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx - HAPPIER_WORK_PANE_METRICS.rowRingPx;
@@ -166,6 +180,7 @@ const STACKED_SUMMARY_STYLE = { flexDirection: 'column', alignItems: 'flex-start
 const TEXT_ROLES = Object.freeze({
   pane: Object.freeze({ title: 'rowTitle', line: 'rowLine', time: 'rowTime', state: 'rowState' }),
   page: Object.freeze({ title: 'pageRowTitle', line: 'pageRowLine', time: 'pageRowTime', state: 'pageRowState' }),
+  inline: Object.freeze({ title: 'rowTitle', line: 'rowLine', time: 'rowTime', state: 'rowState' }),
 } as const satisfies Record<HappierWorkRowDensity, Readonly<Record<'title' | 'line' | 'time' | 'state', HappierWorkTextRole>>>);
 
 export type HappierWorkRowShellProps = Readonly<{
@@ -191,7 +206,7 @@ export type HappierWorkRowShellProps = Readonly<{
   trailingMeta?: ReactNode;
   /** How deep under its lead the work sits; each level indents the row. */
   level?: number;
-  /** `pane` (default) or `page`: see {@link HappierWorkRowDensity}. */
+  /** `pane` (default), `page` or `inline`: see {@link HappierWorkRowDensity}. */
   density?: HappierWorkRowDensity;
   /**
    * A `page` row on a page sheet draws the sheet's full-width row hairline under it, as every page
@@ -230,6 +245,7 @@ export const HappierWorkRowShell = memo(function HappierWorkRowShell(props: Happ
   const checkable = props.checked !== undefined;
   const selected = checkable ? props.checked === true : props.selected === true;
   const page = props.density === 'page';
+  const inline = props.density === 'inline';
   const pageSection = useHappierPageSection();
   // The one list-row rule starts at the row's text column, as every page row's does (DESIGN.md; UI refinements O1):
   // the row inset, its mark column and any level's indent, to the sheet's trailing edge.
@@ -255,12 +271,14 @@ export const HappierWorkRowShell = memo(function HappierWorkRowShell(props: Happ
   // row edge to edge under the sheet's hairlines, rather than stopping at the control.
   const rowSelected = page && selected;
   const rowPadding = (page ? PAGE_ROW_PADDING_PX : HAPPIER_WORK_PANE_METRICS.rowPaddingPx) + HAPPIER_WORK_PANE_METRICS.rowRingPx;
-  const markSpan = page ? HAPPIER_PAGE_METRICS.rowLeadingColumnPx + HAPPIER_PAGE_METRICS.rowLeadingGapPx : MARK_SIZE_PX + MARK_TEXT_GAP_PX;
+  const markSpan = page ? HAPPIER_PAGE_METRICS.rowLeadingColumnPx + HAPPIER_PAGE_METRICS.rowLeadingGapPx
+    : inline ? INLINE_MARK_PX + INLINE_MARK_GAP_PX : MARK_SIZE_PX + MARK_TEXT_GAP_PX;
   // The measured widths only decide whether the controls stack. They live in a ref, and the row
   // re-renders only when that decision flips: a list mounting many wide rows commits nothing more.
   const widths = useRef<{ row: number | null; trailing: number }>({ row: null, trailing: 0 });
   const resolveStacked = (row: number | null, trailingWidth: number) => {
-    if (row === null) return false;
+    // One line by definition: an inline row truncates its facts rather than stacking.
+    if (row === null || inline) return false;
     const trailingSpan = hasTrailing
       ? trailingWidth + HAPPIER_WORK_PANE_METRICS.rowPaddingPx + (page ? PAGE_ROW_PADDING_PX : HAPPIER_WORK_PANE_METRICS.rowInsetPx) : 0;
     return row - level * LEVEL_INDENT_PX - 2 * rowPadding - markSpan - trailingSpan < HAPPIER_WORK_MAP_LANE_MIN_WIDTH;
@@ -320,6 +338,7 @@ export const HappierWorkRowShell = memo(function HappierWorkRowShell(props: Happ
           style={({ hovered, focused, pressed }) => [
             ROW_STYLE,
             page ? PAGE_ROW_STYLE : null,
+            inline ? INLINE_ROW_STYLE : null,
             hasTrailing && !stacked ? { flex: 1, minWidth: 0 } : null,
             // The open row already carries its fill; the hover paint would cover it.
             hovered && !rowSelected ? { backgroundColor: theme.colors.hover } : null,
@@ -390,7 +409,7 @@ export type HappierWorkSummaryProps = Readonly<{
   accessibilityLiveRegion?: 'none' | 'polite' | 'assertive';
   /** Prefix for this instance's test ids. */
   testID?: string;
-  /** `pane` (default) or `page`: see {@link HappierWorkRowDensity}. Match the row shell's density. */
+  /** `pane` (default), `page` or `inline`: see {@link HappierWorkRowDensity}. Match the row shell's density. */
   density?: HappierWorkRowDensity;
   /**
    * Whether `attention` puts an amber dot in the mark's corner (default). A list whose every row needs
@@ -433,6 +452,50 @@ export const HappierWorkSummary = memo(function HappierWorkSummary(props: Happie
   const titleLines = stacked ? undefined : props.titleLines ?? 1;
   const hasFacts = renderableHappierFacts(props.facts).length > 0;
   const hasTail = renderableHappierFacts([props.factsTail]).length > 0;
+
+  if (density === 'inline') {
+    // One line: the mark stands plain, the title stays whole, its facts follow and give way first, and the
+    // state closes the line where the eye runs down (an amber dot, the live indicator, or the owner's word).
+    const indicator = phase === 'attention' && attentionMark ? (
+      <View testID={testID ? `${testID}:attention-dot` : undefined} style={INLINE_INDICATOR_STYLE}>
+        <View style={[styles.attentionDot, { backgroundColor: theme.colors.attention.foreground }]} />
+      </View>
+    ) : phase === 'live' ? (
+      <View testID={testID ? `${testID}:live` : undefined} style={INLINE_INDICATOR_STYLE}>
+        {props.liveIndicator ?? <HappierSpinner size={9} color={theme.colors.secondaryText} />}
+      </View>
+    ) : null;
+    return (
+      <View testID={testID} accessible accessibilityLabel={props.accessibilityLabel} accessibilityLiveRegion={props.accessibilityLiveRegion}
+        style={INLINE_SUMMARY_STYLE}>
+        {props.mark !== null && props.mark !== undefined ? <View style={INLINE_MARK_STYLE}>{props.mark}</View> : null}
+        <View style={INLINE_TEXT_STYLE}>
+          <Text role={roles.title} strong={props.unread === true} numberOfLines={1}
+            testID={testID ? `${testID}:title` : undefined} style={[INLINE_TITLE_STYLE, titleColor]}>
+            {props.title}
+          </Text>
+          {hasFacts || hasTail ? (
+            <HappierFactLine
+              role={roles.line}
+              testID={testID ? `${testID}:facts` : undefined}
+              numberOfLines={1}
+              style={[INLINE_FACTS_STYLE, { color: theme.colors.secondaryText }]}
+              facts={hasTail ? [...props.facts, props.factsTail] : props.facts}
+              theme={theme}
+              host={host}
+            />
+          ) : null}
+        </View>
+        {trailingTime ? <Text role={roles.time} style={[TIME_STYLE, { color: theme.colors.mutedText }]}>{trailingTime}</Text> : null}
+        {indicator ?? (trailingState ? (
+          <HappierWorkStatusWord role={roles.state} tone={trailingState.tone} numberOfLines={1} style={TRAILING_STATE_STYLE}
+            testID={testID ? `${testID}:state:label` : undefined} theme={theme} host={host}>
+            {trailingState.word}
+          </HappierWorkStatusWord>
+        ) : null)}
+      </View>
+    );
+  }
 
   return (
     <View testID={testID} accessible accessibilityLabel={props.accessibilityLabel} accessibilityLiveRegion={props.accessibilityLiveRegion}

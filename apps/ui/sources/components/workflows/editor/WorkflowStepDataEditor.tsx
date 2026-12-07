@@ -2,6 +2,7 @@ import { formatWorkflowResultFieldType, formatWorkflowValueReference, workflowRe
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
+import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HAPPIER_TYPE_SCALE, HappierPageRowFieldLayoutContext, HappierPressable, HAPPIER_PRESS_FEEDBACK_V1, useHappierTextPresentation } from '@happier-dev/plugin-ui/presentation';
 import { useLocalSetting } from '@/sync/store/hooks';
 
@@ -330,8 +331,8 @@ const CONTROL_LABEL_ALIGN = Object.freeze({
     alignSelf: 'flex-start' as const,
     paddingTop: (FIELD_BOX_METRICS.minHeightPx - HAPPIER_TYPE_SCALE.label.lineHeight) / 2,
 });
-/** The lab's label column (S6 `.uwe-kr`) at the default text size. */
-const ACTION_FIELD_LABEL_COLUMN_PX = 120;
+/** The inspector's label column (S6 `.uwe-kr`, Option A) at the default text size, from the UI System owner. */
+const ACTION_FIELD_LABEL_COLUMN_PX = HAPPIER_PAGE_METRICS.inspectorLabelColumnPx;
 
 /**
  * A typed row's label column and value track (lab `.uwe-kr`): the label says what the value is, on the

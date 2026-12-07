@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { setWorkflowFinalOutput } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 
+import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -46,6 +47,17 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'flex-start',
     gap: theme.space.s6,
   },
+  /** The canvas's end card (lab wcv2 `canvas-authoring-end`): its mark, "Reports" and the value on one line. */
+  canvasEnd: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: theme.space.s8,
+  },
+  canvasLabel: {
+    ...Typography.variant('label'),
+    color: theme.colors.text.secondary,
+  },
   decidesText: {
     ...Typography.variant('meta'),
     color: theme.colors.text.secondary,
@@ -67,6 +79,8 @@ export function WorkflowResultFoot(
     editable: boolean;
     /** A wait-mode "before an Action" trigger's consequence for this Result (`formatTriggerResultDecides`). */
     decides?: string | null;
+    /** `canvas`: the Canvas's end card, at the foot of its spine; `document` (default): the List's foot. */
+    presentation?: 'document' | 'canvas';
     testIDPrefix: string;
   }>,
 ): React.ReactElement {
@@ -74,6 +88,33 @@ export function WorkflowResultFoot(
   const grid = useWorkflowDocumentGridStyles();
   const draft = useWorkflowEditorSelector(props.draftStore, readWholeDraft);
   const id = `${props.testIDPrefix}-result`;
+  const editor = (
+    <WorkflowFinalOutputEditor
+      draft={draft}
+      editable={props.editable}
+      onChange={(finalOutput) =>
+        props.onChange(setWorkflowFinalOutput(props.draftStore.get(), finalOutput))
+      }
+      testIDPrefix={id}
+    />
+  );
+  if (props.presentation === 'canvas') {
+    return (
+      <SurfaceCard testID={id} padding="sm">
+        <View style={styles.canvasEnd}>
+          <Icon name="flag" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
+          <Text style={styles.canvasLabel}>{t('workflows.finalOutput.reports')}</Text>
+          {editor}
+        </View>
+        {props.decides ? (
+          <View testID={`${id}-decides`} style={styles.decides}>
+            <Icon name="sign-in" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
+            <Text style={styles.decidesText}>{props.decides}</Text>
+          </View>
+        ) : null}
+      </SurfaceCard>
+    );
+  }
   return (
     <View testID={id} style={[grid.blockColumn, styles.foot]}>
       <View
@@ -113,16 +154,7 @@ export function WorkflowResultFoot(
               label={t('workflows.finalOutput.reports')}
               trackKey="reports"
             >
-              <WorkflowFinalOutputEditor
-                draft={draft}
-                editable={props.editable}
-                onChange={(finalOutput) =>
-                  props.onChange(
-                    setWorkflowFinalOutput(props.draftStore.get(), finalOutput),
-                  )
-                }
-                testIDPrefix={id}
-              />
+              {editor}
             </WorkflowFieldPair>
           </View>
           {props.decides ? (

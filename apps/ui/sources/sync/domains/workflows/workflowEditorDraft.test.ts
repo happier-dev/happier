@@ -39,7 +39,7 @@ describe('workflow block creation', () => {
     const existing = setWorkflowDefaultField(draftWith([step('fix')]), 'agentTarget',
       { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } });
     const before = structuredClone(example.definition);
-    const selected = materializeWorkflowStarterExample(example, { session: { sessionId: 'session-a', machineId: 'machine-a' }, timezone: 'Europe/Zurich' });
+    const selected = materializeWorkflowStarterExample(example, { session: { serverId: 'portable-home', sessionId: 'session-a', machineId: 'machine-a' }, timezone: 'Europe/Zurich' });
     if (selected.status !== 'ready') throw new Error('Expected materialized example');
     const first = draftOwner.insertWorkflowStarterExample(existing, selected.example);
     const second = draftOwner.insertWorkflowStarterExample(first.draft, selected.example);
@@ -53,16 +53,16 @@ describe('workflow block creation', () => {
   it('requires a chosen session before materializing session habits, and preserves their trigger with insertion', () => {
     const example = WORKFLOW_STARTER_EXAMPLES_V1.find((entry) => entry.key === 'notify-when-agent-waits')!;
     expect(materializeWorkflowStarterExample(example).status).toBe('requires_session');
-    const selected = materializeWorkflowStarterExample(example, { session: { sessionId: 'session-a', machineId: 'machine-a' } });
+    const selected = materializeWorkflowStarterExample(example, { session: { serverId: 'portable-home', sessionId: 'session-a', machineId: 'machine-a' } });
     if (selected.status !== 'ready') throw new Error('Expected materialized example');
     const inserted = draftOwner.insertWorkflowStarterExample(draftWith([step('existing')]), selected.example);
-    expect(inserted.trigger).toMatchObject({ kind: 'sessionLifecycle', sourceSessionId: 'session-a', events: ['userActionRequired'] });
+    expect(inserted.trigger).toMatchObject({ kind: 'sessionLifecycle', subject: { kind: 'session', serverId: 'portable-home', sessionId: 'session-a' }, events: ['userActionRequired'] });
     expect(AutomationTriggerDefinitionInputSchema.safeParse(inserted.trigger).success).toBe(true);
     expect(() => draftOwner.insertWorkflowStarterExample(draftWith([step('existing')]), example)).toThrow('workflow_starter_requires_session');
   });
   it('binds a daily summary to its selected session on a schedule without relying on a firing origin', () => {
     const example = WORKFLOW_STARTER_EXAMPLES_V1.find((entry) => entry.key === 'daily-summary-in-session')!;
-    const selected = materializeWorkflowStarterExample(example, { session: { sessionId: 'session-a', machineId: 'machine-a' }, timezone: 'Europe/Zurich' });
+    const selected = materializeWorkflowStarterExample(example, { session: { serverId: 'portable-home', sessionId: 'session-a', machineId: 'machine-a' }, timezone: 'Europe/Zurich' });
     if (selected.status !== 'ready') throw new Error('Expected materialized example');
     const inserted = draftOwner.insertWorkflowStarterExample(draftWith([step('existing')]), selected.example);
     expect(inserted.trigger).toMatchObject({ kind: 'schedule', schedule: { timezone: 'Europe/Zurich' } });
@@ -79,7 +79,7 @@ describe('workflow block creation', () => {
     expect(example).toBeDefined();
     if (!example) throw new Error('Missing memory upkeep template');
     const selected = materializeWorkflowStarterExample(example, {
-      session: { sessionId: 'bot-session', machineId: 'bot-machine' }, timezone: 'Europe/Zurich',
+      session: { serverId: 'portable-home', sessionId: 'bot-session', machineId: 'bot-machine' }, timezone: 'Europe/Zurich',
     });
     if (selected.status !== 'ready') throw new Error('Expected materialized upkeep');
     const inserted = draftOwner.insertWorkflowStarterExample(draftWith([{ ...step('existing'), execution: {

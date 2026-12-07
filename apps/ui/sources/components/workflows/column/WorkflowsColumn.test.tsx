@@ -807,6 +807,7 @@ describe('WorkflowsColumn', () => {
                 { sourceArtifactId: 'never', lastRun: null, recent: [], needsYouCount: 0, needsYouRunId: null },
                 { sourceArtifactId: 'interrupted', lastRun: lastRun('run-i', 'interrupted'), recent: [recent({ runId: 'run-i', state: 'interrupted' })], needsYouCount: 0, needsYouRunId: null },
                 { sourceArtifactId: 'paused', lastRun: lastRun('run-p', 'paused'), recent: [recent({ runId: 'run-p', state: 'paused' })], needsYouCount: 0, needsYouRunId: null },
+                { sourceArtifactId: 'queued', lastRun: lastRun('run-q', 'queued'), recent: [recent({ runId: 'run-q', state: 'queued' })], needsYouCount: 0, needsYouRunId: null },
             ] } });
             return answer(actionId, input);
         });
@@ -900,10 +901,6 @@ describe('WorkflowsColumn', () => {
             })) } });
             if (actionId === 'workflow.run.summaries') return Promise.resolve({ ok: true, result: { remainingSourceArtifactIds: [],
                 summaries: ids.map(sourceArtifactId => ({ sourceArtifactId, lastRun: null, recent: [], needsYouCount: 0, needsYouRunId: null })) } });
-        // One cause, one message: the column says what the library home says, from the same copy.
-        const failedText = screen.getTextContent();
-        expect(failedText).toContain('workflows.loadFailedTitle');
-        expect(failedText).toContain('workflows.loadFailedBody');
             return answer(actionId, input);
         });
         const screen = await renderScreen(<WorkflowsColumn />, { wrapper: TestAuth });
@@ -933,6 +930,28 @@ describe('WorkflowsColumn', () => {
         expect(rerendered.filter(testID => testID !== `workflows-column:library:${changed}`)).toEqual([]);
         await screen.unmount();
     });
+    it.each(['column', 'home'] as const)('keeps a library storage refusal visible in the %s', async surface => {
+        answerLists();
+        const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+        const http = boundary!;
+        setRuntimeFetch(async (url, init) => {
+            const target = new URL(String(url));
+            if (target.pathname === '/v1/artifacts' && (target.searchParams.get('kind') === 'other'
+                || target.searchParams.get('kinds')?.includes('workflow-definition.v1'))) {
+                return Response.json({ error: 'storage_unavailable' }, { status: 503 });
+            }
+            return http.request(url, init);
+        });
+        const { WorkflowsLibraryHome } = await import('../library/WorkflowsLibraryHome');
+        const screen = await renderScreen(surface === 'column' ? <WorkflowsColumn /> : <WorkflowsLibraryHome />,
+            { wrapper: TestAuth });
+        const failedId = surface === 'column' ? 'workflows-column:library:failed' : 'workflows-home:failed';
+        await vi.waitFor(() => expect(screen.findHostByTestId(failedId)).not.toBeNull());
+        const { t } = await import('@/text');
+        expect(screen.getTextContent()).toContain(t('workflows.readState.storageBody'));
+        expect(screen.getTextContent()).not.toContain(t('workflows.loadFailedBody'));
+    });
+
     it.each(['column', 'home'] as const)('discloses a failed saved-library refresh alongside retained rows and recovers through Retry in the %s', async surface => {
         const answer = executeMock.getMockImplementation()!;
         let title = 'Retained workflow';

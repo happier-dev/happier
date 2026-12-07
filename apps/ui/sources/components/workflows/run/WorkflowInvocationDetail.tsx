@@ -170,6 +170,11 @@ export type WorkflowInvocationDetailProps = Readonly<{
     machineSetupStep?: boolean;
     /** Opens the Run's Machine at the page its failure's remedy names, for a failure running again can't fix. */
     onOpenMachineRemedy?: (remedy: WorkflowFailureRemedy) => void;
+    /**
+     * Opens the workflow this Run came from with this failed step as the place to re-run from (Plan D `UD4`);
+     * present only when the page can open that workflow.
+     */
+    onDebugInEditor?: () => void;
     /** The selected Wait's authored question, when the selection is a Wait in the frozen definition. */
     waitPrompt?: string | null;
     testIDPrefix: string;
@@ -358,7 +363,9 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                 : runAgainShown && recovery.repairGuidance == null ? 'runAgain' : 'investigate';
     const investigationSubject = props.investigationSubject && (failureCause !== null || props.lifecycle === 'failed'
         || props.lifecycle === 'outcome_uncertain') ? props.investigationSubject : null;
-    const recoveryActions = runAgainShown || remedy !== null ? (
+    // A failed step can be fixed in its workflow and re-run from here; it is always the quieter way beside Run again.
+    const debugShown = props.lifecycle === 'failed' && props.onDebugInEditor !== undefined;
+    const recoveryActions = runAgainShown || remedy !== null || debugShown ? (
         <>
             {remedy !== null ? (
                 <RoundButton
@@ -376,6 +383,15 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                     display={paneLead === 'runAgain' ? 'default' : 'secondary'}
                     title={t('workflows.run.runAgain')}
                     onPress={props.onRunAgain}
+                />
+            ) : null}
+            {debugShown ? (
+                <RoundButton
+                    testID={`${testIDPrefix}-recovery-debug-in-editor`}
+                    size="small"
+                    display="secondary"
+                    title={t('workflows.run.debugInEditor')}
+                    onPress={props.onDebugInEditor}
                 />
             ) : null}
         </>

@@ -79,14 +79,12 @@ describe('workflowStepResultShownByRunReview', () => {
 
 describe('workflowRunReviewIsResult (U8 R6 R4b)', () => {
   it('reads the produced Review as the Run\'s answer when the Run declares no other result', () => {
-    expect(workflowRunReviewIsResult({ reviewId: 'review-1', finalOutputInvocationId: null, result: undefined })).toBe(true);
-    expect(workflowRunReviewIsResult({ reviewId: 'review-1', finalOutputInvocationId: 'final',
-      result: { review: { reviewId: 'review-1' } } })).toBe(true);
+    expect(workflowRunReviewIsResult({ reviewId: 'review-1', result: undefined })).toBe(true);
+    expect(workflowRunReviewIsResult({ reviewId: 'review-1', result: { review: { reviewId: 'review-1' } } })).toBe(true);
   });
 
-  it('keeps a declared final output that is something else as the Run\'s result', () => {
-    expect(workflowRunReviewIsResult({ reviewId: 'review-1', finalOutputInvocationId: 'final',
-      result: { summary: 'Opened #4' } })).toBe(false);
+  it('keeps a seeded Report as the Run\'s answer when the Run produces a separate Review', () => {
+    expect(workflowRunReviewIsResult({ reviewId: 'review-1', result: { summary: 'The source Run report' } })).toBe(false);
   });
 });
 

@@ -47,7 +47,7 @@ function hasActionReader(input: PickerRequest): input is ReadableRequest {
 /**
  * A mounted picker owns only its demanded pages. The list Action owns identities,
  * coverage and admission; no capability or reachability is inferred from a row.
- * Plugin page demand is required by its canonical input, with no UI-local limit.
+ * Plugin page demand forwards an optional caller limit to its owning read Action.
  */
 export function useAutomationSubjectPicker(input: AutomationSubjectPickerInput): AutomationSubjectPickerRead {
     const subjectKinds = 'subjectKinds' in input ? input.subjectKinds : undefined;

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isActionApprovalDeclinedErrorCode, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useActiveServerAccountScopeLifetime, useAutomationRunById } from '@/sync/domains/state/storage';
@@ -11,6 +12,7 @@ import { formatAutomationErrorMessage } from '@/components/automations/automatio
 import type { AutomationRunDetailRouteInspection } from '@/sync/domains/automations/automationRunDetailInspection';
 import type { WorkflowRunRouteTarget } from '@/sync/domains/workflows/workflowRunRoute';
 import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { executeOccurrenceRunAction } from './occurrenceRunActions';
 import { resolveWorkflowRunProblemPresentation } from '../presentation/workflowProblemPresentation';
 
@@ -22,6 +24,15 @@ type RouteScopedState<T> = Readonly<{
 type AccountScopedRouteState<T> = RouteScopedState<T> & Readonly<{
     accountLifetime: ServerAccountScopeLifetime | null;
 }>;
+
+function presentOccurrenceActionFailure(error: unknown): void {
+    const fallbackMessage = t('automations.detail.runFailed');
+    if (!isActionExecuteFailure(error)) {
+        Modal.alert(t('common.error'), formatAutomationErrorMessage(error, fallbackMessage));
+        return;
+    }
+    if (!isActionApprovalDeclinedErrorCode(error.errorCode)) alertActionExecutionFailure(error, { fallbackMessage });
+}
 
 /** One exact occurrence reader and recovery owner, shared by legacy and managed Run presentation. */
 export function useWorkflowOccurrenceRunDetail(props: Readonly<{
@@ -241,10 +252,7 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
             refresh();
         } catch (error) {
             if (!isCurrentRoute(request.automationId, request.runId, request.generation)) return;
-            await Modal.alert(
-                t('common.error'),
-                formatAutomationErrorMessage(error, t('automations.detail.runFailed')),
-            );
+            presentOccurrenceActionFailure(error);
         } finally {
             if (isCurrentRoute(request.automationId, request.runId, request.generation)) {
                 setCancellingState({ generation: request.generation, value: false });
@@ -268,10 +276,7 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
             });
         } catch (error) {
             if (!isCurrentRoute(request.automationId, request.runId, request.generation)) return;
-            await Modal.alert(
-                t('common.error'),
-                formatAutomationErrorMessage(error, t('automations.detail.runFailed')),
-            );
+            presentOccurrenceActionFailure(error);
         } finally {
             if (isCurrentRoute(request.automationId, request.runId, request.generation)) {
                 setRetryingReplyHandoffState({ generation: request.generation, value: false });
@@ -304,10 +309,7 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
             });
         } catch (error) {
             if (!isCurrentRoute(request.automationId, request.runId, request.generation)) return;
-            await Modal.alert(
-                t('common.error'),
-                formatAutomationErrorMessage(error, t('automations.detail.runFailed')),
-            );
+            presentOccurrenceActionFailure(error);
         } finally {
             if (isCurrentRoute(request.automationId, request.runId, request.generation)) {
                 setRedeliveringResultState({ generation: request.generation, value: false });

@@ -1,7 +1,7 @@
 import type { WorkflowInvocationLifecycleV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import * as React from 'react';
 import { View } from 'react-native';
-import { HappierPressable, type HappierWorkMapNodePresentation } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, resolveHappierWorkflowMapNodePresentation, type HappierWorkMapNodePresentation } from '@happier-dev/plugin-ui/presentation';
 import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
@@ -146,26 +146,9 @@ const FLOW_KIND_GLYPH: Readonly<Partial<Record<WorkflowFlowNode['kind'], IconNam
     workflow: WORKFLOW_BLOCK_KIND_GLYPH.workflow,
 };
 
-/**
- * How each workflow construct sits on the map (lab `map-M1`): side-by-side work in lanes under its
- * header, each branch a captioned lane, a loop framed around its body, conditions and observed phases
- * as headers; steps, checks and agents are cards. The grammar stays this producer's; the renderer
- * only draws it.
- */
-const FLOW_NODE_LAYOUT: Readonly<Record<WorkflowFlowNode['kind'], HappierWorkMapNodePresentation>> = {
-    step: { appearance: 'card' },
-    action: { appearance: 'card' },
-    wait: { appearance: 'card' },
-    workflow: { appearance: 'frame' },
-    evaluator: { appearance: 'card' },
-    observedAgent: { appearance: 'card' },
-    parallel: { appearance: 'group', childLayout: 'lanes' },
-    branch: { appearance: 'lane' },
-    thenBranch: { appearance: 'lane' },
-    otherwiseBranch: { appearance: 'lane' },
-    loop: { appearance: 'frame' },
-    if: { appearance: 'group', childLayout: 'lanes' },
-    observedPhase: { appearance: 'group' },
+const MAP_LABELS = {
+    or: () => t('workflows.map.or'),
+    allLanesFinish: (count: number) => t('workflows.map.allLanesFinish', { count }),
 };
 
 /** A lane group states only how it ended; while it runs its lanes say what is happening. */
@@ -251,10 +234,7 @@ function createNodeSlots(props: FlowNodeInputs) {
             return line === null ? null : <Text style={styles.subtitle} numberOfLines={1}>{line}</Text>;
         })(),
         presentNode: ((): HappierWorkMapNodePresentation => {
-            // 07 S14: lanes rejoin at "All {n} lanes finish"; an If's alternatives sit apart on a dashed "or".
-            const grammar: HappierWorkMapNodePresentation = node.kind === 'parallel' && node.childNodeIds.length > 1
-                ? { ...FLOW_NODE_LAYOUT.parallel, join: t('workflows.map.allLanesFinish', { count: node.childNodeIds.length }) }
-                : node.kind === 'if' ? { ...FLOW_NODE_LAYOUT.if, alternatives: t('workflows.map.or') } : FLOW_NODE_LAYOUT[node.kind];
+            const grammar = resolveHappierWorkflowMapNodePresentation(node, MAP_LABELS);
             const layout = props.notTaken ? { ...grammar, muted: true } : grammar;
             // INT I3: the ring and tint come from the shared status tone, never a local colour rule.
             const toneOf = (state: (typeof occurrences)[number]) => resolveWorkflowFlowOccurrenceStatus(state, node.kind, props.invocationStatusContext).tone;

@@ -178,7 +178,7 @@ describe('a workflow placed on a cloud preset (J6)', () => {
 
     it('saves a selected Project folder as the exact Copy once source', () => {
         const selected = setWorkflowProjectSessionPlacement(current, preset, 'source-home');
-        const selectedRef = ref({ id: 'selected-project', serverId: 'home-1', machineId: 'project-machine', rootPath: '/projects/selected' });
+        const selectedRef = { id: 'selected-project', serverId: 'home-1', machineId: 'project-machine', rootPath: '/projects/selected' };
         const withSource = WorkflowProjectTargetV1Schema.parse(setWorkflowProjectFilesSource(selected, selectedRef));
         expect(withSource).toEqual({ machineId: selectedRef.machineId, directory: selectedRef.rootPath,
             workspaceRefId: selectedRef.id, sessionPlacement: { ...preset, projectFiles: { kind: 'copy_once' },

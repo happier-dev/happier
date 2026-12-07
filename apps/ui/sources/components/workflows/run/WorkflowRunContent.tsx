@@ -349,6 +349,8 @@ export type WorkflowRunContentProps = Readonly<{
     onRunAgain?: () => void;
     /** Opens the Run's Machine at the page its failure's remedy names (administrator access, or its setup). */
     onOpenMachineRemedy?: (remedy: WorkflowFailureRemedy) => void;
+    /** Opens the workflow this Run came from to fix the selected failed step and re-run from it (Plan D `UD4`). */
+    onDebugInEditor?: () => void;
     /** Starts the next round with the same participants and this round's results as context. */
     onAnotherRound?: () => void;
     /** Where the Run again composer anchors on wide layouts: the button itself, as Run now does. */
@@ -1867,6 +1869,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             // header does not already show it: the page offers Run workflow again once (DESIGN-ACCEPT-7 NF-10).
             ...(onRunAgain === undefined || !runAgainFolded ? {} : { onRunAgain }),
             ...(props.onOpenMachineRemedy === undefined ? {} : { onOpenMachineRemedy: props.onOpenMachineRemedy }),
+            ...(props.onDebugInEditor === undefined ? {} : { onDebugInEditor: props.onDebugInEditor }),
             testIDPrefix,
             ...(props.selectedContentUnavailable === undefined
                 ? {}
@@ -1914,6 +1917,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         onRunAgain,
         runAgainFolded,
         props.onOpenMachineRemedy,
+        props.onDebugInEditor,
         selectedDetail.setupOutcome,
         selectedDetail.machineSetupStep,
         selectedDetail.startsReview,

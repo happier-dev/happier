@@ -56,7 +56,7 @@ const NO_OCCURRENCE_FACTS: readonly StepOccurrenceFact[] = [];
 const NO_INVOCATIONS: readonly WorkflowRunInvocationIndexV1[] = [];
 const ignoreDocumentEdit = () => {};
 
-function WorkflowRunOccurrenceSelector(props: Readonly<{
+export function WorkflowRunOccurrenceSelector(props: Readonly<{
     reviewerStatus?: WorkflowReviewerStatus;
     invocationStatusContext?: WorkflowInvocationLifecycleContext;
     invocations: readonly WorkflowRunInvocationIndexV1[];

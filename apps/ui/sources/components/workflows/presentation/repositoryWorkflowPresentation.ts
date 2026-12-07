@@ -17,7 +17,9 @@ export function repositoryWorkflowStatus(row: RepositoryWorkflowRow): string {
 
 export function resolveRepositoryWorkflowProblem(error: unknown) {
     const problem = resolveWorkflowProblemPresentation(error);
-    const failure = WorkflowDocumentParseFailureV1Schema.safeParse(error instanceof WorkflowActionError ? error.rawDetails : undefined);
+    const details = error instanceof WorkflowActionError ? error.rawDetails : undefined;
+    const failure = WorkflowDocumentParseFailureV1Schema.safeParse(details && typeof details === 'object'
+        && 'code' in details && 'issues' in details ? { ok: false, code: details.code, issues: details.issues } : details);
     if (!failure.success) return problem;
     const issue = failure.data.issues.find(issue => issue.severity === 'error');
     return { ...problem, title: t('workflows.destination.repository.invalid'),

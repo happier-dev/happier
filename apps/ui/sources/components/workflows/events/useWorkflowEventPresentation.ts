@@ -63,6 +63,7 @@ export type WorkflowEventPresentation = Readonly<{
 
 const NO_RUNS: readonly WorkflowRunSummaryV1[] = Object.freeze([]);
 const NO_EXECUTION_RUN_HEADERS: readonly ExecutionRunHeaderReference[] = Object.freeze([]);
+const EMPTY_SESSION_DEMAND_ADDRESSES: readonly Readonly<{ serverId: string; sessionId: string }>[] = Object.freeze([]);
 type SessionEventRowFacts = Readonly<{
   sessionName: string | null;
   sessionMachineId: string | null;
@@ -109,9 +110,14 @@ export function useWorkflowEventPresentation(
   const executionSource = fact?.coverage === 'retained_cause' && fact.evidence.source.kind === 'execution_run' ? fact.evidence.source : null;
   // A retained native cause is about its Session and Machine: the row names them, as a live Session event does.
   const sessionId = readWorkflowEventSessionId(fact) ?? '';
-  useSessionContentDemand(serverId && sessionId ? [{ serverId, sessionId }] : [], {
+  const demandActive = active && showDetails && areServerAccountScopesEqual(scope, lifetime?.scope);
+  const sessionDemandAddresses = React.useMemo(
+    () => (demandActive && serverId && sessionId ? [{ serverId, sessionId }] : EMPTY_SESSION_DEMAND_ADDRESSES),
+    [demandActive, serverId, sessionId],
+  );
+  useSessionContentDemand(sessionDemandAddresses, {
     tag: 'workflow-event-details', hydrate: 'viewport', contentDemand: 'list-display',
-    active: active && showDetails && areServerAccountScopesEqual(scope, lifetime?.scope),
+    active: demandActive,
   });
   const sessionFactsRef = React.useRef<Readonly<{
     row: SessionListRenderableSession | null;

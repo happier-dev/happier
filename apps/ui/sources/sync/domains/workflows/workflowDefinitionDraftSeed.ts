@@ -68,7 +68,10 @@ export async function preparePluginWorkflowTemplateDraft(input: Readonly<{
     accountLifetime: ServerAccountScopeLifetime;
     signal?: AbortSignal;
     seed?: Pick<WorkflowDefinitionDraftSeed, 'inputValues' | 'eventSeed'>;
-}> & (Readonly<{ workflow: string }> | Readonly<{ source: WorkflowPluginSourceV1; name?: string }>)) {
+}> & (Readonly<{ workflow: string }> | Readonly<{
+    source: Pick<WorkflowPluginSourceV1, 'title' | 'description' | 'definition'>;
+    name?: string;
+}>)) {
     const { accountLifetime, signal } = input;
     if (!accountLifetime.isCurrent()) return null;
     signal?.throwIfAborted();

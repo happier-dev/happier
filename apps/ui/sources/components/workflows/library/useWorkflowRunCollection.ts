@@ -65,14 +65,28 @@ const RUN_EXTENSION_FACTS = new Map<string, (row: WorkflowRunCollectionRow) => u
 ]);
 
 const EMPTY_STRING_IDS: readonly string[] = Object.freeze([]);
-const EMPTY_SUBJECT_ADDRESSES: readonly Readonly<{ key: string; sessionId: string; serverId: string | undefined }>[] = Object.freeze([]);
+const EMPTY_SOURCE_PEOPLE: readonly (NonNullable<WorkflowRunRow['summary']>['sourceSavedBy'] | { kind: 'person'; accountId: string } | null | undefined)[] = Object.freeze([]);
+const EMPTY_SUBJECT_ADDRESSES: readonly Readonly<{ key: string; sessionId: string; serverId: string | null | undefined }>[] = Object.freeze([]);
 const EMPTY_DISCUSSION_ADDRESSES: readonly Readonly<{
     key: string;
     serverId: string;
     discussionId: string;
-    threadId?: string | undefined;
 }>[] = Object.freeze([]);
 const EMPTY_COLLECTION_ROWS: readonly WorkflowRunCollectionRow[] = Object.freeze([]);
+
+function retainStringList(previous: readonly string[], next: readonly string[]): readonly string[] {
+    if (previous.length === next.length && previous.every((value, index) => value === next[index])) return previous;
+    return next;
+}
+
+function retainKeyedAddresses<T extends Readonly<{ key: string }>>(
+    previous: readonly T[],
+    next: readonly T[],
+    same: (left: T, right: T) => boolean,
+): readonly T[] {
+    if (previous.length === next.length && previous.every((value, index) => same(value, next[index]!))) return previous;
+    return next;
+}
 
 /** Both Runs surfaces project the same Account window and admitted display facts. */
 export function useWorkflowRunCollection(focused: boolean) {
@@ -83,35 +97,88 @@ export function useWorkflowRunCollection(focused: boolean) {
     const extensions = useCollectionListExtensions('workflowRun', RUN_EXTENSION_FACTS);
     const census = useProjectAccountRows();
     const language = usePreferredLanguage();
-    const savedDefinitionIds = React.useMemo(() => focused ? runs.rows.flatMap(({ summary }) =>
-        summary?.sourceArtifactId ? [summary.sourceArtifactId] : []) : EMPTY_STRING_IDS, [focused, runs.rows]);
+    const savedDefinitionIdsRef = React.useRef<readonly string[]>(EMPTY_STRING_IDS);
+    const savedDefinitionIds = React.useMemo(() => {
+        if (!focused) return EMPTY_STRING_IDS;
+        const seen = new Set<string>();
+        const next: string[] = [];
+        for (const { summary } of runs.rows) {
+            const id = summary?.sourceArtifactId;
+            if (id && !seen.has(id)) { seen.add(id); next.push(id); }
+        }
+        return savedDefinitionIdsRef.current = retainStringList(savedDefinitionIdsRef.current, next.length === 0 ? EMPTY_STRING_IDS : next);
+    }, [focused, runs.rows]);
     const savedWorkflowTitle = useWorkflowReferenceTitles(savedDefinitionIds, focused, runs.accountLifetime);
     // Inline names use the selected Automation summaries for this Run window.
-    const inlineWorkflowIds = React.useMemo(() => focused ? runs.rows.flatMap(({ summary, automation }) => {
-        if (summary?.sourceArtifactId) return [];
-        const automationId = summary?.origin.kind === 'automation' ? summary.origin.automationId : automation?.automationId;
-        return automationId ? [automationId] : [];
-    }) : EMPTY_STRING_IDS, [focused, runs.rows]);
+    const inlineWorkflowIdsRef = React.useRef<readonly string[]>(EMPTY_STRING_IDS);
+    const inlineWorkflowIds = React.useMemo(() => {
+        if (!focused) return EMPTY_STRING_IDS;
+        const seen = new Set<string>();
+        const next: string[] = [];
+        for (const { summary, automation } of runs.rows) {
+            if (summary?.sourceArtifactId) continue;
+            const automationId = summary?.origin.kind === 'automation' ? summary.origin.automationId : automation?.automationId;
+            if (automationId && !seen.has(automationId)) { seen.add(automationId); next.push(automationId); }
+        }
+        return inlineWorkflowIdsRef.current = retainStringList(inlineWorkflowIdsRef.current, next.length === 0 ? EMPTY_STRING_IDS : next);
+    }, [focused, runs.rows]);
     const inlineWorkflowTitles = useWorkflowInlineLabelsById(inlineWorkflowIds, {
         demanded: focused, accountLifetime: runs.accountLifetime,
     });
-    const sources = React.useMemo(() => focused ? runs.rows.flatMap(({ summary }) => [
-        summary?.sourceSavedBy,
-        summary?.startedBy === 'user' ? { kind: 'person' as const, accountId: summary.ownerAccountId } : null,
-    ]) : [], [focused, runs.rows]);
+    const sourcesKeyRef = React.useRef<readonly string[]>(EMPTY_STRING_IDS);
+    const sourcesRef = React.useRef<typeof EMPTY_SOURCE_PEOPLE>(EMPTY_SOURCE_PEOPLE);
+    const sources = React.useMemo(() => {
+        if (!focused) return EMPTY_SOURCE_PEOPLE;
+        const seen = new Set<string>();
+        const keys: string[] = [];
+        const next: Array<NonNullable<WorkflowRunRow['summary']>['sourceSavedBy'] | { kind: 'person'; accountId: string }> = [];
+        for (const { summary } of runs.rows) {
+            const savedBy = summary?.sourceSavedBy;
+            if (savedBy) {
+                const key = savedBy.kind === 'person' ? `p:${savedBy.accountId}` : `s:${savedBy.kind}`;
+                if (!seen.has(key)) { seen.add(key); keys.push(key); next.push(savedBy); }
+            }
+            if (summary?.startedBy === 'user') {
+                const key = `p:${summary.ownerAccountId}`;
+                if (!seen.has(key)) { seen.add(key); keys.push(key); next.push({ kind: 'person' as const, accountId: summary.ownerAccountId }); }
+            }
+        }
+        const retainedKeys = retainStringList(sourcesKeyRef.current, keys.length === 0 ? EMPTY_STRING_IDS : keys);
+        if (retainedKeys === sourcesKeyRef.current) return sourcesRef.current;
+        sourcesKeyRef.current = retainedKeys;
+        return sourcesRef.current = next.length === 0 ? EMPTY_SOURCE_PEOPLE : next;
+    }, [focused, runs.rows]);
     const { profiles, viewerAccountId } = useWorkflowSourcePeople(sources, runs.accountLifetime);
     const viewerName = useSyncedAccountName(runs.accountLifetime?.scope ?? null)?.label;
-    const subjectAddresses = React.useMemo(() => focused ? runs.rows.flatMap(({ id, summary }) => {
-        const sessionId = summary?.origin.originSessionId;
-        return sessionId ? [{ key: id, sessionId, serverId: runs.serverId }] : [];
-    }) : EMPTY_SUBJECT_ADDRESSES, [focused, runs.rows, runs.serverId]);
+    const subjectAddressesRef = React.useRef<typeof EMPTY_SUBJECT_ADDRESSES>(EMPTY_SUBJECT_ADDRESSES);
+    const subjectAddresses = React.useMemo(() => {
+        if (!focused) return EMPTY_SUBJECT_ADDRESSES;
+        const next = runs.rows.flatMap(({ id, summary }) => {
+            const sessionId = summary?.origin.originSessionId;
+            return sessionId ? [{ key: id, sessionId, serverId: runs.serverId }] : [];
+        });
+        return subjectAddressesRef.current = retainKeyedAddresses(
+            subjectAddressesRef.current,
+            next.length === 0 ? EMPTY_SUBJECT_ADDRESSES : next,
+            (left, right) => left.key === right.key && left.sessionId === right.sessionId && left.serverId === right.serverId,
+        );
+    }, [focused, runs.rows, runs.serverId]);
     const subjectTitles = useSessionDisplayNameProjections(subjectAddresses, readableSessionDisplayTitle);
     const subjects = React.useMemo(() => new Map(subjectAddresses.map(({ key }, index) => [key, subjectTitles[index] ?? null])),
         [subjectAddresses, subjectTitles]);
-    const discussionAddresses = React.useMemo(() => focused ? runs.rows.flatMap(({ id, summary }) => {
-        const discussion = summary?.origin.kind === 'direct' ? summary.origin.discussion?.discussion : undefined;
-        return discussion ? [{ key: id, ...discussion }] : [];
-    }) : EMPTY_DISCUSSION_ADDRESSES, [focused, runs.rows]);
+    const discussionAddressesRef = React.useRef<typeof EMPTY_DISCUSSION_ADDRESSES>(EMPTY_DISCUSSION_ADDRESSES);
+    const discussionAddresses = React.useMemo(() => {
+        if (!focused) return EMPTY_DISCUSSION_ADDRESSES;
+        const next = runs.rows.flatMap(({ id, summary }) => {
+            const discussion = summary?.origin.kind === 'direct' ? summary.origin.discussion?.discussion : undefined;
+            return discussion ? [{ key: id, ...discussion }] : [];
+        });
+        return discussionAddressesRef.current = retainKeyedAddresses(
+            discussionAddressesRef.current,
+            next.length === 0 ? EMPTY_DISCUSSION_ADDRESSES : next,
+            (left, right) => left.key === right.key && left.serverId === right.serverId && left.discussionId === right.discussionId,
+        );
+    }, [focused, runs.rows]);
     const discussionTitles = useDiscussionTitleProjections(discussionAddresses);
     const discussions = React.useMemo(() => new Map(discussionAddresses.map(({ key }, index) => [key, discussionTitles[index] ?? null])),
         [discussionAddresses, discussionTitles]);
@@ -245,7 +312,10 @@ export function useWorkflowRunCollection(focused: boolean) {
         ? registerWorkflowViewScopeActionOwner(() => latest.current) : undefined, [focused, lifetime]);
     const readPluginDetail = React.useCallback((row: WorkflowRunCollectionRow, slot: 'context' | 'mark') =>
         readCollectionPluginDetails(extensions.details, display.details, row, slot), [display.details, extensions.details]);
-    return { rows, groups, filter, filterResult, window, runs, display, binding, focused, setSearchQuery, selectNavigation, extensions, readPluginDetail };
+    return React.useMemo(
+        () => ({ rows, groups, filter, filterResult, window, runs, display, binding, focused, setSearchQuery, selectNavigation, extensions, readPluginDetail }),
+        [binding, display, extensions, filter, filterResult, focused, groups, readPluginDetail, rows, runs, selectNavigation, setSearchQuery, window],
+    );
 }
 
 export type WorkflowRunCollection = ReturnType<typeof useWorkflowRunCollection>;
@@ -254,28 +324,51 @@ export type WorkflowRunNavigationFacet = 'workflows' | 'machineId';
 
 export function useWorkflowRunCollectionHeader(model: WorkflowRunCollection, testIDPrefix: string, titleScale?: 'page' | 'section') {
     const focusEligible = usePluginSurfaceFocusEligibility();
-    const machineIds = React.useMemo(() => model.rows.map(row => row.facts.machineId ?? undefined), [model.rows]);
+    const machineIdsRef = React.useRef<readonly string[]>(EMPTY_STRING_IDS);
+    const machineIds = React.useMemo(() => {
+        const seen = new Set<string>();
+        const next: string[] = [];
+        for (const row of model.rows) {
+            const id = row.facts.machineId;
+            if (id && !seen.has(id)) { seen.add(id); next.push(id); }
+        }
+        return machineIdsRef.current = retainStringList(machineIdsRef.current, next.length === 0 ? EMPTY_STRING_IDS : next);
+    }, [model.rows]);
     const machineNames = useMachineDisplayNamesById(machineIds, {
         serverId: model.runs.serverId ?? undefined, presented: model.focused && focusEligible,
     });
     const bindings = React.useMemo((): CollectionConditionBindings => {
-        const options = (field: keyof WorkflowRunListFilterFactsV1, label: (row: WorkflowRunCollectionRow) => string | null) => {
-            const choices = new Map<string, string>();
-            for (const row of model.rows) {
-                const value = row.facts[field];
-                const title = label(row);
-                if (typeof value === 'string' && title !== null && !choices.has(value)) choices.set(value, title);
+        const workflows = new Map<string, string>();
+        const results = new Map<string, string>();
+        const startedBy = new Map<string, string>();
+        const projects = new Map<string, string>();
+        const machines = new Map<string, string>();
+        const unnamedMachine = t('machine.unnamedMachine');
+        for (const row of model.rows) {
+            const { facts } = row;
+            if (typeof facts.workflows === 'string' && !workflows.has(facts.workflows)) {
+                workflows.set(facts.workflows, row.workflow.title);
             }
-            return [...choices].map(([value, label]) => ({ value, label }));
-        };
+            if (typeof facts.results === 'string' && row.result !== null && !results.has(facts.results)) {
+                results.set(facts.results, row.result);
+            }
+            if (typeof facts.startedBy === 'string' && !startedBy.has(facts.startedBy)) {
+                startedBy.set(facts.startedBy, t(`workflows.destination.display.starter.${facts.startedBy}`));
+            }
+            if (typeof facts.projects === 'string' && !projects.has(facts.projects)) {
+                projects.set(facts.projects, row.project.title);
+            }
+            if (typeof facts.machineId === 'string' && !machines.has(facts.machineId)) {
+                machines.set(facts.machineId, machineNames[facts.machineId] || unnamedMachine);
+            }
+        }
+        const toOptions = (map: Map<string, string>) => [...map].map(([value, label]) => ({ value, label }));
         return { fields: {
-            workflows: { label: t('workflows.destination.display.workflow'), valueOptions: options('workflows', row => row.workflow.title) },
-            results: { label: t('workflows.destination.display.result'), valueOptions: options('results', row => row.result) },
-            startedBy: { label: t('workflows.destination.display.startedBy'), valueOptions: options('startedBy', row =>
-                row.facts.startedBy ? t(`workflows.destination.display.starter.${row.facts.startedBy}`) : null) },
-            projects: { label: t('workflows.destination.display.project'), valueOptions: options('projects', row => row.project.title) },
-            machineId: { label: t('common.machine'), valueOptions: options('machineId', row =>
-                (row.facts.machineId && machineNames[row.facts.machineId]) || t('machine.unnamedMachine')) },
+            workflows: { label: t('workflows.destination.display.workflow'), valueOptions: toOptions(workflows) },
+            results: { label: t('workflows.destination.display.result'), valueOptions: toOptions(results) },
+            startedBy: { label: t('workflows.destination.display.startedBy'), valueOptions: toOptions(startedBy) },
+            projects: { label: t('workflows.destination.display.project'), valueOptions: toOptions(projects) },
+            machineId: { label: t('common.machine'), valueOptions: toOptions(machines) },
         } };
     }, [machineNames, model.rows]);
     const readHeldFacts = React.useCallback(function* () {

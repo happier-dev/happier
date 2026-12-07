@@ -541,7 +541,11 @@ function createDefinitionLibraryReader(captureLifetime: () => ServerAccountScope
             const current = definitionsCell.get();
             if (current.scopeKey !== scopeKeyOf(lifetime) || current.status !== 'loaded' || current.loadMoreFailed) return false;
             if (followedLifetime !== lifetime || !lifetime.isCurrent()) return false;
-            return ids.every(id => current.definitions.some(row => row.definitionId === id));
+            if (ids.length <= 1) {
+                return ids.every(id => current.definitions.some(row => row.definitionId === id));
+            }
+            const knownIds = new Set(current.definitions.map(row => row.definitionId));
+            return ids.every(id => knownIds.has(id));
         },
         retry: () => { definitionsInFlight?.controller.abort(); void refreshDefinitions(); },
         loadMore: () => { void loadMoreDefinitions(); },
@@ -625,9 +629,11 @@ export function useWorkflowDefinitionLibrary(options?: Readonly<{
         : [...new Set(options.definitionIds)].sort(), [options?.definitionIds]);
     const readerRef = React.useRef<Readonly<{ key: string; reader: ReturnType<typeof createDefinitionLibraryReader> }> | null>(null);
     const readerKey = `${lifetime ? serverAccountScopeKeySuffix(lifetime.scope) : ''}\u0000${definitionIds === undefined ? '' : JSON.stringify(definitionIds)}`;
-    const resolvedReader = definitionLibraryForLifetime(definitionIds === undefined ? addressedLifetime : lifetime, definitionIds);
     if (readerRef.current?.key !== readerKey) {
-        readerRef.current = { key: readerKey, reader: resolvedReader };
+        readerRef.current = {
+            key: readerKey,
+            reader: definitionLibraryForLifetime(definitionIds === undefined ? addressedLifetime : lifetime, definitionIds),
+        };
     }
     const reader = readerRef.current.reader;
     const observable = enabled && (definitionIds === undefined ? addressedLifetime === undefined || lifetime?.isCurrent() === true
@@ -643,26 +649,50 @@ export function useWorkflowDefinitionLibrary(options?: Readonly<{
     React.useEffect(() => { if (readable && lifetime) reader.demand(); }, [readable, lifetime, reader]);
     const owned = enabled && state.scopeKey === scopeKey;
     const rawDefinitions = owned ? state.definitions : INITIAL_DEFINITIONS.definitions;
-    const filteredDefinitions = React.useMemo(
-        () => definitionIds === undefined
-            ? rawDefinitions
-            : rawDefinitions.filter(row => definitionIds.includes(row.definitionId)),
-        [definitionIds, rawDefinitions],
-    );
-    if (!enabled) return INACTIVE_DEFINITION_LIBRARY;
-    return {
-        status: owned ? state.status : 'loading',
-        failure: owned ? state.failure : null,
+    const filteredDefinitions = React.useMemo(() => {
+        if (definitionIds === undefined) return rawDefinitions;
+        if (definitionIds.length <= 1) {
+            const target = definitionIds[0];
+            return target === undefined ? INITIAL_DEFINITIONS.definitions : rawDefinitions.filter(row => row.definitionId === target);
+        }
+        const idSet = new Set(definitionIds);
+        return rawDefinitions.filter(row => idSet.has(row.definitionId));
+    }, [definitionIds, rawDefinitions]);
+    const status = owned ? state.status : 'loading';
+    const failure = owned ? state.failure : null;
+    const pluginWorkflows = owned ? state.pluginWorkflows : INITIAL_DEFINITIONS.pluginWorkflows;
+    const deletedDefinitionId = owned ? state.deletedDefinitionId : null;
+    const deletedDefinitionTitle = owned ? state.deletedDefinitionTitle : null;
+    const hasMore = owned && state.nextCursor !== null;
+    const loadingMore = owned && state.loadingMore;
+    const loadMoreFailed = owned && state.loadMoreFailed;
+    const library = React.useMemo((): WorkflowDefinitionLibrary => ({
+        status,
+        failure,
         definitions: filteredDefinitions,
-        pluginWorkflows: owned ? state.pluginWorkflows : INITIAL_DEFINITIONS.pluginWorkflows,
-        deletedDefinitionId: owned ? state.deletedDefinitionId : null,
-        deletedDefinitionTitle: owned ? state.deletedDefinitionTitle : null,
-        hasMore: owned && state.nextCursor !== null,
-        loadingMore: owned && state.loadingMore,
-        loadMoreFailed: owned && state.loadMoreFailed,
+        pluginWorkflows,
+        deletedDefinitionId,
+        deletedDefinitionTitle,
+        hasMore,
+        loadingMore,
+        loadMoreFailed,
         retry: reader.retry,
         loadMore: reader.loadMore,
-    };
+    }), [
+        deletedDefinitionId,
+        deletedDefinitionTitle,
+        failure,
+        filteredDefinitions,
+        hasMore,
+        loadMoreFailed,
+        loadingMore,
+        pluginWorkflows,
+        reader.loadMore,
+        reader.retry,
+        status,
+    ]);
+    if (!enabled) return INACTIVE_DEFINITION_LIBRARY;
+    return library;
 }
 
 /** Reuse admitted library facts, or demand this exact source through the same Action owner. */
@@ -672,7 +702,7 @@ export function useWorkflowPluginSource(workflow: string | null, enabled = true,
     retry: () => void;
 }> {
     accountLifetime = useWorkflowAccountLifetime(accountLifetime);
-    const activeLifetime = useActiveServerAccountScopeLifetime();
+    const activeLifetime = useActiveServerAccountScopeLifetime(enabled && workflow !== null && accountLifetime === undefined);
     const lifetime = accountLifetime === undefined ? activeLifetime : accountLifetime;
     const reader = definitionLibraryForLifetime(accountLifetime);
     const scopeKey = lifetime ? serverAccountScopeKeySuffix(lifetime.scope) : null;
@@ -872,7 +902,10 @@ export function refreshRunWindow(windowId: WorkflowRunListWindowId, invalidate =
                 if (!lifetime.isCurrent() || controller.signal.aborted) return;
                 if (membership === 'current') return;
                 if (membership === 'unchanged') {
-                    setRunWindowStatus(storeId, { ...readRunWindowStatus(storeId), status: 'loaded', failure: null, knownAt: Date.now() });
+                    const currentStatus = readRunWindowStatus(storeId);
+                    if (currentStatus.status !== 'loaded' || currentStatus.failure !== null || currentStatus.knownAt === null) {
+                        setRunWindowStatus(storeId, { ...currentStatus, status: 'loaded', failure: null, knownAt: currentStatus.knownAt ?? Date.now() });
+                    }
                     return;
                 }
             }
@@ -1027,8 +1060,8 @@ export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options:
     const demanded = enabled && options.demanded !== false;
     const membershipOnly = windowId === 'attention' && options.projection === 'membership';
     const complete = options.readMode === 'complete';
-    const active = useActiveServerAccountScopeLifetime();
     const addressed = useWorkflowAccountLifetime(options.accountLifetime);
+    const active = useActiveServerAccountScopeLifetime(enabled && addressed === undefined);
     const lifetime = addressed === undefined ? active : addressed;
     const subscribeLifetime = React.useCallback((listener: () => void) => {
         const retirement = lifetime?.onRetire(listener);

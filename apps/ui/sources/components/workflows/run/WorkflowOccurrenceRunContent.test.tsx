@@ -22,13 +22,14 @@ import { sealAutomationRunResultStoredEnvelopeV1} from '@happier-dev/protocol/au
 import { sealAutomationRunFailureDetailStoredEnvelopeV1} from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import { installAutomationScreensCommonModuleMocks } from '@/components/automations/screens/automationScreensTestHelpers';
 import type { WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import type { IModal } from '@/modal';
 
 const routeParamsState = vi.hoisted(() => ({ id: 'a1', runId: 'run-1', serverId: undefined as string | undefined,
     target: 'occurrence' as 'occurrence' | 'managed' }));
 const routerPushSpy = vi.hoisted(() => vi.fn());
 const routerReplaceSpy = vi.hoisted(() => vi.fn());
 const modalConfirmSpy = vi.hoisted(() => vi.fn(async () => false));
-const modalAlertSpy = vi.hoisted(() => vi.fn());
+const modalAlertSpy = vi.hoisted(() => vi.fn<IModal['alert']>());
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 installDisconnectedServerSocketBoundary();
@@ -712,14 +713,18 @@ describe('canonical Run page occurrence target', () => {
         expect(harness.artifacts(serverId).list()).toHaveLength(0);
     });
 
-    it('preserves a redelivery revision conflict through the ordinary Action result', async () => {
+    it('shows the typed redelivery revision conflict in the occurrence detail', async () => {
         const path = '/v3/automations/runs/run-1/deliver-result-again';
         harness.answer(serverId, 'POST ' + path, { status: 409, body: { error: 'automation_run_revision_conflict' } });
-        const { executeOccurrenceRunAction } = await import('./occurrenceRunActions');
-        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-        await expect(executeOccurrenceRunAction('automation.run.result.redeliver', { runId: 'run-1', expectedRevision: 7 }, captureActiveServerAccountScopeLifetime()))
-            .rejects.toMatchObject({ code: 'automation_run_revision_conflict' });
+        const screen = await respond(run({ state: 'succeeded', replyHandoffState: 'accepted', revision: 7 }));
+        await screen.pressByTestIdAsync('automation-run-deliver-result-again');
         expect(harness.requestsFor(path).map(request => request.input)).toEqual([{ expectedRevision: 7 }]);
+        await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalled());
+        const buttons = modalAlertSpy.mock.lastCall?.[2];
+        buttons?.find(button => button.text === 'approvals.technicalDetails')?.onPress?.();
+        const technicalDetails = modalAlertSpy.mock.lastCall?.[1];
+        expect(technicalDetails).toContain('automation_run_revision_conflict');
+        expect(technicalDetails).toMatch(/approvals\.failureTechnicalLabels\.requestId: \S+/);
     });
 
     it('recovers blocked reply handoff through the Run owner', async () => {

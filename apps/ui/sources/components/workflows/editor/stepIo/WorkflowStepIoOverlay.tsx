@@ -1,0 +1,544 @@
+import * as React from 'react';
+import {
+  Pressable,
+  StyleSheet as RNStyleSheet,
+  ScrollView,
+  View,
+  type LayoutChangeEvent,
+} from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+
+import {
+  findWorkflowBlock,
+  setWorkflowBlockName,
+  updateWorkflowBlock,
+} from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
+import { FloatingScrim } from '@/components/ui/overlays/FloatingScrim';
+import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
+import { ResizableDockedPane } from '@/components/ui/panels/ResizableDockedPane';
+import { InlineTextField } from '@/components/ui/text/InlineTextField';
+import { Typography } from '@/constants/Typography';
+import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { WorkflowRunOccurrenceSelector } from '@/components/workflows/run/WorkflowRunSteps';
+import type { WorkflowRunInvocationHistoryRead } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
+import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import type { WorkflowPinnedOutput } from '@/sync/domains/workflows/workflowPinnedOutputs';
+import { t } from '@/text';
+import type { WorkflowDebugOccurrence } from '@/sync/domains/workflows/workflowDebugRunSeed';
+
+import { formatWorkflowValueOptionLabel, type WorkflowConditionValueOption, type WorkflowValueContext } from '../workflowConditionValueOptions';
+import {
+  type WorkflowEditorDraftStore,
+  useWorkflowEditorSelector,
+} from '../workflowEditorDraftStore';
+import { useWorkflowPinnedOutputs } from '../WorkflowOutputPinControl';
+import { useWorkflowStepOccurrences } from '../useWorkflowTestRunPresentation';
+import { WORKFLOW_STACKED_LABEL_TRACK, WorkflowKindCardLabelTrack } from '../WorkflowStepDataEditor';
+import { insertWorkflowStepValueReference } from '../workflowPromptSuggestions';
+import { WorkflowStepIoInputPane } from './WorkflowStepIoInputPane';
+import { WorkflowStepIoOutputPane } from './WorkflowStepIoOutputPane';
+import {
+  fitWorkflowStepIoPaneWidths,
+  maxWorkflowStepIoSideWidth,
+  resolveWorkflowStepIoPresentation,
+  WORKFLOW_STEP_IO_SIDE_MIN_PX,
+} from './workflowStepIoLayout';
+import {
+  rememberWorkflowStepIoPaneWidth,
+  useWorkflowStepIoPaneWidths,
+} from './workflowStepIoPaneWidths';
+import { resolveWorkflowStepOccurrencePath } from './workflowStepOccurrence';
+
+export type WorkflowStepIoCentreTab = 'step' | 'settings';
+type WorkflowStepIoTab = 'input' | WorkflowStepIoCentreTab | 'output';
+
+/** What Test step asks the host's one test-run start for (Plan D `OD-D1`): pins travel unchanged as mock outputs. */
+export type WorkflowTestStepRequest = Readonly<{
+  fromOccurrencePath: WorkflowInvocationPathV1;
+  mockOutputs: readonly WorkflowPinnedOutput[];
+  seed?: Readonly<{ seededFromRunId: string; sourceAttemptId: string }>;
+}>;
+
+const NO_PINS: readonly WorkflowPinnedOutput[] = Object.freeze([]);
+
+function readBlockFacts(
+  draft: WorkflowEditorDraft,
+  blockId: string,
+): string | null {
+  const block = findWorkflowBlock(draft, blockId);
+  // One string, so the header re-renders only when the kind, name or label changes.
+  return block === null
+    ? null
+    : JSON.stringify([
+        block.kind,
+        block.name ?? '',
+        workflowBlockReferenceLabel(block),
+      ]);
+}
+
+/**
+ * The Step I/O overlay (Plan D `UD4`, `OD-D3`): one step opened over the dimmed editor, with what it reads (Input),
+ * what it is and how it runs (Step | Settings), and what it returns (Output) side by side. Its header renames the step
+ * in place and offers Test step, Expand/Restore and Close; Escape and a press on the dim close it. Below the room for
+ * three columns, and on a phone, it is one page with one level of tabs. The Input and Output widths are remembered
+ * on this device; a double-click on a divider returns one to its default.
+ */
+export function WorkflowStepIoOverlay(
+  props: Readonly<{
+    draftStore: WorkflowEditorDraftStore;
+    blockId: string;
+    initialTab: WorkflowStepIoCentreTab;
+    onChange: (
+      next: WorkflowEditorDraft,
+      label?: string,
+      committed?: boolean,
+    ) => void;
+    onCommitChange?: () => void;
+    editable: boolean;
+    compact: boolean;
+    /** The control that opened it: focus returns here. */
+    anchorRef: React.RefObject<View | null>;
+    /** The Step tab, for a prompt step; `null` for every other block. */
+    renderStepTab:
+      | ((input: Readonly<{ onShowResult?: () => void }>) => React.ReactNode)
+      | null;
+    /** The block's settings (Step options in the overlay's presentation). */
+    settings: React.ReactNode;
+    valueContext?: WorkflowValueContext;
+    /** The Run "Last run" reads: the debugged Run, the latest test run, or the workflow's most recent Run. */
+    runId: string | null;
+    runChoices: readonly Readonly<{ id: string; title: string; subtitle?: string }>[];
+    onSelectRun: (id: string) => void;
+    runDefinition: WorkflowDefinitionV1 | null;
+    runHistory: WorkflowRunInvocationHistoryRead;
+    runLifetime: ServerAccountScopeLifetime | null;
+    debugCut: WorkflowDebugOccurrence | null;
+    onSelectDebugOccurrence?: (occurrence: WorkflowDebugOccurrence) => void;
+    canSeedRun: boolean;
+    pinScope: Readonly<{
+      scope: ServerAccountScope;
+      workflowId: string;
+    }> | null;
+    onTestStep?: (request: WorkflowTestStepRequest) => void;
+    testStepPending?: boolean;
+    onClose: () => void;
+    testIDPrefix: string;
+  }>,
+): React.ReactElement | null {
+  const { draftStore, blockId, testIDPrefix } = props;
+  const id = `${testIDPrefix}-step-io`;
+  const facts = useWorkflowEditorSelector(draftStore, (draft) =>
+    readBlockFacts(draft, blockId),
+  );
+  const occurrencePath = useWorkflowEditorSelector(draftStore, (draft) =>
+    JSON.stringify(resolveWorkflowStepOccurrencePath(draft, blockId)),
+  );
+  const draftOccurrence = React.useMemo(
+    (): WorkflowInvocationPathV1 => JSON.parse(occurrencePath),
+    [occurrencePath],
+  );
+  const occurrences = useWorkflowStepOccurrences({ runId: props.runId, definition: props.runDefinition, blockId, lifetime: props.runLifetime });
+  const [picked, setPicked] = React.useState<Readonly<{ runId: string | null; invocationId: string }> | null>(null);
+  const [runPickerOpen, setRunPickerOpen] = React.useState(false);
+  const pickedId = picked?.runId === props.runId ? picked?.invocationId : undefined;
+  const found = occurrences.find(occurrence => occurrence.fact.id === pickedId) ?? occurrences[0];
+  const cut = props.debugCut?.fromOccurrencePath.blockId === blockId
+    && !props.debugCut.fromOccurrencePath.scope.some(marker => marker.kind === 'workflow') ? props.debugCut : null;
+  const occurrence = cut?.fromOccurrencePath ?? found?.path ?? draftOccurrence;
+  const invocationId = cut ? cut.sourceAttemptId : found?.fact.id;
+  const seed = invocationId && props.runId && props.canSeedRun
+    ? { seededFromRunId: props.runId, sourceAttemptId: invocationId } : undefined;
+  const livePins = useWorkflowPinnedOutputs(
+    props.pinScope?.scope ?? null,
+    props.pinScope?.workflowId ?? null,
+  );
+  const pins = props.pinScope === null ? NO_PINS : livePins;
+  const remembered = useWorkflowStepIoPaneWidths();
+  const [overlayWidth, setOverlayWidth] = React.useState<number | null>(null);
+  const [expanded, setExpanded] = React.useState(false);
+  const [kind, name, label] =
+    facts === null
+      ? [null, '', '']
+      : (JSON.parse(facts) as [string, string, string]);
+  const hasStepTab = props.renderStepTab !== null && kind === 'step';
+  const [centreTab, setCentreTab] = React.useState<WorkflowStepIoCentreTab>(
+    props.initialTab,
+  );
+  const shownCentre: WorkflowStepIoCentreTab = hasStepTab
+    ? centreTab
+    : 'settings';
+  const [phoneTab, setPhoneTab] = React.useState<WorkflowStepIoTab>(
+    props.initialTab,
+  );
+  const presentation = resolveWorkflowStepIoPresentation({
+    compact: props.compact,
+    overlayWidthPx: overlayWidth,
+  });
+  const tabs = presentation === 'tabs';
+  const shownPhoneTab: WorkflowStepIoTab =
+    phoneTab === 'step' && !hasStepTab ? 'settings' : phoneTab;
+
+  useEscapeLayer({
+    priority: ESCAPE_LAYER_PRIORITIES.overlay,
+    focusReturnRef: props.anchorRef,
+    onEscape: () => {
+      props.onClose();
+      return true;
+    },
+  });
+
+  const onLayout = React.useCallback((event: LayoutChangeEvent) => {
+    const width = Math.round(event.nativeEvent.layout.width);
+    setOverlayWidth((current) => (current === width ? current : width));
+  }, []);
+
+  if (facts === null) return null;
+
+  // A value pressed in Input joins the prompt as a typed reference, one undoable document edit.
+  const insert =
+    hasStepTab && props.editable
+      ? (option: WorkflowConditionValueOption) =>
+          props.onChange(
+            updateWorkflowBlock(draftStore.get(), blockId, (current) =>
+              current.kind === 'step'
+                ? insertWorkflowStepValueReference(current, option.reference, formatWorkflowValueOptionLabel(option))
+                : current,
+            ),
+            t('workflows.editor.history.document'),
+            true,
+          )
+      : undefined;
+
+  const inputPane = (
+    <WorkflowStepIoInputPane
+      draftStore={draftStore}
+      blockId={blockId}
+      pins={pins}
+      {...(props.valueContext === undefined
+        ? {}
+        : { valueContext: props.valueContext })}
+      {...(insert === undefined ? {} : { onInsert: insert })}
+      testIDPrefix={id}
+    />
+  );
+  // Output's Run and loop-item choice (Lab 3 `2 › Step overlay`): which recorded occurrence Output, pin and Test step
+  // read. The selection itself stays this overlay's one occurrence owner; Output only places the controls.
+  const runSelectors = props.runChoices.length > 1 || occurrences.length > 1 ? (
+    <View style={styles.runSelectors}>
+      {props.runChoices.length > 1 ? <DropdownMenu
+        open={runPickerOpen}
+        onOpenChange={setRunPickerOpen}
+        items={props.runChoices.map(run => ({ ...run, checked: run.id === props.runId }))}
+        selectedId={props.runId}
+        onSelect={runId => { setRunPickerOpen(false); props.onSelectRun(runId); }}
+        trigger={({ toggle, selectedItem }) => <ToolbarButton
+          label={selectedItem?.title ?? t('workflows.run.stepIo.lastRun')}
+          onPress={toggle}
+          testID={`${id}-select-run`}
+        />}
+      /> : null}
+      {occurrences.length > 1 ? <WorkflowRunOccurrenceSelector
+        invocations={occurrences.map(candidate => candidate.fact)}
+        selectedInvocationId={invocationId ?? null}
+        onSelectInvocation={selectedId => {
+          if (cut === null) {
+            setPicked({ runId: props.runId, invocationId: selectedId });
+            return;
+          }
+          const selected = occurrences.find(candidate => candidate.fact.id === selectedId);
+          if (selected) props.onSelectDebugOccurrence?.({ fromOccurrencePath: selected.path, sourceAttemptId: selectedId });
+        }}
+        label={invocation => occurrences.find(candidate => candidate.fact.id === invocation.id)?.label ?? t('workflows.run.selectOccurrence')}
+        blockKind={kind}
+        testIDPrefix={id}
+      /> : null}
+    </View>
+  ) : null;
+  const outputPane = (
+    <WorkflowStepIoOutputPane
+      draftStore={draftStore}
+      blockId={blockId}
+      onChange={(next) => props.onChange(next)}
+      editable={props.editable}
+      runId={props.runId}
+      runDefinition={props.runDefinition}
+      runHistory={props.runHistory}
+      runLifetime={props.runLifetime}
+      invocationId={invocationId}
+      occurrencePath={occurrence}
+      pinScope={props.pinScope}
+      pins={pins}
+      runSelectors={runSelectors}
+      testIDPrefix={id}
+    />
+  );
+  const centre =
+    shownCentre === 'step' && props.renderStepTab !== null
+      ? props.renderStepTab(
+          tabs ? { onShowResult: () => setPhoneTab('output') } : {},
+        )
+      : props.settings;
+
+  const header = (
+    <View style={styles.header}>
+      <View style={styles.title}>
+        <InlineTextField
+          style={styles.titleText}
+          placeholderTone="ink"
+          restingLines={1}
+          editor={{
+            value: name,
+            placeholder: label,
+            accessibilityLabel: t('workflows.run.stepIo.renameStep'),
+            editable: props.editable,
+            onChangeText: (next) =>
+              props.onChange(
+                setWorkflowBlockName(draftStore.get(), blockId, next),
+                t('workflows.editor.history.renameStep'),
+                false,
+              ),
+            ...(props.onCommitChange === undefined
+              ? {}
+              : { onCommit: props.onCommitChange }),
+            testID: `${id}-name`,
+          }}
+        />
+      </View>
+      {props.onTestStep === undefined ||
+      kind === 'if' ||
+      kind === 'loop' ||
+      kind === 'parallel' ? null : (
+        <ToolbarButton
+          label={t('workflows.run.stepIo.testStep')}
+          busy={props.testStepPending === true}
+          disabled={props.testStepPending === true}
+          onPress={() =>
+            props.onTestStep?.({
+              fromOccurrencePath: occurrence,
+              mockOutputs: pins,
+              ...(seed === undefined ? {} : { seed }),
+            })
+          }
+          testID={`${id}-test-step`}
+        />
+      )}
+      {tabs ? null : (
+        <IconButton
+          iconName={expanded ? 'arrows-in' : 'arrows-out'}
+          variant="plain"
+          accessibilityLabel={
+            expanded ? t('workflows.run.stepIo.restore') : t('common.expand')
+          }
+          tooltip={
+            expanded ? t('workflows.run.stepIo.restore') : t('common.expand')
+          }
+          onPress={() => setExpanded((current) => !current)}
+          testID={`${id}-expand`}
+        />
+      )}
+      <IconButton
+        iconName="x"
+        variant="plain"
+        accessibilityLabel={t('common.close')}
+        tooltip={t('common.close')}
+        onPress={props.onClose}
+        testID={`${id}-close`}
+      />
+    </View>
+  );
+
+  const fitted =
+    overlayWidth === null
+      ? remembered
+      : fitWorkflowStepIoPaneWidths(remembered, overlayWidth);
+  const centreTabs = hasStepTab ? (
+    <View style={styles.centreTabs}>
+      <SegmentedTabBar<WorkflowStepIoCentreTab>
+        tabs={[
+          { id: 'step', label: t('workflows.run.stepIo.step') },
+          { id: 'settings', label: t('workflows.run.stepIo.settings') },
+        ]}
+        activeTabId={shownCentre}
+        onSelectTab={setCentreTab}
+        accessibilityLabel={label}
+        testID={`${id}-centre-tabs`}
+ testIDPrefix={`${id}-centre-tabs`}
+      />
+    </View>
+  ) : null;
+
+  const body = tabs ? (
+    <View style={styles.fill}>
+      <View style={styles.centreTabs}>
+        <SegmentedTabBar<WorkflowStepIoTab>
+          tabs={[
+            { id: 'input', label: t('workflows.run.stepIo.input') },
+            ...(hasStepTab
+              ? [{ id: 'step' as const, label: t('workflows.run.stepIo.step') }]
+              : []),
+            { id: 'settings', label: t('workflows.run.stepIo.settings') },
+            { id: 'output', label: t('workflows.run.stepIo.output') },
+          ]}
+          activeTabId={shownPhoneTab}
+          onSelectTab={(next) => {
+            setPhoneTab(next);
+            if (next === 'step' || next === 'settings') setCentreTab(next);
+          }}
+          accessibilityLabel={label}
+          testID={`${id}-tabs`}
+ testIDPrefix={`${id}-tabs`}
+        />
+      </View>
+      {shownPhoneTab === 'step' || shownPhoneTab === 'settings' ? (
+        <View style={styles.fill}>{centre}</View>
+      ) : (
+        <ScrollView style={styles.fill} keyboardShouldPersistTaps="handled">
+          {shownPhoneTab === 'input' ? inputPane : outputPane}
+        </ScrollView>
+      )}
+    </View>
+  ) : (
+    <View style={styles.columns}>
+      <ResizableDockedPane
+        widthPx={fitted.input}
+        minWidthPx={WORKFLOW_STEP_IO_SIDE_MIN_PX}
+        maxWidthPx={
+          overlayWidth === null
+            ? fitted.input
+            : maxWorkflowStepIoSideWidth(overlayWidth, fitted.output)
+        }
+        onCommitWidthPx={(width) =>
+          rememberWorkflowStepIoPaneWidth('input', width)
+        }
+        onResetRequest={() => rememberWorkflowStepIoPaneWidth('input', null)}
+        resizeEdge="right"
+        testID={`${id}-input-pane`}
+      >
+        <ScrollView style={styles.fill} keyboardShouldPersistTaps="handled">
+          {inputPane}
+        </ScrollView>
+      </ResizableDockedPane>
+      <View style={styles.centre} testID={`${id}-centre`}>
+        {centreTabs}
+        <View style={styles.fill}>{centre}</View>
+      </View>
+      <ResizableDockedPane
+        widthPx={fitted.output}
+        minWidthPx={WORKFLOW_STEP_IO_SIDE_MIN_PX}
+        maxWidthPx={
+          overlayWidth === null
+            ? fitted.output
+            : maxWorkflowStepIoSideWidth(overlayWidth, fitted.input)
+        }
+        onCommitWidthPx={(width) =>
+          rememberWorkflowStepIoPaneWidth('output', width)
+        }
+        onResetRequest={() => rememberWorkflowStepIoPaneWidth('output', null)}
+        resizeEdge="left"
+        testID={`${id}-output-pane`}
+      >
+        <ScrollView style={styles.fill} keyboardShouldPersistTaps="handled">
+          {outputPane}
+        </ScrollView>
+      </ResizableDockedPane>
+    </View>
+  );
+
+  const flush = tabs || expanded;
+  return (
+    <View style={styles.layer} testID={id}>
+      <FloatingScrim mode="dim" style={styles.fillAbsolute} />
+      <Pressable
+        style={styles.fillAbsolute}
+        accessibilityLabel={t('common.close')}
+        onPress={props.onClose}
+        testID={`${id}-dismiss`}
+      />
+      {/* One floating surface in every size: only its inset and corners change, never its component type. */}
+      <View
+        style={[styles.frame, flush ? styles.frameFlush : null]}
+        pointerEvents="box-none"
+      >
+        <FloatingOverlay
+          surfaceChrome="modal"
+          scrollEnabled={false}
+          maxHeight={100_000}
+          containerStyle={[styles.surface, flush ? styles.surfaceFlush : null]}
+          scrollViewStyle={styles.fill}
+        >
+          <View
+            style={styles.fill}
+            onLayout={onLayout}
+            accessibilityViewIsModal
+            accessibilityLabel={t('workflows.run.stepIo.overlay')}
+          >
+            {header}
+            {/* Option A rows keep their label column; at phone width the same rows read label over value. The columns
+                are inspector panes, not a menu: their sections take the side-pane inspector anatomy, with their actions. */}
+            <SidePaneInspectorSections>
+              <WorkflowKindCardLabelTrack.Provider value={props.compact ? WORKFLOW_STACKED_LABEL_TRACK : null}>
+                {body}
+              </WorkflowKindCardLabelTrack.Provider>
+            </SidePaneInspectorSections>
+          </View>
+        </FloatingOverlay>
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  layer: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    zIndex: 10,
+  },
+  fillAbsolute: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 },
+  frame: {
+    position: 'absolute',
+    top: theme.space.s24,
+    right: theme.space.s24,
+    bottom: theme.space.s24,
+    left: theme.space.s24,
+  },
+  frameFlush: { top: 0, right: 0, bottom: 0, left: 0 },
+  surface: { flex: 1, overflow: 'hidden' },
+  surfaceFlush: { borderRadius: 0 },
+  fill: { flex: 1, minHeight: 0 },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s8,
+    paddingHorizontal: theme.space.s16,
+    paddingVertical: theme.space.s8,
+    borderBottomWidth: RNStyleSheet.hairlineWidth,
+    borderBottomColor: theme.colors.border.default,
+  },
+  title: { flex: 1, minWidth: 0 },
+  titleText: {
+    ...Typography.variant('heading'),
+    color: theme.colors.text.primary,
+  },
+  columns: { flex: 1, minHeight: 0, flexDirection: 'row' },
+  runSelectors: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
+  centre: { flex: 1, minWidth: 0, minHeight: 0 },
+  centreTabs: {
+    paddingHorizontal: theme.space.s16,
+    paddingTop: theme.space.s12,
+    paddingBottom: theme.space.s4,
+    alignItems: 'flex-start',
+  },
+}));

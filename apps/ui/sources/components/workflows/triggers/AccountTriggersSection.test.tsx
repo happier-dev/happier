@@ -576,6 +576,105 @@ describe('Account Workflow Library and settings', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('creates an Action Link through the admitted trigger writer without resource placement', async () => {
+        const { useActionAutomationsSection } = await import('./useResourceAutomationsSection');
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the admitted physical Account');
+        home.answer(serverId, 'POST /v3/automations/query', { body: AutomationDefinitionListResponseSchema.parse({
+            automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0,
+        }) });
+        const hook = await renderHook(() => useActionAutomationsSection({ actionId: 'deployments.deploy', accountLifetime }), {
+            wrapper: ({ children }) => <PluginSurfaceFocusEligibilityProvider active>{children}</PluginSurfaceFocusEligibilityProvider>,
+        });
+        await act(async () => hook.getCurrent().link.setOpen(true));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().link.whenStatus).toBe('ready'));
+        const start = hook.getCurrent().link.whenOptions.find(option => option.id === 'action:after:deployments.deploy');
+        if (!start?.trigger) throw new Error('Expected an admitted After Action start');
+        await act(async () => hook.getCurrent().link.setDraft({ workflow: 'builtin:review-and-converge', trigger: start.trigger }));
+        let outcome: Awaited<ReturnType<ReturnType<typeof hook.getCurrent>['link']['submit']>> | undefined;
+        await act(async () => { outcome = await hook.getCurrent().link.submit('accept'); });
+        if (outcome && !outcome.ok && outcome.phase === 'link') {
+            expect(home.requests.filter(request => request.method === 'POST' && request.path === '/v3/automations')).toEqual([]);
+            throw outcome.error;
+        }
+        expect(outcome).toMatchObject({ ok: true, shared: [] });
+        expect(rows).toHaveLength(1);
+        await hook.unmount();
+    });
+
+    it('links an admitted Action from the shared sheet without a resource audience or execution placement', async () => {
+        const { useActionAutomationsSection } = await import('./useResourceAutomationsSection');
+        const { SubjectTriggersSectionContent } = await import('./SubjectTriggersSection');
+        const { ValueFieldSelect } = await import('@/components/ui/forms/ValueFieldSelect');
+        const { SelectionList } = await import('@/components/ui/selectionList');
+        const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { openAutomationTriggerDefinitionStoredEnvelopeV1 } = await import('@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent');
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the admitted physical Account');
+        home.answer(serverId, 'POST /v3/automations/query', { body: AutomationDefinitionListResponseSchema.parse({
+            automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0,
+        }) });
+        function ActionHost() {
+            const automations = useActionAutomationsSection({ actionId: 'deployments.deploy', accountLifetime });
+            return <SubjectTriggersSectionContent subject={{ kind: 'action', actionId: 'deployments.deploy' }}
+                subjectName="Deploy environment" automations={automations} />;
+        }
+        const screen = await renderAccountScreen(<PluginSurfaceFocusEligibilityProvider active><ListPresentationProvider value="page">
+            <ActionHost />
+        </ListPresentationProvider></PluginSurfaceFocusEligibilityProvider>);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('subject-triggers-link')).not.toBeNull());
+        await act(async () => screen.findByTestId('subject-triggers-link')!.props.onPress());
+        const choices = () => screen.findAllByType(ValueFieldSelect);
+        const picker = () => screen.findAllByType(SelectionList).find(list => list.props.testID === 'resource-link-pick');
+        await waitForHomeGovernance(() => expect(picker()).toBeDefined());
+        await act(async () => picker()!.props.onSelect('builtin:review-and-converge'));
+        await waitForHomeGovernance(() => expect(choices().find(select => select.props.testID === 'resource-link-when')?.props.items)
+            .toEqual(expect.arrayContaining([expect.objectContaining({ id: 'action:after:deployments.deploy' })])));
+        await act(async () => choices().find(select => select.props.testID === 'resource-link-when')!.props.onSelect('action:after:deployments.deploy'));
+        expect(screen.findByTestId('resource-link-share')).toBeNull();
+        expect(screen.findByTestId('resource-link-submit')!.props.disabled).toBe(false);
+        await act(async () => screen.findByTestId('resource-link-submit')!.props.onPress());
+        await waitForHomeGovernance(() => expect(rows, screen.getTextContent()).toHaveLength(1));
+        const creates = home.requests.filter(request => request.method === 'POST' && request.path === '/v3/automations');
+        expect(creates).toHaveLength(1);
+        const submitted = AutomationDefinitionCreateRequestSchema.parse(creates[0]!.input);
+        expect(submitted.assignments ?? []).toEqual([]);
+        const row = submitted.triggers[0]!;
+        if (row.trigger.kind !== 'action' || !('triggerDefinitionEnvelope' in row.trigger)) throw new Error('Expected private Action definition');
+        expect(openAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain', envelope: row.trigger.triggerDefinitionEnvelope,
+            binding: { v: 1, automationId: submitted.automationId, triggerId: row.triggerId, triggerRevision: 0, triggerKind: 'action' } }))
+            .toEqual({ kind: 'available', definition: { kind: 'action', phase: 'after', actionIds: ['deployments.deploy'] } });
+        expect(home.requests.filter(request => request.path.includes('/access/grants') || request.path.endsWith('/access'))).toEqual([]);
+        await screen.unmount();
+    });
+
+    it('retains legacy resource Link intake on unrelated rerenders and rebinds an actual resource change', async () => {
+        const { useResourceAutomationsSection } = await import('./useResourceAutomationsSection');
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        home.answer(serverId, 'POST /v3/automations/query', { body: AutomationDefinitionListResponseSchema.parse({
+            automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0,
+        }) });
+        const hook = await renderHook((props: { environmentId: string }) => useResourceAutomationsSection({ serverId,
+            subject: { kind: 'environment', machineId: project.machineId, environmentId: props.environmentId } }), {
+            initialProps: { environmentId: 'production' },
+            wrapper: ({ children }) => <PluginSurfaceFocusEligibilityProvider active>{children}</PluginSurfaceFocusEligibilityProvider>,
+        });
+        const draft = { workflow: 'builtin:review-and-converge', trigger: {
+            kind: 'action', phase: 'after', actionIds: ['deployments.deploy'], enabled: true } } satisfies import('./useResourceAutomationsSection').ResourceAutomationLinkDraft;
+        await act(async () => hook.getCurrent().link.setDraft(draft));
+        const trigger = hook.getCurrent().link.draft?.trigger;
+        await hook.rerender({ environmentId: 'production' });
+        expect(hook.getCurrent().link.draft?.trigger).toBe(trigger);
+        await hook.rerender({ environmentId: 'staging' });
+        await act(async () => hook.getCurrent().link.setDraft(draft));
+        expect(hook.getCurrent().link.draft?.trigger).toMatchObject({ subject: { kind: 'environment', serverId, environmentId: 'staging' } });
+        await hook.unmount();
+    });
+
     it('reads the selected resource page without a census and retains direct, context and skipped facts across failure and Retry', async () => {
         const { useResourceAutomationsSection } = await import('./useResourceAutomationsSection');
         const { AutomationSubjectV1Schema } = await import('@happier-dev/protocol/automations/automationSubjectV1');
@@ -1463,6 +1562,18 @@ describe('Account Workflow Library and settings', () => {
         expect(row).not.toBeNull();
         await act(async () => row!.props.onPress());
         expect(screen.findByTestId('workflows-column-trigger-popover-submit')).not.toBeNull();
+    });
+
+    it('keeps a saved Workflow represented once when its trigger also belongs to the Account census', async () => {
+        const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const definitionId = '00000000-0000-4000-8000-000000000164';
+        await createWorkflowDefinition({ definitionId, definition: { version: 1, inputs: [], defaults: {},
+            blocks: [{ id: 'read', name: 'Read own Machines', kind: 'action', actionId: 'machines.list', input: {} }] },
+            metadata: { title: 'Saved once' } });
+        serve(WorkflowTriggerSetV1Schema.parse({ ...capturedBuiltinTriggerSet, target: { kind: 'workflow', ref: definitionId } }));
+        const library = await renderHook(() => useWorkflowLibraryView(true));
+        await waitForHomeGovernance(() => expect(library.getCurrent().libraryCoverage).toBe('complete'));
+        expect(library.getCurrent().libraryRows.map(row => row.key)).toEqual([definitionId]);
     });
 
     it('saves a contextual scheduled service command through the Account trigger owner without starting an Agent', async () => {

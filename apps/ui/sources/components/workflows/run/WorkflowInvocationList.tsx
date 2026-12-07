@@ -464,6 +464,40 @@ export function WorkflowInvocationList(props: WorkflowInvocationListProps): Reac
         </View>
     );
 
+    const contentContainerStyle = React.useMemo(
+        () => [props.contentContainerStyle, styles.list],
+        [props.contentContainerStyle, styles.list],
+    );
+    const listHeader = React.useMemo(
+        () => (props.ListHeaderComponent === null || props.ListHeaderComponent === undefined
+            ? null
+            : <View style={styles.listHeader}>{props.ListHeaderComponent}</View>),
+        [props.ListHeaderComponent, styles.listHeader],
+    );
+    const listEmpty = React.useMemo(
+        () => (props.loaded ? (
+            <Text testID={`${testIDPrefix}-empty`} style={[styles.empty, props.rowInsetStyle]}>
+                {t('workflows.problem.executionNotStarted')}
+            </Text>
+        ) : (
+            <WorkflowInvocationLoading testID={`${testIDPrefix}-loading`} rowInsetStyle={props.rowInsetStyle} />
+        )),
+        [props.loaded, props.rowInsetStyle, styles.empty, testIDPrefix],
+    );
+    const listFooter = React.useMemo(
+        () => (pagingFooter === null && props.ListFooterComponent === null
+            ? null
+            : (
+                <>
+                    {pagingFooter}
+                    {props.ListFooterComponent === null || props.ListFooterComponent === undefined
+                        ? null
+                        : <View style={styles.listFooter}>{props.ListFooterComponent}</View>}
+                </>
+            )),
+        [pagingFooter, props.ListFooterComponent, styles.listFooter],
+    );
+
     return (
         <View accessibilityRole="list" style={styles.scroll}>
             <VirtualizedList
@@ -474,32 +508,15 @@ export function WorkflowInvocationList(props: WorkflowInvocationListProps): Reac
                 keyExtractor={keyExtractor}
                 renderItem={renderInvocation}
                 extraData={extraData}
-                contentContainerStyle={[props.contentContainerStyle, styles.list]}
+                contentContainerStyle={contentContainerStyle}
                 onScroll={props.onScroll}
                 scrollEventThrottle={32}
-                ListHeaderComponent={props.ListHeaderComponent === null || props.ListHeaderComponent === undefined
-                    ? null
-                    : <View style={styles.listHeader}>{props.ListHeaderComponent}</View>}
+                ListHeaderComponent={listHeader}
                 // A first page still in flight says so; it must not read as a
                 // Run with no history. Once loaded, no rows means nothing has
                 // started yet in this Run — not the collection's empty copy.
-                ListEmptyComponent={props.loaded ? (
-                    <Text testID={`${testIDPrefix}-empty`} style={[styles.empty, props.rowInsetStyle]}>
-                        {t('workflows.problem.executionNotStarted')}
-                    </Text>
-                ) : (
-                    <WorkflowInvocationLoading testID={`${testIDPrefix}-loading`} rowInsetStyle={props.rowInsetStyle} />
-                )}
-                ListFooterComponent={pagingFooter === null && props.ListFooterComponent === null
-                    ? null
-                    : (
-                        <>
-                            {pagingFooter}
-                            {props.ListFooterComponent === null || props.ListFooterComponent === undefined
-                                ? null
-                                : <View style={styles.listFooter}>{props.ListFooterComponent}</View>}
-                        </>
-                    )}
+                ListEmptyComponent={listEmpty}
+                ListFooterComponent={listFooter}
             />
         </View>
     );

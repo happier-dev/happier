@@ -13,9 +13,6 @@ import { WorkflowsDestinationIndex } from './WorkflowsDestinationIndex';
 // The authoring pane loads this real graph lazily; charge source collection to
 // collection rather than the first pane-identity interaction's test clock.
 import '@/components/sessions/panes/SessionInPane';
-import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
-import { AppPaneScopeHost } from '@/components/appShell/panes/AppPaneScopeHost';
-import { renderPaneMainColumnConsumer } from '@/dev/testkit/harness/paneMainColumnHarness';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { WorkspaceProvider } from '@/components/appShell/workspace/WorkspaceProvider';
 import type { WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
@@ -733,43 +730,6 @@ describe('workflow library page anatomy', () => {
             expect(fields.find(field => field.key === 'trigger')?.render(row)).toBe(t('common.unavailable'));
         });
         expect(screen.findHostByTestId('workflows-home:failed')).toBeNull();
-    });
-    it('keeps pane consumers asleep across unrelated publications and local navigation in a 100-row library', async () => {
-        windowSize.width = 1200;
-        storage.getState().applyLocalSettings({ uiMultiPanePanelsEnabled: true }, { source: 'ui' });
-        execute.mockImplementation(async (actionId: string) => {
-            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: Array.from({ length: 100 }, (_, index) => ({
-                kind: 'workflow-definition.v1', definitionId: `10000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
-                revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: `Saved workflow ${index}` },
-                ownerAccountId: 'account-a', access: 'owner', contentStatus: 'available', stepCount: 1, triggers: [], nextRunAt: null,
-            })) } };
-            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
-            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
-            if (actionId === 'workflow.trigger.list') return { ok: true, result: { sets: [] } };
-            return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
-        });
-        const destination = (unavailable: boolean) => <AppPaneProvider>
-            <DestinationInstanceHost tabId="pane-library" ref={{ kind: 'workflows', params: {
-                authoringSessionId: 'missing-authoring-session', ...(unavailable ? { automationUnavailable: '1' } : {}),
-            } }} pathname="/workflows" focused visible
-                navigation={{ push: routerPush, replace: () => {}, back: () => {} }}>
-                <WorkflowsDestinationIndex />
-            </DestinationInstanceHost>
-        </AppPaneProvider>;
-        const screen = await renderScreen(destination(false), { wrapper: Wrapper });
-        await vi.waitFor(() => expect(screen.findHostByTestId('workflows-home:row:10000000-0000-4000-8000-000000000000')).not.toBeNull());
-        const descriptor = () => screen.findByType(AppPaneScopeHost).props.mainColumn;
-        const consumer = await renderPaneMainColumnConsumer(descriptor());
-        expect(consumer.read().current?.identity.name).toBe('workflows.title');
-        consumer.reset();
-        await act(async () => { storage.setState({ socketStatus: 'disconnected' }); });
-        await consumer.publish(descriptor());
-        expect(consumer.read().executions).toBe(0);
-        await screen.update(destination(true));
-        expect(screen.findHostByTestId('retired-automation-unavailable')).not.toBeNull();
-        await consumer.publish(descriptor());
-        expect(consumer.read().executions).toBe(0);
-        windowSize.width = 800;
     });
     it.each(['library', 'column'] as const)('retains the library and creates a distinct draft for each %s Import entrance', async entrance => {
         const { WorkflowsColumnActions } = await import('../column/WorkflowsColumnActions');

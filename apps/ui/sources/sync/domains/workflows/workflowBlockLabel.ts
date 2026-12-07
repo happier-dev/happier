@@ -1,6 +1,7 @@
-import type { WorkflowBlock, WorkflowDefinitionV1, WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
+import { workflowGroupInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows';
 import { readWorkflowSetupInstallPackagesV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
+import { ENGLISH_WORK_MAP_LABELS_V1 } from '@happier-dev/protocol/workflows/workMapProjectionV1';
 import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { t } from '@/text';
 import { resolveWorkflowActionTitle } from './workflowActionPresentation';
@@ -24,6 +25,7 @@ export function workflowBlockReferenceLabel(block: WorkflowBlock, fallbackLabel?
       return builtin === undefined ? t('workflows.page.blocks.menuRun') : t(builtin.titleKey as never);
     }
     case 'parallel': return t('workflows.editor.addParallel');
+    case 'group': return ENGLISH_WORK_MAP_LABELS_V1.block(block);
     case 'if': return t('workflows.editor.addIf');
     case 'loop': return block.repetition.kind === 'items' ? t('workflows.loop.modeItems')
       : block.repetition.kind === 'until' ? t('workflows.loop.modeUntil') : t('workflows.editor.addLoop');
@@ -44,6 +46,7 @@ export type WorkflowUnnamedHeading = 'kind' | 'sentence' | 'card' | 'placeholder
 export function resolveWorkflowUnnamedHeading(block: WorkflowBlock): WorkflowUnnamedHeading | undefined {
   if (block.name?.trim()) return undefined;
   switch (block.kind) {
+    case 'group':
     case 'parallel': return 'kind';
     case 'loop':
     case 'if': return 'sentence';
@@ -83,9 +86,9 @@ function firstWorkflowStep(blocks: readonly WorkflowBlock[]): WorkflowStep | nul
     }
     // An Action call, a nested workflow and a Wait for you carry no agent prompt.
     if (block.kind === 'action' || block.kind === 'workflow' || block.kind === 'wait') continue;
-    const bodyStep = firstWorkflowStep(block.body);
+    const bodyStep = firstWorkflowStep(block.kind === 'group' ? workflowGroupInvocationBlocksV1(block) : block.body);
     if (bodyStep !== null) return bodyStep;
-    if (block.repetition.kind === 'evaluate' && block.repetition.evaluator.kind === 'step') {
+    if (block.kind === 'loop' && block.repetition.kind === 'evaluate' && block.repetition.evaluator.kind === 'step') {
       return block.repetition.evaluator;
     }
   }

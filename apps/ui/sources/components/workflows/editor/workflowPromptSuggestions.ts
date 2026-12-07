@@ -66,19 +66,52 @@ export function createWorkflowPromptSuggestions<Reference extends WorkflowAction
                     ? t('workflows.input.scopeRunsLater') : option.unavailableReason === 'another_lane'
                         ? t('workflows.input.scopeAnotherLane') : t('workflows.input.scopeUnavailable'),
             }];
-            const existing = params.step.input.findIndex(value => pluginJsonValuesEqual(value, option.reference));
-            const index = existing < 0 ? params.step.input.length : existing;
-            const ref = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, String(index));
+            const binding = bindWorkflowValueToken(params.step.input, option.reference, label);
             return [{
                 kind: 'composerReference', key: `workflow:${option.id}`, label,
-                text: formatInlineReferenceTokenV1({ label, ref }),
+                text: binding.token,
                 group: option.group,
                 ...(option.typeLabel === null ? {} : { description: option.typeLabel }),
-                structuredInput: { kind: MENTION_KIND_V1.workflowInput, ref, label },
+                structuredInput: { kind: MENTION_KIND_V1.workflowInput, ref: binding.ref, label },
                 selectionEffect: async () => {
-                    if (existing < 0) params.onChangeInput([...params.step.input, option.reference]);
+                    if (binding.added) params.onChangeInput([...params.step.input, option.reference]);
                     return { ok: true };
                 },
             }];
         });
+}
+
+/**
+ * The one way a value becomes a prompt token: its typed input (reused when the step already binds it) and the
+ * inline token addressing that input. The '@' list and the Step I/O Input pane both bind through here.
+ */
+function bindWorkflowValueToken(
+    input: readonly unknown[],
+    reference: WorkflowValueReference,
+    label: string,
+): Readonly<{ added: boolean; ref: string; token: string }> {
+    const existing = input.findIndex(value => pluginJsonValuesEqual(value, reference));
+    const index = existing < 0 ? input.length : existing;
+    const ref = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, String(index));
+    return { added: existing < 0, ref, token: formatInlineReferenceTokenV1({ label, ref }) };
+}
+
+/**
+ * Inserts a value into a step's prompt as a typed reference (the Step I/O Input pane): the token at the prompt's
+ * end on its own word, its record beside the prompt's other references, and its input bound once. The live
+ * composer adopts the new document as it adopts Undo.
+ */
+export function insertWorkflowStepValueReference(step: WorkflowStep, reference: WorkflowValueReference, label: string): WorkflowStep {
+    const binding = bindWorkflowValueToken(step.input, reference, label);
+    const text = step.document.text;
+    const separator = text.length === 0 || /\s$/u.test(text) ? '' : ' ';
+    return {
+        ...step,
+        input: binding.added ? [...step.input, reference] : step.input,
+        document: {
+            ...step.document,
+            text: `${text}${separator}${binding.token}`,
+            references: [...step.document.references, { kind: MENTION_KIND_V1.workflowInput, ref: binding.ref, token: binding.token, label }],
+        },
+    };
 }

@@ -59,8 +59,6 @@ export function useWorkflowRunResultReview(params: Readonly<{
     runId: string | null;
     scope: ServerAccountScope | null;
     result: JsonValue | undefined;
-    /** The final output's producing step; none when the Run declares no output of its own. */
-    finalOutputInvocationId: string | null | undefined;
     enabled: boolean;
 }>): WorkflowRunResultReview | null {
     const review = useWorkflowRunProducedReview(params.runId ?? '', params.scope,
@@ -75,9 +73,8 @@ export function useWorkflowRunResultReview(params: Readonly<{
         const round = record?.rounds.filter(round => round.runs.some(run => run.kind === 'workflow' && run.runId === params.runId)).at(-1);
         return { reviewId, workflowId,
             reviewers: round && round.state !== 'running' ? projectReviewRoundReviewers(round, undefined) : undefined,
-            isResult: workflowRunReviewIsResult({ reviewId, finalOutputInvocationId: params.finalOutputInvocationId,
-                result: params.result }) };
-    }, [reviewId, workflowId, record, params.runId, params.finalOutputInvocationId, params.result]);
+            isResult: workflowRunReviewIsResult({ reviewId, result: params.result }) };
+    }, [reviewId, workflowId, record, params.runId, params.result]);
 }
 
 /**

@@ -46,6 +46,8 @@ export function useWorkflowReferenceTitles(refs: readonly string[], enabled = tr
     return useWorkflowReferenceTitleRead(refs, enabled, accountLifetime).title;
 }
 
+const EMPTY_STRINGS: readonly string[] = Object.freeze([]);
+
 /**
  * The same names, plus whether a saved reference's header is still being read: a row naming that
  * workflow holds its title slot until the read settles instead of showing a generic "Run a workflow"
@@ -56,7 +58,7 @@ export function useWorkflowReferenceTitleRead(refs: readonly string[], enabled =
     isPending: (ref: string) => boolean;
 }> {
     accountLifetime = useWorkflowAccountLifetime(accountLifetime);
-    const activeLifetime = useActiveServerAccountScopeLifetime();
+    const activeLifetime = useActiveServerAccountScopeLifetime(enabled && accountLifetime === undefined);
     const lifetime = accountLifetime === undefined ? activeLifetime : accountLifetime;
     const language = useSetting('preferredLanguage');
     const requested = React.useMemo(() => refs.map(ref => ({ ref, parsed: parseWorkflowDefinitionRefV1(ref) })), [refs]);
@@ -91,6 +93,8 @@ export function useWorkflowReferenceTitleRead(refs: readonly string[], enabled =
     const [addressedRead, setAddressedRead] = React.useState<Readonly<{
         lifetime: ServerAccountScopeLifetime; artifactKey: string; titles: readonly (string | null | undefined)[];
     }> | null>(null);
+    const addressedReadRef = React.useRef(addressedRead);
+    addressedReadRef.current = addressedRead;
     React.useEffect(() => {
         if (!addressedReadEnabled || !lifetime) return;
         const ids = JSON.parse(artifactKey) as string[];
@@ -114,27 +118,37 @@ export function useWorkflowReferenceTitleRead(refs: readonly string[], enabled =
             if (isArtifactOnlyHomeAccountChange(event) && event.entityIds !== undefined
                 && !event.entityIds.some(id => requestedIds.has(id))) return;
             refresh();
-        }, { serverIds: [lifetime.scope.serverId], reconnect: 'refresh' });
+        }, {
+            serverIds: [lifetime.scope.serverId],
+            reconnect: {
+                readNotCurrent: () => addressedReadRef.current?.lifetime !== lifetime
+                    || addressedReadRef.current?.artifactKey !== artifactKey,
+            },
+        });
         refresh();
         return () => { controller?.abort(); retirement.dispose(); unsubscribe(); };
     }, [addressedReadEnabled, artifactKey, lifetime]);
     const addressedTitles = addressedReadEnabled && addressedRead?.lifetime === lifetime
         && addressedRead.artifactKey === artifactKey && lifetime?.isCurrent() ? addressedRead.titles : null;
-    const machineInputs = useStorage(useShallow(state => pluginsEnabled && lifetime?.isCurrent()
-        ? [state.machines, state.machineListByServerId, state.machineListStatusByServerId] as const : null));
+    const visibleMachineIds = useStorage(useShallow(state => {
+        if (!pluginsEnabled || !lifetime?.isCurrent()) return EMPTY_STRINGS;
+        return resolveVisibleMachinesForActiveServerFromState(state, lifetime.scope).map(machine => machine.id);
+    }));
     const reachabilityRevision = useMachineReachabilityRevision(pluginsEnabled && lifetime != null, lifetime?.scope);
     const pluginRefs = React.useMemo(() => new Set(requested.flatMap(({ ref, parsed }) => parsed?.kind === 'plugin' ? [ref] : [])), [requested]);
     const readers = React.useMemo(() => {
-        if (!machineInputs || !lifetime?.isCurrent()) return [];
+        if (!pluginsEnabled || visibleMachineIds.length === 0 || !lifetime?.isCurrent()) return [];
         const relay = resolveUiAccountActionFallbackMachineId(lifetime.scope);
-        const machines = resolveVisibleMachinesForActiveServerFromState(useStore.getState(), lifetime.scope);
         // The current relay names its references first; a still-visible admitted source retains
         // inert labels while a replacement relay has not supplied those references yet.
-        const ordered = [...machines.filter(machine => machine.id === relay), ...machines.filter(machine => machine.id !== relay)];
-        return ordered.map(machine => ({ relay: machine.id === relay,
-            reader: captureDaemonMergedProjectionReader({ machineId: machine.id, serverId: lifetime.scope.serverId,
+        const ordered = [
+            ...visibleMachineIds.filter(machineId => machineId === relay),
+            ...visibleMachineIds.filter(machineId => machineId !== relay),
+        ];
+        return ordered.map(machineId => ({ relay: machineId === relay,
+            reader: captureDaemonMergedProjectionReader({ machineId, serverId: lifetime.scope.serverId,
                 sections: ['familiesById.workflows'] }) }));
-    }, [lifetime, machineInputs, reachabilityRevision, useStore]);
+    }, [lifetime, pluginsEnabled, reachabilityRevision, visibleMachineIds]);
     const readAdmitted = React.useCallback((reader: ReturnType<typeof captureDaemonMergedProjectionReader>) => {
         const entry = reader.readCached();
         return lifetime?.isCurrent() && entry?.accountCurrentness?.isCurrent()
@@ -217,5 +231,5 @@ export function useWorkflowReferenceLibrary(options?: Readonly<{ enabled?: boole
         ],
         [library.definitions, library.pluginWorkflows],
     );
-    return { ...library, options: references };
+    return React.useMemo(() => ({ ...library, options: references }), [library, references]);
 }

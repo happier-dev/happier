@@ -1529,8 +1529,11 @@ export {
   HAPPIER_WORK_MAP_LANE_MIN_WIDTH,
   HappierWorkMapView,
   type HappierWorkMapDensity,
+  type HappierWorkMapMode,
   type HappierWorkMapNodeAppearance,
   type HappierWorkMapNodePresentation,
+  type HappierWorkMapNodeStatus,
+  type HappierWorkMapSlot,
   type HappierWorkMapViewProps,
 } from './work/WorkMapView.js';
 export {

@@ -24,16 +24,13 @@ export type WorkflowNavigationModel = Readonly<{
 export function useWorkflowNavigation(input: Readonly<{
     pageKind: WorkflowPageKind; identity: string; scope: ServerAccountScope | null;
     activeId: string; phone: boolean; presented: boolean;
-    agentAvailable?: boolean;
     selectPage: (id: string) => void;
     companion?: Readonly<{ activeId: string | null; activeIds?: readonly string[]; select: (id: string) => void; close: () => void }>;
 }>) {
     const sideId = input.companion?.activeId ?? null;
     const sideIds = React.useMemo(() => input.companion?.activeIds ?? (sideId ? [sideId] : []), [input.companion?.activeIds, sideId]);
     const locale = usePreferredLanguage();
-    const items = React.useMemo(() => resolveDetailNavigationItems({ scope: input.pageKind,
-        agentAvailable: input.agentAvailable }),
-    [input.pageKind, input.agentAvailable, locale]);
+    const items = React.useMemo(() => resolveDetailNavigationItems({ scope: input.pageKind }), [input.pageKind, locale]);
     const mainControls = React.useRef<PaneMainColumnState | null>(null);
     const onMainColumnControlsChange = React.useCallback((controls: PaneMainColumnState | null) => { mainControls.current = controls; }, []);
     const navigation = usePresentedDetailNavigation({ pageKind: input.pageKind, identity: input.identity,

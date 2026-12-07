@@ -143,6 +143,80 @@ const WorkflowStepPromptField = React.memo(React.forwardRef<
     );
 }));
 
+/**
+ * A step's prompt with its document bindings: the '@' list's workflow values, the composer's portable document
+ * rebuilt through the canonical value schema, and focus/edit requests. The step's card and the Step I/O overlay's
+ * Step tab both edit the prompt through here, on the same custody entry, one of them live at a time.
+ */
+export const WorkflowStepPrompt = React.forwardRef<ScopedAuthoringComposerHandle, Readonly<{
+    step: WorkflowStep;
+    draft?: WorkflowEditorDraft | null;
+    readDraft?: () => WorkflowEditorDraft;
+    custody: AuthoringComposerCustodyEntry;
+    composerScope: AuthoringComposerScope;
+    testID: string;
+    referenceStates?: WorkflowStepPromptFieldProps['referenceStates'];
+    accessibilityLabel: string;
+    editable: boolean;
+    editing: boolean;
+    onChangeDocument: (document: WorkflowStep['document']) => void;
+    onChangeInput: (input: readonly WorkflowValueReference[]) => void;
+    onCommitDocument?: () => void;
+    onFocusPrompt: () => void;
+    onRequestEdit?: () => void;
+    agentInputContext?: WorkflowStepPromptFieldProps['agentInputContext'];
+}>>(function WorkflowStepPrompt(props, ref) {
+    // The prompt's handlers close over the current document through a ref, so
+    // they stay referentially stable while the whole draft changes underneath.
+    const latestRef = React.useRef(props);
+    latestRef.current = props;
+    const valueContext = React.useContext(WorkflowEventValueContext);
+    const additionalSuggestions = React.useCallback((query: string) => {
+        const draft = latestRef.current.readDraft?.() ?? latestRef.current.draft;
+        return draft == null ? [] : createWorkflowPromptSuggestions({
+            draft,
+            step: latestRef.current.step,
+            query,
+            onChangeInput: latestRef.current.onChangeInput,
+            valueContext,
+        });
+    }, [valueContext]);
+    // The composer publishes its portable document through the protocol's
+    // read-only projection of the same values the saved definition owns, so the
+    // authored document is rebuilt here through the canonical value schema.
+    const handleChangeDocument = React.useCallback((document: ScopedAuthoringDocument) => {
+        latestRef.current.onChangeDocument({
+            text: document.text,
+            references: [...document.references],
+            attachments: document.attachments.map((attachment) => ({
+                ...attachment,
+                value: PluginJsonValueV2Schema.parse(attachment.value),
+            })),
+        });
+    }, []);
+    const handleFocusPrompt = React.useCallback(() => latestRef.current.onFocusPrompt(), []);
+    const handleRequestEdit = React.useCallback(() => latestRef.current.onRequestEdit?.(), []);
+    return (
+        <WorkflowStepPromptField
+            ref={ref}
+            custody={props.custody}
+            composerScope={props.composerScope}
+            testID={props.testID}
+            document={props.step.document}
+            additionalSuggestions={additionalSuggestions}
+            referenceStates={props.referenceStates}
+            accessibilityLabel={props.accessibilityLabel}
+            editable={props.editable}
+            onChangeDocument={handleChangeDocument}
+            onCommitDocument={props.onCommitDocument}
+            onFocusPrompt={handleFocusPrompt}
+            agentInputContext={props.agentInputContext}
+            editing={props.editing}
+            {...(props.onRequestEdit === undefined ? {} : { onRequestEdit: handleRequestEdit })}
+        />
+    );
+});
+
 export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: Readonly<{
     step: WorkflowStep;
     draft?: WorkflowEditorDraft | null;
@@ -215,38 +289,6 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
     const editable = props.editable !== false;
     const inputRef = React.useRef<ScopedAuthoringComposerHandle>(null);
     const custody = props.composerCustody.entryFor(step.id);
-    // The prompt's handlers close over the current document through a ref, so
-    // they stay referentially stable while the whole draft changes underneath.
-    const latestRef = React.useRef({ step, draft: props.draft, readDraft: props.readDraft, onChangeInput: props.onChangeInput, onChangeDocument, onSelect, onRequestEdit: props.onRequestEdit });
-    latestRef.current = { step, draft: props.draft, readDraft: props.readDraft, onChangeInput: props.onChangeInput, onChangeDocument, onSelect, onRequestEdit: props.onRequestEdit };
-    const valueContext = React.useContext(WorkflowEventValueContext);
-    const additionalSuggestions = React.useCallback((query: string) => {
-        const draft = latestRef.current.readDraft?.() ?? latestRef.current.draft;
-        return draft == null ? [] : createWorkflowPromptSuggestions({
-            draft,
-            step: latestRef.current.step,
-            query,
-            onChangeInput: latestRef.current.onChangeInput,
-            valueContext,
-        });
-    }, [valueContext]);
-    // The composer publishes its portable document through the protocol's
-    // read-only projection of the same values the saved definition owns, so the
-    // authored document is rebuilt here through the canonical value schema.
-    const handleChangeDocument = React.useCallback((document: ScopedAuthoringDocument) => {
-        latestRef.current.onChangeDocument({
-            text: document.text,
-            references: [...document.references],
-            attachments: document.attachments.map((attachment) => ({
-                ...attachment,
-                value: PluginJsonValueV2Schema.parse(attachment.value),
-            })),
-        });
-    }, []);
-    const handleFocusPrompt = React.useCallback(() => {
-        latestRef.current.onSelect();
-    }, []);
-    const handleRequestEdit = React.useCallback(() => latestRef.current.onRequestEdit?.(), []);
 
     React.useEffect(() => {
         registerPromptRef?.(step.id, () => inputRef.current?.focus());
@@ -381,22 +423,24 @@ export const WorkflowStepEditor = React.memo(function WorkflowStepEditor(props: 
                     )}
                 >
                 <View ref={promptFrameRef} collapsable={false} style={workflowEditorStyles.promptFrame}>
-                    <WorkflowStepPromptField
+                    <WorkflowStepPrompt
                         ref={inputRef}
+                        step={step}
+                        draft={props.draft}
+                        readDraft={props.readDraft}
                         custody={custody}
                         composerScope={props.composerScope}
                         testID={`${testIDPrefix}-step-${step.id}-prompt`}
-                        document={step.document}
-                        additionalSuggestions={additionalSuggestions}
                         referenceStates={referenceStates}
                         accessibilityLabel={accessibilityLabel}
                         editable={editable}
-                        onChangeDocument={handleChangeDocument}
+                        onChangeDocument={onChangeDocument}
+                        onChangeInput={props.onChangeInput}
                         onCommitDocument={props.onCommitDocument}
-                        onFocusPrompt={handleFocusPrompt}
+                        onFocusPrompt={onSelect}
                         agentInputContext={agentInputContext}
                         editing={props.editing !== false}
-                        {...(props.onRequestEdit === undefined ? {} : { onRequestEdit: handleRequestEdit })}
+                        {...(props.onRequestEdit === undefined ? {} : { onRequestEdit: props.onRequestEdit })}
                     />
                 </View>
                 </WorkflowKindCard>

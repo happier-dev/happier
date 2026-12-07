@@ -284,15 +284,15 @@ it('keeps reviewer outcomes on the Round card without repeating them beside the 
   } finally { await screen.unmount(); }
 });
 
-it('finds a Review by its workflowRunId when a contributed PR action produced it', async () => {
+it('finds a Review by its workflowRunId while keeping a seeded Report as the result', async () => {
   function Result() {
     const result = useWorkflowRunResultReview({ runId: 'hunt-run', scope: { serverId, accountId: 'alice' },
-      result: { reviewId }, finalOutputInvocationId: undefined, enabled: true });
-    return <span>{result?.reviewId ?? 'missing'}</span>;
+      result: 'seeded Report', enabled: true });
+    return <span>{JSON.stringify(result)}</span>;
   }
   const screen = await renderScreen(<Result />);
   try {
-    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(reviewId));
+    await waitForHomeGovernance(() => expect(JSON.parse(screen.getTextContent())).toMatchObject({ reviewId, isResult: false }));
   } finally { await screen.unmount(); }
 });
 
@@ -321,7 +321,7 @@ it('keeps this Workflow round outcomes after a later retry', async () => {
   } });
   function Result() {
     const result = useWorkflowRunResultReview({ runId: 'hunt-run', scope: { serverId, accountId: 'alice' },
-      result: { reviewId }, finalOutputInvocationId: undefined, enabled: true });
+      result: { reviewId }, enabled: true });
     return <span>{JSON.stringify(result)}</span>;
   }
   const screen = await renderScreen(<Result />);

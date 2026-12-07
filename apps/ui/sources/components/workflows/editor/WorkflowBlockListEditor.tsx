@@ -228,6 +228,8 @@ export function addWorkflowEditorBlock(params: Readonly<{
   list: WorkflowBlockListRef;
   request: WorkflowAddBlockRequest;
   afterBlockId?: string;
+  /** A canvas slot's place in the list; wins over `afterBlockId`. */
+  index?: number;
   onChange: (next: WorkflowEditorDraft) => void;
   onSelect: (blockId: string | null) => void;
   requestPromptFocus?: (blockId: string) => void;
@@ -236,6 +238,7 @@ export function addWorkflowEditorBlock(params: Readonly<{
     request: params.request,
     list: params.list,
     ...(params.afterBlockId === undefined ? {} : { afterBlockId: params.afterBlockId }),
+    ...(params.index === undefined ? {} : { index: params.index }),
   });
   params.onChange(insertion.draft);
   params.onSelect(insertion.block.id);

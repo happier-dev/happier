@@ -25,7 +25,7 @@ export function WorkflowLastRun(props: Readonly<{ definitionId: string; testID: 
         <Text testID={props.testID} style={workflowEditorStyles.metaText}>
             {summary?.lastRun ? <LastRunSummary run={summary.lastRun} />
                 : summary ? t('workflows.page.inspector.noRunsYet')
-                : t(read.failed ? 'workflows.contentUnavailable' : 'common.loading')}
+                : read.failuresById.get(props.definitionId)?.message ?? t('common.loading')}
         </Text>
     );
 }

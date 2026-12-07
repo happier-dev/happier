@@ -6226,3 +6226,68 @@ async function dismissRunComposer(screen: Readonly<{ findAll: (predicate: (node:
         && node.findAll((child) => child.props.testID === 'workflow-run-inputs').length > 0).at(-1);
     await act(async () => { invokeTestInstanceHandler(presenter, 'onRequestClose', undefined, 'Run composer presenter'); });
 }
+
+describe('WorkflowEditorHostScreen Debug in editor (Plan D UD4)', () => {
+    const fromOccurrencePath = { blockId: 'analyze', scope: [] };
+    const storeDebugSeed = async () => {
+        const { storeWorkflowDebugRunSeed } = await import('@/sync/domains/workflows/workflowDebugRunSeed');
+        return storeWorkflowDebugRunSeed({ sourceRunId: 'source-run', definitionId: SAVED_TRIGGER_WORKFLOW_ID,
+            fromOccurrencePath, sourceAttemptId: 'source-attempt', stepLabel: 'Analyze',
+            inputs: { topic: 'Release notes' }, project: { machineId: 'machine-1', directory: '/repo' },
+            executionTarget: { kind: 'session' } as never });
+    };
+
+    it.each(['source-attempt', 'selected-attempt'])('re-runs the debugged Run from the selected occurrence %s through Run admission', async (sourceAttemptId) => {
+        await prepareRunAdmissionFixture();
+        setEditorMachines([createMachineFixture({ id: 'machine-1', activeAt: Date.now() })]);
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved',
+            definitionId: SAVED_TRIGGER_WORKFLOW_ID, debugRunSeedId: await storeDebugSeed() }} />);
+        await vi.waitFor(() => expect(readBodyProps()!.saveStatus).toMatchObject({ kind: 'saved' }));
+        // The canvas and the step overlay read this one Run.
+        expect(readBodyProps()!.debugRun).toEqual({ runId: 'source-run', fromOccurrencePath, sourceAttemptId: 'source-attempt' });
+        if (sourceAttemptId !== 'source-attempt') {
+            await act(async () => readBodyProps()!.onSelectDebugOccurrence!({ fromOccurrencePath, sourceAttemptId }));
+        }
+        await screen.pressByTestIdAsync('workflow-editor-debug-rerun');
+        await vi.waitFor(() => expect(runStartSpy).toHaveBeenCalledOnce());
+        const request = runStartSpy.mock.calls[0]![0];
+        expect(request.source).toMatchObject({ kind: 'inline', sourceArtifactId: SAVED_TRIGGER_WORKFLOW_ID,
+            replay: { runId: 'source-run', intent: 'from_occurrence', fromOccurrencePath, sourceAttemptId,
+                targetRevision: expect.objectContaining({ headerVersion: expect.any(Number) }) } });
+        expect(request.inputs).toEqual({ topic: 'Release notes' });
+        await screen.unmount();
+    });
+
+    it('asks for a save before re-running edited steps, and never shows the debug context on another workflow', async () => {
+        await prepareRunAdmissionFixture();
+        const seedId = await storeDebugSeed();
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved',
+            definitionId: SAVED_TRIGGER_WORKFLOW_ID, debugRunSeedId: seedId }} />);
+        await vi.waitFor(() => expect(readBodyProps()!.saveStatus).toMatchObject({ kind: 'saved' }));
+        await act(async () => readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get(), name: 'Fixed the failing step' }));
+        expect(screen.findByTestId('workflow-editor-debug-save-first')).not.toBeNull();
+        expect(screen.findByTestId('workflow-editor-debug-rerun')).toBeNull();
+        expect(runStartSpy).not.toHaveBeenCalled();
+        await screen.unmount();
+
+        const other = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved',
+            definitionId: '00000000-0000-4000-8000-0000000000aa', debugRunSeedId: seedId }} />);
+        expect(readBodyProps()?.debugRun ?? null).toBeNull();
+        expect(other.findByTestId('workflow-editor-debug-run-notice')).toBeNull();
+        await other.unmount();
+    });
+
+    it('shows a typed replay refusal beside the retained failed occurrence', async () => {
+        await prepareRunAdmissionFixture();
+        setEditorMachines([createMachineFixture({ id: 'machine-1', activeAt: Date.now() })]);
+        runStartSpy.mockRejectedValueOnce(new WorkflowActionError({
+            message: 'run_access_denied', rawCode: 'run_access_denied',
+        }));
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved',
+            definitionId: SAVED_TRIGGER_WORKFLOW_ID, debugRunSeedId: await storeDebugSeed() }} />);
+        await vi.waitFor(() => expect(readBodyProps()!.saveStatus).toMatchObject({ kind: 'saved' }));
+        await screen.pressByTestIdAsync('workflow-editor-debug-rerun');
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-editor-debug-refusal')).not.toBeNull());
+        await screen.unmount();
+    });
+});

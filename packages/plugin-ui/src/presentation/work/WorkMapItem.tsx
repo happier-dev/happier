@@ -60,6 +60,8 @@ type WorkMapItemProps<TNode extends HappierWorkMapNode> = Readonly<{
   scale: number;
   rootSequencePosition: number | undefined;
   leading: ReactNode;
+  /** The producer's title in place (a rename field); the card does not open while it is shown. */
+  labelEditor?: ReactNode;
   subtitle: ReactNode;
   status: ReactNode;
   detail: ReactNode;
@@ -110,12 +112,13 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
   const stackStatus = appearance === 'card' && (inLane || compressed || wrapRow || statusCrowdsName);
   const tone = presentation.tone ?? 'neutral';
   const role = labelRole(appearance, compact);
+  const editingLabel = props.labelEditor !== undefined;
   return (
     <Pressable
       testID={`${testIDPrefix}-node-${node.nodeId}`}
-      accessibilityRole={readOnly ? undefined : 'button'}
+      accessibilityRole={readOnly || editingLabel ? undefined : 'button'}
       accessibilityState={{ selected, ...(disabled && !readOnly ? { disabled: true } : {}) }}
-      disabled={disabled}
+      disabled={disabled || editingLabel}
       accessibilityLabel={props.accessibilityLabel}
       onPress={(event) => props.onOpen(node, event)}
       style={({ pressed }) => [
@@ -138,7 +141,7 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
         </View>
       ) : null}
       <View style={[styles.copy, wrapRow ? { minWidth: copyMinWidth } : null]}>
-        <Text
+        {editingLabel ? props.labelEditor : <Text
           role={role}
           strong={selected}
           // A name is read in full (DESIGN-9 P5): the node grows rather than ellipsizing it. A compact map's
@@ -152,7 +155,7 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
           {node.labelDetail === undefined ? null : (
             <Text role={detailRole(compact)} style={{ color: theme.colors.secondaryText }}>{` \u00b7 ${node.labelDetail}`}</Text>
           )}
-        </Text>
+        </Text>}
         {subtitle ? <View style={styles.subtitle}>{subtitle}</View> : null}
         {stackStatus ? (
           <View style={styles.stackedStatus}>{props.status}</View>

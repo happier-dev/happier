@@ -463,7 +463,7 @@ const WorkflowsColumnDefinitions = React.memo(function WorkflowsColumnDefinition
     const accountFailed = accountWorkflows.status === 'failed' && !libraryFailed && !homeUnavailable;
     const libraryReadState = firstLoad ? <CollectionSkeletonRows count={3} /> : libraryFailed ? (
         <View style={collectionListStyles.stateLine}><SurfaceStateCard testID="workflows-column:library:failed" size="line" kind="error"
-            title={t('workflows.loadFailedTitle')} reason={t('workflows.loadFailedBody')}
+            title={library.failure?.title ?? t('workflows.loadFailedTitle')} reason={library.failure?.message ?? t('workflows.loadFailedBody')}
             action={{ label: t('workflows.retry'), onPress: library.retry, testID: 'workflows-column:library:failed:retry' }}
             accessibilitySemantics="alert" /></View>
     ) : null;
