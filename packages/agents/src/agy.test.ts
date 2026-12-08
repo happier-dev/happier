@@ -7,6 +7,8 @@ import { AGENT_AUTH_PROBE_CONFIG } from './auth.js';
 import { AGENT_LOCAL_CLI_CONFIG } from './localCli.js';
 import { PROVIDER_CLI_RUNTIME_SPECS } from './providers/providerCliRuntime.js';
 import { AGENT_IDS } from './types.js';
+import { isAcpSessionListingDeclared } from './acp.js';
+import { isAgentSessionCapabilitySupported } from './sessionControls/sessionCapabilities.js';
 
 describe('agy shared agent facts (EU-3)', () => {
   it('registers agy as a canonical agent id', () => {
@@ -20,8 +22,15 @@ describe('agy shared agent facts (EU-3)', () => {
       id: 'agy',
       resume: { vendorResume: 'supported', vendorResumeIdField: 'agySessionId' },
       sessionStorage: { direct: false, persisted: true },
-      sessionCapabilities: { sessionListing: 'unsupported' },
     });
+  });
+
+  it('offers ACP session/list resume candidates and native conversation fork through the generic ACP owners', () => {
+    // agy 1.5.20 hides other apps' conversations from session/list; 1.5.23 advertises sessionCapabilities.fork.
+    // The live ACP handshake stays the runtime authority for both methods.
+    expect(isAcpSessionListingDeclared('agy')).toBe(true);
+    expect(isAgentSessionCapabilitySupported('agy', 'sessionFork.conversation')).toBe(true);
+    expect(isAgentSessionCapabilitySupported('agy', 'sessionFork.fromMessage')).toBe(false);
   });
 
   it('keeps interactive agy CLI system-first with vendor install guidance', () => {

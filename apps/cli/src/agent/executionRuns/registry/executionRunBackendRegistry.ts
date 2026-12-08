@@ -9,6 +9,7 @@ import { executionRunBackendFactory as copilot } from '@/backends/copilot/execut
 import { executionRunBackendFactory as pi } from '@/backends/pi/executionRuns/executionRunBackendFactory';
 import { executionRunBackendFactory as devin } from '@/backends/devin/executionRuns/executionRunBackendFactory';
 import { agyAcpRuntimeSessionModelAdapter } from '@/backends/agy/acp/modelControls';
+import { resolveAgyExecutionRunIsolation } from '@/backends/agy/executionRuns/resolveAgyExecutionRunIsolation';
 import { createCatalogDefinedExecutionRunBackendFactory } from '@/agent/acp/catalog/createCatalogDefinedExecutionRunBackendFactory';
 
 import { listNativeReviewEngineIds, resolveNativeReviewExecutionRunBackendFactory } from '@/agent/reviews/engines/nativeReviewEngines';
@@ -17,6 +18,10 @@ import type { ExecutionRunBackendFactory } from './executionRunBackendTypes';
 
 export type ExecutionRunBackendDescriptor = Readonly<{
   factory: ExecutionRunBackendFactory;
+  /**
+   * The backend's contribution to the run's isolation bundle: extra env and cleanup, or a
+   * `BackendIsolationRefusedError` for an ephemeral run it cannot keep isolated.
+   */
   resolveIsolation?: (request: BackendIsolationRequest, baseBundle: BackendIsolationBundle) => BackendIsolationBundle;
 }>;
 
@@ -32,7 +37,10 @@ const REGISTRY: Record<string, ExecutionRunBackendDescriptor> = {
   copilot: { factory: copilot },
   pi: { factory: pi },
   devin: { factory: devin },
-  agy: { factory: createCatalogDefinedExecutionRunBackendFactory('agy', agyAcpRuntimeSessionModelAdapter) },
+  agy: {
+    factory: createCatalogDefinedExecutionRunBackendFactory('agy', agyAcpRuntimeSessionModelAdapter),
+    resolveIsolation: resolveAgyExecutionRunIsolation,
+  },
   fx: { factory: createCatalogDefinedExecutionRunBackendFactory('fx') },
   droid: { factory: createCatalogDefinedExecutionRunBackendFactory('droid') },
   codebuddy: { factory: createCatalogDefinedExecutionRunBackendFactory('codebuddy') },

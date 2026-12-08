@@ -411,39 +411,12 @@ export class ApiMachineClient {
         });
     }
 
-    setRPCHandlers({
-        spawnSession,
-        spawnSessionForHandoff,
-        resolveSpawnSessionByNonce,
-        abandonSpawnSessionByNonce,
-        stopSession,
-        isSessionActive,
-        loadLocalSessionMetadata,
-        resolveExistingStateEnvironment,
-        requestShutdown,
-        memory,
-        daemonServerWorkScheduler,
-        machineTransferChannel,
-        directPeerTransfer,
-    }: MachineRpcHandlers, deps?: MachineRpcHandlerDeps) {
+    setRPCHandlers(handlers: MachineRpcHandlers, deps?: MachineRpcHandlerDeps) {
         const machineRpcLifecycleRegistration = registerMachineRpcHandlers({
             rpcHandlerManager: this.rpcHandlerManager,
             machineId: this.machine.id,
-            handlers: {
-                spawnSession,
-                ...(spawnSessionForHandoff ? { spawnSessionForHandoff } : {}),
-                ...(resolveSpawnSessionByNonce ? { resolveSpawnSessionByNonce } : {}),
-                ...(abandonSpawnSessionByNonce ? { abandonSpawnSessionByNonce } : {}),
-                stopSession,
-                ...(isSessionActive ? { isSessionActive } : {}),
-                ...(loadLocalSessionMetadata ? { loadLocalSessionMetadata } : {}),
-                ...(resolveExistingStateEnvironment ? { resolveExistingStateEnvironment } : {}),
-                requestShutdown,
-                ...(memory ? { memory } : {}),
-                ...(daemonServerWorkScheduler ? { daemonServerWorkScheduler } : {}),
-                ...(machineTransferChannel ? { machineTransferChannel } : {}),
-                ...(directPeerTransfer ? { directPeerTransfer } : {}),
-            },
+            // Handed over whole: a re-listed copy silently drops any handler it forgets.
+            handlers,
             deps: {
                 ...deps,
                 pushNotifications: new PushNotificationClient(this.token, resolveServerHttpBaseUrl()),

@@ -2,8 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { accountSettingsParse, buildUsageLimitIssueFingerprint, readSessionEventOpenUrlActionV1, type SessionRuntimeIssueV1 } from '@happier-dev/protocol';
-import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { buildUsageLimitIssueFingerprint, type SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { createTestAcpRuntime } from '@/testkit/backends/acpRuntime';
@@ -15,7 +14,7 @@ import { resetConnectedServiceRuntimeAuthFailureReportDedupeForTests } from '@/d
 import { agent } from '../index';
 import { createAgyConnectedServiceRuntimeAuthAdapter } from './createAgyConnectedServiceRuntimeAuthAdapter';
 import { classifyAgyAssistantTurnFailure, reportAgyTurnFailure } from './classifyAgyRuntimeFailure';
-import { AGY_NATIVE_TOKEN_FILE_SEGMENTS, serializeAgyNativeCliCredential } from '../cloud/nativeCredentials';
+import { openSqliteDatabaseSync } from '@/utils/sqlite/sqliteSync';
 
 const daemonBoundary = vi.hoisted(() => ({ notify: vi.fn(), outboxRoot: '' }));
 vi.mock('@/daemon/controlClient', () => ({ notifyDaemonConnectedServiceRuntimeAuthFailure: daemonBoundary.notify }));
@@ -129,7 +128,8 @@ describe('Antigravity native turn-failure classification', () => {
   it.each([
     ['a quoted quota message', 'The CLI says: You have exhausted your quota on this model.'],
     ['a warning sign followed by more answer text', '⚠ You have exhausted your quota on this model.\nHere is how to fix the code.'],
-    ['an unrelated failure chunk', '\n⚠ failed to construct executor: plan model not specified; you must specify a valid model\n'],
+    // CLI notice line (changelog), not a failure: the turn itself finished.
+    ['the plugin sign-in notice', 'Done.\n⚠ The Linear plugin needs you to sign in. Open /plugin to sign in.\n'],
   ])('completes an ordinary turn for %s', async (_label, text) => {
     const backend = createFakeAcpRuntimeBackend();
     const runtime = createTestAcpRuntime({ provider: 'agy', directory: '/tmp', session: createBasicSessionClientWithOverrides(),
@@ -143,98 +143,227 @@ describe('Antigravity native turn-failure classification', () => {
   });
 });
 
+// The step agy appends to its conversation store when a turn fails (CORTEX_STEP_TYPE_ERROR_MESSAGE).
+const ERROR_STEP = 17;
+// Shapes observed in local agy 1.5.x conversation stores (values replaced).
+const RECORDED_QUOTA_ERROR = `Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h33m38s.\u0001RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 1h33m38s.\u0001HTTP 429 Too Many Requests
+{
+  "error": {
+    "code": 429,
+    "details": [
+      {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "cloudcode-pa.googleapis.com",
+        "metadata": { "model": "gemini-model", "quotaResetDelay": "4m42.5s", "quotaResetTimeStamp": "2026-11-29T21:45:20Z" },
+        "reason": "QUOTA_EXHAUSTED"
+      },
+      { "@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "282.5s" }
+    ],
+    "message": "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4m42s.",
+    "status": "RESOURCE_EXHAUSTED"
+  }
+}`;
+const RECORDED_VERIFY_URL = 'https://accounts.google.com/signin/continue?sarp=1&continue=private-value';
+const RECORDED_VERIFICATION_ERROR = `Verification Required\u0001PERMISSION_DENIED (code 403): Verify your account to continue.\u0001HTTP 403 Forbidden
+{
+  "error": {
+    "code": 403,
+    "details": [
+      {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "cloudcode-pa.googleapis.com",
+        "metadata": {
+          "validation_error_message": "Verify your account to continue.",
+          "validation_learn_more_url": "https://support.google.com/learn-more",
+          "validation_url": "https://accounts.google.com/signin/continue?sarp=1\\u0026continue=private-value"
+        },
+        "reason": "VALIDATION_REQUIRED"
+      }
+    ],
+    "status": "PERMISSION_DENIED"
+  }
+}`;
+
+async function withConversationStore<T>(steps: ReadonlyArray<readonly [number, string]>, run: (geminiHome: string) => Promise<T>): Promise<T> {
+  const geminiHome = await mkdtemp(join(tmpdir(), 'agy-conversations-'));
+  try {
+    await mkdir(join(geminiHome, 'antigravity-cli', 'conversations'), { recursive: true });
+    const db = openSqliteDatabaseSync(join(geminiHome, 'antigravity-cli', 'conversations', 'sess_main.db'));
+    db.exec('CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)');
+    steps.forEach(([type, payload], idx) => {
+      db.prepare('INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)').run(idx, type, new TextEncoder().encode(`\u0008\u0012${payload}`));
+    });
+    db.close();
+    return await run(geminiHome);
+  } finally {
+    await rm(geminiHome, { recursive: true, force: true });
+  }
+}
+
+async function runAgyTurn(params: Readonly<{ text?: string; stopReason?: 'end_turn' | 'refusal'; processEnv?: NodeJS.ProcessEnv }>) {
+  const backend = createFakeAcpRuntimeBackend({
+    waitForResponseComplete: async () => params.stopReason === 'refusal' ? { kind: 'refused', stopReason: 'refusal' } : { kind: 'completed', stopReason: 'end_turn' },
+  });
+  const runtime = createTestAcpRuntime({ provider: 'agy', directory: '/tmp', session: createBasicSessionClientWithOverrides(),
+    processEnv: params.processEnv ?? {},
+    messageBuffer: new MessageBuffer(), mcpServers: {}, permissionHandler: createApprovedPermissionHandler(), onThinkingChange: () => {}, ensureBackend: async () => backend,
+    hooks: await agent.getAcpRuntimeTurnHooks?.() });
+  await runtime.startOrLoad({ resumeId: null });
+  runtime.beginTurn();
+  if (params.text) backend.emit({ type: 'model-output', textDelta: params.text });
+  const error = await runtime.sendPrompt('continue').then(() => null, (failure: unknown) => failure);
+  await runtime.reset();
+  return error as (Error & { runtimeAuthClassification?: Record<string, unknown> }) | null;
+}
+
+describe('Antigravity turn failures beyond the recognised messages', () => {
+  it('fails the turn as a generic provider error for an unrecognised terminal failure record', async () => {
+    const error = await runAgyTurn({ text: '\n⚠ Agent execution terminated due to error.\n' });
+    expect(error).toBeInstanceOf(Error);
+    expect(error?.runtimeAuthClassification).toBeUndefined();
+    expect(classifyPrimarySessionRuntimeIssue({ provider: 'agy', cause: 'status_error', error, occurredAt: 1 }))
+      .toMatchObject({ source: 'provider_status_error', code: 'provider_status_error' });
+  });
+
+  it('fails a refused turn as a usage limit of the selected account', async () => {
+    const error = await runAgyTurn({ stopReason: 'refusal', processEnv: { HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([
+      { kind: 'group', serviceId: 'antigravity', groupId: 'selected-pool', activeProfileId: 'selected-profile', fallbackProfileId: 'fallback', generation: 7 }]) } });
+    expect(error?.runtimeAuthClassification).toMatchObject({ kind: 'usage_limit', limitCategory: 'usage_limit', serviceId: 'antigravity', profileId: 'selected-profile', groupId: 'selected-pool' });
+    expect(classifyPrimarySessionRuntimeIssue({ provider: 'agy', cause: 'status_error', error, occurredAt: 1 })).toMatchObject({ source: 'usage_limit' });
+  });
+
+  it('reads the quota reset from the Go-map details of the failure record', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const error = await runAgyTurn({ text: '\n⚠ agent executor error: Error 429, Message: Individual quota reached., Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.ErrorInfo metadata:map[quotaResetDelay:4m42.5s] reason:QUOTA_EXHAUSTED]]\n' });
+    expect(error?.runtimeAuthClassification).toMatchObject({ kind: 'usage_limit', resetsAtMs: 1_000_000 + 282_500, retryAfterMs: 282_500 });
+  });
+
+  it('classifies the error agy recorded for the failed turn in its conversation store', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const error = await withConversationStore([[14, 'user input'], [15, 'partial answer'], [ERROR_STEP, RECORDED_QUOTA_ERROR]], (geminiHome) =>
+      runAgyTurn({ text: '\n⚠ Agent execution terminated due to error.\n', processEnv: { GEMINI_HOME: geminiHome } }));
+    expect(error?.runtimeAuthClassification).toMatchObject({ kind: 'usage_limit', resetsAtMs: 1_000_000 + 282_500 });
+  });
+
+  it('offers the verification link agy recorded with the failed turn', async () => {
+    const error = await withConversationStore([[14, 'user input'], [ERROR_STEP, RECORDED_VERIFICATION_ERROR]], (geminiHome) =>
+      runAgyTurn({ text: '\n⚠ Verification required\n', processEnv: { GEMINI_HOME: geminiHome } }));
+    expect(error?.runtimeAuthClassification).toMatchObject({ kind: 'validation',
+      action: { kind: 'open_url', labelKey: 'verify_account', url: RECORDED_VERIFY_URL } });
+  });
+
+  it('ignores an error recorded for an earlier turn', async () => {
+    const error = await withConversationStore([[ERROR_STEP, RECORDED_VERIFICATION_ERROR], [14, 'user input'], [15, 'answer']], (geminiHome) =>
+      runAgyTurn({ text: '\n⚠ Agent execution terminated due to error.\n', processEnv: { GEMINI_HOME: geminiHome } }));
+    expect(error).toBeInstanceOf(Error);
+    expect(error?.runtimeAuthClassification).toBeUndefined();
+  });
+});
+
 describe('Antigravity verification-required turn', () => {
-  const VERIFY_URL = 'https://accounts.google.com/signin/continue?sarp=1&continue=private-value';
   const profileSelection = JSON.stringify([{ kind: 'profile', serviceId: 'antigravity', profileId: 'unverified-profile', credentialRevision: 'csr_abcdefghijklmnopqrstuv' }]);
   const poolSelection = JSON.stringify([{ kind: 'group', serviceId: 'antigravity', groupId: 'pool', activeProfileId: 'unverified-profile', fallbackProfileId: 'unverified-profile', generation: 3, credentialRevision: 'csr_abcdefghijklmnopqrstuv' }]);
 
-  async function runVerificationFailure(params: Readonly<{ loadCodeAssist: () => Response; daemonResult?: unknown; reports?: number; selection?: string; failure?: string }>) {
+  async function runVerificationFailure(params: Readonly<{ daemonResult?: unknown; reports?: number; selection?: string; failure?: string }>) {
     const root = await mkdtemp(join(tmpdir(), 'agy-verification-'));
     daemonBoundary.outboxRoot = root;
-    const home = join(root, 'gemini-home');
-    await mkdir(join(home, AGY_NATIVE_TOKEN_FILE_SEGMENTS[0]), { recursive: true });
-    await writeFile(join(home, ...AGY_NATIVE_TOKEN_FILE_SEGMENTS), JSON.stringify(serializeAgyNativeCliCredential({
-      accessToken: 'materialized-access-token', refreshToken: 'refresh', expiresAt: Date.now() + 3_600_000, email: null })));
     daemonBoundary.notify.mockResolvedValue({ ok: true, result: params.daemonResult ?? { status: 'recovery_action_required',
       action: { kind: 'profile_action_required', serviceId: 'antigravity', profileId: 'unverified-profile', groupId: null, reason: 'validation' } } });
-    const requests: Array<Readonly<{ url: string; authorization: string | null }>> = [];
-    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
-      requests.push({ url, authorization: new Headers(init.headers).get('authorization') });
-      return params.loadCodeAssist();
-    }));
+    const requests: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => { requests.push(url); return new Response('{}'); }));
     const messages: string[] = [];
-    const events: Array<Record<string, unknown>> = [];
     const session = { sendSessionEvent: (event: { type: string; message?: string }) => {
-      events.push(event);
       if (event.type === 'message' && event.message) messages.push(event.message);
     } };
     try {
       for (let index = 0; index < (params.reports ?? 1); index += 1) {
         await reportAgyTurnFailure({ error: new Error(params.failure ?? 'Verification required'), sessionId: 'agy-unverified', session: session as never,
-          processEnv: { HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: params.selection ?? poolSelection, GEMINI_HOME: home } });
+          processEnv: { HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: params.selection ?? poolSelection, GEMINI_HOME: join(root, 'gemini-home') } });
       }
     } finally {
       await rm(root, { recursive: true, force: true });
     }
-    return { messages, events, requests };
+    return { messages, requests };
   }
 
-  it('asks a non-pool account to verify in Antigravity without any request to Google', async () => {
-    const { messages, requests } = await runVerificationFailure({ selection: profileSelection,
-      loadCodeAssist: () => Response.json({ ineligibleTiers: [{ reasonCode: 'VALIDATION_REQUIRED', validationUrl: VERIFY_URL }] }) });
+  it.each([['a pool member', poolSelection], ['a single account', profileSelection]])('asks %s to verify with Google once, without any request to Google', async (_label, selection) => {
+    const { messages, requests } = await runVerificationFailure({ selection, reports: 2 });
     expect(requests).toEqual([]);
     expect(messages).toHaveLength(1);
     expect(messages[0]).toMatch(/verify this Antigravity account/u);
-    expect(messages[0]).toMatch(/Antigravity app or `agy`/u);
     expect(messages[0]).not.toMatch(/https?:/u);
   });
 
-  it('looks the link up for a non-pool account when the agent\'s account-status setting is on', async () => {
-    setActiveAccountSettingsSnapshot({ source: 'cache', settingsVersion: 1, loadedAtMs: 0, settingsSecretsReadKeys: [],
-      settings: accountSettingsParse({ connectedServicesAccountStatusByAgentIdV1: { agy: true } }) });
-    try {
-      const { messages, requests } = await runVerificationFailure({ selection: profileSelection, loadCodeAssist: () => Response.json({
-        ineligibleTiers: [{ reasonCode: 'VALIDATION_REQUIRED', tierId: 'free-tier', validationUrl: VERIFY_URL }] }) });
-      expect(requests).toHaveLength(1);
-      expect(messages).toEqual([expect.stringContaining(VERIFY_URL)]);
-    } finally {
-      resetActiveAccountSettingsSnapshotForTests();
-    }
-  });
-
-  it('posts Google\'s verification link once for the failed turn of a pool member', async () => {
-    const { messages, events, requests } = await runVerificationFailure({ reports: 2, loadCodeAssist: () => Response.json({ allowedTiers: [{ id: 'free-tier' }],
-      ineligibleTiers: [{ reasonCode: 'VALIDATION_REQUIRED', tierId: 'free-tier', validationUrl: VERIFY_URL, validationUrlLinkText: 'Verify' }] }) });
-    expect(messages).toEqual([expect.stringContaining(VERIFY_URL)]);
-    expect(messages[0]).toMatch(/verify this Antigravity account/u);
-    // Older readers show the prose, so the link ends it; newer ones show the action instead.
-    expect(messages[0]!.endsWith(VERIFY_URL)).toBe(true);
-    expect(readSessionEventOpenUrlActionV1(events[0])).toEqual({ kind: 'open_url', labelKey: 'verify_account', url: VERIFY_URL });
-    expect(requests).toEqual([{ url: 'https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist', authorization: 'Bearer materialized-access-token' }]);
-  });
-
-  it.each([
-    ['a non-Google host', () => Response.json({ ineligibleTiers: [{ reasonCode: 'VALIDATION_REQUIRED', validationUrl: 'https://accounts.google.com.example.net/verify' }] })],
-    ['a plain-http link', () => Response.json({ ineligibleTiers: [{ reasonCode: 'VALIDATION_REQUIRED', validationUrl: 'http://accounts.google.com/verify' }] })],
-    ['a failed entitlement request', () => new Response('unavailable', { status: 503 })],
-  ])('posts the verification message without a link for %s', async (_label, loadCodeAssist) => {
-    const { messages } = await runVerificationFailure({ loadCodeAssist });
-    expect(messages).toHaveLength(1);
-    expect(messages[0]).toMatch(/verify this Antigravity account/u);
-    expect(messages[0]).not.toMatch(/https?:/u);
-  });
-
-  it('adds no second notice when the failure itself printed the link the failure row already offers', async () => {
-    const { messages, requests } = await runVerificationFailure({ failure: `Verify your account to continue. ${VERIFY_URL}`,
-      loadCodeAssist: () => Response.json({}) });
+  it('adds no second notice when the failure itself carried the link the failure row already offers', async () => {
+    const { messages, requests } = await runVerificationFailure({ failure: `Verify your account to continue. ${RECORDED_VERIFY_URL}` });
     expect(messages).toEqual([]);
     expect(requests).toEqual([]);
   });
 
   it('keeps the account-switch message when the pool moved the session to another account', async () => {
-    const { messages, requests } = await runVerificationFailure({ daemonResult: { status: 'switch_attempted', result: { status: 'switched', activeProfileId: 'other', mode: 'restart_resume' } },
-      loadCodeAssist: () => Response.json({}) });
+    const { messages } = await runVerificationFailure({ daemonResult: { status: 'switch_attempted', result: { status: 'switched', activeProfileId: 'other', mode: 'restart_resume' } } });
     expect(messages).toEqual(['Connected-service account switched to other; restarting session.']);
-    expect(requests).toEqual([]);
+  });
+});
+
+// Recorded on agy 1.5.x (one local sample): the error step text of a turn that ended on an upstream 404.
+const RECORDED_NOT_FOUND_ERROR = 'Agent execution terminated due to error.\u0012NOT_FOUND (code 404): Requested entity was not found.';
+const TERMINATED_CHUNK = '\n⚠ Agent execution terminated due to error.\n';
+
+describe('Antigravity transient 404 after the model answered', () => {
+  async function runFailedTurn(params: Readonly<{ steps: ReadonlyArray<readonly [number, string]>; output: readonly string[] }>) {
+    return await withConversationStore(params.steps, async (geminiHome) => {
+      let decide: ((input: Readonly<{ outcome: { kind: 'completed'; stopReason: 'end_turn' } }>) => Promise<string | null>) | null = null;
+      let answer!: () => void;
+      const answered = new Promise<void>((resolve) => { answer = resolve; });
+      const fake = createFakeAcpRuntimeBackend({
+        waitForResponseComplete: async () => { await answered; return { kind: 'completed', stopReason: 'end_turn' }; },
+      });
+      const backend = { ...fake, setFailedTurnContinuation: (decider: NonNullable<typeof decide>) => { decide = decider; } };
+      const notices: string[] = [];
+      const runtime = createTestAcpRuntime({ provider: 'agy', directory: '/tmp', processEnv: { GEMINI_HOME: geminiHome },
+        session: createBasicSessionClientWithOverrides({ sendSessionEvent: (event) => { if (event.type === 'message') notices.push(event.message); } }),
+        messageBuffer: new MessageBuffer(), mcpServers: {}, permissionHandler: createApprovedPermissionHandler(), onThinkingChange: () => {},
+        ensureBackend: async () => backend, hooks: await agent.getAcpRuntimeTurnHooks?.() });
+      await runtime.startOrLoad({ resumeId: null });
+      runtime.beginTurn();
+      const prompt = runtime.sendPrompt('hello').then(() => null, (failure: unknown) => failure);
+      for (const text of params.output) fake.emit({ type: 'model-output', textDelta: text });
+      const outcome = { kind: 'completed', stopReason: 'end_turn' } as const;
+      const continuation = await decide!({ outcome });
+      const second = continuation ? await decide!({ outcome }) : null;
+      if (continuation) fake.emit({ type: 'model-output', textDelta: 'Finished the answer.' });
+      answer();
+      const error = await prompt;
+      await runtime.reset();
+      return { continuation, second, notices, error };
+    });
+  }
+
+  it('continues once after a mid-turn steer and the turn completes on the continued answer', async () => {
+    const result = await runFailedTurn({
+      steps: [[14, 'user input'], [15, 'partial answer'], [14, 'steer'], [ERROR_STEP, RECORDED_NOT_FOUND_ERROR], [101, 'trailing step']],
+      output: ['Here is the first part of the answer.', TERMINATED_CHUNK],
+    });
+    expect(result.continuation).toBe('Continue where you left off');
+    expect(result.second).toBeNull();
+    expect(result.notices).toEqual(['Continued after a temporary Antigravity error.']);
+    expect(result.error).toBeNull();
+  });
+
+  it('never continues a 404 that came before the model answered (unknown or unentitled model)', async () => {
+    const result = await runFailedTurn({ steps: [[14, 'user input'], [ERROR_STEP, RECORDED_NOT_FOUND_ERROR]], output: [TERMINATED_CHUNK] });
+    expect(result.continuation).toBeNull();
+    expect(result.notices).toEqual([]);
+    expect(result.error).toBeInstanceOf(Error);
+  });
+
+  it('never continues another failure after the model answered', async () => {
+    const result = await runFailedTurn({
+      steps: [[14, 'user input'], [15, 'partial answer'], [ERROR_STEP, RECORDED_QUOTA_ERROR]],
+      output: ['Here is the first part of the answer.', TERMINATED_CHUNK],
+    });
+    expect(result.continuation).toBeNull();
+    expect(result.error).toBeInstanceOf(Error);
   });
 });

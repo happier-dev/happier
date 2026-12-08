@@ -34,11 +34,11 @@ export function resolveIsolation(request: BackendIsolationRequest, baseBundle: B
   return {
     ...baseBundle,
     settingsPath,
-    cleanup: async () => {
+    cleanup: async (context) => {
       try {
         await rm(root, { recursive: true, force: true });
       } finally {
-        await baseBundle.cleanup?.();
+        await baseBundle.cleanup?.(context);
       }
     },
   };

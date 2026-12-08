@@ -17,8 +17,9 @@ function record(profileId = 'agy-selected') {
       providerAccountId: `${profileId}-google-id`, providerEmail: 'agy@example.com', raw: null } });
 }
 
-// Shape of `agy -p /usage --output-format json` observed on agy 1.5.18 (values replaced): no model
-// turn, `command.data.groups[].buckets[]`; an unset reset is reported as the Unix epoch.
+// Shape of `agy usage --json` (agy 1.5.22+, the same document `-p /usage --output-format json`
+// printed on 1.5.18; values replaced): no model turn, `command.data.groups[].buckets[]`; an unset
+// reset is reported as the Unix epoch.
 function usageOutput(geminiWeeklyRemaining: number) {
   return JSON.stringify({ conversation_id: '', status: 'SUCCESS', response: '', num_turns: 0,
     usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 },
@@ -33,21 +34,22 @@ function usageOutput(geminiWeeklyRemaining: number) {
     ] } } });
 }
 
-function exited(stdout: string, status = 0): CommandCaptureResult {
-  return { kind: 'exited', status, signal: null, stdout, stderr: '' };
+function exited(stdout: string, status = 0, stderr = ''): CommandCaptureResult {
+  return { kind: 'exited', status, signal: null, stdout, stderr };
 }
 
 type Invocation = Readonly<{ args: readonly string[]; env: NodeJS.ProcessEnv; tokenFile: string | null }>;
 
 /** The installed agy process is the system boundary. */
-function fakeAgy(usage: () => CommandCaptureResult, version = '1.5.18') {
+function fakeAgy(usage: () => CommandCaptureResult, version = '1.5.22') {
   const invocations: Invocation[] = [];
   const run: AgyUsageCommandRunner = async ({ args, env }) => {
-    // Top-level agy (1.5.18) resolves its profile from the user's home (`~/.gemini`), not GEMINI_HOME.
+    // Top-level agy resolves its profile from the user's home (`~/.gemini`), not GEMINI_HOME.
     const home = env.HOME;
     const tokenFile = home ? await readFile(join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'utf8').catch(() => null) : null;
     invocations.push({ args, env, tokenFile });
-    return args.includes('--version') ? exited(`${version}\n`) : usage();
+    if (args.includes('--version')) return exited(`${version}\n`);
+    return args[0] === 'usage' ? usage() : exited('', 2, `unexpected argument "${args[0]}"`);
   };
   return { run, invocations };
 }
@@ -56,7 +58,7 @@ function fetcherFor(agy: ReturnType<typeof fakeAgy>) {
   return createAgyQuotaFetcher({ runCommand: agy.run, resolveLaunch: () => ({ command: '/opt/agy/bin/agy', args: [] }) });
 }
 
-describe('Antigravity quota from agy /usage', () => {
+describe('Antigravity quota from agy usage', () => {
   afterEach(() => { vi.unstubAllGlobals(); });
 
   it('asks the installed agy, as the account, and never calls Google directly', async () => {
@@ -67,9 +69,11 @@ describe('Antigravity quota from agy /usage', () => {
     const snapshot = await fetcherFor(agy).fetch({ record: record(), now: 2000, signal: new AbortController().signal });
 
     expect(network).not.toHaveBeenCalled();
-    const usageRun = agy.invocations.find(call => call.args.includes('/usage'))!;
-    expect(usageRun.args).toEqual(['-p', '/usage', '--output-format', 'json']);
+    const usageRun = agy.invocations.find(call => call.args[0] === 'usage')!;
+    expect(usageRun.args).toEqual(['usage', '--json']);
     expect(usageRun.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1');
+    // A background read must never start agy's own self-updater ("1" is ignored; agy reads "true").
+    for (const call of agy.invocations) expect(call.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe('true');
     expect(usageRun.env.USERPROFILE).toBe(usageRun.env.HOME);
     expect(JSON.parse(usageRun.tokenFile!)).toMatchObject({ token: { access_token: 'agy-selected-token', refresh_token: 'agy-refresh' } });
     // The isolated profile holding the account's token does not outlive the read.
@@ -82,6 +86,8 @@ describe('Antigravity quota from agy /usage', () => {
       expect.objectContaining({ meterId: 'gemini-5h', scope: 'five_hour', isExhausted: false, status: 'unavailable' }),
       expect.objectContaining({ meterId: '3p-weekly', remainingPct: 100, resetsAt: null }),
     ]);
+    // Each group's windows apply to that group's models only (bucket ids name the group: `gemini-*`, `3p-*`).
+    expect(snapshot!.meters.map(meter => meter.modelFamilies)).toEqual([['gemini'], ['gemini'], ['3p']]);
   });
 
   it('reads usage from the access-token-only record the quota boundary hands to fetchers', async () => {
@@ -92,16 +98,25 @@ describe('Antigravity quota from agy /usage', () => {
     const snapshot = await fetcherFor(agy).fetch({ record: quotaView, now: 2000, signal: new AbortController().signal });
 
     expect(snapshot!.meters[0]).toMatchObject({ meterId: 'gemini-weekly', remainingPct: 50 });
-    const usageRun = agy.invocations.find(call => call.args.includes('/usage'))!;
+    const usageRun = agy.invocations.find(call => call.args[0] === 'usage')!;
     // agy 1.5.18 reads usage with a fresh access token and an empty refresh token (observed live).
     expect(JSON.parse(usageRun.tokenFile!)).toMatchObject({ token: { access_token: 'agy-selected-token', refresh_token: '' } });
   });
 
-  it('refuses an agy without file token storage, which would read the machine login instead', async () => {
-    const agy = fakeAgy(() => exited(usageOutput(1)), '1.5.15');
+  it.each(['1.5.15', '1.5.21', 'agy development build'])('asks for an agy update before reading usage on %s', async (version) => {
+    // Before 1.5.22 there is no `agy usage`; before 1.5.16 a read would also use the machine login.
+    // An unrecognized version cannot prove either, so it is refused the same way.
+    const agy = fakeAgy(() => exited(usageOutput(1)), version);
     await expect(fetcherFor(agy).fetch({ record: record(), now: 2000, signal: new AbortController().signal }))
-      .rejects.toMatchObject({ message: 'antigravity_cli_version_unsupported' });
-    expect(agy.invocations.some(call => call.args.includes('/usage'))).toBe(false);
+      .rejects.toMatchObject({ message: 'antigravity_cli_update_required', providerCode: 'agent_cli_update_required',
+        quotaFetchErrorCode: 'provider_backoff' });
+    expect(agy.invocations.some(call => call.args[0] === 'usage')).toBe(false);
+  });
+
+  it('reports an account agy says is signed out as an auth failure', async () => {
+    const agy = fakeAgy(() => exited('', 1, 'Error: please sign in to continue'));
+    await expect(fetcherFor(agy).fetch({ record: record(), now: 2000, signal: new AbortController().signal }))
+      .rejects.toMatchObject({ quotaFetchErrorCode: 'auth_failure' });
   });
 
   it('reports a failed or unrecognized agy answer as a fetch error, never as fresh empty allowance', async () => {

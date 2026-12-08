@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { registerPermissionModeMessageQueueBinding } from './bindPermissionModeQueue';
+import { describeProviderAccountSlashCommand } from '@/agent/runtime/providerAccountSlashCommands';
 import type { PermissionModeQueuedPrompt } from '@/agent/runtime/permission/permissionModeQueuedPrompt';
 
 function createSessionHarness() {
@@ -140,6 +141,31 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     await emitUserMessage({ content: { text: 'Use $removed' }, localId: 'unresolved-steer', meta });
     expect(delivered).toEqual([]);
     expect(await queue.waitForMessagesAndGetAsString()).toMatchObject({ message: { text: 'Use $removed' }, providerPromptMeta: meta });
+  });
+
+  it("queues the agent's own sign-in command for the prompt loop instead of steering it", async () => {
+    const { session, emitUserMessage } = createSessionHarness();
+    const { queue, spyPush } = createQueue();
+    const steerText = vi.fn(async () => {});
+
+    registerPermissionModeMessageQueueBinding({
+      session,
+      queue,
+      getCurrentPermissionMode: () => 'default',
+      setCurrentPermissionMode: () => {},
+      inFlightSteer: {
+        isTurnInFlight: () => true,
+        supportsInFlightSteer: () => true,
+        isLocallyAnsweredCommand: (text) => describeProviderAccountSlashCommand('agy', text, 'Antigravity') !== null,
+        steerText,
+      },
+    });
+
+    await emitUserMessage({ content: { text: '/logout' }, localId: 'logout', meta: {} });
+    await waitForSteerWork();
+
+    expect(steerText).not.toHaveBeenCalled();
+    expect(spyPush).toHaveBeenCalledWith(expect.objectContaining({ text: '/logout' }), { permissionMode: 'default' }, expect.anything());
   });
 
   it('executes a claimed send action by queueing without steering an active turn', async () => {

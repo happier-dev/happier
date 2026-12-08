@@ -25,6 +25,12 @@ function conversationDatabase(profileDir: string, appDataDir: string, id: string
   return join(profileDir, appDataDir, 'conversations', `${id}.db`);
 }
 
+/** The CLI store database of a conversation in a `--gemini-dir` profile; null for an unsafe id. */
+export function agyConversationDatabasePath(profileDir: string, conversationId: string): string | null {
+  const id = conversationId.trim();
+  return isSafeConversationId(id) ? conversationDatabase(profileDir, AGY_APP_DATA_DIR, id) : null;
+}
+
 /**
  * Profiles whose retired-server store may hold the conversation: the profile itself and, when its CLI
  * conversations are shared with another profile (a connected account linked to the machine login),
@@ -47,8 +53,8 @@ export async function locateAgyConversation(profileDir: string, conversationId: 
   legacyProfileDir?: string;
 }>> {
   const id = conversationId.trim();
-  if (!isSafeConversationId(id)) return { location: 'missing', path: null };
-  const native = conversationDatabase(profileDir, AGY_APP_DATA_DIR, id);
+  const native = agyConversationDatabasePath(profileDir, id);
+  if (!native) return { location: 'missing', path: null };
   if (await isFile(native)) return { location: 'native', path: native };
   for (const legacyProfileDir of await listLegacyProfiles(profileDir)) {
     const legacy = conversationDatabase(legacyProfileDir, LEGACY_APP_DATA_DIR, id);
@@ -85,4 +91,16 @@ export async function importLegacyAgyConversation(profileDir: string, conversati
     { ...conversations, includeFile: (relativePath) => relativePath === `${id}.db` },
   ] });
   return true;
+}
+
+/** Remove a conversation's saved history: its CLI store database, artifacts and title. */
+export async function discardAgyConversation(profileDir: string, conversationId: string): Promise<void> {
+  const id = conversationId.trim();
+  if (!isSafeConversationId(id)) return;
+  const store = join(profileDir, AGY_APP_DATA_DIR);
+  await Promise.all([
+    ...['.db', '.db-wal', '.db-shm', '.db-journal', '.meta'].map((suffix) => rm(join(store, 'conversations', `${id}${suffix}`), { force: true })),
+    rm(join(store, 'brain', id), { recursive: true, force: true }),
+    rm(join(store, 'annotations', `${id}.pbtxt`), { force: true }),
+  ]);
 }

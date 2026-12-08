@@ -7,6 +7,8 @@ import { inferToolNameForRendering } from '@/components/tools/normalization/poli
 import { formatMCPSubtitle, formatMCPTitle } from '@/components/tools/renderers/system/MCPToolView';
 import { t } from '@/text';
 
+import { resolveToolAutoReviewStatusText } from './resolveToolAutoReviewStatusText';
+
 const KNOWN_TOOL_KEYS = Object.keys(knownTools);
 
 export type ToolHeaderTextPresentation = Readonly<{
@@ -66,7 +68,7 @@ export function resolveToolHeaderTextPresentation(params: {
             usedInferenceFallback: false,
             title: formatMCPTitle(tool.name),
             subtitle: formatMCPSubtitle(tool.input),
-            statusText: null,
+            statusText: resolveToolAutoReviewStatusText(tool.input),
         };
     }
 
@@ -88,6 +90,7 @@ export function resolveToolHeaderTextPresentation(params: {
             statusText = extracted;
         }
     }
+    statusText ??= resolveToolAutoReviewStatusText(tool.input);
 
     let title = normalizedToolName;
     if (knownTool?.title) {

@@ -184,7 +184,7 @@ describe('built-in ACP config', () => {
 describe('ACP session-listing declaration', () => {
   it('derives the listing declaration from the manifest capability, not a second ACP-local flag', () => {
     const declared = AGENT_IDS.filter((agentId) => isAcpSessionListingDeclared(agentId));
-    expect(declared.sort()).toEqual(['auggie', 'copilot', 'devin', 'fx', 'kilo', 'kimi', 'qwen']);
+    expect(declared.sort()).toEqual(['agy', 'auggie', 'copilot', 'devin', 'fx', 'kilo', 'kimi', 'qwen']);
     // Claude lists through its provider-native direct-session owner, not the generic ACP source.
     expect(getAgentSessionCapability('claude', 'sessionListing')).toBe('supported');
     expect(isAcpSessionListingDeclared('claude')).toBe(false);

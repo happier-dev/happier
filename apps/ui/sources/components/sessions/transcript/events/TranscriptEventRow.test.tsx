@@ -16,6 +16,7 @@ const eventRowMocks = vi.hoisted(() => ({
     actionExecute: vi.fn(),
     modalAlert: vi.fn(),
     modalConfirm: vi.fn(),
+    modalShow: vi.fn(),
     openExternalUrl: vi.fn(),
 }));
 
@@ -41,6 +42,7 @@ vi.mock('@/modal', () => ({
     Modal: {
         alert: (...args: unknown[]) => eventRowMocks.modalAlert(...args),
         confirm: (...args: unknown[]) => eventRowMocks.modalConfirm(...args),
+        show: (...args: unknown[]) => eventRowMocks.modalShow(...args),
     },
 }));
 
@@ -95,6 +97,43 @@ describe('TranscriptEventRow', () => {
         expect(eventRowMocks.openExternalUrl).toHaveBeenCalledWith(url);
     });
 
+    it('continues a Session whose native conversation is gone with its history in one tap', async () => {
+        const event = parseProtocolValidAgentEvent({
+            type: 'message', message: 'Resume failed; cannot continue: Session not found',
+            actionV1: { kind: 'continue_with_history' },
+        } as AgentEvent);
+        const forkCommon = {
+            sessionReplayEnabled: true,
+            sessionReplayMaxSeedChars: undefined,
+            sessionReplayStrategy: undefined,
+            sessionReplaySummaryRunnerV1: undefined,
+            executionRunsEnabled: false,
+            agentSwitchingEnabled: false,
+            sessionForkSupportSource: {
+                metadata: { flavor: 'agy', machineId: 'machine-1', path: '/repo' },
+                metadataLayoutVersion: 1,
+                ownerMetadataView: null,
+                serverId: 'server-1',
+            },
+        } as never;
+
+        // Without a fork-capable interaction (read-only viewer) the prose stays and no action shows.
+        const readOnly = await renderScreen(<TranscriptEventRow event={event} sessionId="session-1" />);
+        expect(readOnly.findByTestId('transcriptEvent.continueWithHistoryAction')).toBeFalsy();
+        expect(readOnly.getTextContent()).toContain('Session not found');
+
+        const screen = await renderScreen(
+            <TranscriptEventRow event={event} sessionId="session-1" forkCommon={forkCommon} isForkAllowed={() => true} />,
+        );
+        expect(screen.findByTestId('transcriptEvent.continueWithHistoryAction')?.props.accessibilityLabel)
+            .toBe(t('message.eventActionContinueWithHistory'));
+        await screen.pressByTestIdAsync('transcriptEvent.continueWithHistoryAction');
+        expect(eventRowMocks.modalShow).toHaveBeenCalledTimes(1);
+        const shown = eventRowMocks.modalShow.mock.calls[0]?.[0] as { props: Record<string, any> };
+        expect(shown.props.initialRoute).toBe('replay');
+        expect(shown.props.request).toMatchObject({ parentSessionId: 'session-1', forkPoint: { type: 'latest' } });
+    });
+
     it('makes a URL inside a notice tappable', async () => {
         const url = 'https://example.com/help';
         const event = parseProtocolValidAgentEvent({ type: 'message', message: `See ${url} for details.` });
@@ -114,6 +153,7 @@ describe('TranscriptEventRow', () => {
         eventRowMocks.modalAlert.mockReset();
         eventRowMocks.modalConfirm.mockReset();
         eventRowMocks.modalConfirm.mockResolvedValue(true);
+        eventRowMocks.modalShow.mockReset();
     });
 
     it.each([

@@ -367,6 +367,11 @@ async function resolveCliDetectSpec(name: DetectCliName): Promise<CliDetectSpec 
     return spec;
 }
 
+async function resolveCliProbeEnv(name: DetectCliName): Promise<NodeJS.ProcessEnv | undefined> {
+    const probeEnv = (await resolveCliDetectSpec(name))?.probeEnv;
+    return probeEnv ? { ...process.env, ...probeEnv } : undefined;
+}
+
 async function resolveCliVersionArgsToTry(name: DetectCliName): Promise<Array<string[]>> {
     const spec = (await resolveCliDetectSpec(name))?.versionArgsToTry;
     if (!spec || spec.length === 0) return defaultVersionArgsToTry();
@@ -447,6 +452,7 @@ async function probeCliVersion(params: { name: DetectCliName; resolvedPath: stri
                 return defaultVersionArgsToTry();
             }
         })();
+        const env = await resolveCliProbeEnv(params.name).catch(() => undefined);
 
         const isTransientExecFileError = (error: unknown): boolean => {
             if (!error || typeof error !== 'object' || Array.isArray(error)) return false;
@@ -511,6 +517,7 @@ async function probeCliVersion(params: { name: DetectCliName; resolvedPath: stri
                 const observation = await probeSemverWithRetry(runtimeExecutable, [params.resolvedPath, ...args], {
                     timeout: timeoutMs,
                     windowsHide: true,
+                    ...(env ? { env } : {}),
                 });
                 if (observation.version) return observation;
             }
@@ -529,6 +536,7 @@ async function probeCliVersion(params: { name: DetectCliName; resolvedPath: stri
                 timeout: timeoutMs,
                 windowsHide: true,
                 windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+                ...(env ? { env } : {}),
             });
         }
 
@@ -536,6 +544,7 @@ async function probeCliVersion(params: { name: DetectCliName; resolvedPath: stri
             const observation = await probeSemverWithRetry(params.resolvedPath, args, {
                 timeout: timeoutMs,
                 windowsHide: true,
+                ...(env ? { env } : {}),
             });
             if (observation.version) return observation;
         }

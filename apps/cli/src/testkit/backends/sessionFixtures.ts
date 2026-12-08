@@ -157,6 +157,7 @@ export function createMutableApiSessionClientFixture<TMetadata extends Record<st
         rpcHandlerManager: createSessionRpcHandlerManagerFixture(),
         keepAlive() {},
         sendAgentMessage() {},
+        sendSessionEvent() {},
         async sendAgentMessageCommitted() {},
         async sendUserTextMessageCommitted() {},
         getCommittedUserMessageSeq() {

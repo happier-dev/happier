@@ -6,6 +6,7 @@ import {
 import type { AgentBackend, SessionId, StartSessionResult } from '@/agent/core/AgentBackend';
 import type { SessionConfigOption } from '@/agent/acp/AcpBackend';
 import { readNonBlankSessionControlIdentifier } from '@/agent/runtime/sessionControlIdentifiers';
+import { applyAcpModelSelection, type AcpModelApply, type AcpModelSelectableBackend } from '@/agent/acp/applyAcpModelSelection';
 
 /**
  * Canonical, provider-agnostic apply-options seam for execution-run backends.
@@ -21,25 +22,13 @@ import { readNonBlankSessionControlIdentifier } from '@/agent/runtime/sessionCon
  * are returned untouched — the wrapper is a no-op rather than a hard failure.
  */
 
-type ModelConfigurableBackend = AgentBackend &
-  Partial<{
-    setSessionModel: (sessionId: SessionId, modelId: string) => Promise<void>;
-    setSessionConfigOption: (
-      sessionId: SessionId,
-      configId: string,
-      value: string | number | boolean | null,
-    ) => Promise<void>;
-    getSessionConfigOptionsState: () => ReadonlyArray<SessionConfigOption> | null;
-  }>;
+type ModelConfigurableBackend = AcpModelSelectableBackend;
 
 export function withExecutionRunBackendModelOptions(
   backend: AgentBackend,
   options: Readonly<{
     modelId?: string;
-    modelApply?: Readonly<{
-      method: 'set_model' | 'config_option';
-      configOptionId?: string;
-    }>;
+    modelApply?: AcpModelApply;
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
     resolveSessionModelConfigUpdate?: (params: Readonly<{
       modelId: string;
@@ -77,7 +66,6 @@ export function withExecutionRunBackendModelOptions(
 
   const applyOptions = async (sessionId: SessionId): Promise<void> => {
     const readConfigOptions = () => target.getSessionConfigOptionsState?.() ?? null;
-    const modelConfigOptionId = readNonBlankSessionControlIdentifier(options.modelApply?.configOptionId);
     const applyModel = async (requestedModelId: string): Promise<void> => {
       const providerResolved = options.resolveSessionModelConfigUpdate?.({
         modelId: requestedModelId,
@@ -87,18 +75,7 @@ export function withExecutionRunBackendModelOptions(
       if (!resolved) return;
       const resolvedModelId = readNonBlankSessionControlIdentifier(resolved.modelId) ?? '';
       if (!resolvedModelId) return;
-      if (
-        options.modelApply?.method === 'config_option'
-        && modelConfigOptionId
-        && typeof target.setSessionConfigOption === 'function'
-        // A session that does not advertise the model option takes the model through set_model.
-        && (typeof target.getSessionConfigOptionsState !== 'function'
-          || (readConfigOptions() ?? []).some((option) => option.id === modelConfigOptionId))
-      ) {
-        await target.setSessionConfigOption(sessionId, modelConfigOptionId, resolvedModelId);
-      } else if (typeof target.setSessionModel === 'function') {
-        await target.setSessionModel(sessionId, resolvedModelId);
-      }
+      await applyAcpModelSelection(target, sessionId, resolvedModelId, options.modelApply);
       if (typeof target.setSessionConfigOption === 'function') {
         for (const update of resolved.configUpdates ?? []) {
           await target.setSessionConfigOption(sessionId, update.configId, update.value);
@@ -149,8 +126,9 @@ export function withExecutionRunBackendModelOptions(
     const originalLoadReplay = backend.loadSessionWithReplayCapture.bind(backend);
     target.loadSessionWithReplayCapture = async (
       existingSessionId: SessionId,
+      options?: Readonly<{ historyRequired?: boolean }>,
     ): Promise<StartSessionResult & { replay: unknown[] }> => {
-      const loaded = await originalLoadReplay(existingSessionId);
+      const loaded = await originalLoadReplay(existingSessionId, options);
       await applyOptions(loaded.sessionId);
       return loaded;
     };

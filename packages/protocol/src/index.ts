@@ -764,6 +764,7 @@ export {
 export {
   hasConnectedServiceQuotaCreditHeadroom,
   isConnectedServiceQuotaCreditMeter,
+  isConnectedServiceQuotaMeterApplicableToModel,
   resolveConnectedServiceQuotaMeterLimitIdentity,
   selectConnectedServiceQuotaMetersForLimitSelection,
   summarizeConnectedServiceQuotaCredits,
@@ -1141,8 +1142,12 @@ export { coerceSessionUserPromptV1 } from './sessionMessages/coerceSessionUserPr
 export {
   SESSION_EVENT_ACTION_SIDECAR_KEY,
   SESSION_OPEN_URL_ACTION_LABEL_KEYS,
+  SessionContinueWithHistoryActionV1Schema,
+  SessionEventActionV1Schema,
   SessionOpenUrlActionV1Schema,
-  readSessionEventOpenUrlActionV1,
+  readSessionEventActionV1,
+  type SessionContinueWithHistoryActionV1,
+  type SessionEventActionV1,
   type SessionOpenUrlActionV1,
 } from './sessionMessages/sessionEventActionV1.js';
 export {

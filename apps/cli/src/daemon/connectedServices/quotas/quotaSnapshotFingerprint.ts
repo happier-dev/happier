@@ -82,6 +82,8 @@ function materialSnapshot(snapshot: ConnectedServiceQuotaSnapshotV1): JsonValue 
         resetSource: meter.resetSource ?? null,
         providerLimitId: meter.providerLimitId ?? null,
         modelId: meter.modelId ?? null,
+        // Only when present, so snapshots without families keep their released fingerprint.
+        ...(meter.modelFamilies ? { modelFamilies: [...meter.modelFamilies] } : {}),
         isExhausted: meter.isExhausted ?? null,
         isSoftLimited: meter.isSoftLimited ?? null,
         isCapacityLimited: meter.isCapacityLimited ?? null,

@@ -7231,6 +7231,9 @@ export const en = {
             more: ({ count }: { count: number }) => `+${count} more`,
             elapsedSeconds: ({ seconds }: { seconds: string }) => `${seconds}s`,
             unknownToolTitle: 'Tool',
+            autoApproved: "auto-approved",
+            autoReviewAsked: "auto-review asked you",
+            autoReviewAskedNoRule: "asked you: no auto-review rule matched",
         },
         taskOutputView: {
             waitingForTask: 'Waiting for the background task to finish.',
@@ -10764,6 +10767,7 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryStopped: "Provider recovery stopped; it will not retry automatically",
         eventActionOpenLink: "Open link",
         eventActionVerifyAccount: "Verify account",
+        eventActionContinueWithHistory: "Continue with history",
         runtimeConfigOutcomeAppliesBeforeNextMessage: 'Applies before your next message',
         runtimeConfigOutcomeQueuedUntilReady: 'Queued until ready',
         runtimeConfigOutcomeAlreadySet: 'Already set',

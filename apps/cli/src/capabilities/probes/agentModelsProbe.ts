@@ -19,6 +19,8 @@ import { spawn } from 'node:child_process';
 import { z } from 'zod';
 import { normalizeContextWindowTokens } from '@/backends/modelCapabilities/contextWindowTokens';
 import { applyObservedAcpModelOptions, isAcpModelScopedConfigOption } from '@/agent/acp/runtime/sessionModelsState';
+import { applyAcpModelSelection, type AcpModelApply, type AcpModelSelectableBackend } from '@/agent/acp/applyAcpModelSelection';
+import { logger } from '@/ui/logger';
 import { lazySchema } from '@happier-dev/protocol';
 
 type ProbedAgentModelOptionValue = string | number | boolean | null;
@@ -414,47 +416,90 @@ export async function probeModelsFromAcpBackend(params: {
   backend: AgentBackend;
   timeoutMs: number;
   modelConfigOptionId?: string | null;
+  /**
+   * Set when the agent reports model-scoped options only for the selected model
+   * (`acpModelScopedOptionsDiscovery: 'select_each_model'`): each listed model is selected through
+   * this method to record its options, then the original selection is restored. Session controls only.
+   */
+  selectEachModel?: AcpModelApply;
 }): Promise<ReadonlyArray<ProbedAgentModel> | null> {
-  type ProbeModelsBackend = AgentBackend & Partial<{
+  type ProbeModelsBackend = AcpModelSelectableBackend & Partial<{
     getSessionModelState: () => { currentModelId?: unknown; availableModels?: unknown } | null;
-    getSessionConfigOptionsState: () => unknown;
     /** Resolve false on failed discovery; a ready empty list is still a successful observation. */
     waitForSessionModels: () => Promise<boolean>;
   }>;
 
   const backend: ProbeModelsBackend = params.backend;
 
+  const observeModels = (): Readonly<{ models: ProbedAgentModel[]; currentModelId: unknown }> | null => {
+    const configOptions = backend.getSessionConfigOptionsState?.();
+    if (typeof backend.getSessionModelState === 'function') {
+      const state = backend.getSessionModelState();
+      const models = normalizeDynamicModels(state?.availableModels);
+      if (models) {
+        return {
+          models: attachObservedModelOptions(models, configOptions, state?.currentModelId, params.modelConfigOptionId),
+          currentModelId: state?.currentModelId,
+        };
+      }
+    }
+    if (typeof backend.getSessionConfigOptionsState === 'function') {
+      const models = normalizeModelsFromConfigOptions(configOptions, params.modelConfigOptionId);
+      if (models) {
+        return {
+          models: attachObservedModelOptions(models, configOptions, undefined, params.modelConfigOptionId),
+          currentModelId: Array.isArray(configOptions)
+            ? resolveAcpModelConfigOption(normalizeProbeConfigOptions(configOptions), params.modelConfigOptionId)?.currentValue
+            : undefined,
+        };
+      }
+    }
+    return null;
+  };
+
+  const observeEachModel = async (sessionId: string, initial: NonNullable<ReturnType<typeof observeModels>>, selection: AcpModelApply) => {
+    const originalModelId = typeof initial.currentModelId === 'string' ? initial.currentModelId : null;
+    if (!originalModelId) return initial.models;
+    let models = initial.models;
+    let selected = originalModelId;
+    for (const { id } of initial.models) {
+      if (id === 'default' || id === originalModelId) continue;
+      try {
+        if (!await applyAcpModelSelection(backend, sessionId, id, selection)) break;
+        selected = id;
+      } catch (error) {
+        logger.debug(`[models-probe] Could not select ${id} to read its model options`, error);
+        continue;
+      }
+      const options = observeModels()?.models.find((model) => model.id === id)?.modelOptions;
+      if (options) models = models.map((model) => model.id === id ? { ...model, modelOptions: options } : model);
+    }
+    if (selected !== originalModelId) {
+      await applyAcpModelSelection(backend, sessionId, originalModelId, selection).catch((error) => {
+        logger.debug(`[models-probe] Could not restore the probe session model ${originalModelId}`, error);
+      });
+    }
+    return models;
+  };
+
   const timeoutMs = Math.max(250, params.timeoutMs);
   let timerId: ReturnType<typeof setTimeout> | null = null;
   const timeoutPromise = new Promise<never>((_, reject) => {
     timerId = setTimeout(() => reject(new Error(`ACP startSession timeout after ${timeoutMs}ms`)), timeoutMs);
   });
-  const modelsReady = await Promise.race([(async () => {
-    await backend.startSession();
-    // Session opening may deliberately return before optional model discovery. Both phases
-    // consume this probe's existing deadline rather than granting discovery another timeout.
-    return await backend.waitForSessionModels?.() ?? true;
+  return await Promise.race([(async () => {
+    const started = await backend.startSession();
+    // Session opening may deliberately return before optional model discovery. Every phase,
+    // including per-model option discovery, consumes this probe's existing deadline.
+    if (!(await backend.waitForSessionModels?.() ?? true)) return null;
+    const initial = observeModels();
+    if (!initial || !params.selectEachModel) return initial?.models ?? null;
+    return await observeEachModel(started.sessionId, initial, params.selectEachModel);
   })(), timeoutPromise]).finally(() => {
     if (timerId !== null) {
       clearTimeout(timerId);
     }
   });
-  if (!modelsReady) return null;
-
-  const configOptions = backend.getSessionConfigOptionsState?.();
-  if (typeof backend.getSessionModelState === 'function') {
-    const state = backend.getSessionModelState();
-    const modelsRaw = state?.availableModels;
-    const models = normalizeDynamicModels(modelsRaw);
-    if (models) return attachObservedModelOptions(models, configOptions, state?.currentModelId, params.modelConfigOptionId);
-  }
-
-  if (typeof backend.getSessionConfigOptionsState === 'function') {
-    const models = normalizeModelsFromConfigOptions(configOptions, params.modelConfigOptionId);
-    if (models) return attachObservedModelOptions(models, configOptions, undefined, params.modelConfigOptionId);
-  }
-
-  return null;
 }
 
 export async function probeAgentModelsBestEffort(params: {
@@ -531,6 +576,17 @@ export async function probeAgentModelsBestEffort(params: {
     }
 
     const timeoutMs = typeof params.timeoutMs === 'number' ? params.timeoutMs : DEFAULT_PROBE_MODELS_TIMEOUT_MS;
+    const acpModelProbeSelection = {
+      modelConfigOptionId: modelConfig.acpModelConfigOptionId,
+      ...(modelConfig.acpModelScopedOptionsDiscovery === 'select_each_model'
+        ? {
+            selectEachModel: {
+              method: modelConfig.acpModelSetMethod ?? 'set_model',
+              ...(modelConfig.acpModelConfigOptionId ? { configOptionId: modelConfig.acpModelConfigOptionId } : {}),
+            } satisfies AcpModelApply,
+          }
+        : {}),
+    };
 
     let configuredBackend: AgentBackend | null = null;
     try {
@@ -546,7 +602,7 @@ export async function probeAgentModelsBestEffort(params: {
         const ownedBackend = configuredBackend;
         params.onNativeCleanup?.(() => ownedBackend.dispose());
         params.signal?.throwIfAborted();
-        const models = await probeModelsFromAcpBackend({ backend: configuredBackend, timeoutMs, modelConfigOptionId: modelConfig.acpModelConfigOptionId }).catch(() => null);
+        const models = await probeModelsFromAcpBackend({ backend: configuredBackend, timeoutMs, ...acpModelProbeSelection }).catch(() => null);
         if (models) {
           const res: ProbedAgentModelsResult = { ...fallback, availableModels: models, source: 'dynamic', observedAt: Date.now() };
           if (!usesProviderOwnedCache) {
@@ -683,7 +739,7 @@ export async function probeAgentModelsBestEffort(params: {
       params.onNativeCleanup?.(() => ownedBackend.dispose());
       params.signal?.throwIfAborted();
 
-      const models = await probeModelsFromAcpBackend({ backend, timeoutMs, modelConfigOptionId: modelConfig.acpModelConfigOptionId }).catch(() => null);
+      const models = await probeModelsFromAcpBackend({ backend, timeoutMs, ...acpModelProbeSelection }).catch(() => null);
       if (!models) {
         return failedResult();
       }

@@ -41,6 +41,7 @@ describe('claude execution run isolation', () => {
         isolationId: 'run_1',
         scope: 'execution_run',
         cwd: '/tmp',
+        ephemeral: true,
       },
       { env },
     );
@@ -48,7 +49,7 @@ describe('claude execution run isolation', () => {
     expect(bundle.env).toEqual(env);
     expect(bundle.settingsPath).toBe(join(configuration.activeServerDir, 'isolation', 'claude', 'execution_run', 'run_1', 'claude', 'settings.json'));
     expect(JSON.parse(await readFile(bundle.settingsPath!, 'utf8'))).toEqual({});
-    await bundle.cleanup?.();
+    await bundle.cleanup?.({ nativeSessionIds: [] });
     await expect(access(join(configuration.activeServerDir, 'isolation', 'claude', 'execution_run', 'run_1'))).rejects.toThrow();
   });
 

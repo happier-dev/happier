@@ -17,10 +17,12 @@ describe('agent runtime input capability', () => {
       inFlightSteerSupported: true,
       terminalPromptInjectionSupported: false,
     });
-    // agy acp steers a running turn when a second session/prompt arrives.
+    // agy acp steers a running turn when a second session/prompt arrives; the first reply keeps
+    // streaming after its end_turn until the turn's usage report.
     expect(Reflect.get(AGENTS_CORE.agy, 'runtimeInput')).toEqual({
       inFlightSteerSupported: true,
       terminalPromptInjectionSupported: false,
+      inFlightSteerReplyBoundary: 'usage_report',
     });
   });
 

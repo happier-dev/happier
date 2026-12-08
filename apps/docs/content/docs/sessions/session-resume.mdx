@@ -27,6 +27,8 @@ For a stopped session, provider resume is a strict workflow:
 
 That strict behavior matters because it keeps one session identity and one transcript source of truth.
 
+When the agent reports that its own conversation no longer exists (for example it was deleted from the agent's local store, or the agent opened a different conversation than the one requested), the error notice offers **Continue with history**. One tap creates a [Replay fork](/sessions/session-forking) from the latest message: a new Happier session on a fresh agent conversation, with this session's history carried in the hidden replay seed. Other resume failures (sign-in, network, quota) show the error only, because they say nothing about whether the conversation is gone. If Replay is turned off in Settings, the fork window explains that instead of starting it.
+
 When a synced Happier session resumes, Happier continues the existing session. It does **not** create a second imported-history pass just because you resumed it.
 
 ## When a session is resumable

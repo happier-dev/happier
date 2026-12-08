@@ -1,44 +1,9 @@
-import type { AgentBackend, AgentMessage, AgentMessageHandler, SessionId } from '@/agent/core/AgentBackend';
+import type { AgentBackend } from '@/agent/core/AgentBackend';
+import { runOneShotAgentTextPrompt } from '@/agent/executionRuns/runtime/runEphemeralExecutionRunTextPrompt';
 
 import { buildCommitMessagePrompt } from './buildCommitMessagePrompt';
 import { loadScmCommitMessageContext } from './loadScmCommitMessageContext';
 import { parseCommitMessageModelOutput } from './parseCommitMessageModelOutput';
-
-async function runOneShotBackend(params: Readonly<{
-  backend: AgentBackend;
-  prompt: string;
-}>): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
-  let buffer = '';
-  const onMessage: AgentMessageHandler = (msg) => {
-    if (msg.type !== 'model-output') return;
-    const anyMsg = msg as any as AgentMessage;
-    if (typeof (anyMsg as any).fullText === 'string') {
-      buffer = String((anyMsg as any).fullText);
-    } else if (typeof (anyMsg as any).textDelta === 'string') {
-      buffer += String((anyMsg as any).textDelta);
-    }
-  };
-
-  params.backend.onMessage(onMessage);
-
-  try {
-    const started = await params.backend.startSession();
-    const childSessionId: SessionId = started.sessionId;
-    await params.backend.sendPrompt(childSessionId, params.prompt);
-    if (params.backend.waitForResponseComplete) {
-      await params.backend.waitForResponseComplete();
-    }
-    return { ok: true, text: buffer.trim() };
-  } catch (e: any) {
-    return { ok: false, error: e instanceof Error ? e.message : 'Task failed' };
-  } finally {
-    try {
-      await params.backend.dispose();
-    } catch {
-      // ignore
-    }
-  }
-}
 
 export async function runScmCommitMessageTask(params: Readonly<{
   workingDirectory: string;
@@ -65,11 +30,14 @@ export async function runScmCommitMessageTask(params: Readonly<{
     instructions: params.instructions,
   });
 
-  const backend = params.createBackend();
-  const res = await runOneShotBackend({ backend, prompt });
-  if (!res.ok) return { ok: false, errorCode: 'task_failed', error: res.error };
+  let text: string;
+  try {
+    text = await runOneShotAgentTextPrompt({ backend: params.createBackend(), prompt });
+  } catch (error) {
+    return { ok: false, errorCode: 'task_failed', error: error instanceof Error ? error.message : 'Task failed' };
+  }
 
-  const parsed = parseCommitMessageModelOutput(res.text);
+  const parsed = parseCommitMessageModelOutput(text);
   if (!parsed) return { ok: false, errorCode: 'invalid_output', error: 'Empty output' };
 
   return {

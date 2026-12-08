@@ -82,6 +82,24 @@ describe('createAcpRuntime (history import)', () => {
     expect([...published.values()]).toEqual(['live answer']);
   });
 
+  it('asks the backend for replayed history only when importing it', async () => {
+    const requests: Array<{ historyRequired?: boolean } | undefined> = [];
+    for (const importHistory of [false, true]) {
+      const backend = createFakeAcpRuntimeBackend();
+      backend.loadSessionWithReplayCapture = async (_id: string, options?: { historyRequired?: boolean }) => {
+        requests.push(options);
+        return { sessionId: 'ses_remote', replay: [] };
+      };
+      const runtime = createAcpRuntime({
+        provider: 'agy', directory: '/tmp', mcpServers: {}, messageBuffer: new MessageBuffer(),
+        permissionHandler: createApprovedPermissionHandler(), onThinkingChange: () => {}, ensureBackend: async () => backend,
+        session: createBasicSessionClientWithOverrides({}),
+      });
+      await runtime.startOrLoad({ resumeId: 'ses_remote', importHistory });
+    }
+    expect(requests).toEqual([{ historyRequired: false }, { historyRequired: true }]);
+  });
+
   it('does not prompt to import divergent replay history by default', async () => {
     const backend = createFakeAcpRuntimeBackend();
     backend.loadSessionWithReplayCapture = async (_id: string) => ({

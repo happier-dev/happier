@@ -71,6 +71,102 @@ describe('createAcpRuntime (in-flight steer)', () => {
     expect([...finalTextByLocalId.values()]).toEqual(['Want me to add it?', 'Today there is no button.']);
   });
 
+  it('keeps the rest of a reply in its row when the agent finishes that reply before answering a steer', async () => {
+    const backend = createFakeAcpRuntimeBackend({ sessionId: 'sess_1' }) as any;
+    backend.sendSteerPrompt = vi.fn(async () => {});
+    const finalTextByLocalId = new Map<string, string>();
+    const runtime = createAcpRuntime({
+      provider: 'agy',
+      directory: '/tmp',
+      session: createBasicSessionClientWithOverrides({
+        sendAgentMessageCommitted: async (_provider: unknown, body: any, opts: { localId: string }) => {
+          if (body?.type === 'message') finalTextByLocalId.set(opts.localId, body.message);
+        },
+      }),
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+      inFlightSteer: { enabled: true, replyBoundary: 'usage_report' },
+    } as any);
+
+    await runtime.startOrLoad({});
+    runtime.beginTurn();
+    backend.emit({ type: 'model-output', textDelta: 'one two' });
+    await runtime.steerPrompt('Also add BANANA');
+    backend.emit({ type: 'model-output', textDelta: ' three' });
+    backend.emit({ type: 'token-count', key: 'acp-usage-update', tokens: { total: 10, used: 10 }, source: 'acp-usage-update' });
+    backend.emit({ type: 'model-output', textDelta: '\n\none two three BANANA' });
+    await runtime.flushTurn();
+
+    expect([...finalTextByLocalId.values()]).toEqual(['one two three', '\n\none two three BANANA']);
+  });
+
+  it('starts the steer reply at once when no reply is streaming, even if the agent finishes replies first', async () => {
+    const backend = createFakeAcpRuntimeBackend({ sessionId: 'sess_1' }) as any;
+    backend.sendSteerPrompt = vi.fn(async () => {});
+    const finalTextByLocalId = new Map<string, string>();
+    const runtime = createAcpRuntime({
+      provider: 'agy',
+      directory: '/tmp',
+      session: createBasicSessionClientWithOverrides({
+        sendAgentMessageCommitted: async (_provider: unknown, body: any, opts: { localId: string }) => {
+          if (body?.type === 'message') finalTextByLocalId.set(opts.localId, body.message);
+        },
+      }),
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+      inFlightSteer: { enabled: true, replyBoundary: 'usage_report' },
+    } as any);
+
+    await runtime.startOrLoad({});
+    runtime.beginTurn();
+    backend.emit({ type: 'model-output', textDelta: 'Done.' });
+    backend.emit({ type: 'token-count', key: 'acp-usage-update', tokens: { total: 10, used: 10 }, source: 'acp-usage-update' });
+    await runtime.steerPrompt('One more thing');
+    backend.emit({ type: 'model-output', textDelta: 'Sure.' });
+    await runtime.flushTurn();
+
+    expect([...finalTextByLocalId.values()]).toEqual(['Done.', 'Sure.']);
+  });
+
+  it('keeps a reply that had not started yet in its own row when the steer arrives before it', async () => {
+    const backend = createFakeAcpRuntimeBackend({ sessionId: 'sess_1' }) as any;
+    backend.sendSteerPrompt = vi.fn(async () => {});
+    const finalTextByLocalId = new Map<string, string>();
+    const runtime = createAcpRuntime({
+      provider: 'agy',
+      directory: '/tmp',
+      session: createBasicSessionClientWithOverrides({
+        sendAgentMessageCommitted: async (_provider: unknown, body: any, opts: { localId: string }) => {
+          if (body?.type === 'message') finalTextByLocalId.set(opts.localId, body.message);
+        },
+      }),
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+      inFlightSteer: { enabled: true, replyBoundary: 'usage_report' },
+    } as any);
+
+    await runtime.startOrLoad({});
+    runtime.beginTurn();
+    await runtime.steerPrompt('Also add CHERRY');
+    // agy reports usage at turn start, before any reply text; that report ends no reply.
+    backend.emit({ type: 'token-count', key: 'acp-usage-update', tokens: { total: 0, used: 0 }, source: 'acp-usage-update' });
+    backend.emit({ type: 'model-output', textDelta: 'one\ntwo' });
+    backend.emit({ type: 'token-count', key: 'acp-usage-update', tokens: { total: 10, used: 10 }, source: 'acp-usage-update' });
+    backend.emit({ type: 'model-output', textDelta: '\n\nCHERRY' });
+    await runtime.flushTurn();
+
+    expect([...finalTextByLocalId.values()]).toEqual(['one\ntwo', '\n\nCHERRY']);
+  });
+
   it('forwards steerPrompt delivery identity to the backend when provided', async () => {
     const backend = createFakeAcpRuntimeBackend({ sessionId: 'sess_1' }) as any;
     backend.sendSteerPrompt = vi.fn(async () => {});

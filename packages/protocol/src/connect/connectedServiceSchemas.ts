@@ -439,6 +439,12 @@ export const ConnectedServiceQuotaMeterV1Schema = lazySchema(() => z
         providerLimitId: z.string().trim().min(1).optional(),
         windowDurationMs: z.number().int().positive().optional(),
         modelId: z.string().trim().min(1).nullable().optional(),
+        /**
+         * Model families whose models share this window (an Antigravity usage group). Absent: the
+         * window applies to every model the account runs, unless `modelId` names one model.
+         * Family ids come from the service's declared quota model families (`@happier-dev/agents`).
+         */
+        modelFamilies: z.array(z.string().trim().min(1)).min(1).optional(),
         isExhausted: z.boolean().optional(),
         isSoftLimited: z.boolean().optional(),
         isCapacityLimited: z.boolean().optional(),

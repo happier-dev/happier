@@ -326,6 +326,7 @@ import type { SessionPaneUrlState } from '@/components/sessions/panes/url/sessio
 import { useSessionPaneUrlSync } from '@/components/sessions/panes/url/useSessionPaneUrlSync';
 import { SessionResumeProvider } from '@/components/sessions/model/SessionResumeContext';
 import { useSessionResumeRequestListener } from '@/components/sessions/model/sessionResumeRequests';
+import { canContinueFailedResumeWithHistory } from './resumeFailureRecovery';
 import { resolveSessionResumeMachineTarget } from './sessionResumeMachineTarget';
 import { useDirectSessionTakeover } from '@/components/sessions/model/useDirectSessionTakeover';
 import { useDirectSessionRuntime } from '@/components/sessions/model/useDirectSessionRuntime';
@@ -4757,6 +4758,39 @@ function SessionViewLoaded({
             Modal.alert(t('common.error'), message);
         };
 
+        // Continuation is authored through the canonical New Session screen with this
+        // Session attached as source context, so the one Replay-seeded creation owner
+        // creates the child. The legacy `session.continueWithReplay` RPC stays a
+        // compatibility ingress with no UI product use.
+        const offerReplayContinuation = async (offer: Readonly<{
+            body: string;
+            confirmText: string;
+            fallbackMessage: string;
+        }>): Promise<boolean> => {
+            if (!resolveHappierReplayConfig(settings).enabled || !resumeMachineId) {
+                maybeAlert(offer.fallbackMessage);
+                return false;
+            }
+            const wantsReplay = await Modal.confirm(t('session.resumeFailed'), offer.body, { confirmText: offer.confirmText });
+            if (!wantsReplay) {
+                maybeAlert(offer.fallbackMessage);
+                return false;
+            }
+            try {
+                router.push(buildNewSessionSourceContextNavigation({
+                    session,
+                    sourceSessionId: sessionId,
+                    forkPoint: { type: 'latest' },
+                    serverId: capabilityServerId ?? null,
+                    machineId: resumeMachineId,
+                }) as any);
+                return true;
+            } catch (e) {
+                maybeAlert(e instanceof Error ? e.message : t('session.resumeFailed'));
+                return false;
+            }
+        };
+
         if (!resumeMachineId || !resumeDirectory || !session.metadata?.flavor) {
             maybeAlert(t('session.resumeFailed'));
             return false;
@@ -4767,43 +4801,15 @@ function SessionViewLoaded({
             && !canContinueSessionWithFreshSpawn(session.metadata, resumeCapabilityOptions)
         ) {
             if (silent) return false;
-
-            const replayCfg = resolveHappierReplayConfig(settings);
-            if (replayCfg.enabled) {
-                if (!resumeMachineTarget) {
-                    maybeAlert(t('session.machineOfflineCannotResume'));
-                    return false;
-                }
-
-                const wantsReplay = await Modal.confirm(
-                    t('session.resumeFailed'),
-                    t('settingsSession.replayResume.footer'),
-                    { confirmText: t('common.continue') },
-                );
-                if (wantsReplay) {
-                    // Continuation is authored through the canonical New Session
-                    // screen with this Session attached as source context, so the
-                    // one Replay-seeded creation owner creates the child. The
-                    // legacy `session.continueWithReplay` RPC stays a
-                    // compatibility ingress with no UI product use.
-                    try {
-                        router.push(buildNewSessionSourceContextNavigation({
-                            session,
-                            sourceSessionId: sessionId,
-                            forkPoint: { type: 'latest' },
-                            serverId: capabilityServerId ?? null,
-                            machineId: resumeMachineId,
-                        }) as any);
-                        return true;
-                    } catch (e) {
-                        maybeAlert(e instanceof Error ? e.message : t('session.resumeFailed'));
-                        return false;
-                    }
-                }
+            if (!resumeMachineTarget && resolveHappierReplayConfig(settings).enabled) {
+                maybeAlert(t('session.machineOfflineCannotResume'));
+                return false;
             }
-
-            maybeAlert(t('session.resumeFailed'));
-            return false;
+            return await offerReplayContinuation({
+                body: t('settingsSession.replayResume.footer'),
+                confirmText: t('common.continue'),
+                fallbackMessage: t('session.resumeFailed'),
+            });
         }
 
         if (!resumeMachineTarget) {
@@ -4857,7 +4863,15 @@ function SessionViewLoaded({
             });
 
             if (result.type === 'error') {
-                maybeAlert(formatResumeSessionFailureMessage(result));
+                const message = formatResumeSessionFailureMessage(result);
+                if (!silent && canContinueFailedResumeWithHistory(result)) {
+                    return await offerReplayContinuation({
+                        body: message,
+                        confirmText: t('message.eventActionContinueWithHistory'),
+                        fallbackMessage: message,
+                    });
+                }
+                maybeAlert(message);
                 return false;
             }
             // On success, the session will become active and UI will update automatically

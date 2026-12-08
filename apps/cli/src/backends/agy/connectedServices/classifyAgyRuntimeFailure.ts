@@ -1,19 +1,20 @@
-import { isConnectedServiceAccountReadConsented } from '@/daemon/connectedServices/consent/isConnectedServiceAccountReadConsented';
 import {
   buildUsageLimitIssueFingerprint,
   ConnectedServiceCredentialRevisionV1Schema,
-  SESSION_EVENT_ACTION_SIDECAR_KEY,
   SESSION_OPEN_URL_ACTION_LABEL_KEYS,
   type SessionOpenUrlActionV1,
   type SessionRuntimeIssueV1,
 } from '@happier-dev/protocol';
+import type { StopReason } from '@agentclientprotocol/sdk';
 import type { ConnectedServiceRuntimeFailureClassification, ConnectedServiceRuntimeFailureInput } from '@/daemon/connectedServices/runtimeAuth/types';
 import type { AcpRuntimeSessionClient } from '@/agent/acp/sessionClient';
 import { findConnectedServiceChildSelection } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { reportConnectedServiceRuntimeAuthFailureToDaemon } from '@/daemon/connectedServices/runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon';
 import { projectConnectedServiceRuntimeAuthRecoveryReport } from '@/daemon/connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoverySessionEvent';
+import { parseProviderResetAt } from '@/daemon/connectedServices/quotas/normalization';
 import { logger } from '@/ui/logger';
-import { readGoogleAccountLink } from './codeAssistEntitlement';
+import { readAgyTurnErrorRecord } from '../acp/readAgyTurnErrorRecord';
+import type { TurnFailureContinuation } from '@/agent/runtime/session/recoverableTurnFailurePolicy';
 
 type Kind = ConnectedServiceRuntimeFailureClassification['kind'];
 type LimitCategory = NonNullable<ConnectedServiceRuntimeFailureClassification['limitCategory']>;
@@ -23,11 +24,13 @@ type NativeFailure = Readonly<{ kind: Kind; limitCategory: LimitCategory; quotaS
 /**
  * `agy acp` reports no structured error for a failed turn: it sends one assistant chunk
  * `\n⚠ <error>\n` and answers `session/prompt` with `end_turn` (observed on 1.5.18 for an
- * invalid API key and an executor failure). The sign-in eligibility outcomes (verification,
- * Terms of Service block) are typed in the CLI (`AuthResult.verification_required`,
- * `tos_violation` with `appeal_url`) but how they reach ACP was not observed.
+ * invalid API key and an executor failure), except an exhausted quota, which ends with the stop
+ * reason `refusal`. The Google API error behind the chunk, with its ErrorInfo reason, reset fields
+ * and verification link, is recorded as the conversation's last step (`readAgyTurnErrorRecord`).
  */
 const FAILURE_RECORD = /(?:^|\n)⚠ ([^\n]+)\s*$/u;
+/** CLI notice lines that share the `⚠` rendering but end a finished turn (changelog literal). */
+const NOTICE_RECORD = /^The .+ plugin needs you to sign in\. Open \/plugin to sign in\.$/u;
 
 /** Matched against the failure text, in order. Messages are the CLI's own literals (binary + changelog). */
 const NATIVE_FAILURES: ReadonlyArray<readonly [RegExp, NativeFailure]> = [
@@ -38,13 +41,17 @@ const NATIVE_FAILURES: ReadonlyArray<readonly [RegExp, NativeFailure]> = [
   [/Individual quota reached\./u, { kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account' }],
   // Inferred rendering: CLI literal for an exhausted model quota.
   [/You have exhausted your quota on this model\./u, { kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'model' }],
-  // Inferred rendering: the observed executor-error format with the google.rpc status of a 429.
-  [/\bStatus: RESOURCE_EXHAUSTED\b/u, { kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account' }],
+  // ErrorInfo reason in the Go-map details (`reason:QUOTA_EXHAUSTED`) or the recorded HTTP JSON body (observed).
+  [/\breason"?\s*:\s*"?QUOTA_EXHAUSTED\b/u, { kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account' }],
+  // google.rpc status of a 429: executor-error `Status: RESOURCE_EXHAUSTED` (inferred), recorded
+  // `RESOURCE_EXHAUSTED (code 429)` and `"status": "RESOURCE_EXHAUSTED"` (observed).
+  [/\bRESOURCE_EXHAUSTED\b/u, { kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account' }],
   // Inferred rendering: CLI literal for an empty Gemini Enterprise prepaid wallet.
   [/Your organization's prepaid balance is insufficient\./u, { kind: 'plan', limitCategory: 'plan_invalid', quotaScope: 'organization' }],
   // Recoverable identity verification (VALIDATION_REQUIRED). Observed (agy acp, 2026-11-27, new account):
   // the bare line "Verification required" with no link; the longer forms are the CLI's own literals.
-  [/^Verification required\.?$|Verification required\. Please complete verification in your browser to continue\.|Verify your account to continue\./iu,
+  // The recorded error carries the ErrorInfo reason (observed).
+  [/^Verification required\.?$|Verification required\. Please complete verification in your browser to continue\.|Verify your account to continue\.|\breason"?\s*:\s*"?VALIDATION_REQUIRED\b/imu,
     { kind: 'validation', limitCategory: 'validation_failed', quotaScope: 'account', linkAction: { labelKey: SESSION_OPEN_URL_ACTION_LABEL_KEYS.verifyAccount } }],
   // Inferred rendering: CLI literal for the permanent Terms of Service block; the appeal link is the action.
   [/Your account is blocked due to a Terms of Service violation\./u,
@@ -52,72 +59,158 @@ const NATIVE_FAILURES: ReadonlyArray<readonly [RegExp, NativeFailure]> = [
 ];
 
 function record(value: unknown): Record<string, unknown> | null { return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null; }
-function text(value: unknown): string | null { return typeof value === 'string' && value.trim() ? value.trim() : null; }
+function nonEmpty(value: unknown): string | null { return typeof value === 'string' && value.trim() ? value.trim() : null; }
 
 function failureText(error: unknown): string | null {
-  return typeof error === 'string' ? error : error instanceof Error ? error.message : text(record(error)?.message);
-}
-
-/** "Resets in 142h7m6s" (observed) as an absolute reset time; null when the message has no countdown. */
-function readResetsAtMs(message: string): number | null {
-  const match = /\bResets in (?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?/u.exec(message);
-  if (!match || (!match[1] && !match[2] && !match[3])) return null;
-  const seconds = (Number(match[1] ?? 0) * 60 + Number(match[2] ?? 0)) * 60 + Number(match[3] ?? 0);
-  return Date.now() + seconds * 1000;
+  return typeof error === 'string' ? error : error instanceof Error ? error.message : nonEmpty(record(error)?.message);
 }
 
 /**
- * The verification or appeal link the CLI prints with the message (inferred: the first https URL).
- * Model output can imitate the failure line, so only a Google account link becomes an action.
+ * Only an https link on a Google-owned host is ever shown. Observed and CLI-proto evidence:
+ * ErrorInfo `validation_url` (accounts.google.com sign-in continuation) and the ToS appeal link
+ * on support.google.com.
  */
-function readLink(message: string): string | null {
-  return readGoogleAccountLink(message.match(/https:\/\/[^\s<>"']+/u)?.[0]?.replace(/[.,;:)\]]+$/u, ''));
+function readGoogleAccountLink(value: unknown): string | null {
+  if (typeof value !== 'string' || !URL.canParse(value.trim())) return null;
+  const url = new URL(value.trim());
+  const host = url.hostname.toLowerCase();
+  if (url.protocol !== 'https:' || url.username || url.password || url.port) return null;
+  return host === 'google.com' || host.endsWith('.google.com') ? url.toString() : null;
 }
 
-export function classifyAgyRuntimeFailure(input: ConnectedServiceRuntimeFailureInput): ConnectedServiceRuntimeFailureClassification | null {
-  const message = failureText(input.error);
-  if (!message) return null;
-  const failure = NATIVE_FAILURES.find(([pattern]) => pattern.test(message))?.[1];
+/** ErrorInfo `validation_url`, from the recorded JSON body (a JSON string literal) or Go-map details. */
+function readValidationUrl(text: string): string | null {
+  const literal = /"validation_url"\s*:\s*("(?:[^"\\]|\\.)*")/u.exec(text)?.[1];
+  if (literal) {
+    try {
+      return readGoogleAccountLink(JSON.parse(literal));
+    } catch {
+      return null;
+    }
+  }
+  return readGoogleAccountLink(/\bvalidation_url:([^\s\]]+)/u.exec(text)?.[1]);
+}
+
+/**
+ * The link that resolves the failure: the recorded `validation_url`, else the first https URL the
+ * CLI printed with the message (inferred). Model output can imitate the failure line, so only a
+ * Google account link becomes an action.
+ */
+function readLink(evidence: string, message: string): string | null {
+  return readValidationUrl(evidence)
+    ?? readGoogleAccountLink(message.match(/https:\/\/[^\s<>"']+/u)?.[0]?.replace(/[.,;:)\]]+$/u, ''));
+}
+
+/** The CLI maps only an exhausted quota (QUOTA_EXHAUSTED) to the ACP stop reason `refusal`. */
+const REFUSAL_FAILURE: NativeFailure = { kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account' };
+
+type AgyFailureEvidence = Readonly<{
+  /** The CLI's failure message (the `⚠` chunk, or a runtime error's message). */
+  message: string;
+  /** The error agy recorded for the turn, when available. */
+  record?: string | null;
+  refusal?: boolean;
+  selection?: unknown;
+}>;
+
+function classifyAgyFailureEvidence(evidence: AgyFailureEvidence): ConnectedServiceRuntimeFailureClassification | null {
+  const text = evidence.record ? `${evidence.message}\n${evidence.record}` : evidence.message;
+  const failure = NATIVE_FAILURES.find(([pattern]) => pattern.test(text))?.[1] ?? (evidence.refusal ? REFUSAL_FAILURE : null);
   if (!failure) return null;
-  const selection = record(input.selection);
+  const selection = record(evidence.selection);
   const revision = ConnectedServiceCredentialRevisionV1Schema.safeParse(selection?.credentialRevision);
-  const link = failure.linkAction ? readLink(message) : null;
-  const resetsAtMs = failure.kind === 'usage_limit' ? readResetsAtMs(message) : null;
+  const link = failure.linkAction ? readLink(text, evidence.message) : null;
+  const timing = failure.kind === 'usage_limit'
+    ? parseProviderResetAt({ nowMs: Date.now(), body: { message: text } })
+    : { resetAtMs: null, retryAfterMs: null };
   return {
     kind: failure.kind, limitCategory: failure.limitCategory, serviceId: 'antigravity',
-    profileId: text(selection?.activeProfileId ?? selection?.profileId), groupId: text(selection?.groupId),
+    profileId: nonEmpty(selection?.activeProfileId ?? selection?.profileId), groupId: nonEmpty(selection?.groupId),
     groupGeneration: typeof selection?.generation === 'number' ? selection.generation : null,
     credentialRevision: revision.success ? revision.data : null,
-    sourceProviderAccountId: text(selection?.providerAccountId), sourceAccountLabel: text(selection?.providerEmail),
-    failingAccessTokenFingerprint: text(selection?.credentialFingerprint),
-    resetsAtMs, retryAfterMs: null, quotaScope: failure.quotaScope, planType: null,
-    rateLimits: { limitCategory: failure.limitCategory, resetAtMs: resetsAtMs, retryAfterMs: null, quotaScope: failure.quotaScope },
+    sourceProviderAccountId: nonEmpty(selection?.providerAccountId), sourceAccountLabel: nonEmpty(selection?.providerEmail),
+    failingAccessTokenFingerprint: nonEmpty(selection?.credentialFingerprint),
+    resetsAtMs: timing.resetAtMs, retryAfterMs: timing.retryAfterMs, quotaScope: failure.quotaScope, planType: null,
+    rateLimits: { limitCategory: failure.limitCategory, resetAtMs: timing.resetAtMs, retryAfterMs: timing.retryAfterMs, quotaScope: failure.quotaScope },
     ...(link ? { action: { kind: 'open_url', url: link, ...failure.linkAction } satisfies SessionOpenUrlActionV1 } : {}),
     source: 'stable_provider_message',
   };
 }
 
-/** Admit only the CLI's terminal failure chunk; quoted or discussed text never fails a turn. */
-export function classifyAgyAssistantTurnFailure(params: Readonly<{ text: string; lastMessageText?: string; processEnv?: NodeJS.ProcessEnv }>): Error | null {
-  const message = FAILURE_RECORD.exec(params.text)?.[1] ?? FAILURE_RECORD.exec(params.lastMessageText ?? '')?.[1];
-  if (!message) return null;
-  const selection = findConnectedServiceChildSelection(params.processEnv ?? process.env, 'antigravity');
-  const classification = classifyAgyRuntimeFailure({ target: { agentId: 'agy' }, error: message, ...(selection ? { selection } : {}) });
-  return classification ? Object.assign(new Error(message), { runtimeAuthClassification: classification }) : null;
+export function classifyAgyRuntimeFailure(input: ConnectedServiceRuntimeFailureInput): ConnectedServiceRuntimeFailureClassification | null {
+  const message = failureText(input.error);
+  return message ? classifyAgyFailureEvidence({ message, selection: input.selection }) : null;
+}
+
+/**
+ * An upstream 404 in the Google API error agy recorded or printed: `NOT_FOUND (code 404)` (observed,
+ * agy 1.5.x with a Google account) or the executor rendering `Error 404, Message: …`.
+ */
+const NOT_FOUND_FAILURE = /\bNOT_FOUND \(code 404\)|\bError 404, Message: /u;
+
+/**
+ * Before the model answers, a 404 means an unknown or unentitled model; after it answered in the same
+ * turn (typically right after a mid-turn steer) it is a transient edge error that one continuation
+ * prompt recovers.
+ */
+const TRANSIENT_NOT_FOUND_CONTINUATION: TurnFailureContinuation = { notice: 'Continued after a temporary Antigravity error.' };
+
+/** A failed agy turn; its classification, when one applies, travels to the turn-failure report. */
+class AgyTurnFailure extends Error {
+  constructor(
+    message: string,
+    readonly runtimeAuthClassification?: ConnectedServiceRuntimeFailureClassification,
+    readonly turnFailureContinuation?: TurnFailureContinuation,
+  ) {
+    super(message);
+    this.name = 'AgyTurnFailure';
+  }
+}
+
+/** Whether the model wrote anything in the turn before the failure line (which ends the turn's output). */
+function modelAnsweredBeforeFailure(turnText: string | undefined, failureLine: string): boolean {
+  const output = turnText ?? '';
+  const failureAt = output.lastIndexOf(`⚠ ${failureLine}`);
+  return (failureAt >= 0 ? output.slice(0, failureAt) : '').trim().length > 0;
+}
+
+/**
+ * Fail the turn on the CLI's terminal failure chunk or a `refusal`; quoted or discussed text never
+ * fails a turn. A failure no known message describes fails as a generic provider error.
+ */
+export function classifyAgyAssistantTurnFailure(params: Readonly<{
+  text: string; lastMessageText?: string; turnText?: string; processEnv?: NodeJS.ProcessEnv; stopReason?: StopReason | null; providerSessionId?: string | null;
+}>): Error | null {
+  const line = FAILURE_RECORD.exec(params.text)?.[1] ?? FAILURE_RECORD.exec(params.lastMessageText ?? '')?.[1];
+  const chunk = line && !NOTICE_RECORD.test(line.trim()) ? line : undefined;
+  const refusal = params.stopReason === 'refusal';
+  if (!chunk && !refusal) return null;
+  const processEnv = params.processEnv ?? process.env;
+  const selection = findConnectedServiceChildSelection(processEnv, 'antigravity');
+  const message = chunk ?? 'Antigravity refused the turn (exhausted quota).';
+  const record = readAgyTurnErrorRecord(processEnv, params.providerSessionId ?? null);
+  const classification = classifyAgyFailureEvidence({ message, record, refusal, selection });
+  const transient = !classification && !refusal && chunk !== undefined
+    && NOT_FOUND_FAILURE.test(record ? `${chunk}\n${record}` : chunk)
+    && modelAnsweredBeforeFailure(params.turnText, chunk);
+  return new AgyTurnFailure(message, classification ?? undefined, transient ? TRANSIENT_NOT_FOUND_CONTINUATION : undefined);
 }
 
 /** Report the accepted failure of a connected-account turn; the daemon owns recovery. */
 export async function reportAgyTurnFailure(params: Readonly<{ error: unknown; issue?: SessionRuntimeIssueV1 | null; sessionId: string | null; session: AcpRuntimeSessionClient; processEnv: NodeJS.ProcessEnv }>): Promise<void> {
   const selection = findConnectedServiceChildSelection(params.processEnv, 'antigravity');
   if (!selection || !params.sessionId) return;
-  const classified = classifyAgyRuntimeFailure({ target: { agentId: 'agy' }, error: params.error, selection });
+  // A failed turn carries the classification made from all of its evidence; other errors are read here.
+  const classified = params.error instanceof AgyTurnFailure
+    ? params.error.runtimeAuthClassification ?? null
+    : classifyAgyRuntimeFailure({ target: { agentId: 'agy' }, error: params.error, selection });
   if (!classified) return;
   const classification = params.issue ? { ...classified, runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(params.issue) } : classified;
   const report = await reportConnectedServiceRuntimeAuthFailureToDaemon({ sessionId: params.sessionId, classification, switchesThisTurn: 0, logPrefix: '[agy]' });
   if (report.report === null) logger.warn('[agy] Connected-account recovery could not reach the daemon');
-  const send = (message: string, action?: SessionOpenUrlActionV1) => {
+  const send = (message: string) => {
     if (!params.session.sendSessionEvent) return false;
-    params.session.sendSessionEvent({ type: 'message', message, ...(action ? { [SESSION_EVENT_ACTION_SIDECAR_KEY]: action } : {}) });
+    params.session.sendSessionEvent({ type: 'message', message });
     return true;
   };
   // A pool that moved the session to another account keeps its own switch message.
@@ -127,8 +220,7 @@ export async function reportAgyTurnFailure(params: Readonly<{ error: unknown; is
     // Duplicate triggers of one failure coalesce onto the same daemon report.
     if (verificationReportsShown.has(report)) return;
     verificationReportsShown.add(report);
-    const notice = await buildVerificationNotice(classification, params.processEnv);
-    send(notice.message, notice.action);
+    send(VERIFICATION_NOTICE);
     return;
   }
   projectConnectedServiceRuntimeAuthRecoveryReport({ report, classification, sendGenericStatusMessage: send });
@@ -136,26 +228,6 @@ export async function reportAgyTurnFailure(params: Readonly<{ error: unknown; is
 
 const verificationReportsShown = new WeakSet<object>();
 
-/**
- * Without a link from the failure text, only an account whose status reads are consented (a pool
- * member, or the agent's account-status setting) has its entitlement looked up; any other account is
- * told where to verify instead. The link ends the prose for readers that do not show the action.
- */
-async function buildVerificationNotice(classification: ConnectedServiceRuntimeFailureClassification, processEnv: NodeJS.ProcessEnv): Promise<Readonly<{ message: string; action?: SessionOpenUrlActionV1 }>> {
-  const lookupAllowed = isConnectedServiceAccountReadConsented({ serviceId: 'antigravity', poolMember: Boolean(classification.groupId) });
-  let url: string | null = null;
-  if (lookupAllowed) {
-    const { readAgyVerificationLink } = await import('./readAgyVerificationLink');
-    const link = await readAgyVerificationLink(processEnv);
-    url = link.url;
-    if (link.url === null) logger.warn(`[agy] Verification link unavailable: ${link.reason}`);
-  }
-  const intro = 'Google needs to verify this Antigravity account before it can be used.';
-  if (url) {
-    return { message: `${intro} Verify it, then resend your message. ${url}`,
-      action: { kind: 'open_url', labelKey: SESSION_OPEN_URL_ACTION_LABEL_KEYS.verifyAccount, url } };
-  }
-  return { message: lookupAllowed
-    ? `${intro} Verify the account with Google, then resend your message.`
-    : `${intro} Sign in with this account in the Antigravity app or \`agy\` to complete verification, then resend your message.` };
-}
+/** Without a link in the failure evidence, the account is told where to verify; Happier never asks Google for one. */
+const VERIFICATION_NOTICE = 'Google needs to verify this Antigravity account before it can be used. '
+  + 'Verify it with Google (sign in with this account in the Antigravity app or `agy`), then resend your message.';

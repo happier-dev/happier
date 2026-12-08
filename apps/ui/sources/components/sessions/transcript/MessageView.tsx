@@ -499,6 +499,8 @@ function RenderBlock(props: {
             localId={props.message.localId}
             sessionId={props.sessionId}
             emphasis={props.eventEmphasis}
+            forkCommon={props.forkCommon}
+            isForkAllowed={props.isForkAllowed}
           />
         </TranscriptJumpAttention>
       );

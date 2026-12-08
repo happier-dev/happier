@@ -17,6 +17,7 @@ import {
     type StructuredInputCatalogReaders,
 } from '@/agent/runtime/prompt/resolveStructuredInputProviderContext';
 import { buildSessionReferenceBlockV1 } from '@/agent/runtime/prompt/sessionReferenceBlock';
+import { makeHappierAuthoredPromptTextInertForSession } from '@/agent/runtime/prompt/happierAuthoredPromptText';
 import { logger } from '@/ui/logger';
 
 /**
@@ -108,18 +109,24 @@ export async function resolveProviderPromptForDispatch(params: Readonly<{
     // projection, so it reaches every backend family and both directions (send and steer)
     // without a single signature change (D-21a) — including the backends whose prompt call
     // takes only a string.
-    const sessionReferenceBlock = buildSessionReferenceBlockV1(params.meta);
+    // Every block Happier adds around the user's own text (a relayed agent message, Session
+    // references, provider context) keeps quoted slash commands inert for an agent that runs them
+    // anywhere in a prompt; the user's typed text keeps its exact bytes.
+    const inert = (text: string | null | undefined): string | null => (
+        text ? makeHappierAuthoredPromptTextInertForSession(text, params.session.getMetadataSnapshot()) : null
+    );
+    const sessionReferenceBlock = inert(buildSessionReferenceBlockV1(params.meta));
     // Keep slash-prefixed input in its existing provider-command position. This
     // controls layout only; the provider's existing command owner decides dispatch.
     const preserveCommandSyntax = params.userText.trimStart().startsWith('/');
-    const senderContext = renderSessionMessageProvenanceContextV1(
+    const senderContext = inert(renderSessionMessageProvenanceContextV1(
         params.meta, preserveCommandSyntax ? undefined : params.userText,
-    );
+    ));
     const messagePrompt = [
         senderContext && !preserveCommandSyntax ? senderContext : params.userText,
         sessionReferenceBlock,
         preserveCommandSyntax ? senderContext : null,
-        params.providerContext,
+        inert(params.providerContext),
     ].filter((block): block is string => Boolean(block)).join('\n\n');
     const framingChars = messagePrompt.length - params.userText.length;
 

@@ -102,6 +102,7 @@ import {
     createLocalAgentNativeResumeRecordStore,
     isAgentNativeResumeIdentityMismatchError,
     prepareAgentNativeReturnStrictResume,
+    resolveFailedResumeNoticeAction,
 } from '@/session/agentTransition/agentNativeReturn';
 import { getProjectPath } from './utils/path';
 import { resolveClaudeConfigDirOverride } from './utils/resolveClaudeConfigDirOverride';
@@ -2359,6 +2360,7 @@ export async function claudeRemoteLauncher(
                     session.client.sendSessionEvent({
                         type: 'message',
                         message: formatErrorForUi(e, { maxChars: 12_000 }),
+                        ...resolveFailedResumeNoticeAction(e),
                     });
                     // A requested resume whose transcript is unavailable cannot consume another
                     // queued prompt safely. Stop this runner and keep the provider identity intact

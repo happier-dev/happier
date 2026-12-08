@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 
-import { ConnectedServiceBindingsV1Schema } from '@happier-dev/protocol';
+import { ConnectedServiceBindingsV1Schema, type SessionContinueWithHistoryActionV1 } from '@happier-dev/protocol';
 
 import {
   AGENTS_CORE,
@@ -11,6 +11,7 @@ import {
 } from '@happier-dev/agents';
 
 import { configuration } from '@/configuration';
+import { isAgentNativeSessionMissingError } from '@/session/agentTransition/agentNativeSessionMissing';
 import { readConnectedServiceMaterializationIdentityV1 } from '@/daemon/connectedServices/materialize/createConnectedServiceMaterializationIdentity';
 import {
   isReplaySeedV1PendingProviderAcceptance,
@@ -99,6 +100,18 @@ export function isAgentNativeResumeIdentityMismatchError(error: unknown): boolea
     && error !== null
     && (error as Readonly<{ happierNativeResumeIdentityMismatch?: unknown }>)
       .happierNativeResumeIdentityMismatch === true;
+}
+
+/**
+ * The action a failed-resume notice carries: when the provider proved the requested native
+ * conversation cannot be opened (gone, or a different one opened), the transcript still holds the
+ * history, so the notice offers the Replay continuation. Any other failure (auth, transport, quota)
+ * proves nothing about the conversation and gets no action.
+ */
+export function resolveFailedResumeNoticeAction(error: unknown): { actionV1?: SessionContinueWithHistoryActionV1 } {
+  return isAgentNativeSessionMissingError(error) || isAgentNativeResumeIdentityMismatchError(error)
+    ? { actionV1: { kind: 'continue_with_history' } }
+    : {};
 }
 
 /**

@@ -88,3 +88,17 @@ export function selectConnectedServiceQuotaMetersForLimitSelection(
     resolveConnectedServiceQuotaMeterLimitIdentity(meter),
   ));
 }
+
+/**
+ * Whether a quota window applies to the model a session runs: a single-model window matches that
+ * exact model; a model-family window matches its families, and every family while the model's
+ * family is unknown; any other window is an account fact unless it is declared model-scoped.
+ */
+export function isConnectedServiceQuotaMeterApplicableToModel(
+  meter: Pick<ConnectedServiceQuotaMeterV1, 'modelId' | 'modelFamilies' | 'scope' | 'limitScope'>,
+  model: Readonly<{ modelId: string | null; modelFamily: string | null }>,
+): boolean {
+  if (meter.modelId) return meter.modelId === model.modelId;
+  if (meter.modelFamilies?.length) return model.modelFamily === null || meter.modelFamilies.includes(model.modelFamily);
+  return meter.scope !== 'model' && meter.limitScope !== 'model';
+}

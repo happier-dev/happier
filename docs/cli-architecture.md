@@ -1457,6 +1457,20 @@ directories. User-configured locations and ordinary tool caches are preserved,
 while inherited connected-service authentication is still scrubbed. Account
 selection, pool cutover, refresh and recovery remain with their existing owners.
 
+The isolation bundle (`src/runtime/isolation/resolveBackendIsolationBundle.ts`,
+built in `createExecutionRunBackend`) is the one owner of helper isolation.
+Every one-off helper reaches it with `retentionPolicy: 'ephemeral'`: memory
+hints and replay summaries as execution runs, and commit messages
+(`ephemeral.task.run`) with scope `ephemeral_task`, which keeps the session's
+own connected account instead of scrubbing it. A backend contributes through
+`resolveIsolation` on its execution-run registry descriptor: it may add env and
+cleanup, or throw `BackendIsolationRefusedError` (typed `reason`) for an
+ephemeral run it cannot keep isolated. After an ephemeral run's backend is
+disposed, the bundle cleanup receives the native session ids the run opened.
+Antigravity refuses while the profile's global hooks or MCP servers configure
+anything and deletes the helper conversation. Configured custom ACP backends
+return before the bundle and have no contribution.
+
 ## API client architecture
 
 ```mermaid

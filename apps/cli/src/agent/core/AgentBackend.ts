@@ -117,8 +117,13 @@ export interface AgentBackend {
    *
    * ACP agents that implement session/load may replay the full conversation via session/update.
    * This hook allows Happier CLI to capture that replay and import it into the Happier transcript.
+   * With `historyRequired: false` the caller only reattaches, so an agent that can resume without
+   * replaying history (ACP `session/resume`) may return an empty replay.
    */
-  loadSessionWithReplayCapture?(sessionId: SessionId): Promise<StartSessionResult & { replay: unknown[] }>;
+  loadSessionWithReplayCapture?(
+    sessionId: SessionId,
+    options?: Readonly<{ historyRequired?: boolean }>,
+  ): Promise<StartSessionResult & { replay: unknown[] }>;
   
   /**
    * Send a prompt to an existing session.
@@ -228,7 +233,7 @@ export interface AgentBackend {
    * an active turn, active tools, pending user requests, or other legitimate work.
    */
   probeTurnLiveness?(sessionId: SessionId): Promise<AgentTurnLivenessProbeResult>;
-  
+
   /**
    * Clean up resources and close the backend.
    */

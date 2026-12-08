@@ -11,3 +11,9 @@ export type AcpTurnOutcome =
   | { kind: 'refused'; stopReason: Extract<StopReason, 'refusal'> }
   | { kind: 'failed'; error: Error }
   | { kind: 'timed_out'; capMs: number };
+
+/**
+ * Decides whether a turn the provider answered continues with one more prompt to the same session;
+ * resolves to that prompt, or null to settle the turn on `outcome`.
+ */
+export type AcpFailedTurnContinuationDecider = (input: Readonly<{ outcome: AcpTurnOutcome }>) => Promise<string | null>;

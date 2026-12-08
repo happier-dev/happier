@@ -184,6 +184,7 @@ import { shouldSendReadyPushNotification } from '@/settings/notifications/notifi
 import {
     createLocalAgentNativeResumeRecordStore,
     isAgentNativeResumeIdentityMismatchError,
+    resolveFailedResumeNoticeAction,
     prepareAgentNativeReturnStrictResume,
 } from '@/session/agentTransition/agentNativeReturn';
 import { runStartupCoordinator } from '@/agent/runtime/startup/startupCoordinator';
@@ -1457,7 +1458,7 @@ export async function runCodex(opts: {
     };
     const failStrictCodexResume = async (message: string, cause: unknown): Promise<never> => {
         messageBuffer.addMessage(message, 'status');
-        session.sendSessionEvent({ type: 'message', message });
+        session.sendSessionEvent({ type: 'message', message, ...resolveFailedResumeNoticeAction(cause) });
         await surfacePrimarySessionRuntimeIssue({
             provider: 'codex',
             session,

@@ -537,6 +537,31 @@ describe('connectedServiceSchemas', () => {
         expect(parsed.meters[0]?.details).toEqual({});
     });
 
+    it('keeps the model families a shared quota window applies to', () => {
+        const parsed = ConnectedServiceQuotaSnapshotV1Schema.parse({
+            v: 1,
+            serviceId: 'antigravity',
+            profileId: 'work',
+            fetchedAt: 1,
+            staleAfterMs: 60_000,
+            planLabel: null,
+            accountLabel: null,
+            meters: [{
+                meterId: '3p-weekly',
+                label: 'Claude and GPT models · Weekly',
+                used: null,
+                limit: null,
+                unit: 'unknown',
+                utilizationPct: 10,
+                resetsAt: null,
+                status: 'ok',
+                modelFamilies: ['3p'],
+            }],
+        });
+
+        expect(parsed.meters[0]?.modelFamilies).toEqual(['3p']);
+    });
+
     it('accepts additive quota snapshot and meter fields without preserving unknown raw payloads', () => {
         const now = Date.now();
         const parsed = ConnectedServiceQuotaSnapshotV1Schema.parse({

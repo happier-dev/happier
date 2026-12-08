@@ -7199,6 +7199,9 @@ deps: {
               more: ({ count }: { count: number }) => `+${count} més`,
               elapsedSeconds: ({ seconds }: { seconds: string }) => `${seconds}s`,
               unknownToolTitle: 'Eina',
+              autoApproved: "aprovat automàticament",
+              autoReviewAsked: "la revisió automàtica t'ho ha preguntat",
+              autoReviewAskedNoRule: "preguntat: cap regla de revisió automàtica coincideix",
           },
           taskOutputView: {
               waitingForTask: 'S’està esperant que acabi la tasca en segon pla.',
@@ -10669,6 +10672,7 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryStopped: "La recuperació del proveïdor s’ha aturat; no es tornarà a intentar automàticament",
         eventActionOpenLink: "Obre l’enllaç",
         eventActionVerifyAccount: "Verifica el compte",
+        eventActionContinueWithHistory: "Continua amb l'historial",
         runtimeConfigOutcomeAppliesBeforeNextMessage: 'S’aplicarà abans del teu proper missatge',
         runtimeConfigOutcomeQueuedUntilReady: 'En cua fins que estigui a punt',
         runtimeConfigOutcomeAlreadySet: 'Ja està configurat',

@@ -52,6 +52,8 @@ export type InFlightSteerController = StructuredInputCatalogReaders & Readonly<{
    */
   supportsInFlightSteer: () => boolean;
   isProviderNativeCommand?: (text: string) => boolean | Promise<boolean>;
+  /** Text the prompt loop answers itself (e.g. the agent's own sign-in commands); it is never steered. */
+  isLocallyAnsweredCommand?: (text: string) => boolean;
   /**
    * Send additional user text to the in-flight turn.
    *
@@ -217,6 +219,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       && steer.supportsInFlightSteer()
       && steer.isTurnInFlight()
       && !isNonSteerablePromptPayload(text)
+      && steer.isLocallyAnsweredCommand?.(text) !== true
       && (!didChangePermissionMode || typeof steer.applyConfigDeltaInFlight === 'function'),
     );
 

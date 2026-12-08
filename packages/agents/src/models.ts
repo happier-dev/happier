@@ -80,6 +80,15 @@ export type AgentModelConfig = Readonly<{
    */
   acpModelSetMethod?: 'set_model' | 'config_option';
   /**
+   * How the model catalog probe learns model-scoped ACP config options (reasoning effort and similar).
+   *
+   * - `current_model` (default): options observed in the probe session apply to its current model only.
+   * - `select_each_model`: the agent reports model-scoped options only for the selected model, so the
+   *   probe session selects each listed model in turn (session controls only, no model turn), records
+   *   that model's options, then restores the original selection.
+   */
+  acpModelScopedOptionsDiscovery?: 'current_model' | 'select_each_model';
+  /**
    * Controls whether Happy should attempt dynamic model probing for this provider.
    *
    * - `auto`: best-effort dynamic probing (CLI command and/or ACP session)
@@ -399,6 +408,8 @@ export const AGENT_MODEL_CONFIG: Readonly<Record<AgentId, AgentModelConfig>> = O
     acpModelConfigOptionId: 'model',
     // The `model` option takes model families; effort is the separate `thought_level` option.
     acpModelSetMethod: 'config_option',
+    // agy advertises `thought_level` only for the selected family.
+    acpModelScopedOptionsDiscovery: 'select_each_model',
     dynamicProbe: 'auto',
     defaultMode: 'default',
     allowedModes: ['default'],

@@ -91,12 +91,17 @@ failure, retry/reset and status facts. Stored identity is unchanged. Encrypted
 transcript records and recovery metadata retain their existing per-record
 degradation on older clients; the server cannot rewrite encrypted content.
 
-A session notice can carry a link as the `actionV1` sidecar on the passthrough
-`type:'message'` agent-event arm, in the same open-url shape as a runtime
-issue's `usageLimit.action` (`SessionOpenUrlActionV1Schema`). Writers also end
-the prose with the URL, so older clients still show the link as text; newer
-clients read the sidecar only through `readSessionEventOpenUrlActionV1`, which
-accepts http(s) links, and render one action control for both carriers.
+A session notice can carry an action as the `actionV1` sidecar on the passthrough
+`type:'message'` agent-event arm (`SessionEventActionV1Schema`). The `open_url`
+kind has the same shape as a runtime issue's `usageLimit.action`
+(`SessionOpenUrlActionV1Schema`); writers also end the prose with the URL, so
+older clients still show the link as text. The `continue_with_history` kind (a
+failed resume whose native conversation is gone) carries no payload; the prose
+states the failure, and the client starts the existing Replay fork from the
+latest message. Clients read the sidecar only through `readSessionEventActionV1`,
+which accepts http(s) links and returns `null` for an unknown kind, so a released
+client that predates a kind renders the notice as plain prose. The sidecar field
+stays `unknown` in the transcript schema, so no kind can invalidate a row.
 
 New-service authoring requires the server's typed `supportedServiceIds` operation
 declaration. Session launch separately requires the selected daemon's real

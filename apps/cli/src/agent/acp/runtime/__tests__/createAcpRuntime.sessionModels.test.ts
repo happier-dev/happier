@@ -605,6 +605,42 @@ describe('createAcpRuntime (session models)', () => {
     ]);
   });
 
+  it('re-applies the session model after reattaching, since agents report their default model on load/resume', async () => {
+    const calls: string[] = [];
+    const backend = createFakeAcpRuntimeBackend({
+      async setSessionModel(_sessionId: string, modelId: string) {
+        calls.push(`model:${modelId}`);
+      },
+      async setSessionConfigOption(_sessionId: string, configId: string, value: unknown) {
+        calls.push(`config:${configId}:${String(value)}`);
+      },
+    });
+    backend.loadSessionWithReplayCapture = async (sessionId: string) => {
+      calls.push(`load:${sessionId}`);
+      return { sessionId, replay: [] };
+    };
+    const { session, getMetadata } = createSessionClientWithMetadata({
+      initialMetadata: {
+        ...createTestMetadata(),
+        modelOverrideV1: { v: 1, updatedAt: 11, modelId: 'claude-sonnet-5-5-low' },
+      } as Metadata,
+    });
+    const runtime = createAcpRuntime({
+      provider: 'agy',
+      directory: '/tmp',
+      session: { ...session, getMetadataSnapshot: getMetadata },
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+    });
+
+    await runtime.startOrLoad({ resumeId: 'ses_remote' });
+
+    expect(calls).toEqual(['load:ses_remote', 'config:model:claude-sonnet-5-5-low']);
+  });
+
   it('applies explicit startup model overrides before deferred pending queue drain', async () => {
     const calls: string[] = [];
     const backend = createFakeAcpRuntimeBackend({

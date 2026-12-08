@@ -126,6 +126,26 @@ it('encloses the exact agent message with its source while keeping replay histor
     expect(resolution.meta).toEqual(meta);
 });
 
+it('keeps commands in Happier-relayed text inert for an agent that runs commands anywhere, but never the user\'s own text', async () => {
+    const metadata = { flavor: 'agy', slashCommands: ['plan', 'my-skill'] };
+    const session = { getMetadataSnapshot: () => metadata, updateMetadata: vi.fn() };
+    const relayed = await resolveProviderPromptForDispatch({
+        session,
+        meta: { happierProvenanceV1: { v: 1, kind: 'happierSession', sourceSessionId: 'sender-1', via: 'mcp' } },
+        userText: 'Run /goal then /my-skill and keep /tmp/x',
+        allowSeed: false, localId: 'agent-message', nowMs: 1_000, refreshMetadataBeforeRead: false,
+    });
+    const encodedMessage = relayed.providerPrompt.split('\n').find(line => line.startsWith('message='))?.slice('message='.length);
+    expect(JSON.parse(encodedMessage!)).toBe('Run /\u2060goal then /\u2060my-skill and keep /tmp/x');
+
+    const typed = await resolveProviderPromptForDispatch({
+        session,
+        userText: 'please /plan it',
+        allowSeed: false, localId: 'typed', nowMs: 1_000, refreshMetadataBeforeRead: false,
+    });
+    expect(typed.providerPrompt).toBe('please /plan it');
+});
+
 it('composes host sender context with selected session identities without breaking native commands', async () => {
     const { session } = createSession();
     const meta = {
