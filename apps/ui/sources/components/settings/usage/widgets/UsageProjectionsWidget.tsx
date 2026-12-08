@@ -153,7 +153,9 @@ function readBurnUpMarks(series: readonly HappierSeries[], nowMs: number) {
   const percent = (value: number) => `${Math.round(value)}%`;
   return [
     ...(now && now.y !== null ? [{ seriesId: 'observed', bucketId: now.id, label: t('usage.board.plans.burnNowMark', { percent: percent(now.y) }) }] : []),
+    // A run-out is the failed state (lab p2burn B2): its dot, label and drop line take the headline's failed ink.
     ...(end && end !== projected[0] && end.y !== null ? [{ seriesId: 'projected', bucketId: end.id, hollow: true,
+      ...(runOut ? { tone: 'danger' as const } : {}),
       label: runOut ? t('usage.board.plans.projectionRunsOut', { time: formatMoment(Number(runOut.x), nowMs) })
         : t('usage.board.plans.burnAtResetMark', { percent: percent(end.y) }) }] : []),
   ];
@@ -511,10 +513,13 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
             unknownLabel={t('usage.board.plans.cellUnknown')}
             valuesLabel={`${focusTitle}: ${t('usage.board.charts.showValues')}`}
             valuesCollapseLabel={t('usage.board.charts.hideValues')}
-            coordinateFormatter={value => new Date(value).toISOString()}
+            coordinateFormatter={value => formatMoment(value, projectionNowMs)}
             renderBucket={(bucket, visual, _select, renderControl) => {
-              const value = describeHappierSeriesBucket(bucket, t('usage.board.plans.cellUnknown'), {
-                formatCoordinate: value => new Date(value).toISOString(),
+              // A point reads in wall time with the lines drawn there: the pace lines begin at now, so before it they
+              // are absent, not "not reported" (USAGE-DESIGN-R5-1208).
+              const drawn = bucket.values.filter(entry => entry.value !== null);
+              const value = describeHappierSeriesBucket(drawn.length ? { ...bucket, values: drawn } : bucket, t('usage.board.plans.cellUnknown'), {
+                formatCoordinate: value => formatMoment(value, projectionNowMs),
                 formatValue: value => `${formatHappierDataValue(value, getPreferredLanguage())}%`,
               });
               return <ChartDatum datum={{ label: focusTitle, value }} renderTrigger={interaction =>

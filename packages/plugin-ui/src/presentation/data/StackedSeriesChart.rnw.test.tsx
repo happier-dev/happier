@@ -1394,11 +1394,48 @@ describe('labelled points inside a line chart', () => {
       const now = find(mount.container, 'burn-mark-used-t1');
       const runsOut = find(mount.container, 'burn-mark-pace-t2');
       const dot = find(mount.container, 'burn-mark-dot-pace-t2');
-      // The later label starts at its own dot, past the end of the earlier one.
-      expect(runsOut.style.textAlign).toBe('left');
-      expect(parseFloat(runsOut.style.left)).toBeGreaterThanOrEqual(parseFloat(now.style.left) + parseFloat(now.style.width));
+      // The two labels never meet: either their lines are apart, or their boxes are side by side.
+      const span = (label: HTMLElement) => {
+        const bottom = 150 - parseFloat(label.style.bottom);
+        return { left: parseFloat(label.style.left), right: parseFloat(label.style.left) + parseFloat(label.style.width),
+          top: bottom - parseFloat(label.style.lineHeight), bottom };
+      };
+      const [a, b] = [span(now), span(runsOut)];
+      expect(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top).toBe(true);
       // A dot on the plot's top edge keeps its whole circle inside the drawing.
       expect(Number(dot.getAttribute('cy'))).toBeGreaterThanOrEqual(Number(dot.getAttribute('r')));
+    } finally { mount.unmount(); }
+  });
+
+  it('labels a run-out on the limit above its dot in the failed ink, with a drop line to the time axis (D308-2, lab p2burn B2)', () => {
+    // At the plot's top the label used to stand under the limit, where the projection and the lower pace ran through it.
+    const burn = [
+      { id: 'used', label: 'Used', points: [{ id: 't0', x: 0, y: 10 }, { id: 't1', x: 40, y: 75 }] },
+      { id: 'pace', label: 'At this pace', lineStyle: 'dashed' as const,
+        points: [{ id: 't1', x: 40, y: 75 }, { id: 't2', x: 60, y: 100 }, { id: 't3', x: 100, y: 100 }] },
+    ];
+    const mount = mountThroughReactNativeWeb(<BurnUpChart theme={theme} label="Weekly" width={600} viewportHeight={150} size="full"
+      series={burn} minimumMaximum={100} testID="burn" marks={[
+        { seriesId: 'used', bucketId: 't1', label: '75% now' },
+        { seriesId: 'pace', bucketId: 't2', label: 'runs out Wed 5:37 PM', tone: 'danger' },
+      ]} />);
+    try {
+      const runsOut = find(mount.container, 'burn-mark-pace-t2');
+      const dot = find(mount.container, 'burn-mark-dot-pace-t2');
+      const dotY = Number(dot.getAttribute('cy'));
+      // Above its dot: the label is anchored by its bottom edge, and the plot keeps the room it needs above the limit.
+      expect(runsOut.style.top).toBe('');
+      const labelBottom = 150 - parseFloat(runsOut.style.bottom);
+      expect(labelBottom).toBeLessThanOrEqual(dotY);
+      expect(labelBottom - parseFloat(runsOut.style.lineHeight)).toBeGreaterThanOrEqual(0);
+      // The failed ink, as the headline's run-out time.
+      expect(dot.getAttribute('fill')).toBe(theme.colors.danger);
+      const danger = document.createElement('i');
+      danger.style.color = theme.colors.danger;
+      expect(getComputedStyle(runsOut).color).toBe(getComputedStyle(document.body.appendChild(danger)).color);
+      const drop = find(mount.container, 'burn-mark-drop-pace-t2');
+      expect(Number(drop.getAttribute('y1'))).toBeCloseTo(dotY, 0);
+      expect(Number(drop.getAttribute('y2'))).toBeCloseTo(150, 0);
     } finally { mount.unmount(); }
   });
 

@@ -617,6 +617,24 @@ it('offers exact projection values and keeps keyboard traversal within the plot 
   expect(screen.getTextContent()).toContain('60.25');
 });
 
+it('reads a burn-up point in wall time with only the lines drawn there, never a raw timestamp or absent lines (USAGE-DESIGN-R5-1208)', async () => {
+  // A keyboard focus on a reading showed "4:07 PM · 2026-12-08T15:07:05.915Z: Used 45%, At this pace not reported,
+  // Slowest pace seen not reported, …": the pace lines begin at now, so before it they are not drawn, not unreported.
+  const now = Date.now();
+  const read = quotaRead('work', now, [{ meterId: 'weekly', label: 'Weekly', usedPct: 30.125,
+    resetAtMs: now + DAY, windowDurationMs: 7 * DAY }]);
+  const { UsageProjectionsWidget } = await import('../UsageProjectionsWidget');
+  const screen = await renderPlanAccessibility(<UsageProjectionsWidget {...bodyProps([read])} id="usage_projections" testID="proj" />);
+  await act(async () => screen.findByTestId('proj.burnUp')!.props.onLayout({ nativeEvent: { layout: { width: 640, height: 150 } } }));
+  const values = screen.findAllByType(ChartDatum).filter(node => node.props.testID !== 'proj.headline.detail')
+    .map(node => String(node.props.datum.value));
+  expect(values.length).toBeGreaterThan(0);
+  for (const value of values) {
+    expect(value).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:/);
+    expect(value).not.toContain(t('usage.board.plans.cellUnknown'));
+  }
+});
+
 it('exposes all capacity windows through one exact-values disclosure', async () => {
   const now = Date.now();
   const read = quotaRead('work', now, [{ meterId: 'weekly', label: 'Weekly', usedPct: 30.125,
