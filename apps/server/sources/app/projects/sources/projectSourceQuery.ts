@@ -3,6 +3,7 @@ import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { ProjectSourcesFailureV1, ProjectSourcesListInputV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { TeamActorContext, TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from '@/app/teams/memberships/effectiveMembership';
+import { resourceGrantMembershipSqlPredicate } from '@/app/teams/resourceGrantAccess';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
@@ -14,6 +15,8 @@ const column = (name: string) => prismaRuntime.raw(dialect() === 'mysql'
     ? `s.\`${name}\`` : `s."${name}"`);
 const either = (arms: readonly Prisma.Sql[]) => arms.length ? prismaRuntime.sql`(${prismaRuntime.join([...arms], ' OR ')})` : prismaRuntime.sql`1 = 0`;
 const sourceTable = () => prismaRuntime.raw(dialect() === 'mysql' ? '`ProjectSource`' : '"ProjectSource"');
+const legacyAccountOwnerSql = (actorAccountId: string) =>
+    prismaRuntime.sql`(${column('owner')} IS NULL AND ${column('createdByAccountId')} = ${actorAccountId})`;
 
 /** JSON admission remains in the database, before ordering, cursor and limit.
  * PostgreSQL containment consumes the Source owner's partial GIN indexes. */
@@ -43,7 +46,7 @@ async function resolveSourceVisibilityInTx(tx: Tx, input: Readonly<{
     if (!admission.active) return null;
     const principals = admission.effectivePrincipals(owner, grants);
     const readable = either([
-        prismaRuntime.sql`(${column('owner')} IS NULL AND ${column('createdByAccountId')} = ${input.actorAccountId})`,
+        legacyAccountOwnerSql(input.actorAccountId),
         ...principals.flatMap(principal => principal.kind === 'group'
             ? [contains('audience', principal)] : [contains('owner', principal), contains('audience', principal)]),
     ]);
@@ -93,6 +96,55 @@ export async function resolveProjectSourceQueryScopeInTx(tx: Tx, input: Readonly
     return { ok: true, where: prismaRuntime.sql`${input.includeDeleted ? prismaRuntime.empty : prismaRuntime.sql`${column('deletedAt')} IS NULL AND `}${visibility.readable} AND ${selected}`,
         sharedWithTeamGroupIds: new Set(selection?.kind === 'selected' ? selection.groupIds : []),
         principals: visibility.principals };
+}
+
+/** Single-statement PostgreSQL CTE + WHERE projection of the canonical ProjectSource visibility rule.
+ * Binds ProjectSource as alias `s`; callers still run full Source + Team auth admission on captured rows. */
+export function projectSourcePostgresVisibilitySql(input: Readonly<{
+    actorAccountId: string;
+    includeDeleted?: boolean;
+}>): Readonly<{ ctes: Prisma.Sql; where: Prisma.Sql }> {
+    const sql = prismaRuntime.sql;
+    const actorAccount: PrincipalRefV1 = { kind: 'account', accountId: input.actorAccountId };
+    const teamMemberMatches = resourceGrantMembershipSqlPredicate({
+        actorAccountId: input.actorAccountId,
+        membershipAlias: 'm', accountAlias: 'a', teamAlias: 't', principal: 'team',
+    });
+    const groupMemberMatches = resourceGrantMembershipSqlPredicate({
+        actorAccountId: input.actorAccountId,
+        membershipAlias: 'm', accountAlias: 'a', teamAlias: 't', principal: 'member',
+    });
+    const ctes = sql`project_source_actor AS MATERIALIZED (
+        SELECT a."id" FROM "Account" a
+        WHERE a."id" = ${input.actorAccountId}
+            AND a."status" = CAST(${EFFECTIVE_TEAM_MEMBERSHIP_WHERE.account.status} AS "AccountStatus")
+    ), project_source_actor_teams AS MATERIALIZED (
+        SELECT m."teamId" FROM "TeamMembership" m
+        JOIN "Team" t ON t."id" = m."teamId"
+        JOIN "Account" a ON a."id" = m."accountId"
+        WHERE ${teamMemberMatches}
+    ), project_source_actor_groups AS MATERIALIZED (
+        SELECT g."teamId", g."teamGroupId" FROM "TeamGroupMembership" g
+        JOIN "TeamMembership" m ON m."id" = g."teamMembershipId" AND m."teamId" = g."teamId"
+        JOIN "Team" t ON t."id" = m."teamId"
+        JOIN "Account" a ON a."id" = m."accountId"
+        JOIN "TeamGroup" tg ON tg."id" = g."teamGroupId" AND tg."teamId" = g."teamId"
+        WHERE tg."archivedAt" IS NULL AND ${groupMemberMatches}
+    )`;
+    const readable = either([
+        sql`(EXISTS (SELECT 1 FROM project_source_actor) AND ${either([
+            legacyAccountOwnerSql(input.actorAccountId),
+            contains('owner', actorAccount),
+            contains('audience', actorAccount),
+        ])})`,
+        sql`EXISTS (SELECT 1 FROM project_source_actor_teams t
+            WHERE s."owner" @> jsonb_build_object('kind', 'team', 'teamId', t."teamId")
+                OR s."audience" @> jsonb_build_array(jsonb_build_object('principal', jsonb_build_object('kind', 'team', 'teamId', t."teamId"))))`,
+        sql`EXISTS (SELECT 1 FROM project_source_actor_groups g
+            WHERE s."audience" @> jsonb_build_array(jsonb_build_object('principal', jsonb_build_object('kind', 'group', 'teamId', g."teamId", 'groupId', g."teamGroupId"))))`,
+    ]);
+    const where = input.includeDeleted ? readable : sql`(${column('deletedAt')} IS NULL AND ${readable})`;
+    return { ctes, where };
 }
 
 /** The directory asks for presence, with one admission and portable native reads per page. */

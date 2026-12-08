@@ -9,7 +9,7 @@ import type { AccountStatus } from '@/storage/enums.generated';
 import type { Tx } from '@/storage/inTx';
 import { SERVER_IDENTITY_CACHE_KEY, projectCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { projectSourceAccessCaptureSql, resolveProjectSourceAccessFromCapture, type ProjectSourceAccessCapture } from '@/app/projects/sources/projectSourceReadCapture';
-import { resolveProjectSourceQueryScopeInTx } from '@/app/projects/sources/projectSourceQuery';
+import { projectSourcePostgresVisibilitySql, resolveProjectSourceQueryScopeInTx } from '@/app/projects/sources/projectSourceQuery';
 import { resolveProjectSourcesAccessInTx, type ProjectSourceAccessResult } from '@/app/projects/sources/projectSourceService';
 import { artifactPageReadCaptureSql, materializeArtifactPageRead, type ArtifactPageReadCapture } from '@/app/artifacts/artifactPageReadCapture';
 import { projectArtifactSourceReadersFromFacts } from '@/app/artifacts/artifactSourceReaders';
@@ -52,19 +52,8 @@ async function capturePostgresPage(tx: Tx, actorAccountId: string, input: Input,
     const domain = kind === 'domains' ? sql`to_jsonb(d) || jsonb_build_object(
         'createdAt', EXTRACT(EPOCH FROM d."createdAt") * 1000, 'updatedAt', EXTRACT(EPOCH FROM d."updatedAt") * 1000,
         'deletedAt', EXTRACT(EPOCH FROM d."deletedAt") * 1000, 'observedAt', EXTRACT(EPOCH FROM d."observedAt") * 1000)` : sql`NULL::jsonb`;
-    const rows = await tx.$queryRaw<Capture[]>(sql`WITH actor_teams AS MATERIALIZED (
-        SELECT m."teamId" FROM "TeamMembership" m
-        JOIN "Team" t ON t."id" = m."teamId"
-        JOIN "Account" a ON a."id" = m."accountId"
-        WHERE m."accountId" = ${actorAccountId} AND m."status" = 'active'
-            AND a."status" = 'active' AND t."archivedAt" IS NULL
-    ), actor_groups AS MATERIALIZED (
-        SELECT g."teamId", g."teamGroupId" FROM "TeamGroupMembership" g
-        JOIN "TeamMembership" m ON m."id" = g."teamMembershipId" AND m."teamId" = g."teamId"
-        JOIN actor_teams at ON at."teamId" = g."teamId"
-        JOIN "TeamGroup" tg ON tg."id" = g."teamGroupId" AND tg."teamId" = g."teamId"
-        WHERE m."accountId" = ${actorAccountId} AND m."status" = 'active' AND tg."archivedAt" IS NULL
-    ), page AS MATERIALIZED (
+    const sourceScope = projectSourcePostgresVisibilitySql({ actorAccountId, includeDeleted: true });
+    const rows = await tx.$queryRaw<Capture[]>(sql`WITH ${sourceScope.ctes}, page AS MATERIALIZED (
         SELECT ${key} AS key, e."projectSourceId", e."contentArtifactId" AS "environmentArtifactId",
             ${kind === 'domains' ? sql`d."contentArtifactId"` : sql`NULL::text`} AS "domainArtifactId",
             to_jsonb(e) || jsonb_build_object(
@@ -86,14 +75,7 @@ async function capturePostgresPage(tx: Tx, actorAccountId: string, input: Input,
         JOIN "ProjectSource" s ON s."id" = e."projectSourceId"
         ${kind === 'domains' ? sql`JOIN "DeploymentDomain" d ON d."environmentId" = e."id"` : sql``}
         WHERE e."deletedAt" IS NULL ${kind === 'domains' ? sql`AND d."deletedAt" IS NULL` : sql``}
-            AND (
-                (s."owner" IS NULL AND s."createdByAccountId" = ${actorAccountId})
-                OR s."owner" @> jsonb_build_object('kind', 'account', 'accountId', ${actorAccountId}::text)
-                OR s."audience" @> jsonb_build_array(jsonb_build_object('principal', jsonb_build_object('kind', 'account', 'accountId', ${actorAccountId}::text)))
-                OR EXISTS (SELECT 1 FROM actor_teams t WHERE s."owner" @> jsonb_build_object('kind', 'team', 'teamId', t."teamId")
-                    OR s."audience" @> jsonb_build_array(jsonb_build_object('principal', jsonb_build_object('kind', 'team', 'teamId', t."teamId"))))
-                OR EXISTS (SELECT 1 FROM actor_groups g WHERE s."audience" @> jsonb_build_array(jsonb_build_object('principal', jsonb_build_object('kind', 'group', 'teamId', g."teamId", 'groupId', g."teamGroupId"))))
-            )
+            AND ${sourceScope.where}
             ${input.projectSourceId ? sql`AND e."projectSourceId" = ${input.projectSourceId}` : sql``}
             ${domainIds ? sql`AND d."id" = ANY(${domainIds}::text[])` : sql``}
             ${cursor ? sql`AND ${key} > ${cursor}` : sql``}
