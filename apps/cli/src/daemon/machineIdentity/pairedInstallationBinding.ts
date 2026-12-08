@@ -64,8 +64,8 @@ function namesThisInstallation(binding: MachineInstallationBindingV1, installati
 
 /**
  * Keep the approver's signed binding for registration when it names this
- * installation, the claimed Account and Home, and the Machine id this
- * installation uses for that Account. Returns whether it was kept.
+ * installation and the claimed Account and Home. The signed pairing choice
+ * replaces an older mapping when switching Accounts. Returns whether it was kept.
  */
 export async function recordPairedInstallationBinding(params: Readonly<{
     binding: unknown;
@@ -82,7 +82,10 @@ export async function recordPairedInstallationBinding(params: Readonly<{
     let kept = false;
     await updateMachineRegistration(current => {
         const keptMachineId = keptMachineIdForAccount(current, accountId);
-        if (keptMachineId && keptMachineId !== binding.machineId) return current;
+        const activeAccountId = current.accountId?.trim();
+        if ((!activeAccountId || activeAccountId === accountId) && keptMachineId && keptMachineId !== binding.machineId) {
+            return current;
+        }
         kept = true;
         return {
             ...current,

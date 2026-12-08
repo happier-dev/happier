@@ -84,6 +84,24 @@ describe('paired installation binding', () => {
         expect((await store.ensureLocalMachineId({ accountId: 'account-1' })).machineId).toBe('machine-kept');
     });
 
+    it('uses the newly approved Machine id when pairing an Account used earlier on this Home', async () => {
+        const { store, paired, registrationIdentity } = await setup({
+            machineId: 'machine-current', accountId: 'account-current',
+            machineIdByAccountId: { 'account-current': 'machine-current', 'account-earlier': 'machine-earlier' },
+        });
+        const pairingSecret = new Uint8Array(randomBytes(32));
+        const terminalPublicKey = new Uint8Array(randomBytes(32));
+        const candidate = await paired.buildTerminalInstallationBindingCandidate({ pairingSecret, terminalPublicKey, homeServerIdentityId: HOME_ID });
+        const binding = await approve(candidate, pairingSecret, terminalPublicKey, 'account-earlier');
+        const token = jwt('account-earlier');
+
+        expect(await paired.recordPairedInstallationBinding({ binding, token, homeServerIdentityId: HOME_ID })).toBe(true);
+        const { machineId } = await store.ensureLocalMachineId({ accountId: 'account-earlier' });
+        expect(machineId).toBe(binding?.machineId);
+        expect((await registrationIdentity.resolveMachineRegistrationIdentity({ machineId, token })).installationBinding).toEqual(binding);
+        expect(await store.readMachineRegistration()).toMatchObject({ machineIdByAccountId: { 'account-current': 'machine-current' } });
+    });
+
     it('records nothing for a binding of another Account, Home or installation', async () => {
         const { paired, registrationIdentity, store } = await setup();
         const pairingSecret = new Uint8Array(randomBytes(32));
