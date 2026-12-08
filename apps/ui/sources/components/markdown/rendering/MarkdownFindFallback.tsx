@@ -8,6 +8,7 @@ import { projectFindTextThroughSourceOffsets, projectMarkdownFindSpans } from '@
 import type { FindTextRange } from '@happier-dev/plugin-ui/presentation';
 import { markdownProfileToLegacyVariant } from './MarkdownRenderingProfile';
 import { MarkdownFindDecorationContext, projectLeafRanges } from './MarkdownFindDecorationContext';
+import { MarkdownWorkspaceFileLinksContext } from './MarkdownLinkPolicyContext';
 import type { MarkdownView } from '../MarkdownView';
 
 type SyntaxNode = ReturnType<typeof parseMarkdownSyntax>['topNode'];
@@ -29,10 +30,11 @@ type Props = Pick<React.ComponentProps<typeof MarkdownView>, 'onOptionPress' | '
 /** The native enriched API has no character decoration. Reuse the React block renderer
  * with leaves from the incumbent grammar while Find is active, including nested spans. */
 export function MarkdownFindFallback(props: Props) {
+    const workspaceFileLinks = React.useContext(MarkdownWorkspaceFileLinksContext);
     const prepared = React.useMemo(() => {
         const decorations = new Map<MarkdownSpan, readonly FindTextRange[]>();
         const spansAt = (start: number, end: number): MarkdownSpan[] => {
-            const leaves = projectMarkdownFindSpans(props.markdown.slice(start, end));
+            const leaves = projectMarkdownFindSpans(props.markdown.slice(start, end), { workspaceFileLinks });
             return leaves.map((leaf) => {
                 const span: MarkdownSpan = { text: leaf.text, styles: leaf.styles, url: leaf.url };
                 const projection = props.sourceOffsets ? projectFindTextThroughSourceOffsets(leaf, props.sourceOffsets, start) : leaf;
@@ -75,7 +77,7 @@ export function MarkdownFindFallback(props: Props) {
         const tree = parseMarkdownSyntax(props.markdown);
         for (let node = tree.topNode.firstChild; node; node = node.nextSibling) visit(node);
         return { blocks, decorations, marked: [...decorations.values()].some(ranges => ranges.length > 0) };
-    }, [props.markdown, props.ranges, props.sourceStart, props.sourceOffsets]);
+    }, [props.markdown, props.ranges, props.sourceStart, props.sourceOffsets, workspaceFileLinks]);
     // Find being open does not require character decoration on an unmarked block.
     // Retain its canonical native selection carrier; marked blocks keep their exact highlights.
     if (Platform.OS !== 'web' && props.contextMenuItems?.length && !prepared.marked) {

@@ -19,6 +19,7 @@ export function useTranscriptFileLinks(params: Readonly<{
     sessionId: string;
     serverId?: string | null;
     workspacePath: string | null | undefined;
+    homeDir?: string;
     canOpenFiles: boolean;
     routeMessageId?: string | null;
     seq?: number | null;
@@ -74,11 +75,11 @@ export function useTranscriptFileLinks(params: Readonly<{
         return true;
     }, [enabled, open, params.routeMessageId, params.seq, serverId, params.sessionId, params.workspacePath, sessionAddress]);
     const onMarkdownLinkPress = React.useCallback((url: string) => {
-        const resolved = resolveWorkspaceFileReference({ url, workspacePath: params.workspacePath, allowOutsideWorkspace: true });
+        const resolved = resolveWorkspaceFileReference({ url, workspacePath: params.workspacePath, homeDir: params.homeDir, allowOutsideWorkspace: true });
         if (resolved) return openPath(resolved.filePath, resolved.anchor ? { anchor: resolved.anchor, anchorSource: 'file' } : undefined);
         fireAndForget(openResourceUrl(url), { tag: 'useTranscriptFileLinks.openResourceUrl' });
         return true;
-    }, [openPath, openResourceUrl, params.workspacePath]);
+    }, [openPath, openResourceUrl, params.homeDir, params.workspacePath]);
     const jumpToAnchor = React.useCallback<NonNullable<StructuredMessageRendererParams['onJumpToAnchor']>>((target) => {
         openPath(target.filePath, { anchor: target.anchor, anchorSource: target.source, view: target.source === 'diff' ? 'changes' : 'view' });
     }, [openPath]);

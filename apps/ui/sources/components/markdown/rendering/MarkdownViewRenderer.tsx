@@ -35,6 +35,7 @@ type MarkdownViewRendererProps = Readonly<{
     onOptionPress?: (option: Option) => void;
     onOptionLongPress?: OptionLongPressHandler;
     onLinkPress?: (url: string) => boolean | void;
+    workspaceFileLinks?: boolean;
     textStyle?: StyleProp<TextStyle>;
     selectable: boolean;
     profile: MarkdownRenderingProfile;
@@ -177,7 +178,7 @@ export const MarkdownViewRenderer = React.memo((props: MarkdownViewRendererProps
 
     return (
         <MarkdownSourceMarkKindContext.Provider value={props.sourceMarkKind}>
-        <MarkdownWorkspaceFileLinksContext.Provider value={imagesEnabled}>
+        <MarkdownWorkspaceFileLinksContext.Provider value={props.workspaceFileLinks === true}>
         <View
             testID={props.testID}
             {...(isAssistantProfile ? ASSISTANT_TEXT_SURFACE_DATA_SET : EMPTY_DATA_SET)}

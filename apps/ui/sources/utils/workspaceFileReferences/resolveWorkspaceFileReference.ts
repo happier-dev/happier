@@ -9,6 +9,7 @@ import {
 import type { ReviewCommentAnchor, ReviewCommentSource } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
 import type { MarkdownImageSource } from '@happier-dev/plugin-ui/components';
 import { hasRenderedTextPreview, resolveFileViewerKind } from '@/scm/utils/filePresentation';
+import { resolveAbsolutePath } from '@/utils/path/pathUtils';
 
 export type WorkspaceFileReferenceAnchor = Extract<ReviewCommentAnchor, { kind: 'line' | 'range' }>;
 
@@ -64,6 +65,36 @@ function splitLineSuffix(value: string): Readonly<{
         line,
         ...(typeof column === 'number' && Number.isSafeInteger(column) && column > 0 ? { column } : {}),
     };
+}
+
+const drivePathPrefix = /^[a-z]:[\\/]/i;
+const pathSeparator = /[\\/]/;
+
+function hasNonFilePathScheme(path: string): boolean {
+    return /^[a-z][a-z\d+.-]*:/i.test(path) && !drivePathPrefix.test(path);
+}
+
+/** Authored links may name files without extensions or line numbers. */
+export function isWorkspaceFileLinkTarget(value: string, allowUnqualifiedPath: boolean): boolean {
+    if (hasNonFilePathScheme(value)) return allowUnqualifiedPath && readInlineCodeWorkspaceFileReference(value) !== null;
+    return pathSeparator.test(value) || allowUnqualifiedPath && (
+        value.startsWith('#') || resolveWorkspaceFileReference({ url: value, workspacePath: null }) !== null
+    );
+}
+
+/** Recognize a file reference in literal inline code without consulting the Machine. */
+export function readInlineCodeWorkspaceFileReference(text: string): string | null {
+    if (!text || /[\s\u0000-\u001F\u007F?<>]/.test(text) || /^(?:www\.|\/\/)/i.test(text)
+        || hasMarkdownPathCharacterReference(text)) return null;
+    const { path, line } = splitLineSuffix(text);
+    if (hasNonFilePathScheme(path)) return null;
+    const pathWithoutDrive = drivePathPrefix.test(path) ? path.slice(2) : path;
+    if (/[:#]/.test(pathWithoutDrive)) return null;
+    const leaf = pathWithoutDrive.slice(Math.max(pathWithoutDrive.lastIndexOf('/'), pathWithoutDrive.lastIndexOf('\\')) + 1);
+    if (!leaf || leaf === '.' || leaf === '..') return null;
+    if (drivePathPrefix.test(path) || /^(?:\.{1,2}|~)?[\\/]/.test(path)) return text;
+    const hasExtension = /\.[A-Za-z][A-Za-z0-9]{0,9}$/.test(leaf);
+    return hasExtension && (pathSeparator.test(path) || line !== undefined) ? text : null;
 }
 
 function withOptionalAnchor(
@@ -177,15 +208,15 @@ export function resolveWorkspaceFilePath(params: Readonly<{
 export function resolveWorkspaceFileReference(params: Readonly<{
     url: string;
     workspacePath: string | null | undefined;
+    homeDir?: string;
     /** Transcript references may address another readable machine path; rendered documents stay contained. */
     allowOutsideWorkspace?: boolean;
 }>): ResolvedWorkspaceFileReference | null {
     const rawPath = readUrlPath(params.url);
     if (!rawPath) return null;
     const location = splitLineSuffix(rawPath);
-    if (params.allowOutsideWorkspace && /^[a-z][a-z\d+.-]*:/i.test(location.path)
-        && !/^[a-z]:[\\/]/i.test(location.path)) return null;
-    const parsed = { ...location, path: location.path.replace(/#.*$/, '') };
+    if (params.allowOutsideWorkspace && hasNonFilePathScheme(location.path)) return null;
+    const parsed = { ...location, path: resolveAbsolutePath(location.path.replace(/#.*$/, ''), params.homeDir) };
     const filePath = resolveWorkspaceFilePath({ path: parsed.path, workspacePath: params.workspacePath,
         allowOutsideWorkspace: params.allowOutsideWorkspace });
     return filePath === null ? null : withOptionalAnchor(filePath, parsed);

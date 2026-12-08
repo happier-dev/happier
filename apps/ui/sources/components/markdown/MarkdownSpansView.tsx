@@ -25,6 +25,8 @@ export type MarkdownSpansViewProps = {
     findRanges?: readonly FindTextRange[];
 };
 
+const linkedCodeStyle = { textDecorationLine: 'underline' } as const;
+
 export const MarkdownSpansView = React.memo((props: MarkdownSpansViewProps) => {
     const resolveSpanStyle = props.resolveSpanStyle ?? (() => undefined);
     const inlineTextSelectable = props.inlineTextSelectable ?? true;
@@ -43,7 +45,8 @@ export const MarkdownSpansView = React.memo((props: MarkdownSpansViewProps) => {
                 const url = span.url ? normalizeMarkdownLinkUrl(span.url, { workspaceFileLinks }) : null;
                 const incompleteLink = isStreamingIncompleteLinkHref(span.url);
                 if (url || incompleteLink) {
-                    const linkStyle = [props.linkStyle, span.styles.map(resolveSpanStyle)];
+                    const linkStyle = [props.linkStyle, span.styles.map(resolveSpanStyle),
+                        span.styles.includes('code') ? linkedCodeStyle : undefined];
                     // Special blocks render from the same repaired source as prose, so a link
                     // whose URL is still streaming reaches here as the repair placeholder.
                     // Unlike the enriched path there is no link-target normalization between

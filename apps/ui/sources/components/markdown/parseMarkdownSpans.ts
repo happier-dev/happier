@@ -1,5 +1,5 @@
 import type { MarkdownSpan } from './parseMarkdown';
-import { normalizeMarkdownLinkUrl, type MarkdownLinkNormalizationOptions } from './enriched/enrichedMarkdownLinkHandling';
+import { normalizeMarkdownLinkUrl, readInlineCodeWorkspaceFileReference, type MarkdownLinkNormalizationOptions } from './enriched/enrichedMarkdownLinkHandling';
 
 // Streaming repair completes partial markup before parsing. Keep literal delimiters in finished text.
 // Positional groups keep composed patterns compatible with the native regex transform.
@@ -139,12 +139,13 @@ function emitInlineSpans(
         }
         const [, label, destination, code, autoLink, bold, italic] = match;
         const start = sourceStart + match.index;
+        const codeUrl = code && options.workspaceFileLinks ? readInlineCodeWorkspaceFileReference(code) : null;
         if (bold || italic) {
             emitInlineSpans(bold || italic, start + (bold ? 2 : 1), header, options, emit, header ? [] : [bold ? 'bold' : 'italic']);
         } else if (label && destination) {
             append({ styles, text: label, url: normalizeMarkdownLinkUrl(destination, options) }, start + 1);
-        } else if (code && !emphasis) {
-            append({ styles: ['code'], text: code, url: null }, start + 1);
+        } else if (code && (!emphasis || codeUrl)) {
+            append({ styles: [...styles, 'code'], text: code, url: codeUrl }, start + 1);
         } else if (autoLink) {
             emitAutoLink(autoLink, start, styles, append);
         } else {

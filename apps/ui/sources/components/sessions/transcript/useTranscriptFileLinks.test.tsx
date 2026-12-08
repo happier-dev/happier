@@ -11,6 +11,7 @@ import type { DetailsTab } from '@/components/appShell/panes/details/workspace/d
 import type { BrowserDaemonViewV1 } from '@happier-dev/protocol/browser/control/v1';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/browser';
+import type { AgentTextMessage } from '@happier-dev/session-core/messages';
 
 // Only the OS browser handoff is replaced; resource routing and Action admission stay real.
 const openExternalUrl = vi.hoisted(() => vi.fn(async (_url: string) => true));
@@ -25,7 +26,7 @@ let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>> | undefin
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); });
 
 async function mountLinks(workspacePath = '/work/repo', canOpenFiles = true, machineRootPath?: string,
-    fixtureOptions: Parameters<typeof createSessionFilesViewFixture>[0] = {}) {
+    fixtureOptions: Parameters<typeof createSessionFilesViewFixture>[0] = {}, message?: AgentTextMessage) {
     fixture = await createSessionFilesViewFixture({ ...fixtureOptions, rootPath: workspacePath, serverIdentityId: 'srv_transcript_file_links' });
     if (machineRootPath) {
         const metadata = fixture.session.metadata;
@@ -37,7 +38,8 @@ async function mountLinks(workspacePath = '/work/repo', canOpenFiles = true, mac
     fixture.setSnapshot(null);
     fixture.storage.setState({ isDataReady: true });
     const source = createTestSessionTranscriptSource({ sessionId: fixture.session.id, serverId: fixture.scope.serverId,
-        workspacePath, navigate: () => {} });
+        workspacePath, navigate: () => {},
+        interaction: { canOpenFiles, canSendMessages: false, canApprovePermissions: false } });
     const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
     let navigation: WorkspaceNavigationContextValue | undefined;
     let links: ReturnType<typeof useTranscriptFileLinks> | undefined;
@@ -45,12 +47,16 @@ async function mountLinks(workspacePath = '/work/repo', canOpenFiles = true, mac
         links = useTranscriptFileLinks({ sessionId: fixture!.session.id, serverId: fixture!.scope.serverId, workspacePath, canOpenFiles });
         return null;
     }
-    await fixture.render(<WorkspaceProvider enabled catalog={catalog}>{owner => {
+    const body = message ? React.createElement((await import('./MessageView')).MessageView, {
+        message, metadata: fixture.session.metadata, sessionId: fixture.session.id, activeThinkingMessageId: null,
+    }) : <Probe />;
+    const screen = await fixture.render(<WorkspaceProvider enabled catalog={catalog}>{owner => {
         navigation = owner;
-        return wrapWithSessionTranscriptSource(<Probe />, source);
+        return wrapWithSessionTranscriptSource(body, source);
     }}</WorkspaceProvider>);
     return {
         get links() { return links!; },
+        screen,
         destinations: () => Object.values(navigation!.state.tabs).flatMap(tab => {
             const href = hrefForDestinationRef(catalog, tab.target);
             const target = href ? resolveDestinationRefFromHref(catalog, href) : null;
@@ -175,5 +181,36 @@ describe('transcript file links through workspace navigation', () => {
         expect(mounted.links.onMarkdownLinkPress('/work/artifacts/report.md')).toBe(false);
         expect(mounted.links.openPath('/work/artifacts/report.md')).toBe(false);
         expect(mounted.destinations().some(query => query.get('path') === 'report.md')).toBe(false);
+    });
+
+    it.each([true, false])('opens inline code in an agent message (thinking: %s) only on press', async (isThinking) => {
+        const path = isThinking ? 'src/media/chef/kiss.svg' : 'src/media/chef/taste.svg';
+        const target = `${path}:12`;
+        const rpc = vi.fn(() => undefined);
+        const requests: string[] = [];
+        const mounted = await mountLinks('/work/repo', true, undefined, {
+            settings: { sessionThinkingDisplayMode: 'inline', sessionThinkingInlinePresentation: 'full', sessionThinkingInlineChrome: 'plain' },
+            rpc,
+            request: async input => { requests.push(new URL(String(input)).pathname); return null; },
+        }, {
+            id: 'm-file-link', localId: null, kind: 'agent-text', createdAt: 1, isThinking,
+            text: [`Open \`${target}\`.`, ...Array.from({ length: 32 }, (_, i) => `\`src/example-${i}.ts\``)].join(' '),
+        });
+        expect(rpc).not.toHaveBeenCalled();
+        expect(requests.filter(pathname => /[./](?:files|filesystem)(?:[./]|$)/.test(pathname))).toEqual([]);
+        expect(mounted.destinations().some(query => query.get('path') === path)).toBe(false);
+
+        const rendered = mounted.screen.findAllByType('EnrichedMarkdownText').find(node => String(node.props.markdown).includes(target));
+        expect(rendered?.props.markdown).toContain(`[\`${target}\`]`);
+        expect(rendered?.props.selectable).toBe(true);
+        if (!rendered) throw new Error('Expected the enriched agent message body');
+        await act(async () => rendered.props.onLinkPress({ url: target }));
+        const { parseSessionPaneUrlState } = await import('@/components/sessions/panes/url/sessionPaneUrlState');
+        await vi.waitFor(() => {
+            const query = mounted.destinations().find(candidate => candidate.get('path') === path && candidate.get('fileView') === 'view');
+            expect(query && parseSessionPaneUrlState(Object.fromEntries(query))?.details).toMatchObject({
+                anchor: { kind: 'line', filePath: path, line: 12 },
+            });
+        });
     });
 });

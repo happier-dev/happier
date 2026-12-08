@@ -3,7 +3,7 @@ import { isAcceptedHappierUrlProtocol } from '@/utils/url/appScheme';
 import { INLINE_REFERENCE_HREF_PREFIX_V1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { projectInlineReferenceLabelsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import { parseMarkdownSyntax, splitMarkdownIntoBlockSources } from '../streaming/splitMarkdownIntoBlockSources';
-import { hasMarkdownPathCharacterReference, resolveWorkspaceFileReference } from '@/utils/workspaceFileReferences/resolveWorkspaceFileReference';
+import { hasMarkdownPathCharacterReference, isWorkspaceFileLinkTarget, readInlineCodeWorkspaceFileReference } from '@/utils/workspaceFileReferences/resolveWorkspaceFileReference';
 import {
     type MarkdownInlineReference,
     type MarkdownInlineReferences,
@@ -15,28 +15,9 @@ import {
 
 const EMPTY_INLINE_REFERENCES: ReadonlyMap<string, MarkdownInlineReference> = new Map();
 
-function stripTerminalLineAnchor(value: string): string {
-    return value.replace(/:\d+(?::\d+)?$/, '');
-}
+export { readInlineCodeWorkspaceFileReference };
 
 export type MarkdownLinkNormalizationOptions = Readonly<{ workspaceFileLinks?: boolean }>;
-
-function isLocalPathLikeMarkdownTarget(value: string, options: MarkdownLinkNormalizationOptions): boolean {
-    const pathCandidate = stripTerminalLineAnchor(value);
-    if (!pathCandidate) return false;
-    return (
-        pathCandidate.startsWith('/')
-        || pathCandidate.startsWith('./')
-        || pathCandidate.startsWith('../')
-        || pathCandidate.startsWith('\\\\')
-        || /^[A-Za-z]:[\\/]/.test(pathCandidate)
-        || /[\\/]/.test(pathCandidate)
-        || options.workspaceFileLinks === true && (
-            pathCandidate.startsWith('#')
-            || resolveWorkspaceFileReference({ url: pathCandidate, workspacePath: null }) !== null
-        )
-    );
-}
 
 export function isExternallyOpenableMarkdownLink(value: string): boolean {
     const lower = value.toLowerCase();
@@ -66,9 +47,7 @@ export function normalizeMarkdownLinkUrl(raw: string, options: MarkdownLinkNorma
     if (/\s|[\u0000-\u001F\u007F]/.test(candidate)) return null;
     if (isExternallyOpenableMarkdownLink(candidate) || lower.startsWith('file://')) return candidate;
     if (hasMarkdownPathCharacterReference(candidate)) return null;
-    // A URI's payload can contain slashes without becoming a workspace path.
-    if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(candidate) && !/^[A-Za-z]:[\\/]/.test(candidate)) return null;
-    if (isLocalPathLikeMarkdownTarget(candidate, options)) return candidate;
+    if (isWorkspaceFileLinkTarget(candidate, options.workspaceFileLinks === true)) return candidate;
     return null;
 }
 
@@ -174,16 +153,20 @@ function normalizeExplicitMarkdownLinks(
     resolved: Map<string, MarkdownInlineReference> = new Map(),
     options: MarkdownLinkNormalizationOptions = {},
 ): string {
-    // Explicit links and the encoded reference tokens projected inside code both need this marker.
-    if (!markdown.includes('](')) return markdown;
-    const closingDelimiters = indexClosingMarkdownDelimiters(markdown);
-    const codeRangeStarts: number[] = [];
-    const codeRangeEnds: number[] = [];
-    if (references || markdown.includes(INLINE_REFERENCE_HREF_PREFIX_V1)) {
+    const hasExplicitLinks = markdown.includes('](');
+    const linkInlineCode = options.workspaceFileLinks === true && markdown.includes('`');
+    if (!hasExplicitLinks && !linkInlineCode) return markdown;
+    const closingDelimiters = hasExplicitLinks ? indexClosingMarkdownDelimiters(markdown) : undefined;
+    const codeRanges: { start: number; end: number; target: string | null }[] = [];
+    if (linkInlineCode || references || markdown.includes(INLINE_REFERENCE_HREF_PREFIX_V1)) {
+        let linkEnd = 0;
         parseMarkdownSyntax(markdown).iterate({ enter(node) {
+            if (node.name === 'Link' || node.name === 'Image') linkEnd = node.to;
             if (node.name !== 'InlineCode' && node.name !== 'FencedCode' && node.name !== 'CodeBlock') return;
-            codeRangeStarts.push(node.from);
-            codeRangeEnds.push(node.to);
+            const target = linkInlineCode && node.name === 'InlineCode' && node.from >= linkEnd
+                ? readInlineCodeWorkspaceFileReference(markdown.slice(node.node.firstChild?.to ?? node.to, node.node.lastChild?.from ?? node.to))
+                : null;
+            codeRanges.push({ start: node.from, end: node.to, target });
             return false;
         } });
     }
@@ -192,24 +175,27 @@ function normalizeExplicitMarkdownLinks(
     let emitCursor = 0;
     let index = 0;
     let codeIndex = 0;
+    let nextBracket = hasExplicitLinks ? markdown.indexOf('[') : -1;
     const len = markdown.length;
 
     while (index < len) {
-        const nextBracket = markdown.indexOf('[', index);
-        const nextCodeStart = codeIndex < codeRangeStarts.length ? codeRangeStarts[codeIndex]! : -1;
-        if (nextBracket === -1 && nextCodeStart === -1) break;
+        if (nextBracket >= 0 && nextBracket < index) nextBracket = markdown.indexOf('[', index);
+        const code = codeRanges[codeIndex];
+        if (nextBracket === -1 && !code) break;
 
-        if (nextCodeStart !== -1 && (nextBracket === -1 || nextCodeStart <= nextBracket)) {
-            const codeEnd = codeRangeEnds[codeIndex]!;
+        if (code && (nextBracket === -1 || code.start <= nextBracket)) {
             codeIndex += 1;
-            const rawCode = markdown.slice(nextCodeStart, codeEnd);
-            const projected = projectInlineReferenceLabelsV1(rawCode);
+            if (code.start < index) continue;
+            const rawCode = markdown.slice(code.start, code.end);
+            const projected = code.target
+                ? `[${rawCode}](<${code.target.replace(/[\\&]/g, '\\$&')}>)`
+                : projectInlineReferenceLabelsV1(rawCode);
             if (projected !== rawCode) {
-                if (nextCodeStart > emitCursor) chunks.push(markdown.slice(emitCursor, nextCodeStart));
+                if (code.start > emitCursor) chunks.push(markdown.slice(emitCursor, code.start));
                 chunks.push(projected);
-                emitCursor = codeEnd;
+                emitCursor = code.end;
             }
-            index = codeEnd;
+            index = code.end;
             continue;
         }
 
@@ -219,13 +205,13 @@ function normalizeExplicitMarkdownLinks(
             continue;
         }
 
-        const labelEnd = closingDelimiters.get(index) ?? -1;
+        const labelEnd = closingDelimiters?.get(index) ?? -1;
         if (labelEnd < 0 || markdown[labelEnd + 1] !== '(') {
             index += 1;
             continue;
         }
         const destinationStart = labelEnd + 1;
-        const destinationEnd = closingDelimiters.get(destinationStart) ?? -1;
+        const destinationEnd = closingDelimiters?.get(destinationStart) ?? -1;
         if (destinationEnd < 0) {
             index += 1;
             continue;
@@ -395,8 +381,7 @@ export function sanitizeEnrichedMarkdownWithInlineReferences(markdown: string, r
     references: ReadonlyMap<string, MarkdownInlineReference>;
 }> {
     const source = String(markdown ?? '');
-    // Plain text has no image, reference definition, explicit link, or angle autolink to sanitize.
-    if (!source.includes('[') && !source.includes('<')) {
+    if (!source.includes('[') && !source.includes('<') && !(options.workspaceFileLinks && source.includes('`'))) {
         return { markdown: source, references: EMPTY_INLINE_REFERENCES };
     }
     const resolved = new Map<string, MarkdownInlineReference>();

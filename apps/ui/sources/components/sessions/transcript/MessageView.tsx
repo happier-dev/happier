@@ -973,9 +973,10 @@ function UserTextBlock(props: {
   const writeClipboard = useClipboardWrite(props.serverId ?? transcriptSource.serverId);
   const sourceCanSendMessages = transcriptSource.useInteraction().canSendMessages;
 	  const isDiscarded = isCommittedMessageDiscarded(props.metadata, props.message.localId);
-  const { onJumpToAnchor: handleJumpToAnchor, onMarkdownLinkPress: handleMarkdownLinkPress, openPath: handleOpenAttachmentPath } = useTranscriptFileLinks({
+  const { canOpen: canOpenWorkspaceFileLinks, onJumpToAnchor: handleJumpToAnchor, onMarkdownLinkPress: handleMarkdownLinkPress, openPath: handleOpenAttachmentPath } = useTranscriptFileLinks({
     sessionId: props.sessionId, serverId: props.serverId, canOpenFiles: props.canOpenFiles,
     workspacePath: props.messageDisplayCommon.workspacePath,
+    homeDir: props.metadata?.homeDir,
     routeMessageId: buildMessageRouteId(props.message), seq: resolveTranscriptMessageSeq(props.message),
   });
 
@@ -1259,6 +1260,7 @@ function UserTextBlock(props: {
                 codeBlockStateKey={JSON.stringify([props.sessionId, props.message.id])} markdown={structuredReferenceProjection.markdown ?? renderedMarkdownText}
                 findActive={findActive} findSourceRanges={userFindRanges} renderCacheKey={buildMessageMarkdownRenderCacheKey(props.message.id, props.messageRevision)}
                 onOptionPress={handleOptionPress} onOptionLongPress={handleOptionLongPress} onLinkPress={handleMarkdownLinkPress}
+                workspaceFileLinks={canOpenWorkspaceFileLinks}
                 selectable profile="user" textStyle={transcriptTextStyle} inlineReferences={inlineReferences} />
             {inlineComposition ? null : bubblePictures}
             {nonImageAttachments.length > 0 ? (
@@ -1418,9 +1420,10 @@ function AgentTextBlock(props: {
   const cursorFocused = useTranscriptMessageCursorFocused(cursorAddress, buildMessageRouteId(props.message));
   const writeClipboard = useClipboardWrite(props.serverId ?? transcriptSource.serverId);
   const sourceCanSendMessages = transcriptSource.useInteraction().canSendMessages;
-  const { onJumpToAnchor: handleJumpToAnchor, onMarkdownLinkPress: handleMarkdownLinkPress, openPath: handleOpenAgentSessionMediaPath } = useTranscriptFileLinks({
+  const { canOpen: canOpenWorkspaceFileLinks, onJumpToAnchor: handleJumpToAnchor, onMarkdownLinkPress: handleMarkdownLinkPress, openPath: handleOpenAgentSessionMediaPath } = useTranscriptFileLinks({
     sessionId: props.sessionId, serverId: props.serverId, canOpenFiles: props.canOpenFiles,
     workspacePath: props.messageDisplayCommon.workspacePath,
+    homeDir: props.metadata?.homeDir,
     routeMessageId: buildMessageRouteId(props.message), seq: resolveTranscriptMessageSeq(props.message),
   });
   const messageDisplay = React.useMemo(() => resolveTranscriptMessageDisplayText(props.message, {
@@ -1832,6 +1835,7 @@ function AgentTextBlock(props: {
                     onOptionPress={handleOptionPress}
                     onOptionLongPress={handleOptionLongPress}
                     onLinkPress={handleMarkdownLinkPress}
+                    workspaceFileLinks={canOpenWorkspaceFileLinks}
                     selectable={true}
                     profile="thinking"
                     textStyle={thinkingMarkdownTextStyle}
@@ -1862,6 +1866,7 @@ function AgentTextBlock(props: {
                     onOptionPress={handleOptionPress}
                     onOptionLongPress={handleOptionLongPress}
                     onLinkPress={handleMarkdownLinkPress}
+                    workspaceFileLinks={canOpenWorkspaceFileLinks}
                     selectable={true}
                     profile="assistant"
                     textStyle={transcriptTextStyle}
@@ -1878,6 +1883,7 @@ function AgentTextBlock(props: {
                       onOptionPress={handleOptionPress}
                       onOptionLongPress={handleOptionLongPress}
                       onLinkPress={handleMarkdownLinkPress}
+                      workspaceFileLinks={canOpenWorkspaceFileLinks}
                       selectable={true}
                       profile="assistant"
                       textStyle={transcriptTextStyle}
@@ -1903,6 +1909,7 @@ function AgentTextBlock(props: {
                       onOptionPress={handleOptionPress}
                       onOptionLongPress={handleOptionLongPress}
                       onLinkPress={handleMarkdownLinkPress}
+                      workspaceFileLinks={canOpenWorkspaceFileLinks}
                       selectable={true}
                       profile={props.message.isThinking ? 'thinking' : 'assistant'}
                       textStyle={props.message.isThinking ? styles.thinkingMarkdownText : transcriptTextStyle}

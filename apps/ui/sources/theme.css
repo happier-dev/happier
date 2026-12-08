@@ -46,6 +46,10 @@ html {
     overflow-wrap: anywhere;
 }
 
+[data-happier-enriched-markdown-profile] a code {
+    color: inherit !important;
+}
+
 [data-happier-enriched-markdown-profile] :is(pre, table, [role="math"], math) {
     overflow-wrap: normal;
 }

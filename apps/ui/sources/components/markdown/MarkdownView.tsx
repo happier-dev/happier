@@ -71,6 +71,8 @@ export const MarkdownView = React.memo((props: {
     onOptionPress?: (option: Option) => void;
     onOptionLongPress?: OptionLongPressHandler;
     onLinkPress?: (url: string) => boolean | void;
+    /** The caller can open links to files on the Session's Machine. */
+    workspaceFileLinks?: boolean;
     textStyle?: StyleProp<TextStyle>;
     selectable?: boolean;
     profile?: MarkdownRenderingProfile;
@@ -122,6 +124,7 @@ export const MarkdownView = React.memo((props: {
             onOptionPress={props.onOptionPress}
             onOptionLongPress={props.onOptionLongPress}
             onLinkPress={handleLinkPress}
+            workspaceFileLinks={props.workspaceFileLinks}
             textStyle={props.textStyle}
             selectable={selectable}
             profile={profile}

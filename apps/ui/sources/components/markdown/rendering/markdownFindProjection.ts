@@ -1,7 +1,7 @@
 import { readMarkdownSpecialCodeSources, type MarkdownContainerBlock } from '../streaming/readMarkdownContainerBlock';
 import type { MarkdownSpan } from '@/components/markdown/parseMarkdown';
 import { parseMarkdownSpans } from '../parseMarkdownSpans';
-import type { MarkdownLinkNormalizationOptions } from '../enriched/enrichedMarkdownLinkHandling';
+import { readInlineCodeWorkspaceFileReference, type MarkdownLinkNormalizationOptions } from '../enriched/enrichedMarkdownLinkHandling';
 import { parseMarkdownTableSources } from '@/components/markdown/parseMarkdownBlock';
 import { parseMarkdownSyntax } from '@/components/markdown/streaming/splitMarkdownIntoBlockSources';
 import { splitMarkdownRenderSegments } from '@/components/markdown/rendering/splitMarkdownRenderSegments';
@@ -50,7 +50,7 @@ type MarkdownFindDisplay = Readonly<{
 }>;
 
 /** Display leaves use the rendering boundary's existing grammar, not a second Markdown parser. */
-function projectMarkdownFindDisplay(markdown: string): MarkdownFindDisplay {
+function projectMarkdownFindDisplay(markdown: string, options?: MarkdownLinkNormalizationOptions): MarkdownFindDisplay {
     const spans: TranscriptFindMarkdownSpan[] = [];
     const normalized = normalizeLooseListContinuations(markdown);
     const append = (text: string, start: number, styles: MarkdownSpan['styles'] = [], url: string | null = null) => {
@@ -59,7 +59,7 @@ function projectMarkdownFindDisplay(markdown: string): MarkdownFindDisplay {
     const separator = (offset: number) => {
         if (spans.length > 0 && !spans[spans.length - 1]!.text.endsWith('\n')) append('\n', offset);
     };
-    const appendText = (source: string, from: number, to: number, base: number, styles: MarkdownSpan['styles'], url: string | null) => {
+    const appendText = (source: string, from: number, to: number, base: number, styles: MarkdownSpan['styles'], url: string | null | undefined) => {
         let cursor = from;
         while (cursor < to) {
             if (cursor > 0 && source[cursor - 1] === '\n') {
@@ -78,7 +78,7 @@ function projectMarkdownFindDisplay(markdown: string): MarkdownFindDisplay {
             cursor = newline + 1;
         }
     };
-    const visit = (node: SyntaxNode, source: string, base: number, styles: MarkdownSpan['styles'] = [], url: string | null = null): void => {
+    const visit = (node: SyntaxNode, source: string, base: number, styles: MarkdownSpan['styles'] = [], url?: string | null): void => {
         if (hiddenMarks.has(node.name) || node.name === 'LinkReference' || node.name === 'HorizontalRule') return;
         // md4c 0.5.0's actual Text projection omits entities outside code; Find
         // follows displayed glyphs, including that renderer behavior.
@@ -95,13 +95,15 @@ function projectMarkdownFindDisplay(markdown: string): MarkdownFindDisplay {
             const marks = node.getChildren('CodeMark');
             const from = marks[0]?.to ?? node.from;
             const to = marks[marks.length - 1]?.from ?? node.to;
-            let text = source.slice(from, to).replace(/\n/g, ' ');
+            const rawCode = source.slice(from, to);
+            let text = rawCode.replace(/\n/g, ' ');
             let start = from;
             if (text.startsWith(' ') && text.endsWith(' ') && /\S/.test(text)) {
                 text = text.slice(1, -1);
                 start++;
             }
-            append(text, base + start, [...styles, 'code'], url);
+            const target = url === undefined && options?.workspaceFileLinks ? readInlineCodeWorkspaceFileReference(rawCode) : url;
+            append(text, base + start, [...styles, 'code'], target);
             return;
         }
         if (node.name === 'StrongEmphasis') styles = [...styles, 'bold'];
@@ -144,7 +146,7 @@ function projectMarkdownFindDisplay(markdown: string): MarkdownFindDisplay {
         }
         visitRange(node, source, base, node.from, displayEnd, styles, url);
     };
-    const visitRange = (node: SyntaxNode, source: string, base: number, start: number, end: number, styles: MarkdownSpan['styles'], url: string | null) => {
+    const visitRange = (node: SyntaxNode, source: string, base: number, start: number, end: number, styles: MarkdownSpan['styles'], url: string | null | undefined) => {
         let cursor = start;
         const structural = node.name.startsWith('ATXHeading') || node.name === 'ListItem' || node.name === 'Task' || node.name === 'Blockquote';
         for (let child = node.firstChild; child; child = child.nextSibling) {
@@ -191,7 +193,7 @@ function projectMarkdownFindDisplay(markdown: string): MarkdownFindDisplay {
                         sourceEnds: block.sourceOffsets.map(offset => offset + 1), styles: ['code'], url: null });
                 } else if (block.type === 'prose') {
                     separator(block.sourceStart);
-                    for (const span of projectMarkdownFindSpans(block.markdown)) {
+                    for (const span of projectMarkdownFindSpans(block.markdown, options)) {
                         spans.push({ ...span, ...projectFindTextThroughSourceOffsets(span, block.sourceOffsets) });
                     }
                 } else if (block.type === 'quote') block.children.forEach(visitContainer);
@@ -239,7 +241,7 @@ function projectMarkdownFindDisplay(markdown: string): MarkdownFindDisplay {
                     separator(segment.sourceStart + sourceCursor);
                     for (const cell of row) {
                         separator(segment.sourceStart + sourceCursor);
-                        for (const span of projectMarkdownTableCellSpans(cell.text)) {
+                        for (const span of projectMarkdownTableCellSpans(cell.text, options)) {
                             spans.push({
                                 ...span,
                                 sourceOffsets: span.sourceOffsets.map((offset) => segment.sourceStart + cell.sourceOffsets[offset]!),
@@ -290,8 +292,8 @@ export function projectMarkdownTableCellSpans(
     return spans;
 }
 
-export function projectMarkdownFindSpans(markdown: string): readonly TranscriptFindMarkdownSpan[] {
-    return projectMarkdownFindDisplay(markdown).spans.map(projectReadableInlineReferenceFindText);
+export function projectMarkdownFindSpans(markdown: string, options?: MarkdownLinkNormalizationOptions): readonly TranscriptFindMarkdownSpan[] {
+    return projectMarkdownFindDisplay(markdown, options).spans.map(projectReadableInlineReferenceFindText);
 }
 
 /** Literal code can contain a full token. Keep its label and original source mapping. */

@@ -422,7 +422,7 @@ function RenderTableCellContent(props: Readonly<{
         if (!props.findSourceRanges?.length) return null;
         const decorations = new Map<MarkdownSpan, readonly FindTextRange[]>();
         const leaves = containsPotentialEnrichedMath(props.markdown, props.agentTexMath)
-            ? projectMarkdownFindSpans(props.markdown)
+            ? projectMarkdownFindSpans(props.markdown, { workspaceFileLinks })
             : projectMarkdownTableCellSpans(props.markdown, { workspaceFileLinks });
         const spans = leaves.map((leaf) => {
             const span: MarkdownSpan = { text: leaf.text, styles: leaf.styles, url: leaf.url };

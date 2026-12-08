@@ -242,10 +242,13 @@ describe('MarkdownView (enriched renderer)', () => {
         expect(screen.findByType('EnrichedMarkdownText').props.markdown).toBe(rendered);
     });
 
-    it.each(['README.md', '#section', 'spec:draft.pdf'])('keeps %s available only in a resolver-enabled document', async (url) => {
+    it.each(['README.md', '#section'])('admits %s only when the caller can open workspace files', async (url) => {
         const { MarkdownView } = await import('./MarkdownView');
         const onLinkPress = vi.fn(() => true);
-        const screen = await renderScreen(<MarkdownView markdown={`[target](${url})`} images={documentImages} onLinkPress={onLinkPress} />);
+        const markdown = `[target](${url})`;
+        const document = await renderScreen(<MarkdownView markdown={markdown} images={documentImages} onLinkPress={onLinkPress} />);
+        expect(document.findByType('EnrichedMarkdownText').props.markdown).toBe('target');
+        const screen = await renderScreen(<MarkdownView markdown={markdown} workspaceFileLinks onLinkPress={onLinkPress} />);
         const run = screen.findByType('EnrichedMarkdownText');
         expect(run.props.markdown).toBe(`[target](${url})`);
         run.props.onLinkPress({ url });
@@ -267,16 +270,17 @@ describe('MarkdownView (enriched renderer)', () => {
         expect(onLinkPress).not.toHaveBeenCalled();
     });
 
-    it('uses the same document link policy while Find replaces the enriched renderer', async () => {
+    it('uses the same workspace link policy while Find replaces the enriched renderer', async () => {
         const { MarkdownView } = await import('./MarkdownView');
         const onLinkPress = vi.fn();
-        const blocked = await renderScreen(<MarkdownView markdown="[target](javascript&#58;alert(1))" findActive onLinkPress={onLinkPress} images={documentImages} />);
+        const blocked = await renderScreen(<MarkdownView markdown="[target](javascript&#58;alert(1))" findActive onLinkPress={onLinkPress} workspaceFileLinks />);
         expect(blocked.findAll(node => node.props.accessibilityRole === 'link')).toHaveLength(0);
-        const document = await renderScreen(<MarkdownView markdown="[target](README.md)" findActive onLinkPress={onLinkPress} images={documentImages} />);
-        const links = document.findAll(node => node.props.accessibilityRole === 'link');
+        const transcript = await renderScreen(<MarkdownView markdown={'[target](README.md) and `src/file.ts:12`'} findActive onLinkPress={onLinkPress} workspaceFileLinks />);
+        const links = transcript.findAll(node => node.props.accessibilityRole === 'link');
         expect(links.length).toBeGreaterThan(0);
-        links[0]!.props.onPress();
+        for (const link of links) link.props.onPress();
         expect(onLinkPress).toHaveBeenCalledWith('README.md');
+        expect(onLinkPress).toHaveBeenCalledWith('src/file.ts:12');
     });
 
     it.each([
