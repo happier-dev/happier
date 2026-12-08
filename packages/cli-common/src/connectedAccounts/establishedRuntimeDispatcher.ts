@@ -1,4 +1,4 @@
-import { ConnectedServiceQuotaRecoveryCreditsV1Schema, ConnectedServiceQuotaRecoveryCreditDetailsByIdV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
+import { ConnectedServiceCredentialRevisionV1Schema, ConnectedServiceQuotaRecoveryCreditsV1Schema, ConnectedServiceQuotaRecoveryCreditDetailsByIdV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { PluginConnectedAccountDescriptorContributionV2, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { ConnectedAccountCredentialStore as PluginConnectedAccountCredentialStore } from './authenticationTypes.js';
@@ -304,10 +304,17 @@ async function invokeCurrentConnectedAccountCallback(
                 return await settleCallback(
                     () => {
                         if (!runtime.materialize) throw unsupportedOperation();
+                        const credentialRevision = operation.request.kind === 'files'
+                            ? ConnectedServiceCredentialRevisionV1Schema.safeParse(input.target.expectedCredentialRevision)
+                            : null;
                         return runtime.materialize(
                             operation.request,
                             context,
-                            { ...options, ...(operation.existingFiles ? { existingFiles: operation.existingFiles } : {}) },
+                            {
+                                ...options,
+                                ...(operation.existingFiles ? { existingFiles: operation.existingFiles } : {}),
+                                ...(credentialRevision?.success ? { credentialRevision: credentialRevision.data } : {}),
+                            },
                         );
                     },
                 );

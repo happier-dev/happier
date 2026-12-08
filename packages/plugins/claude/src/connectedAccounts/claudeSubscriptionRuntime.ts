@@ -1,4 +1,6 @@
 import { reconcileClaudeNativeAccountConfig } from '../agent/auth/services/native/accountIdentity.js';
+import type { ClaudeCodeNativeCredentialPayload } from '../agent/auth/services/native/credentials.js';
+import { buildClaudeCodeNativeAuthProvenance, CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME } from '../agent/auth/services/native/provenance.js';
 import { normalizeClaudeOauthProfileEntitlement, type ClaudeOauthCredentialMetadata } from '@happier-dev/protocol/providers/claude/oauth-profile';
 import { CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import {
@@ -25,6 +27,43 @@ import type { readClaudeCodeNativeCredential } from '../agent/auth/services/nati
 import { CLAUDE_SUBSCRIPTION_OAUTH_PROFILE } from './claudeSubscriptionProfile.js';
 
 type QuotaContext = Parameters<NonNullable<PluginConnectedAccountRuntime['quota']>>[0];
+
+function materializeClaudeNativeFiles(
+  fileIds: readonly string[],
+  profileId: string,
+  payload: ClaudeCodeNativeCredentialPayload,
+  options: Parameters<PluginConnectedAccountRuntime['materialize']>[2],
+  identity: Pick<Parameters<typeof reconcileClaudeNativeAccountConfig>[0],
+    'providerAccountId' | 'providerEmail' | 'providerOrganizationId'>,
+): Readonly<Record<string, Uint8Array>> {
+  const encoder = new TextEncoder();
+  const files: Record<string, Uint8Array> = {
+    [CLAUDE_CREDENTIAL_FILE_ID]: encoder.encode(JSON.stringify(payload)),
+  };
+  if (fileIds.includes('.claude.json')) {
+    let rootConfig: unknown = null;
+    const existingConfig = options?.existingFiles?.['.claude.json'];
+    if (existingConfig !== undefined) {
+      try {
+        rootConfig = JSON.parse(new TextDecoder().decode(existingConfig));
+      } catch {
+        throw new PluginError({ code: 'claude_subscription_native_config_invalid',
+          message: 'Claude native account configuration is invalid.' });
+      }
+    }
+    files['.claude.json'] = encoder.encode(JSON.stringify(reconcileClaudeNativeAccountConfig({ rootConfig, ...identity })));
+  }
+  if (fileIds.includes(CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME)) {
+    const credentialRevision = options?.credentialRevision;
+    files[CLAUDE_CODE_NATIVE_AUTH_PROVENANCE_FILE_NAME] = encoder.encode(JSON.stringify(buildClaudeCodeNativeAuthProvenance({
+      record: { profileId },
+      payload,
+      ...(credentialRevision ? { credentialRevision } : {}),
+    })));
+  }
+  return files;
+}
+
 async function createRuntimeQuotaClient(context: QuotaContext, signal: AbortSignal) {
   let installedVersion: string | undefined;
   try {
@@ -714,15 +753,13 @@ export function createClaudeSubscriptionConnectedAccountRuntime(
       }
       const setupToken = await readCredential(context.credentials, SETUP_TOKEN_KEY, options);
       if (!setupToken) throw unavailableCredentials('setup-token');
-      const files: Record<string, Uint8Array> = {};
-      if (!request.fileIds.includes(CLAUDE_CREDENTIAL_FILE_ID)) return { kind: 'files', files };
-      files[CLAUDE_CREDENTIAL_FILE_ID] = new TextEncoder().encode(JSON.stringify({
-        claudeAiOauth: {
-          accessToken: setupToken,
-          scopes: CLAUDE_CODE_SETUP_TOKEN_SCOPES,
-        },
-      }));
-      return { kind: 'files', files };
+      if (!request.fileIds.includes(CLAUDE_CREDENTIAL_FILE_ID)) return { kind: 'files', files: {} };
+      return {
+        kind: 'files',
+        files: materializeClaudeNativeFiles(request.fileIds, context.account.accountId, {
+          claudeAiOauth: { accessToken: setupToken, scopes: CLAUDE_CODE_SETUP_TOKEN_SCOPES },
+        }, options, { providerAccountId: null, providerEmail: null, providerOrganizationId: null }),
+      };
     }
     if (!usesClaudeOAuthCredentials(authenticationModeId)) {
       throw new Error('Claude connected-account authentication mode is unavailable');
@@ -775,8 +812,7 @@ export function createClaudeSubscriptionConnectedAccountRuntime(
     if (request.kind !== 'files') {
       throw new Error('Claude OAuth accounts do not support HTTP-header materialization');
     }
-    const files: Record<string, Uint8Array> = {};
-    if (!request.fileIds.includes(CLAUDE_CREDENTIAL_FILE_ID)) return { kind: 'files', files };
+    if (!request.fileIds.includes(CLAUDE_CREDENTIAL_FILE_ID)) return { kind: 'files', files: {} };
     // These fields belong to the same admitted credential revision. Each read
     // keeps the host's currentness checks; none depends on another field.
     const [accessToken, expiresAtValue, planMetadata, scopes, providerAccountId, providerEmail, organizationUuid] = await Promise.all([
@@ -798,24 +834,11 @@ export function createClaudeSubscriptionConnectedAccountRuntime(
         scopes,
       },
     };
-    files[CLAUDE_CREDENTIAL_FILE_ID] = new TextEncoder().encode(JSON.stringify(payload));
-    if (request.fileIds.includes('.claude.json')) {
-      let rootConfig: unknown = null;
-      const existingConfig = options?.existingFiles?.['.claude.json'];
-      if (existingConfig !== undefined) {
-        try {
-          rootConfig = JSON.parse(new TextDecoder().decode(existingConfig));
-        } catch {
-          throw new PluginError({ code: 'claude_subscription_native_config_invalid',
-            message: 'Claude native account configuration is invalid.' });
-        }
-      }
-      files['.claude.json'] = new TextEncoder().encode(JSON.stringify(reconcileClaudeNativeAccountConfig({
-        rootConfig,
-        providerAccountId: providerAccountId || null, providerEmail: providerEmail || null,
-        providerOrganizationId: organizationUuid || null,
-      })));
-    }
+    const files = materializeClaudeNativeFiles(request.fileIds, context.account.accountId, payload, options, {
+      providerAccountId: providerAccountId || null,
+      providerEmail: providerEmail || null,
+      providerOrganizationId: organizationUuid || null,
+    });
     return { kind: 'files', files, usageAccountScope: classifyUsageAccountScope(planMetadata.subscriptionType) };
   },
 };

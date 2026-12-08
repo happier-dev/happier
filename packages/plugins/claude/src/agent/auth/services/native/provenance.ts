@@ -1,8 +1,3 @@
-import type {
-    OauthCredentialRecord,
-    TokenCredentialRecord,
-} from '@happier-dev/plugin-sdk/connected-accounts';
-
 import {
     computeClaudeCodeCredentialFingerprint,
     type ClaudeCodeNativeCredentialPayload,
@@ -15,7 +10,7 @@ export type ClaudeCodeNativeAuthProvenanceV1 = Readonly<{
     v: 1;
     serviceId: 'claude-subscription';
     credentialProfileId: string;
-    credentialCreatedAt: number;
+    credentialCreatedAt?: number | undefined;
     credentialFingerprint?: string | undefined;
     groupId?: string | undefined;
     generation?: number | undefined;
@@ -42,7 +37,7 @@ function readCredentialFingerprint(value: unknown): string | undefined {
 }
 
 export function buildClaudeCodeNativeAuthProvenance(params: Readonly<{
-    record: OauthCredentialRecord | TokenCredentialRecord;
+    record: Readonly<{ profileId: string; createdAt?: number }>;
     payload: ClaudeCodeNativeCredentialPayload;
     groupId?: string;
     generation?: number;
@@ -52,7 +47,7 @@ export function buildClaudeCodeNativeAuthProvenance(params: Readonly<{
         v: 1,
         serviceId: 'claude-subscription',
         credentialProfileId: params.record.profileId,
-        credentialCreatedAt: params.record.createdAt,
+        ...(params.record.createdAt !== undefined ? { credentialCreatedAt: params.record.createdAt } : {}),
         credentialFingerprint: computeClaudeCodeCredentialFingerprint(params.payload),
         ...(params.groupId ? { groupId: params.groupId } : {}),
         ...(params.generation !== undefined ? { generation: params.generation } : {}),
@@ -65,16 +60,17 @@ export function parseClaudeCodeNativeAuthProvenance(value: unknown): ClaudeCodeN
     if (!root || root.v !== 1 || root.serviceId !== 'claude-subscription') return null;
     const credentialProfileId = readNonEmptyString(root.credentialProfileId);
     const credentialCreatedAt = readFiniteNumber(root.credentialCreatedAt);
-    if (!credentialProfileId || credentialCreatedAt === null) return null;
     const credentialFingerprint = readCredentialFingerprint(root.credentialFingerprint);
     const groupId = readNonEmptyString(root.groupId);
+    if (!credentialProfileId || (credentialCreatedAt === null
+        && (root.credentialCreatedAt !== undefined || groupId || !credentialFingerprint))) return null;
     const generation = readFiniteNumber(root.generation);
     const credentialRevision = readNonEmptyString(root.credentialRevision);
     return {
         v: 1,
         serviceId: 'claude-subscription',
         credentialProfileId,
-        credentialCreatedAt,
+        ...(credentialCreatedAt !== null ? { credentialCreatedAt } : {}),
         ...(credentialFingerprint ? { credentialFingerprint } : {}),
         ...(groupId ? { groupId } : {}),
         ...(generation !== null && Number.isInteger(generation) && generation >= 0 ? { generation } : {}),

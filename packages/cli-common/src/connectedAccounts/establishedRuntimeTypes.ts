@@ -3,7 +3,7 @@ export type { ConnectedAccountConnectionTestResult } from '@happier-dev/protocol
 import type { RequestAuthFactsV1 } from '@happier-dev/protocol/connect/connected-account-request-auth';
 import type { ConnectedAccountMaterializationRequest } from '@happier-dev/protocol/connect/connected-account-purposes';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
-import type { ConnectedServiceQuotaRecoveryCreditsV1, ConnectedServiceQuotaRecoveryCreditDetailsByIdV1, ConnectedServiceQuotaRecoveryCreditV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
+import type { ConnectedServiceCredentialRevisionV1, ConnectedServiceQuotaRecoveryCreditsV1, ConnectedServiceQuotaRecoveryCreditDetailsByIdV1, ConnectedServiceQuotaRecoveryCreditV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { ProviderAccountSubscriptionV1 } from '@happier-dev/protocol/connect/accountSubscription';
 import type { ConnectedServiceCredentialKind } from '@happier-dev/protocol/connect/connectedServiceCredentialKind';
 import type { PluginDiagnosticData } from '../plugins/errors.js';
@@ -54,6 +54,14 @@ export type ConnectedAccountRuntimeQuotaBase = Readonly<{
 }>;
 type ConnectedAccountRecoveryCreditConsumeStatus = 'consumed' | 'already_consumed' | 'not_available' | 'nothing_to_reset';
 
+type ConnectedAccountRuntimeMaterializationOptions = Readonly<{
+    signal?: AbortSignal;
+    /** Host snapshot of declared files in the selected native home. Missing files have no entry. */
+    existingFiles?: Readonly<Record<string, Uint8Array>>;
+    /** Admitted credential revision for native files, when the source has one. */
+    credentialRevision?: ConnectedServiceCredentialRevisionV1;
+}>;
+
 /** The host supplies its existing context and quota projection; no SDK dependency flows back into this owner. */
 export interface ConnectedAccountEstablishedRuntime<Context extends object, TQuota extends ConnectedAccountRuntimeQuotaBase = ConnectedAccountRuntimeQuotaBase> {
     readonly recoveryCredits?: Readonly<{
@@ -72,7 +80,7 @@ export interface ConnectedAccountEstablishedRuntime<Context extends object, TQuo
     prepareScopeChange?(request: ConnectedAccountScopeChangeRequest, context: Context): Promise<ConnectedAccountScopeChangeResult>;
     status(context: Context, options?: Readonly<{ signal?: AbortSignal }>): Promise<ConnectedAccountHealthResult>;
     quota?(context: Context, options?: Readonly<{ signal?: AbortSignal }>): Promise<TQuota>;
-    materialize(request: ConnectedAccountMaterializationRequest, context: Context, options?: Readonly<{ signal?: AbortSignal; existingFiles?: Readonly<Record<string, Uint8Array>> }>): Promise<ConnectedAccountMaterialization>;
+    materialize(request: ConnectedAccountMaterializationRequest, context: Context, options?: ConnectedAccountRuntimeMaterializationOptions): Promise<ConnectedAccountMaterialization>;
 }
 export type ConnectedAccountRuntimeEstablishedOperation =
     | Readonly<{ kind: 'refresh'; operationId: string; stagedCredentials: ConnectedAccountCredentialStore }>

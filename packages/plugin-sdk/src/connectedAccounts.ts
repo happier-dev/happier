@@ -519,17 +519,7 @@ export interface ConnectedAccountRuntime {
             resetsAtMs?: number | null;
         }> & Partial<Pick<AgentAccountUsageMeter, 'label' | 'limit' | 'remainingPct' | 'utilizationPct' | 'unit' | 'status' | 'isExhausted' | 'details' | 'confidence' | 'windowDurationMs' | 'modelId' | 'scope' | 'limitScope'>>)[];
     }>>;
-    materialize(
-        request: ConnectedAccountMaterializationRequest,
-        context: PluginConnectedAccountReadContext,
-        options?: Readonly<{
-            signal?: AbortSignal;
-            /** Host snapshot of declared files in this materialization's selected native home.
-             * Absent outside native-home materialization; missing files have no entry.
-             * Reconcile integration-owned fields without discarding retained private state. */
-            existingFiles?: Readonly<Record<string, Uint8Array>>;
-        }>,
-    ): Promise<ConnectedAccountMaterialization>;
+    materialize: ConnectedAccountEstablishedRuntime<PluginConnectedAccountReadContext>['materialize'];
     readonly authentication: Readonly<{
         modes: Readonly<Record<string, PluginConnectedAccountAuthenticationModeRuntime>>;
     }>;
