@@ -572,11 +572,11 @@ test('v0.3 publication requires the exact candidate to carry its Lane trailer', 
     return spawnSync(process.execPath, [gate, `--candidate=${candidate}`, `--ref=${ref}`, `--packet=${patch}`,
       `--message=${messageFile}`], { cwd: repo, encoding: 'utf8' });
   };
-  const withoutLane = 'fix(tooling): publish fixture packet';
-  const withLane = withoutLane + '\n\nLane: Fixture Lane\n';
+  const withoutLane = 'fix(tooling): publish fixture packet\n\nSecurity-Review: pending';
+  const withLane = withoutLane + '\nLane: Fixture Lane\n';
   for (const result of [await run(withoutLane), await run(withoutLane, withLane)]) {
     assert.equal(result.status, COMMIT_GATE_EXIT.refused, result.stderr);
-    assert.match(result.stderr, /Lane: <board name>/u);
+    assert.match(result.stderr, /Commit refused by the commit gate \(commit lane\)/u);
     assert.equal(git('rev-parse', ref), base);
   }
   const valid = await run(withLane);
@@ -591,7 +591,7 @@ test('a queued writer uses the current gate admission at its publication turn',
     const checkout = dirname(dirname(dirname(gate)));
     await mkdir(join(tools, 'scripts'), { recursive: true });
     await cp(dirname(gate), join(tools, 'scripts/workspaces'), { recursive: true });
-    for (const path of ['scripts/board', 'apps', 'packages', 'node_modules']) await symlink(join(checkout, path), join(tools, path));
+    for (const path of ['scripts/board', 'scripts/testing', 'apps', 'packages', 'node_modules']) await symlink(join(checkout, path), join(tools, path));
     const gateCopy = join(tools, 'scripts/workspaces/commitGate.mjs');
     const floor = join(tools, 'scripts/workspaces/commitGateDiskFloor.mjs');
     const preload = join(repo, 'disk-observation-fixture.mjs');
@@ -1675,4 +1675,98 @@ test('a stale publisher keeps the ref update it already made and completes the f
     assert.equal((output.match(/^COMMITTED /gmu) ?? []).length, 1, output);
     assert.equal(git('rev-list', '--count', base + '..HEAD'), '1');
     assert.equal(git('show', 'HEAD:committed.txt'), 'already published');
+  });
+
+for (const alreadyQueued of [false, true]) test(alreadyQueued
+  ? 'a queued successor recovers its dead predecessor before taking the turn'
+  : 'a later admission recovers a dead supervisor from Git-owned custody after temporary files disappear',
+  { skip: process.platform !== 'linux' || !hasFlock, timeout: 20_000 }, async t => {
+    const { repo, git } = await writerFixture(t);
+    const baseline = Array.from({ length: 30 }, (_, index) => 'baseline line ' + index);
+    await writeFile(join(repo, 'shared.txt'), baseline.join('\n') + '\n');
+    git('add', '--', 'shared.txt');
+    git('commit', '-qm', 'shared packet base');
+    const base = git('rev-parse', 'HEAD');
+    const lockFile = commitGateLockPath(repo);
+    const queue = lockFile + '.writers';
+    const transient = join(repo, 'transient');
+    await mkdir(transient);
+    const startPacket = async (name, arrival, directory = repo) => {
+      const file = 'shared.txt';
+      const lines = [...baseline];
+      const line = { first: 1, second: 13, third: 26 }[name];
+      lines[line] = name + ' frozen bytes';
+      await writeFile(join(repo, file), lines.join('\n') + '\n');
+      const blob = git('hash-object', '-w', file);
+      git('read-tree', base);
+      git('update-index', '--add', '--cacheinfo', '100644', blob, file);
+      const candidate = git('commit-tree', git('write-tree'), '-p', base, '-m', name);
+      const patch = join(directory, name + '.patch');
+      const message = join(directory, name + '.msg');
+      await writeFile(patch, git('diff', '--binary', base, candidate) + '\n');
+      await writeFile(message, name + '\n');
+      const child = spawn(process.execPath, [gate, '--candidate=' + candidate, '--ref=' + git('symbolic-ref', 'HEAD'),
+        '--packet=' + patch, '--message=' + message], {
+        cwd: repo, env: { ...process.env, TMPDIR: directory, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrival),
+          P03_CP_PREPARE_OFF_QUEUE: 'false' }, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const done = once(child, 'close');
+      let output = '';
+      for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { output += chunk; });
+      t.after(async () => {
+        if (child.exitCode === null && child.signalCode === null) child.kill();
+        await done;
+      });
+      return { child, done, candidate, output: () => output };
+    };
+    const guard = spawn('flock', ['-x', lockFile, 'sh', '-c', 'echo locked; read release'],
+      { stdio: ['pipe', 'pipe', 'inherit'] });
+    const guardDone = once(guard, 'close');
+    t.after(async () => { guard.stdin.end(); await guardDone; });
+    await once(guard.stdout, 'data');
+    const waitForPulse = async predicate => {
+      const deadline = performance.now() + 7000;
+      do {
+        for (const dir of await readdir(queue).catch(() => [])) {
+          const pulse = await readFile(join(queue, dir, 'heartbeat'), 'utf8').then(JSON.parse, () => undefined);
+          if (predicate(pulse)) return pulse;
+        }
+        await delay(25);
+      } while (performance.now() < deadline);
+    };
+    const first = await startPacket('first', 1, transient);
+    const original = await waitForPulse(pulse => pulse?.candidate === first.candidate && pulse.stage === 'publication-wait');
+    assert.ok(original, first.output());
+    let second;
+    let third;
+    if (alreadyQueued) {
+      second = await startPacket('second', 2);
+      assert.ok(await waitForPulse(pulse => pulse?.candidate === second.candidate && pulse.stage === 'fifo'), second.output());
+    }
+    first.child.kill('SIGKILL');
+    await first.done;
+    await rm(transient, { recursive: true, force: true });
+    if (!alreadyQueued) {
+      // The restarted controller can discover the request even if the old queue ticket is already gone.
+      await rm(queue, { recursive: true, force: true });
+      second = await startPacket('second', 2);
+      third = await startPacket('third', 3);
+    }
+    const restored = await waitForPulse(pulse => pulse?.stage === 'publication-wait' && pulse.pid !== original.pid);
+    third ??= await startPacket('third', 3);
+    guard.stdin.end('release\n');
+    await guardDone;
+    assert.equal(restored?.candidate, first.candidate, 'admission must re-execute the dead writer before its successor');
+    assert.equal(restored.arrival, original.arrival);
+    assert.notEqual(restored.pid, original.pid);
+    assert.equal((await second.done)[0], 0, second.output());
+    assert.equal((await third.done)[0], 0, third.output());
+    const [recovered, ...successors] = git('log', '-3', '--reverse', '--format=%s').split('\n');
+    assert.equal(recovered, 'first');
+    assert.deepEqual(successors.sort(), ['second', 'third']);
+    const shared = git('show', 'HEAD:shared.txt').split('\n');
+    assert.equal(shared[1], 'first frozen bytes');
+    assert.equal(shared[13], 'second frozen bytes');
+    assert.equal(shared[26], 'third frozen bytes');
+    assert.equal(git('for-each-ref', '--format=%(refname)', 'refs/happier/commit-gate'), '');
   });

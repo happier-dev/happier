@@ -27,6 +27,19 @@ function flock(repo, fd, flags) {
   return startFlock(repo, fd, flags).result;
 }
 
+export async function lockCommitWriterFile(repo, path, { create = false, wait = false } = {}) {
+  let fd;
+  try { fd = openSync(path, create ? 'a+' : 'r+', 0o600); }
+  catch (error) { if (error.code === 'ENOENT' && !create) return; throw error; }
+  try {
+    if (await flock(repo, fd, wait ? ['-x'] : ['-x', '-n'])) return fd;
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+  closeSync(fd);
+}
+
 // Derived-file publishers need a stable ref during publication but do not move it.
 export async function withStableCommitRef({ repo, onWait }, run) {
   if (process.platform === 'win32') return await run();
@@ -128,7 +141,7 @@ export async function withCommitLock(options, run) {
 async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label = 'commit-gate', arrival, plan, initialPreparation,
   prepareOffQueue, waitForDisk, waitForPreparation, capacityOnly, initialDiskShortage, onPublishedHold, restoresHead, refresh, maxSpeculativePreparations, preparationMemory,
   stopAfterOffQueueRetry, keepRestorationPriority, lane, onQueueHead, beforeAdmission, onAttached, reexecute, checkDisjoint,
-  headAlertMs = 5 * 60_000, heartbeat, beforePublish }, run) {
+  headAlertMs = 5 * 60_000, heartbeat, beforePublish, onAbandonedWriter }, run) {
   const queueTiming = { preparationWindowWaitMs: 0, fifoWaitMs: 0, fifoWaits: [],
     publicationLockWaitMs: 0, diskCapacityWaitMs: 0 };
   let ticket;
@@ -367,12 +380,18 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
       clearPreparationEvidence(entry);
       rmSync(join(queue, entry), { recursive: true, force: true });
     };
+    const recoverAbandonedTicket = async entry => {
+      // A clean departure unlinks the writer before releasing its descriptor.
+      if (!existsSync(join(queue, entry, 'writer'))) return;
+      await onAbandonedWriter?.();
+      removeTicket(entry);
+    };
     const pruneTicket = async (entry, wait) => {
       const waiting = join(queue, entry);
       const fd = openTicket(waiting);
       if (fd === undefined) return;
       try {
-        if (await flock(repo, fd, wait ? ['-s'] : ['-x', '-n'])) removeTicket(entry);
+        if (await flock(repo, fd, wait ? ['-s'] : ['-x', '-n'])) await recoverAbandonedTicket(entry);
       } finally { closeSync(fd); }
     };
     // A preparation can release its slot or publish overlap evidence while its
@@ -395,7 +414,7 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
         }
         if (reconsider()) return;
         waiting = startFlock(repo, fd, ['-s']);
-        if (await Promise.race([waiting.result, changed.promise]) === true) removeTicket(entry);
+        if (await Promise.race([waiting.result, changed.promise]) === true) await recoverAbandonedTicket(entry);
       } finally {
         observer?.close();
         if (waiting?.child.exitCode === null && waiting.child.signalCode === null) {
@@ -434,7 +453,7 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
       return disjoint;
     };
 
-    // Dead ordinary writers never occupy a preparation window or delay publication.
+    // Recover abandoned predecessors before deciding who gets the preparation window.
     for (const entry of tickets()) {
       if (entry < ticket.name && !entry.startsWith(priorityPrefix)) await pruneTicket(entry, false);
     }

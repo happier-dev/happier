@@ -2,7 +2,7 @@
 // The exact-tree safety checks and ref lock shared by every commit writer.
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -27,7 +27,8 @@ import { COMMAND_MEMORY_MEASUREMENTS, HEAVYWEIGHT_COMMAND_RESOURCES } from '../.
 import { allocateRegisteredScratch } from '../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
 import { removeHappierTempDirAsync } from '../../packages/cli-common/tempDirOwnership.mjs';
 import { assertCommitGateDisk, COMMIT_GATE_DISK_LOW, commitGateScratchRoot } from './commitGateScratch.mjs';
-import { createWriterHeartbeat, superviseFrozenWriter } from './commitWriterRecovery.mjs';
+import { createWriterHeartbeat, resumeFrozenWriter, scanFrozenWriters, superviseFrozenWriter,
+  writeFrozenPublication } from './commitWriterRecovery.mjs';
 export { commitGateLockPath, withCommitLock } from './commitWriterLock.mjs';
 
 
@@ -1220,6 +1221,7 @@ function watchFrozenWriter({ repo, candidate, ref, arrival, supervised }) {
   return {
     arrival,
     onAttached,
+    onAbandonedWriter: process.platform === 'linux' ? () => scanFrozenWriters(repo, gateEntry) : undefined,
     beforeAdmission() {
       const changed = sources.filter(({ url, loaded }) => !loaded.equals(readFileSync(url))).map(({ name }) => name);
       if (changed.length) throw Object.assign(new Error('frozen writer loaded older gate code'), {
@@ -1269,11 +1271,7 @@ async function finalizeFrozenAttempt({ repo, candidate, ref, arrival, label, rep
   if (intent) {
     writerReload.heartbeat = createWriterHeartbeat({ candidate, arrival, maxima, cadenceExpiry, notify: event => process.send(event) });
     writerReload.beforePublish = ({ commit, head }) => {
-      const draft = intent + '.tmp';
-      writeFileSync(draft, JSON.stringify({
-        commit, head, tree: git(['rev-parse', commit + '^{tree}']).trim(),
-      }), { mode: 0o600 });
-      renameSync(draft, intent);
+      writeFrozenPublication(intent, { commit, head, tree: git(['rev-parse', commit + '^{tree}']).trim() });
     };
   }
   try {
@@ -1292,6 +1290,16 @@ async function finalizeFrozenAttempt({ repo, candidate, ref, arrival, label, rep
   }
 }
 
+const gateEntry = fileURLToPath(import.meta.url);
+
+function frozenWriterOptions(repo) {
+  return {
+    entry: gateEntry,
+    ledgerDirectory: dirname(defaultCommitTreeLedger(repo)),
+    report: record => recordQueueHead(repo, { ...record, timestamp: new Date().toISOString() }),
+  };
+}
+
 export async function finalizeFrozenCommit({
   repo, candidate, message, replayScratchRoot, label = 'commit-partial', ref = 'HEAD', dry = false,
   sign = false, assessRestoration = true,
@@ -1301,15 +1309,19 @@ export async function finalizeFrozenCommit({
   const request = { repo, ref, arrival, candidate, label, message, dry, replayScratchRoot,
     sign, assessRestoration, lane: commitMessageLane(git, message) };
   if (dry || process.platform !== 'linux') return await finalizeFrozenAttempt(request);
-  return await superviseFrozenWriter(request, {
-    entry: fileURLToPath(import.meta.url),
-    ledgerDirectory: dirname(defaultCommitTreeLedger(repo)),
-    attached: () => {
-      // A writer loaded before this change may have started us as a reload.
-      if (process.connected) process.send('commit-gate-writer-attached', () => { if (process.connected) process.disconnect(); });
-    },
-    report: record => recordQueueHead(repo, { ...record, timestamp: new Date().toISOString() }),
-  });
+  try {
+    await scanFrozenWriters(repo, gateEntry);
+    return await superviseFrozenWriter(request, {
+      ...frozenWriterOptions(repo),
+      attached: () => {
+        // A writer loaded before this change may have started us as a reload.
+        if (process.connected) process.send('commit-gate-writer-attached', () => { if (process.connected) process.disconnect(); });
+      },
+    });
+  } catch (error) {
+    if (error.code !== 'ENOENT' || error.path !== 'flock') throw error;
+    return await finalizeFrozenAttempt(request);
+  }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -1344,6 +1356,18 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         process.off('disconnect', parentLost);
         if (process.connected) process.disconnect();
       }
+    } else if (option('recover-writer')) {
+      const result = await resumeFrozenWriter(repo, option('recover-writer'), {
+        ...frozenWriterOptions(repo),
+        onRecoveredPublication(commit, scratch, ref) {
+          const git = gitIn(repo);
+          if (git(['rev-parse', '--symbolic-full-name', ref]).trim() === git(['rev-parse', '--symbolic-full-name', 'HEAD']).trim()) {
+            const reconcile = fileURLToPath(new URL('../git/commitFromPrivateIndex.mjs', import.meta.url));
+            execFileSync(process.execPath, [reconcile, '--reconcile-commit', commit, scratch], { cwd: repo, stdio: 'inherit' });
+          }
+        },
+      });
+      if (result.gate) process.exitCode = format(result.gate);
     } else if (args.includes('--worker-prepare-packet') && process.env.HAPPIER_DEV_TARGET_EXECUTION === '1') {
       await prepareWorkerPacket(repo);
     } else if (args.includes('--prepare-packet')) {
