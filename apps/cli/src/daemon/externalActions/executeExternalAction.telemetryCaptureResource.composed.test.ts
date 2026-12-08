@@ -50,7 +50,7 @@ afterEach(() => resetActiveAccountSettingsSnapshotForTests());
 it.each([['worktree', 'endpoints', 'retained producer'], ['environment', 'endpoints', 'retained producer'],
     ['environment', 'costs', 'retained producer'], ['environment', 'metrics', 'retained producer'],
     ['environment', 'status', 'retained producer'], ['environment', 'services', 'retained producer'],
-    ['worktree', 'queries', 'distinct Account with access'], ['worktree', 'queries', 'distinct Account without access'],
+    ['worktree', 'queries', 'distinct Account with access'], ['worktree', 'queries', 'distinct Account without its own launch'],
     ['worktree', 'queries', 'Agent Session ceiling'], ['worktree', 'queries', 'cross-person target']] as const)(
     'reads selected %s %s through signed Resource custody (%s)', async (kind, view, scenario) => {
     const action = parseQualifiedPluginActionId(view === 'status' ? DATABASE_CAPTURE_STATUS_ACTION_ID_V1
@@ -63,7 +63,7 @@ it.each([['worktree', 'endpoints', 'retained producer'], ['environment', 'endpoi
     const environmentId = 'chosen-environment';
     const environmentIds = view === 'services' ? [environmentId, 'mounted-neighbor'] : [environmentId];
     const accountId = kind === 'worktree' ? 'capture-owner' : 'team-reader';
-    const requesterId = scenario === 'distinct Account without access' ? 'ungranted-reader' : view === 'queries' ? 'worktree-reader' : accountId;
+    const requesterId = scenario === 'distinct Account without its own launch' ? 'ungranted-reader' : view === 'queries' ? 'worktree-reader' : accountId;
     const foreignCredentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: requesterId })).toString('base64url')}.signature`, encryption: null };
     const readAccess = parseQualifiedPluginActionId(DATABASE_ACCESS_READ_ACTION_ID_V1)!;
     const setAccess = parseQualifiedPluginActionId(DATABASE_ACCESS_SET_ACTION_ID_V1)!;
@@ -257,7 +257,7 @@ it.each([['worktree', 'endpoints', 'retained producer'], ['environment', 'endpoi
                         .toEqual({ ok: true, agentAccess });
                 };
                 await retainTarget({ ...databaseTarget, accountId }, 'readWriteNoApproval');
-                if (scenario !== 'distinct Account without access') await retainTarget(databaseTarget, 'read');
+                if (scenario !== 'distinct Account without its own launch') await retainTarget(databaseTarget, 'read');
             } finally { await kit.dispose(); }
             const selectedTarget = scenario === 'cross-person target' ? { ...databaseTarget, accountId } : databaseTarget;
             const selected = { ...resource, input: { ...input, input: { source, page: { limit: 6 }, databaseTarget: selectedTarget } } };
@@ -273,6 +273,8 @@ it.each([['worktree', 'endpoints', 'retained producer'], ['environment', 'endpoi
             } else if (scenario === 'Agent Session ceiling') {
                 expect(access).toEqual({ ok: true, result: { setBy: 'machine', agentAccess: 'read',
                     access: { canRead: true, canWrite: false, reason: 'database_agent_access_read_only' } } });
+            } else if (scenario === 'distinct Account without its own launch') {
+                expect(access).toMatchObject({ ok: false, errorCode: 'database_service_stopped' });
             } else {
                 expect(access).toMatchObject({ ok: false, errorCode: 'database_target_unavailable' });
             }
