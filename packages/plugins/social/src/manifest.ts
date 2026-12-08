@@ -93,8 +93,8 @@ export const actions = {
         inputSchema: defineProtocolObject({ ...providerOperand, parts, ...draftOverrideFields }, closed), run: prepareContentHash,
     },
     [ids.mediaPrepare]: {
-        ...global, hostAccess: [workspace], title: 'Prepare a social media attachment', dangerLevel: 'writesRemote',
-        readOnly: { op: 'not', predicate: importsProjectFile },
+        ...global, hostAccess: [workspace], title: 'Prepare a social media attachment', dangerLevel: 'writesRemote' as const,
+        readOnly: { op: 'not' as const, predicate: importsProjectFile },
         confirmationWhen: { presentUserUi: false, default: importsProjectFile, cli: importsProjectFile },
         confirmation: { title: 'Save a Project file as an attachment?', inputFields: [{ path: 'path', title: 'File' }] },
         inputSchema: prepareMediaInput, run: prepareMedia,
