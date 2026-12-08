@@ -39,7 +39,7 @@ export const HTML = `
         <p class="lede" data-hero-lede>Every part of Happier is MIT-licensed and free to use, on your own machines or on Happier Cloud. Building and running it still costs real money, so we fund it through optional hosted convenience, supporters and sponsors, never by locking features behind a paywall.</p>
         <div class="actions">
           <a class="btn btn--solid" href="/plans#any-server" data-purchase>Become a supporter</a>
-          <a class="btn btn--ghost" href="https://github.com/happier-dev/happier" target="_blank" rel="noopener">${GITHUB}Star on GitHub <span class="count">2.1k</span></a>
+          <a class="btn btn--ghost" href="https://github.com/happier-dev/happier" target="_blank" rel="noopener">${GITHUB}Star on GitHub</a>
           <a class="btn btn--ghost" href="/supporters">See the supporters</a>
           <a class="btn btn--ghost" href="https://docs.happier.dev/deployment/self-host-runtime">Self-host Happier</a>
         </div>

@@ -1,8 +1,6 @@
-// /supporters and /s/<n>: one page. An entry at the top when a number is in the address, a planet the people light, the
-// wall from supporters.json (plan 05's shape). The live file replaces the placeholder sample whenever it can be read and
-// no ?wall= lab state is set; a name is plain text and never a link (links are kept for company sponsorships).
-import { boot, $, q, ICON, stateBar, mountPlanetStage, passHtml, paintPasses, armTilt, avatar, ORBIT_ITEMS, paintOrbits } from '../engines/support-shim.js';
-import { TINY, chip, rand } from '../engines/badge-art.js';
+// /supporters and /s/<n> share the published wall and the holder’s entry.
+import { boot, $, q, ICON, mountPlanetStage, passHtml, paintPasses, armTilt, avatar, ORBIT_ITEMS, paintOrbits } from '../engines/support-shim.js';
+import { TINY, chip } from '../engines/badge-art.js';
 import { mountSupporterPlanet } from '../engines/supporter-planet.js';
 import { escapeHtml as esc, fetchPublicStat, parseSupporters, supporterLineHtml, supporterRowHtml, supportersSummary } from '../engines/publicWalls.ts';
 // The hero's words as prerendered from the plans catalog (pages/html/supporters.ts), read once before the hero repaints.
@@ -10,31 +8,11 @@ const SUPPORTER_INTRO = document.querySelector('[data-supporter-intro]')?.innerH
 
 const world = boot();
 const purchasesLive = q.get('purchases') !== 'off';
-const wallLab = q.get('wall'); // sample | first | empty | many; set, it pins the sample and skips the live file
-const wallState = wallLab ?? 'sample';
 const pathN = /\/s\/(\d+)/.exec(location.pathname)?.[1];
 const entryN = q.get('n') ?? pathN ?? null;
 const linked = q.get('linked');
 const viaDiscord = q.get('via') === 'discord';
 const retry = q.get('retry') === '1';
-
-/* ── supporters.json, as plan 05 shapes it, with shape-of-a-name placeholders and a few supporters who show no name ── */
-const SHAPES = ['Your name', 'First name', 'First L.', 'handle.dev', 'Full Name', 'First name, Town', 'A forty-character name fits on this row', 'name', 'Full Name Longer', 'handle'];
-function sampleFile() {
-  const total = { sample: 128, first: 1, empty: 0, many: 2400 }[wallState] ?? 128;
-  const R = rand(9); const entries = [];
-  for (let n = 1; n <= total; n++) {
-    const shown = n === 1 || n === 42 || R() < 0.62; if (!shown) continue;
-    const anonymous = n !== 1 && n !== 42 && R() < 0.12;
-    entries.push({ number: n, name: n === 42 ? 'Your name' : anonymous ? null : SHAPES[Math.floor(R() * SHAPES.length)], ...(n % 9 === 4 ? {} : { since: 2026 }) });
-  }
-  return { schemaVersion: 1, generatedAt: '', total, entries };
-}
-let FILE = parseSupporters(sampleFile());
-let live = false;
-let entry = null;
-const adopt = (file) => { FILE = file; entry = entryN ? FILE.entries.find((e) => e.number === +entryN) ?? null : null; };
-adopt(FILE);
 
 /* ── The hero: the holder's entry when the address names a number, otherwise the page's own words (0.2 SUPPORTERS_PAGE,
    apps/website/src/data/plans.ts in the 0.2 tree). Purchases are open: the pack is bought in the web app's Plans & Supporter. ── */
@@ -59,7 +37,7 @@ const linkedLine = !(linked in LINKED) ? null
   : viaDiscord && linked !== 'sponsor'
     ? (retry && linked === 'none' ? DISCORD_LINKED.retry : DISCORD_LINKED[linked]) + (retry && linked === 'supporter' ? ` ${DISCORD_LINKED.retry}` : '')
     : LINKED[linked];
-function heroCopy() {
+function heroCopy(entry) {
   const banner = linkedLine ? `<p class="linked">${esc(linkedLine)}</p>` : '';
   if (entryN && entry) {
     return `${banner}<div class="entry"><div class="tilt entry-turn" data-tilt>${passHtml({ edition: 'supporter', number: entry.number, name: entry.name ? esc(entry.name) : 'Supporter', since: entry.since ? String(entry.since) : '—', w: Math.min(300, innerWidth - 56) })}</div>
@@ -68,8 +46,8 @@ function heroCopy() {
   if (entryN) return `${banner}<h1 style="font-size:clamp(34px,3.6vw,52px)">Thank you for supporting Happier.</h1><p class="lede">New names can take a day to appear.</p><div class="actions"><a class="btn btn--ghost" href="#wall">See the wall</a></div>`;
   return `${banner}<h1>The people who help fund Happier</h1><p class="lede">${SUPPORTER_INTRO}</p><p class="lede">Read what we charge for and where the money goes on the <a class="ul" href="/open">Open page</a>.</p><div class="actions">${supportBtn('solid', 'Become a supporter', '/plans#any-server')}<a class="btn btn--ghost" href="#wall">See the wall</a></div>`;
 }
-function paintHero() {
-  $('[data-hero-copy]').innerHTML = heroCopy();
+function paintHero(entry) {
+  $('[data-hero-copy]').innerHTML = heroCopy(entry);
   $('.shero').classList.toggle('shero--entry', Boolean(entryN && entry));
 }
 
@@ -77,20 +55,25 @@ function paintHero() {
 const planet = mountSupporterPlanet($('[data-supporter-planet]'));
 
 /* ── The wall ── */
-const wallTag = wallState === 'empty' ? '' : `<span class="tag"><i></i>Sample wall, placeholder names${wallState === 'many' ? ' and count' : ''}</span>`;
-function renderWall() {
+function renderWall(file, entry) {
   const host = $('[data-wall]'); const line = $('[data-wall-line]'); const tools = $('[data-wall-tools]');
-  if (FILE.total === 0) {
+  if (!file) {
+    line.textContent = '';
+    tools.innerHTML = '';
+    host.innerHTML = '<div class="sheet w-empty"><p>The supporter wall is temporarily unavailable.</p></div>';
+    return;
+  }
+  if (file.total === 0) {
     line.textContent = 'Names appear here when a supporter chooses to add one. It takes a day to show.';
     tools.innerHTML = ''; host.innerHTML = `<div class="sheet w-empty"><p>No names yet. You could be number one.</p>${supportBtn()}</div>`; return;
   }
-  line.textContent = supportersSummary(FILE);
-  tools.innerHTML = `${live ? '' : wallTag}<label class="find"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><span class="sr">Find a name or number</span><input type="search" placeholder="Find a name or number" data-find autocomplete="off" spellcheck="false"></label>`;
+  line.textContent = supportersSummary(file);
+  tools.innerHTML = `<label class="find"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><span class="sr">Find a name or number</span><input type="search" placeholder="Find a name or number" data-find autocomplete="off" spellcheck="false"></label>`;
   host.innerHTML = '<div class="sheet"><div class="wallgrid" data-rows></div><div data-more></div></div>';
   const LIMIT = innerWidth < 620 ? 18 : 60; let open = false, term = '';
   const paint = () => {
     const no = term.replace(/^(?:no\.?\s*|#)/, '').replace(/^0+(?=\d)/, '');
-    const list = term ? FILE.entries.filter((e) => (e.name ?? '').toLowerCase().includes(term) || String(e.number) === no) : FILE.entries;
+    const list = term ? file.entries.filter((e) => (e.name ?? '').toLowerCase().includes(term) || String(e.number) === no) : file.entries;
     const rows = (open || term) ? list : list.slice(0, LIMIT);
     const me = entry?.number;
     $('[data-rows]').innerHTML = rows.map((e) => supporterRowHtml(e, { me: e.number === me, mark: TINY.smile(16) })).join('');
@@ -110,26 +93,20 @@ $('[data-perks]').innerHTML = [
 $('[data-thanks-actions]').innerHTML = supportBtn();
 const PW = Math.min(270, innerWidth - 110);
 $('[data-passes]').innerHTML = `<div class="tilt">${passHtml({ edition: 'supporter', number: 42, name: 'Your name', since: 'Nov 2026', w: PW })}</div><div class="tilt">${passHtml({ edition: 'plus', number: 128, name: 'Your name', since: 'Nov 2026', w: PW })}</div>`;
-$('[data-close-actions]').innerHTML = `${supportBtn()}<a class="btn btn--ghost" href="https://github.com/happier-dev/happier" target="_blank" rel="noopener">${ICON.github}Star on GitHub <span class="count">2.1k</span></a>`;
+$('[data-close-actions]').innerHTML = `${supportBtn()}<a class="btn btn--ghost" href="https://github.com/happier-dev/happier" target="_blank" rel="noopener">${ICON.github}Star on GitHub</a>`;
 $('[data-orbit-list]').innerHTML = ORBIT_ITEMS;
 $('[data-center]').innerHTML = avatar(64);
 
-/* ── Paint. The hero, the wall and the planet wait for the live file (or its failure) so a real wall never flashes the
-   placeholder sample first; a lab ?wall= state paints the sample at once. ── */
-function paintWall() {
-  paintHero();
-  renderWall();
-  planet.show(FILE, { entry });
-}
 world.onRepaint(() => planet.repaint());
-(wallLab ? Promise.resolve(null) : fetchPublicStat('supporters.json', parseSupporters)).then((file) => {
-  if (file) { live = true; adopt(file); }
-  paintWall();
+fetchPublicStat('supporters.json', parseSupporters).then((file) => {
+  const entry = entryN ? file?.entries.find((row) => row.number === Number(entryN)) ?? null : null;
+  paintHero(entry);
+  renderWall(file, entry);
+  if (file) planet.show(file, { entry });
 });
 world.onRepaint(() => paintPasses());
 world.onRepaint(() => paintOrbits($('[data-orbits] canvas')));
 mountPlanetStage($('[data-stage]'));
 armTilt();
-stateBar([{ key: 'wall', hash: '', options: [['sample', 'Sample wall'], ['first', 'One supporter'], ['empty', 'Empty'], ['many', 'A fuller wall']] }, { key: 'n', options: [['', 'No entry'], ['42', '/s/42'], ['9999', '/s/9999']] }]);
 world.ready();
 let rt = 0; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { planet.resize(); paintPasses(); paintOrbits($('[data-orbits] canvas')); world.setQuiet(); }, 150); });
