@@ -11,7 +11,7 @@ import { ACTION_INVOKE_ACTION_ID_V1, isWorkspaceSyncRelationshipWriteActionId, S
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
 import { ActionOperationAddressV1Schema } from '@happier-dev/protocol/actions/operations/addressV1';
-import { isReviewedMachineSetupChildRootV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
+import { isFleetVitalsSummaryChildRootV1, isReviewedMachineSetupChildRootV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
 import { isSessionAgentReadinessRootActionIdV1, MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 
@@ -1206,6 +1206,7 @@ async function executeExternalActionRequest(input: Readonly<{
             || isWorkspaceSyncRelationshipWriteActionId(actionId.data)
             || executionAuthorization.data.binding.deploymentChildRoot === true
             || actionId.data === 'deployments.teardown'
+            || isFleetVitalsSummaryChildRootV1(executionAuthorization.data.binding)
             || isReviewedMachineSetupChildRootV1(executionAuthorization.data.binding)
             ? { originalActionEnvelope: envelope.data } : {}),
           signExternalActionApprovalInput: ({ actionId: approvalActionId, input: approvalInput, target: approvalTarget, requesterConfirmation, sessionTargetsV1 }) =>

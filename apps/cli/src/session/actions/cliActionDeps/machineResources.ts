@@ -6,6 +6,7 @@ import type { CliActionDepsParams } from './types';
 import type { CliMachineActionCall, CliMachineActionServerScopeCurrent } from './machineTransport';
 import { executeCapturedMachineAction } from '@/api/machine/capturedMachineAction';
 import { MACHINE_VITALS_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineVitals';
+import { MACHINE_VITALS_GET_ACTION_ID_V1, MACHINE_VITALS_SUMMARIES_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineVitalsActionIdsV1';
 import { MACHINE_RESOURCES_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineResources';
 import { MACHINE_RESOURCES_OUTCOMES_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineResourcesActionIdsV1';
 import { MACHINE_ROLES_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineRoles';
@@ -277,16 +278,16 @@ export function createCliMachineResourceActionDeps(
           throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
         }
       };
-      const read = async (machineId: string, method: string, request: unknown) => {
+      const read = async (machineId: string, method: string, request: unknown, effectActionId = actionId) => {
         const { executeCapturedMachineAction } = await import('@/api/machine/capturedMachineAction');
         return executeCapturedMachineAction({ actionId, assertCurrent,
           invoke: options => callMachineAction({ machineId, serverId, method, request, authority: context.authority,
-            context, effectActionId: actionId, exactMachine: true, ...(signal ? { signal } : {}), ...options }) });
+            context, effectActionId, exactMachine: true, ...(signal ? { signal } : {}), ...options }) });
       };
       const execute = async () => {
-        if (actionId !== 'machines.vitals.summaries.list') {
-          const target = actionId === 'machines.vitals.get'
-            ? MACHINE_VITALS_ACTION_INPUT_SCHEMAS['machines.vitals.get'].parse(input)
+        if (actionId !== MACHINE_VITALS_SUMMARIES_LIST_ACTION_ID_V1) {
+          const target = actionId === MACHINE_VITALS_GET_ACTION_ID_V1
+            ? MACHINE_VITALS_ACTION_INPUT_SCHEMAS[MACHINE_VITALS_GET_ACTION_ID_V1].parse(input)
             : MACHINE_VITALS_ACTION_INPUT_SCHEMAS['machines.vitals.history.get'].parse(input);
           return await read(target.machineId, getActionSpec(actionId).bindings!.rpcMethod!, { ...target, serverId });
         }
@@ -312,7 +313,8 @@ export function createCliMachineResourceActionDeps(
           }
         }));
         const result = await listMachineVitalsSummariesV1({ machines, readSummary: machineId => read(machineId,
-          RPC_METHODS.MACHINES_VITALS_GET, { serverId, machineId, view: 'summary' }), ...(signal ? { signal } : {}) });
+          RPC_METHODS.MACHINES_VITALS_GET,
+          { serverId: authorization?.binding.serverIdentityId ?? serverId, machineId, view: 'summary' }, MACHINE_VITALS_GET_ACTION_ID_V1), ...(signal ? { signal } : {}) });
         await assertCurrent();
         return result;
       };

@@ -154,6 +154,32 @@ function grammar(
 }
 
 describe('cross-Machine reviewed child owner', () => {
+  it('routes a signed Fleet root only to a Machine summary effect', () => {
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({
+      ...authorization,
+      binding: {
+        serverIdentityId: homeId, accountId: 'person', custodianAccountId: 'person',
+        authentication: { kind: 'account', tokenEpoch: 1 }, machineId: 'source', installationId: 'source-installation',
+        actionId: 'machines.vitals.summaries.list', requestId: 'fleet-request', requestEnvelopeDigest: 'A'.repeat(43), target,
+      },
+    });
+    const packet = {
+      machineId: 'receiver', method: RPC_METHODS.MACHINES_VITALS_GET,
+      envelope: { v: 1 as const, requestId: 'fleet-request', target, input: {} },
+      execution: {
+        v: 1 as const, authorization: root, target, installationId: 'source-installation',
+        effectActionId: 'machines.vitals.get', machineSignature: 'fixture',
+      },
+      params: { serverId: homeId, machineId: 'receiver', view: 'summary' },
+    };
+    expect(readOriginalActionEnvelopeMachineRpcKindV1(packet)).toBe('child');
+    expect(readOriginalActionEnvelopeMachineRpcKindV1({ ...packet, method: RPC_METHODS.MACHINES_VITALS_HISTORY_GET })).toBeNull();
+    expect(readOriginalActionEnvelopeMachineRpcKindV1({ ...packet, execution: { ...packet.execution,
+      effectActionId: 'machines.vitals.summaries.list' } })).toBeNull();
+    expect(readOriginalActionEnvelopeMachineRpcKindV1({ ...packet, execution: { ...packet.execution,
+      authorization: { ...root, binding: { ...root.binding, custodianAccountId: 'other-account' } } } })).toBeNull();
+  });
+
   it('admits the Backup receiver Setup child only on the receiver its root review named', async () => {
     const { result, issued } = await issueReceiverChild('receiver');
     expect(result).toEqual({ ok: true, result: null });

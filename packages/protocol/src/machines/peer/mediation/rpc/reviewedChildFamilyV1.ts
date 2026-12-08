@@ -5,6 +5,8 @@ import type {
   ReviewedActionChildHttpProofV1,
 } from '../../../../actions/externalActionApi.js';
 import { computeActionInputApprovalDigestV1 } from '../../../../actions/decisionAuthority.js';
+import { MACHINE_VITALS_GET_ACTION_ID_V1, MACHINE_VITALS_SUMMARIES_LIST_ACTION_ID_V1 } from '../../../../actions/specs/machineVitalsActionIdsV1.js';
+import { MachineVitalsGetInputV1Schema } from '../../../vitals/machineVitalsRpcV1.js';
 import { readProjectSetupSetChildRpcEffectV1 } from '../../../../actions/projectActionIdsV1.js';
 import { isSessionStopChildRootV1 } from '../../../../actions/sessionSectionArchive.js';
 import {
@@ -38,7 +40,8 @@ export type ReviewedMachineRpcChildFamilyV1 =
   | 'service_move'
   | 'project_setup_set'
   | 'session_project_files_source'
-  | 'deployment';
+  | 'deployment'
+  | 'fleet_vitals';
 
 /** The receiving Machine a Backup configure root's own reviewed input named, signed into its native admission. */
 export function readBackupReceiverMachineIdV1(
@@ -94,6 +97,8 @@ export function readReviewedMachineRpcChildFamilyV1(input: Readonly<{
   if (root === 'projects.service.relocate' && fits(readProjectServiceMoveChildEffectV1(method))) return 'service_move';
   if (fits(readProjectSetupSetChildRpcEffectV1(root, method))) return 'project_setup_set';
   if (fits(readSessionProjectFilesSourceOpenChildRpcEffectV1(binding, method, reviewedChild))) return 'session_project_files_source';
+  if (isFleetVitalsSummaryChildRootV1(binding) && method === RPC_METHODS.MACHINES_VITALS_GET
+    && fits(MACHINE_VITALS_GET_ACTION_ID_V1)) return 'fleet_vitals';
   if (binding.deploymentChildRoot === true && method === RPC_METHODS.DAEMON_DEPLOYMENT_CHILD
     && fits(deploymentChildEffectActionIdForRootV1(root, binding.deploymentPreparationAdmission, effect))) return 'deployment';
   return null;
@@ -126,6 +131,22 @@ export function isBackupReceiverSetupChildOperandV1(
     operand.machineId === receiver &&
     computeActionInputApprovalDigestV1(child.action, input.params) === reviewed.inputDigest
   );
+}
+
+export function isFleetVitalsSummaryChildRootV1(binding: RootBinding): boolean {
+  return binding.actionId === MACHINE_VITALS_SUMMARIES_LIST_ACTION_ID_V1
+    && 'authentication' in binding && binding.accountId === binding.custodianAccountId;
+}
+
+/** Fleet reads spend the root only on the exact Machine's summary at this Home. */
+export function isFleetVitalsSummaryChildOperandV1(input: Readonly<{
+  binding: RootBinding;
+  machineId: string;
+  params: unknown;
+}>): boolean {
+  const operand = MachineVitalsGetInputV1Schema.safeParse(input.params);
+  return operand.success && operand.data.view === 'summary'
+    && operand.data.machineId === input.machineId && operand.data.serverId === input.binding.serverIdentityId;
 }
 
 /** Roots whose reviewed Setup children run on a Machine their own review named; they carry the original envelope there. */

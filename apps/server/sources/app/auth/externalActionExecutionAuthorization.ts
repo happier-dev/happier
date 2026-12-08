@@ -172,7 +172,7 @@ import { SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2, SessionPendi
 import { PET_IMPORT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsPetsV1';
 import { PET_DAEMON_RPC_METHODS } from '@happier-dev/protocol/pets/daemonRpc';
 import { readSessionAgentReadinessChildActionV1, readSessionOperationGetRpcMethodV1, resolveMachineRpcExternalActionEffectV1, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
-import { isBackupReceiverSetupChildOperandV1, readBackupReceiverMachineIdV1,
+import { isBackupReceiverSetupChildOperandV1, isFleetVitalsSummaryChildOperandV1, readBackupReceiverMachineIdV1,
     readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
 import type { MachineAdmission, SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD,
@@ -6946,6 +6946,8 @@ export async function verifyExternalActionMachineRpcExecution(
             || moveChild && envelope.data.v === 1 && readProjectServiceMoveChildMachineV1(envelope.data.input, effect) !== machineId
             || moveChild && envelope.data.v === 1 && typeof request.params !== 'string'
                 && !isProjectServiceMoveChildInputV1(envelope.data.input, effect, machineId, request.params)
+            || childFamily === 'fleet_vitals' && typeof request.params !== 'string'
+                && !isFleetVitalsSummaryChildOperandV1({ binding, machineId, params: request.params })
             // The receiver is named by the root's signed native admission; plaintext operands must be the reviewed child.
             || backupReceiverChild && typeof request.params !== 'string' && !isBackupReceiverSetupChildOperandV1({ binding,
                 reviewedChild: execution.reviewedChild, machineId, params: request.params })) return null;

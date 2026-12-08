@@ -122,7 +122,7 @@ export function readOriginalActionEnvelopeMachineRpcKindV1(input: Readonly<{
           : isSessionProjectFilesSourceOpenChildRecipientOperandV1({
             reviewedChild: execution.reviewedChild, machineId, params,
           })) ? 'child' : null;
-    case 'readiness': case 'creation': case 'service_move': case 'project_setup_set': return 'child';
+    case 'readiness': case 'creation': case 'service_move': case 'project_setup_set': case 'fleet_vitals': return 'child';
     case null: break;
   }
   if (root === 'action.operations.cancel') return exactMachineRoot && method === ACTION_OPERATION_RPC_METHODS_V1.cancel ? 'root' : null;

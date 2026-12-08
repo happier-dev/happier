@@ -327,9 +327,10 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
     effectActionId: params.externalAction.effectActionId, method: params.method,
     target: { machineId: params.machineId, installationId: params.externalAction.installationId },
     reviewedChild: readHostAdmittedReviewedChildV1(params.externalAction.context) ?? undefined }) : null;
-  // A Backup receiver read spends its reviewed child's own requester projection
-  // (Home admits it by that proof); other cross-Machine families read under the signed root carrier.
-  const moveChildRead = childFamily !== null && childFamily !== 'backup_receiver_setup';
+  // Backup spends its reviewed proof. Fleet's lookup is an Account read under the root;
+  // only the native Machine RPC spends the summary effect.
+  const moveChildRead = childFamily !== null && childFamily !== 'backup_receiver_setup' && childFamily !== 'fleet_vitals';
+  const codecEffectActionId = childFamily === 'fleet_vitals' ? externalAuthorization?.binding.actionId : params.externalAction?.effectActionId;
   if (params.externalAction && (!externalAuthorization || !externalTarget)) {
     throw new Error('External Action Machine HTTP authorization is unavailable');
   }
@@ -351,7 +352,7 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
     && !params.deploymentArchiveExecution && !params.deploymentSetupExecution
     ? resolveExternalActionServerRequestHeaders({
         context: params.externalAction.context,
-        effectActionId: params.externalAction.effectActionId,
+        effectActionId: codecEffectActionId ?? params.externalAction.effectActionId,
         daemonToken: params.credentials.token,
         serverIdentityId: externalAuthorization.binding.serverIdentityId,
         installationId: isOriginalRequesterSource(params.externalAction)
@@ -373,7 +374,7 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
           ? createExternalActionAuthorizedRequestHeaders({
               authorization: externalAuthorization,
               effectActionId: params.deploymentArchiveExecution || externalAuthorization.binding.actionId === 'projects.service.relocate'
-                ? externalAuthorization.binding.actionId : params.externalAction.effectActionId,
+                ? externalAuthorization.binding.actionId : codecEffectActionId ?? params.externalAction.effectActionId,
               target: externalTarget,
               installationId: !params.deploymentArchiveExecution && isOriginalRequesterSource(params.externalAction)
                 ? externalAuthorization.binding.installationId : params.externalAction.installationId,
@@ -593,6 +594,7 @@ export async function callExactMachineRpc(params: Readonly<{
       throw new MachineRpcTargetNotCurrentError(machineId, 'archive_origin_mismatch');
     }
     const moveChild = childFamily !== null;
+    const fleetVitalsChild = childFamily === 'fleet_vitals';
     const timeoutMs = params.timeoutMs === null ? null
       : typeof params.timeoutMs === 'number' && params.timeoutMs > 0 ? params.timeoutMs : DEFAULT_MACHINE_RPC_TIMEOUT_MS;
     const setupTimeoutMs = timeoutMs ?? DEFAULT_MACHINE_RPC_TIMEOUT_MS;
@@ -828,7 +830,9 @@ export async function callExactMachineRpc(params: Readonly<{
           const handoffRootTargetBootstrap = isHandoffRootTargetBootstrap(
             externalAction, transportAuthorization, machineId, params.method,
           );
-          if ((referenceServiceList || handoffRootTargetBootstrap) && transportAuthorization?.requesterAccountContext) {
+          // Vitals Get needs only the signed requester and Home's exact Machine admission.
+          const needsPrivateCustody = !referenceServiceList && !handoffRootTargetBootstrap && !fleetVitalsChild;
+          if (!needsPrivateCustody && transportAuthorization?.requesterAccountContext) {
             const { requesterAccountContext: _privateCustody, ...carrier } = transportAuthorization;
             transportAuthorization = carrier;
           }
@@ -841,7 +845,7 @@ export async function callExactMachineRpc(params: Readonly<{
           if (deploymentArchive) await assertDeploymentArchiveChildCurrentForHost({ context: externalAction!.context,
             machineId: deploymentArchive.job.machineId, installationId: externalAction!.installationId });
           let foreignCustodian = false;
-          if (seal && transportAuthorization && !hasPrivateBootstrap && !deploymentArchive && !referenceServiceList && !handoffRootTargetBootstrap) {
+          if (seal && transportAuthorization && !hasPrivateBootstrap && !deploymentArchive && needsPrivateCustody) {
             const encodedKey = machineTarget.installationPublicKey;
             if (!moveChild && (machineTarget.installationId !== transportAuthorization.binding.installationId
               || transportAuthorization.binding.machineId !== machineId)) {
@@ -859,7 +863,7 @@ export async function callExactMachineRpc(params: Readonly<{
             foreignCustodian = Boolean(requester && custodian && custodian.accountId !== sealed.binding.accountId);
             transportAuthorization = sealed;
           }
-          if (!accountRpc && moveChild && !seal) throw new Error('Requester Account custody unavailable');
+          if (!accountRpc && moveChild && needsPrivateCustody && !seal) throw new Error('Requester Account custody unavailable');
           const createExternalActionExecution = accountRpc ? undefined : createExecution(transportAuthorization);
           return await callSocketRpc({
             origin: cliRequestOrigin(params.requestOrigin),

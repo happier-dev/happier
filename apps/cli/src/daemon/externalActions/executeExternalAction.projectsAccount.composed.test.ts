@@ -11,7 +11,7 @@ import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_
 import { ProjectAccountRowV1Schema, ProjectAccountRowMutationRequestV1Schema,
   buildProjectAccountRowPhysicalKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { auth } from '../../../../server/sources/app/auth/auth';
-import { verifyExternalActionDomainExecutionRequest, verifyExternalActionExecutionAuthorizationCurrentness,
+import { verifyExternalActionDomainExecutionRequest, verifyExternalActionExecutionAuthorizationCurrentness, verifyExternalActionMachineRpcExecution,
   resolveExternalActionExecutionMachineAdmissionInTx }
   from '../../../../server/sources/app/auth/externalActionExecutionAuthorization';
 import { db } from '../../../../server/sources/storage/db';
@@ -36,13 +36,13 @@ import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFAC
 import { createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
 import { encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { DeploymentChildRpcV1Schema, projectDeploymentChildRoutingV1 } from '@happier-dev/protocol';
-import { ExternalActionMachineRpcExecutionV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionMachineRpcExecutionV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionMachineRpcParamsDigestV1, decodeDeploymentChildExecutionV1,
   encodeExternalActionResolvedTargetV1, verifyExternalActionMachineRequestV1,
   verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { readOriginalActionEnvelopeMachineRpcKindV1, SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { createDaemonDeploymentActionDeps } from '@/deployments/createDaemonDeploymentActionDeps';
 import { createOwnServerDeploymentRuntimeForHost } from '@/deployments/targets/ownServer/ownServerDeploymentHostRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -62,7 +62,13 @@ const storage = vi.hoisted(() => {
   const reader = { $executeRaw: async () => 0,
     $queryRaw: async () => [{ statement_timeout: '0' }],
     $executeRawUnsafe: async () => 0,
+    $queryRawUnsafe: async (sql: string) => {
+      if (sql.includes('LEFT JOIN "HomeSettings"')) return [{ revision: null, policyRevision: null }];
+      throw new Error(`Unexpected Home query: ${sql}`);
+    },
     account: { findUnique: async () => account },
+    homeSettings: { findUnique: async () => null },
+    homeGovernancePolicy: { findUnique: async () => null },
     deploymentEnvironment: { findUnique: async ({ where }: { where: { id: string } }) =>
       state.deploymentEnvironment?.id === where.id ? state.deploymentEnvironment : null },
     projectSource: { findUnique: async ({ where }: { where: { id: string } }) =>
@@ -232,6 +238,60 @@ function signedProof(authorization: ExternalActionExecutionAuthorizationV1, meth
 }
 
 describe('paired terminal Project Account Actions through CLI custody and signed Home verification', () => {
+  it('carries signed Fleet Vitals admission to the exact Machine Get at Home', async () => withHome(async currentness => {
+    const publication = {
+      id: target.machineId, kind: 'persistent', managedMachineRef: null, active: true, activeAt: Date.now(), createdAt: 1, updatedAt: 1, seq: 1,
+      installationId: 'project-installation', installationPublicKey: Buffer.from(installation.publicKey).toString('base64'),
+      revokedAt: null, replacedByMachineId: null, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+      metadata: encodePlainMachineStoredContent({ host: 'Test Machine', platform: 'linux', happyCliVersion: '0.3.0',
+        homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }), metadataVersion: 1,
+      daemonState: encodePlainMachineStoredContent({ status: 'running', resources: { v: 1, vitals: { state: 'reporting' },
+        host: { logicalCores: 4, memoryTotalBytes: 4096, bootedAt: 1 },
+        attention: { level: 'calm', reasons: [] } } }), daemonStateVersion: 1,
+      access: { custodian: { accountId: 'project-owner', displayName: 'Project Owner' },
+        role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+    };
+    const actionId = 'machines.vitals.summaries.list';
+    const boundary = httpBoundary();
+    const homeRequest = boundary.request;
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/machines' || path === '/v1/machines/project-machine') {
+        const headers = config?.headers as Record<string, string>;
+        const verified = await verifyExternalActionDomainExecutionRequest({
+          authorizationToken: headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] ?? '',
+          effectActionId: headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER] ?? '',
+          machineSignature: headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] ?? '',
+          encodedTarget: headers[EXTERNAL_ACTION_RESOLVED_TARGET_HEADER] ?? '', method: 'GET', path,
+        });
+        if (verified?.binding.actionId !== actionId) return { status: 403, data: {} };
+        return { status: 200, data: path === '/v1/machines' ? [publication] : { machine: publication } };
+      }
+      return homeRequest('GET', String(url), undefined, config?.headers);
+    });
+    const effects: Array<Readonly<{ requested?: string; relay: string | null; admitted: string | null }>> = [];
+    currentness.server.on('connection', socket => socket.on(SOCKET_RPC_EVENTS.CALL, async (packet, acknowledge) => {
+      const execution = ExternalActionMachineRpcExecutionV1Schema.safeParse(packet.externalActionExecution);
+      const envelope = ExternalActionRequestEnvelopeSchema.safeParse(packet.originalActionEnvelope);
+      const separator = packet.method.indexOf(':');
+      const relay = envelope.success && execution.success ? readOriginalActionEnvelopeMachineRpcKindV1({
+        method: packet.method.slice(separator + 1), machineId: packet.method.slice(0, separator),
+        execution: execution.data, envelope: envelope.data, params: packet.params,
+      }) : null;
+      const verified = execution.success && relay === 'child'
+        ? await verifyExternalActionMachineRpcExecution(execution.data, packet) : null;
+      effects.push({ requested: execution.data?.effectActionId, relay, admitted: verified?.effectActionId ?? null });
+      acknowledge(verified ? { ok: true, result: { state: 'reporting', sample: null,
+        series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } } } : { ok: false, errorCode: 'FORBIDDEN' });
+    }));
+    const result = await run(actionId, {}, 'account');
+    expect(result).toMatchObject({
+      response: { execution: { ok: true, result: [{ machineId: target.machineId, name: 'Test Machine' }] } },
+    });
+    expect(effects).toEqual([{ requested: 'machines.vitals.get', relay: 'child', admitted: 'machines.vitals.get' }]);
+    expect(result).toMatchObject({ response: { execution: { result: [{ state: 'reporting' }] } } });
+  }));
+
   it.each([
     ['account', 'published'], ['terminal', 'published'], ['account', 'unknown'], ['terminal', 'unknown'],
   ] as const)('retains the admitted %s deployment root through real review-child signing with %s content mode', async (kind, contentMode) => withHome(async currentness => {
