@@ -49,7 +49,7 @@ const encryptedDataKeyPurposes = [
   'machine-preset',
   'workflow-run',
   'collection',
-  'account-sign-in-notice',
+  'account-notice',
   'transfer-key',
 ] as const;
 

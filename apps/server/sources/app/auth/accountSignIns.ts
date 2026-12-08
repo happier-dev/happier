@@ -40,7 +40,7 @@ export async function createAccountSignInInTx(tx: Tx, input: Readonly<{
         afterTx(tx, () => {
             void import("./publishAccountSignInNotice")
                 .then(({ publishAccountSignInNotice }) => publishAccountSignInNotice(input.accountId, id))
-                .catch(() => log({ module: "account-sign-in-notice", level: "warn", reason: "push_failed" }, "Sign-in notification delivery failed"));
+                .catch(() => log({ module: "account-notice", level: "warn", reason: "push_failed" }, "Sign-in notification delivery failed"));
         });
     }
     return id;

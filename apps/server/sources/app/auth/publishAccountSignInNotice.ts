@@ -12,7 +12,7 @@ import { log } from "@/utils/logging/log";
 
 const source = { kind: "host", topic: "account_sign_in" } as const;
 const title = "New sign-in to your Happier account";
-const logModule = "account-sign-in-notice";
+const logModule = "account-notice";
 
 /** Commit sign-in first. An Artifact refusal or delivery failure cannot interfere with authentication. */
 export async function publishAccountSignInNotice(accountId: string, signInId: string): Promise<void> {
