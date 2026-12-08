@@ -2,6 +2,7 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import { UsageTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { projectSessionTurnWaitingHttpResponse } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
 import { z } from "zod/mini";
+import { SESSION_MESSAGE_REACTIONS_PATH, MessageReactionMutationResponseV1Schema, MessageReactionMutationV1Schema } from '@happier-dev/protocol/expressions/reactionsV1';
 import { SESSION_HISTORICAL_TRANSCRIPT_IMPORT_MAX_ITEMS, SessionHistoricalTranscriptImportV3Schema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { buildMessageUpdatedUpdate, buildNewMessageUpdate, eventRouter } from "@/app/events/eventRouter";
 import { SessionMessageDeliveryResolutionV1Schema, readStoredSessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
@@ -164,7 +165,49 @@ async function tryResolveSessionMessageActionReferencePostgres(params: Readonly<
     });
 }
 
+import { requirePresentUser } from '@/app/api/utils/requirePresentUser';
+import { createServerFeatureGatePreHandler } from '@/app/features/catalog/serverFeatureGate';
+import { setSessionMessageReaction } from '@/app/session/messages/setSessionMessageReaction';
+import { isMessageReactionMutationError, statusForMessageReactionMutationError } from '../messageReactionHttpResponse';
+
+const sessionReactionFailureStatus = {
+    'session-not-found': 404,
+    'team_authentication_required': 403,
+    'team_authentication_unavailable': 503,
+    'session_access_authentication_required': 403,
+    'session_access_authentication_unavailable': 503,
+    'forbidden': 403,
+    'invalid-params': 400,
+    'internal': 500,
+    'transaction-unavailable': 503,
+} as const;
+
 export function registerSessionMessageRoutes(app: Fastify) {
+    const reactionFailureResponse = z.looseObject({ error: z.string() });
+    app.put(SESSION_MESSAGE_REACTIONS_PATH, {
+        preHandler: [app.authenticate, requirePresentUser, createServerFeatureGatePreHandler('sessions.reactions')],
+        config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'session.messages') },
+        schema: {
+            params: z.strictObject({
+                sessionId: z.string().check(z.minLength(1)),
+                messageId: z.string().check(z.minLength(1)),
+            }),
+            body: MessageReactionMutationV1Schema,
+            response: { 200: MessageReactionMutationResponseV1Schema, '4xx': reactionFailureResponse, '5xx': reactionFailureResponse },
+        },
+    }, async (request, reply) => {
+        const result = await setSessionMessageReaction({
+            ...request.params, actorAccountId: request.userId, request: request.body,
+            authentication: readSessionAccessAuthenticationFromRequest(request),
+        });
+        if (result.ok) return reply.send(result.value);
+        const { ok: _, ...failure } = result;
+        const status = isMessageReactionMutationError(failure.error)
+            ? statusForMessageReactionMutationError(failure.error) : sessionReactionFailureStatus[failure.error];
+        return reply.code(status).send(failure);
+    });
+
+
     app.post('/v1/sessions/:sessionId/messages/action-reference/resolve', {
         schema: {
             params: z.object({

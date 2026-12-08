@@ -22,6 +22,7 @@ import {
 } from "@/app/session/systemRecords/sessionSystemRecordService";
 import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { deleteMessageReactionsForMessageIdsInTx } from "@/app/expressions/deleteMessageReactions";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import type { Prisma } from "@prisma/client";
 import { notifySessionTranscriptMutationAfterCommit } from './sessionTranscriptMutationObserver';
@@ -1794,6 +1795,7 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                 }
             }
             if (discardedMessageIds.length > 0) {
+                await deleteMessageReactionsForMessageIdsInTx(tx, discardedMessageIds);
                 notifySessionTranscriptMutationAfterCommit(tx, {
                     kind: 'remove-messages',
                     messageIds: discardedMessageIds,

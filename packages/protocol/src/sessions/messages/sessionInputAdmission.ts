@@ -1020,6 +1020,7 @@ export const SessionInputAdmissionReceiptV1Schema = lazyZodSchema(() => z.discri
   z.strictObject({
     v: z.literal(1),
     issuer: z.literal('authenticatedAccount'),
+    eventKind: z.optional(z.literal('reaction')),
     ...SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1,
     ...SESSION_FOLLOW_INPUT_RECEIPT_FIELDS_V1,
     callerInputConstraints: zMini.optional(CallerInputConstraintsV1Schema),

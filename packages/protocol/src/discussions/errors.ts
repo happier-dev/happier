@@ -57,3 +57,12 @@ export const DiscussionErrorCodeV1Schema = lazyZodSchema(() => z.union([
   z.enum(DISCUSSION_ERROR_CODES_V1), MachineAccessRefusalCodeV1Schema,
 ]));
 export type DiscussionErrorCodeV1 = z.infer<typeof DiscussionErrorCodeV1Schema>;
+
+export const MESSAGE_REACTION_MUTATION_ERROR_CODES_V1 = [
+  'reaction_content_mode_mismatch',
+  'reaction_invalid_content',
+  'reaction_equality_token_mismatch',
+  'reaction_replacement_source_missing',
+  'reaction_replacement_target_exists',
+] as const;
+export type MessageReactionMutationErrorCodeV1 = typeof MESSAGE_REACTION_MUTATION_ERROR_CODES_V1[number];

@@ -2,6 +2,8 @@ import { afterTx, type Tx } from '@/storage/inTx';
 import { deletePrivateFile } from '@/storage/blob/files';
 import { detachDiscussionFollowSourceInTx } from '@/app/session/follow/sessionFollowEdgeService';
 import { withdrawDiscussionInputRepliesInTx } from '@/app/session/messages/sessionMessageReply';
+import { deleteDiscussionMessageReactionsInTx } from '@/app/expressions/deleteMessageReactions';
+import { lockDiscussionRowInTx } from './access';
 import { markDiscussionAudiencesChangedInTx, scheduleDiscussionBadgeRefreshInTx } from './changes';
 import { taskDiscussionId } from './taskDiscussionIdentity';
 
@@ -16,6 +18,7 @@ export async function deleteTaskDiscussionInTx(tx: Tx, input: Readonly<{
     audienceAccountIds: readonly string[];
 }>): Promise<boolean> {
     const discussionId = taskDiscussionId(input.taskRowId);
+    await lockDiscussionRowInTx(tx, discussionId);
     const discussion = await tx.discussion.findUnique({
         where: { id: discussionId },
         select: {
@@ -38,6 +41,7 @@ export async function deleteTaskDiscussionInTx(tx: Tx, input: Readonly<{
 
     await withdrawDiscussionInputRepliesInTx(tx, { discussionId: discussion.id });
     await detachDiscussionFollowSourceInTx(tx, { discussionId: discussion.id });
+    await deleteDiscussionMessageReactionsInTx(tx, { discussionId: discussion.id });
     await tx.discussion.delete({ where: { id: discussion.id } });
 
     const audience = [...new Set([input.ownerAccountId, ...input.audienceAccountIds])];

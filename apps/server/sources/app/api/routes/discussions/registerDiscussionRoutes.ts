@@ -1,10 +1,13 @@
 import { DISCUSSION_HTTP_PATHS_V1, DISCUSSION_NOT_TRACKED_CODE_V1, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionListQueryV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesQueryV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostRequestV1Schema, DiscussionPostResponseV1Schema, DiscussionReadRequestV1Schema, DiscussionReadResponseV1Schema, DiscussionRenameRequestV1Schema, DiscussionRouteDiscussionParamsV1Schema, isDiscussionRequestWithinTransportBudgetV1 } from '@happier-dev/protocol/discussions/api';
-import { DISCUSSION_LIST_ARCHIVE_ACCEPT_V1, DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DiscussionExactMessagesRequestV1Schema, DiscussionExactMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DiscussionReactionErrorResponseV1Schema, DISCUSSION_LIST_ARCHIVE_ACCEPT_V1, DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionExactMessagesRequestV1Schema, DiscussionExactMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_MESSAGE_REACTIONS_PATH, MessageReactionMutationResponseV1Schema, MessageReactionMutationV1Schema } from '@happier-dev/protocol/expressions/reactionsV1';
 
-import { createServerFeatureGatedRouteApp } from "@/app/features/catalog/serverFeatureGate";
+import { createServerFeatureGatedRouteApp, createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
+import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import {
     PresentUserRequiredResponseSchema,
+    requirePresentUser,
 } from "@/app/api/utils/requirePresentUser";
 import { requireRouteActionAuthority } from "@/app/api/utils/requireRouteActionAuthority";
 import {
@@ -22,6 +25,8 @@ import {
     readExactDiscussionMessages,
 } from "@/app/discussions/queries";
 import { setDiscussionReadCursor } from "@/app/discussions/readState";
+import { setDiscussionMessageReaction } from '@/app/discussions/setDiscussionMessageReaction';
+import { isMessageReactionMutationError, statusForMessageReactionMutationError } from '../messageReactionHttpResponse';
 import type { DiscussionFailureCode } from "@/app/discussions/serviceTypes";
 import type { FastifyError, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod/mini";
@@ -333,10 +338,13 @@ export function registerDiscussionRoutes(app: Fastify) {
             response: { 200: DiscussionMessagesResponseV1Schema, ...DiscussionErrorResponses },
         },
     }, async (request, reply) => {
+        const includeReactions = request.headers.accept === DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1;
+        reply.header('Vary', 'Accept');
         const result = await readDiscussionMessages({
             actorAccountId: request.userId,
             discussionId: request.params.discussionId,
-            includeKeyContext: request.headers.accept === DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1,
+            includeKeyContext: includeReactions || request.headers.accept === DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1,
+            includeReactions,
             ...(request.query.messageId === undefined ? {} : { messageId: request.query.messageId }),
             ...(request.query.localId === undefined ? {} : { localId: request.query.localId }),
             ...(request.query.beforeSeq === undefined ? {} : { beforeSeq: request.query.beforeSeq }),
@@ -359,9 +367,33 @@ export function registerDiscussionRoutes(app: Fastify) {
         const result = await readExactDiscussionMessages({
             actorAccountId: request.userId, messages: request.body.messages,
             authentication: readSessionAccessAuthenticationFromRequest(request),
+            includeReactions: request.headers.accept === DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1,
         });
+        reply.header('Vary', 'Accept');
         if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
         return reply.send(result.value);
+    });
+
+    discussionsApp.put(DISCUSSION_MESSAGE_REACTIONS_PATH, {
+        preHandler: [app.authenticate, requirePresentUser, createServerFeatureGatePreHandler('sessions.reactions')],
+        config: { rateLimit },
+        errorHandler: discussionRouteErrorHandler,
+        schema: {
+            params: z.extend(DiscussionRouteDiscussionParamsV1Schema, { messageId: z.string().check(z.minLength(1)) }),
+            body: MessageReactionMutationV1Schema,
+            response: { 200: MessageReactionMutationResponseV1Schema, 400: DiscussionReactionErrorResponseV1Schema,
+                403: z.union([DiscussionReactionErrorResponseV1Schema, AccountRouteAuthenticationForbiddenResponseSchema]),
+                409: DiscussionReactionErrorResponseV1Schema },
+        },
+    }, async (request, reply) => {
+        const result = await setDiscussionMessageReaction({
+            ...request.params, actorAccountId: request.userId, request: request.body,
+            authentication: readSessionAccessAuthenticationFromRequest(request),
+        });
+        if (result.ok) return reply.send(result.value);
+        const status = isMessageReactionMutationError(result.error)
+            ? statusForMessageReactionMutationError(result.error) : statusForDiscussionFailure(result.error);
+        return reply.code(status).send({ error: result.error });
     });
 
     discussionsApp.post(DISCUSSION_HTTP_PATHS_V1.messages, {

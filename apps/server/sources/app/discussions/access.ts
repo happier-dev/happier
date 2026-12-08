@@ -117,14 +117,7 @@ async function fenceDiscussionMutationAudienceInTx(tx: Tx, input: DiscussionMuta
     for (const artifactId of artifactIds) {
         await acquireArtifactPublicationLocksInTx(tx, artifactId, audience.accountIds, { intent: 'content' });
     }
-    const provider = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
-    // Grants, lifecycle and append retry/sequence decisions share this parent.
-    // SQLite already reserves its single writer before entering domain work.
-    if (provider === 'postgres') {
-        await tx.$queryRawUnsafe('SELECT "id" FROM "Discussion" WHERE "id" = $1 FOR NO KEY UPDATE', input.discussionId);
-    } else if (provider === 'mysql') {
-        await tx.$queryRawUnsafe('SELECT `id` FROM `Discussion` WHERE `id` = ? FOR UPDATE', input.discussionId);
-    }
+    const provider = await lockDiscussionRowInTx(tx, input.discussionId);
     // An invite can commit while this attempt waits for the parent. Replay
     // before domain admission can discover and lock a new Session after it.
     // SQLite already holds its single-writer lock across the census above.
@@ -141,6 +134,18 @@ async function fenceDiscussionMutationAudienceInTx(tx: Tx, input: DiscussionMuta
             }
         });
     }
+}
+
+/** Grants, lifecycle, and append sequence decisions share the Discussion row. */
+export async function lockDiscussionRowInTx(tx: Tx, discussionId: string): Promise<ReturnType<typeof resolveDbSqlDialect>> {
+    const provider = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
+    // SQLite reserves its single writer before entering domain work.
+    if (provider === 'postgres') {
+        await tx.$queryRawUnsafe('SELECT "id" FROM "Discussion" WHERE "id" = $1 FOR NO KEY UPDATE', discussionId);
+    } else if (provider === 'mysql') {
+        await tx.$queryRawUnsafe('SELECT `id` FROM `Discussion` WHERE `id` = ? FOR UPDATE', discussionId);
+    }
+    return provider;
 }
 
 /** Stabilize lifecycle and key authority before a Discussion mutation takes resource locks. */

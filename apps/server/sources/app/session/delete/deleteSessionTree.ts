@@ -13,6 +13,7 @@ import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracki
 import { resolveSessionGrantedAccountIdsInTx } from '@/app/session/access/sessionRecipients';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
+import { deleteSessionMessageReactionsInTx } from '@/app/expressions/deleteMessageReactions';
 import { publishNativeCredentialPolicyChangesInTx } from '@/app/teams/credentials/nativePolicyChanges';
 import { deleteSessionApprovalConsentsInTx } from '@/app/artifacts/sessionApprovalConsentWriteAdmission';
 
@@ -135,6 +136,7 @@ export async function deleteSessionTranscriptChildren(tx: Tx, sessionId: string)
         select: { id: true, creatorAccountId: true, machineId: true },
     });
 
+    await deleteSessionMessageReactionsInTx(tx, sessionId);
     const deletedMessages = await tx.sessionMessage.deleteMany({
         where: { sessionId: sessionId },
     });

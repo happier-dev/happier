@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 
+// Keep SQL construction real while this test supplies the database boundary.
+vi.mock('@/storage/prisma', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/storage/prisma')>();
+    return { ...actual, getActivePrismaRuntime: () => actual.prismaRuntime };
+});
+
 const transactionHarness = vi.hoisted(() => ({ afterCommit: [] as Array<() => void> }));
 vi.mock('@/storage/inTx', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/storage/inTx')>(),
@@ -49,6 +55,7 @@ describe('deleteSessionTree', () => {
             account,
             accountChange,
             $queryRawUnsafe: queryRawUnsafe,
+            $executeRaw: async () => 0,
             sessionGrant: { findMany: vi.fn(async () => []) },
             
             

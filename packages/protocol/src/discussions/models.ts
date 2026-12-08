@@ -4,6 +4,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+import { ReactionFactV1Schema } from '../expressions/reactionsV1.js';
 
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '../sessions/messages/sessionStoredMessageContent.js';
 import { SessionMessageAccountActorV1Schema } from '../sessions/messages/sessionMessageAccountActorV1.js';
@@ -157,6 +158,7 @@ export const DiscussionMessageV1Schema = lazyZodSchema(() => z.strictObject({
   requesterAccountActor: z.optional(z.nullable(SessionMessageAccountActorV1Schema)),
   producerV1: z.nullable(DiscussionProducerV1Schema),
   content: createStoredReadSchema(StrictSessionStoredMessageContentEnvelopeSchema),
+  reactions: z.optional(z.array(ReactionFactV1Schema)),
   mentionedAccountIds: z.array(DiscussionAccountIdSchema),
   /** Null/absent only for retained messages committed before executable addressing existed. */
   addressingV1: z.optional(z.nullable(DiscussionMessageAddressingV1Schema)),

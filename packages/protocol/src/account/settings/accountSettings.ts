@@ -2184,6 +2184,7 @@ const ACCOUNT_TRANSCRIPT_AND_TOOL_CATALOG_DEFINITIONS = {
     transcriptAnimateToolExpandCollapseFreshOnly: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'transcript presentation'), trackAccountBoolean),
     transcriptAnimateThinkingEnabled: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'transcript presentation'), trackAccountBoolean),
     transcriptHideSuggestedRepliesAfterReply: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'transcript presentation'), trackAccountBoolean),
+    askBeforeLoadingExternalGifs: accountPreference(z.boolean(), false, 'external media consent'),
     transcriptStreamingSmoothingEnabled: withAccountSettingAnalytics(accountPreference(z.boolean(), true, 'transcript presentation'), trackAccountBoolean),
     transcriptStreamingSettleDelayMs: withAccountSettingAnalytics(accountPreference(accountNonNegativeInteger(), 250, 'transcript presentation'), {
         trackCurrentState: true,

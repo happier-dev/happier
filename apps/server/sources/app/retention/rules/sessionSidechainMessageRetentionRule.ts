@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 
 import { readFromSimpleCache, writeToSimpleCache } from '@/storage/cache/simpleCache';
+import { deleteMessageReactionsForMessageIdsInTx } from '@/app/expressions/deleteMessageReactions';
 import { createRecoverableExternalSessionHistoricalImportMessageWhere } from '@/app/session/externalSessionHistoricalImportCommand';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -238,9 +239,11 @@ async function deleteExpiredSidechainBatch(params: {
                 select: { id: true },
             });
             const survivorIds = new Set(survivors.map((row) => row.id));
+            const deletedMessageIds = rows.map((row) => row.id).filter((id) => !survivorIds.has(id));
+            await deleteMessageReactionsForMessageIdsInTx(tx, deletedMessageIds);
             notifySessionTranscriptMutationAfterCommit(tx, {
                 kind: 'remove-messages',
-                messageIds: rows.map((row) => row.id).filter((id) => !survivorIds.has(id)),
+                messageIds: deletedMessageIds,
             });
         }
         return { deleted: result.count, protected: false };

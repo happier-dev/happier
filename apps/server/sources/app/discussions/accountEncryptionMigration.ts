@@ -6,8 +6,10 @@ import { DiscussionMessageContentV1StoredSchema, DiscussionTitleV1StoredSchema, 
 import { DiscussionWrappedTaskKeyV1Schema } from '@happier-dev/protocol/discussions/models';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import type { AccountEncryptionMigrateDiscussionsDirectiveV1, DiscussionAccountEncryptionInventoryV1 } from '@happier-dev/protocol/discussions/accountEncryptionMigration';
+import type { ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { canWriteClassicalRecipientEnvelopeSetInTx, deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { classifyReactionRepresentation, readMessageReactionsForTargetsInTx } from '@/app/expressions/messageReactions';
 import { projectResourceRecipientEnvelope } from '@/app/teams/resourceGrantAccess';
 import { readOwnedTaskMigrationKeysInTx } from '@/app/todos/accountEncryptionMigration';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
@@ -19,14 +21,20 @@ import { discussionConversionAttachmentCustody, discussionConversionAttachmentKe
 import { discussionAttachmentCandidateStorageKey, discussionAttachmentRejectedUploadReuseKey } from './attachmentService';
 import { taskRowIdForDiscussion } from './taskDiscussionIdentity';
 
-function readRows(tx: Tx, accountId: string) {
-    return tx.discussion.findMany({ where: { ownerAccountId: accountId }, orderBy: { id: 'asc' },
+type ReactionChanges = NonNullable<AccountEncryptionMigrateDiscussionsDirectiveV1['items'][number]['messages'][number]['reactions']>;
+
+async function readRows(tx: Tx, accountId: string) {
+    const rows = await tx.discussion.findMany({ where: { ownerAccountId: accountId }, orderBy: { id: 'asc' },
         select: { id: true, encryptionMode: true, dataEncryptionKey: true, titleContent: true, _count: { select: { grants: true } },
             messages: { orderBy: { id: 'asc' }, select: { id: true, content: true,
                 attachments: { orderBy: { blobId: 'asc' }, select: { blobId: true, messageId: true, storageKey: true, encryptionMode: true,
                     storedSizeBytes: true, removedByAccountId: true } } } },
             keyEnvelopes: { orderBy: { recipientAccountId: 'asc' }, select: { recipientAccountId: true,
                 encryptedDataKey: true, recipientContentPublicKeyFingerprint: true } } } });
+    const reactionsByTarget = await readMessageReactionsForTargetsInTx(
+        tx, 'discussion_message', rows.flatMap(row => row.messages.map(message => message.id)), { failOnMalformed: true },
+    );
+    return { rows, reactionsByTarget };
 }
 
 /** Owner-only inventory includes archived resources and every retained message. */
@@ -34,26 +42,34 @@ export async function readDiscussionAccountEncryptionInventoryInTx(tx: Tx, input
     accountId: string; authentication: SessionAccessAuthentication;
 }>): Promise<DiscussionAccountEncryptionInventoryV1> {
     const items: DiscussionAccountEncryptionInventoryV1['items'] = [];
-    const rows = await readRows(tx, input.accountId);
+    const { rows, reactionsByTarget } = await readRows(tx, input.accountId);
     const taskKeys = await readOwnedTaskMigrationKeysInTx(tx, input.accountId, rows.flatMap(row => taskRowIdForDiscussion(row.id) ?? []));
     for (const row of rows) {
+        const mode = row.encryptionMode;
+        if (mode !== 'plain' && mode !== 'e2ee') throw new Error('Discussion content mode unavailable');
         const taskRowId = taskRowIdForDiscussion(row.id);
         const common = { discussionId: row.id, dataEncryptionKey: privacyKit.encodeBase64(new Uint8Array(row.dataEncryptionKey)),
             titleContent: StrictSessionStoredMessageContentEnvelopeSchema.parse(row.titleContent),
-            messages: row.messages.map(message => ({ id: message.id,
-                content: StrictSessionStoredMessageContentEnvelopeSchema.parse(message.content),
-                ...removedAttachmentIds(message.attachments),
-                attachments: message.attachments.filter(row => row.removedByAccountId === null).map(attachment => {
-                    const encryptionMode = attachment.encryptionMode;
-                    if ((encryptionMode !== 'plain' && encryptionMode !== 'e2ee') || encryptionMode !== row.encryptionMode) {
-                        throw new Error('Discussion attachment mode unavailable');
-                    }
-                    return { blobId: attachment.blobId, encryptionMode, storedSizeBytes: Number(attachment.storedSizeBytes) };
-                }) })) };
+            messages: row.messages.map(message => {
+                const reactions = reactionsByTarget.get(message.id);
+                if (reactions?.some(fact => classifyReactionRepresentation(fact, mode) !== null)) {
+                    throw new Error('Stored Discussion reaction unavailable');
+                }
+                return { id: message.id,
+                    content: StrictSessionStoredMessageContentEnvelopeSchema.parse(message.content),
+                    ...(reactions ? { reactions } : {}),
+                    ...removedAttachmentIds(message.attachments),
+                    attachments: message.attachments.filter(row => row.removedByAccountId === null).map(attachment => {
+                        const encryptionMode = attachment.encryptionMode;
+                        if ((encryptionMode !== 'plain' && encryptionMode !== 'e2ee') || encryptionMode !== row.encryptionMode) {
+                            throw new Error('Discussion attachment mode unavailable');
+                        }
+                        return { blobId: attachment.blobId, encryptionMode, storedSizeBytes: Number(attachment.storedSizeBytes) };
+                    }) };
+            }) };
         if (taskRowId !== null) {
             const taskKey = taskKeys.get(taskRowId);
-            const mode = row.encryptionMode;
-            if (!taskKey || row._count.grants || row.keyEnvelopes.length || (mode !== 'plain' && mode !== 'e2ee')
+            if (!taskKey || row._count.grants || row.keyEnvelopes.length
                 || !keyMatchesMode(common.dataEncryptionKey, mode, true, 'stored')) throw new Error('Discussion Task key unavailable');
             items.push({ ...common, taskKey });
         } else {
@@ -88,13 +104,43 @@ function keyMatchesMode(key: string, mode: 'plain' | 'e2ee', taskOwned: boolean,
     catch { return false; }
 }
 
+function reactionKey(fact: ReactionFactV1): string {
+    return JSON.stringify([fact.actorId, fact.equalityToken]);
+}
+
+function reactionCensusMatches(facts: readonly ReactionFactV1[], changes: ReactionChanges, side: 'expected' | 'replacement'): boolean {
+    if (facts.length !== changes.length) return false;
+    const byKey = new Map(facts.map(fact => [reactionKey(fact), fact]));
+    return changes.every(change => {
+        const fact = change[side];
+        const key = reactionKey(fact);
+        return isDeepStrictEqual(byKey.get(key), fact) && byKey.delete(key);
+    });
+}
+
+function reactionConversionMatches(facts: readonly ReactionFactV1[], changes: ReactionChanges, fromMode: 'plain' | 'e2ee', toMode: 'plain' | 'e2ee'): boolean {
+    if (!reactionCensusMatches(facts, changes, 'expected')) return false;
+    // Tokens change with the representation. Disjoint keys also let each row be replaced in place.
+    const occupiedKeys = new Set(facts.map(reactionKey));
+    return changes.every(({ expected, replacement }) => {
+        const key = reactionKey(replacement);
+        if (replacement.targetKind !== expected.targetKind || replacement.targetId !== expected.targetId
+            || replacement.actorId !== expected.actorId || occupiedKeys.has(key)
+            || classifyReactionRepresentation(expected, fromMode) !== null || classifyReactionRepresentation(replacement, toMode) !== null) {
+            return false;
+        }
+        occupiedKeys.add(key);
+        return true;
+    });
+}
+
 /** Read-only exact post-state matching; a replay cannot rewrite or republish. */
 export async function matchDiscussionAccountEncryptionMigrationPostStateInTx(tx: Tx, input: Readonly<{
     accountId: string; toMode: 'plain' | 'e2ee'; directive?: AccountEncryptionMigrateDiscussionsDirectiveV1;
     preparedAttachments?: PreparedDiscussionAttachmentConversions;
     managedTasks?: ReadonlySet<string>;
 }>): Promise<{ status: 'matched' | 'mismatch' }> {
-    const rows = await readRows(tx, input.accountId);
+    const { rows, reactionsByTarget } = await readRows(tx, input.accountId);
     const items = new Map(input.directive?.items.map(item => [item.discussionId, item]));
     if (items.size !== (input.directive?.items.length ?? 0) || items.size !== rows.length) return { status: 'mismatch' };
     for (const row of rows) {
@@ -106,7 +152,11 @@ export async function matchDiscussionAccountEncryptionMigrationPostStateInTx(tx:
             || item.recipientKeyEnvelopes.length !== 0 || !keyMatchesMode(item.dataEncryptionKey, input.toMode, true, 'stored'))) return { status: 'mismatch' };
         const messages = new Map(item.messages.map(message => [message.id, message]));
         if (messages.size !== item.messages.length || messages.size !== row.messages.length
-            || row.messages.some(message => !isDeepStrictEqual(message.content, messages.get(message.id)?.content))) return { status: 'mismatch' };
+            || row.messages.some(message => {
+                const replacement = messages.get(message.id);
+                return !replacement || !isDeepStrictEqual(message.content, replacement.content)
+                    || !reactionCensusMatches(reactionsByTarget.get(message.id) ?? [], replacement.reactions ?? [], 'replacement');
+            })) return { status: 'mismatch' };
         for (const message of row.messages) {
             const attachments = messages.get(message.id)?.attachments ?? [];
             const currentByBlobId = new Map(message.attachments.filter(row => row.removedByAccountId === null).map(row => [row.blobId, row]));
@@ -136,7 +186,7 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
     preparedAttachments?: PreparedDiscussionAttachmentConversions;
     managedTasks?: ReadonlySet<string>;
 }>): Promise<{ status: 'applied' | 'migration_incomplete' }> {
-    const rows = await readRows(tx, input.accountId);
+    const { rows, reactionsByTarget } = await readRows(tx, input.accountId);
     const items = new Map(input.directive?.items.map(item => [item.discussionId, item]));
     if (items.size !== (input.directive?.items.length ?? 0) || items.size !== rows.length) return { status: 'migration_incomplete' };
     const audiences = new Map<string, readonly string[]>();
@@ -157,7 +207,8 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
             || row.messages.some(message => {
                 const replacement = messages.get(message.id);
                 return !replacement || !isDeepStrictEqual(message.content, replacement.expectedContent)
-                    || !matchesMode(message.content, input.fromMode) || !matchesMode(replacement.content, input.toMode);
+                    || !matchesMode(message.content, input.fromMode) || !matchesMode(replacement.content, input.toMode)
+                    || !reactionConversionMatches(reactionsByTarget.get(message.id) ?? [], replacement.reactions ?? [], input.fromMode, input.toMode);
             })) return { status: 'migration_incomplete' };
         for (const message of row.messages) {
             const replacement = messages.get(message.id)!;
@@ -224,7 +275,15 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
         const item = items.get(row.id)!;
         await tx.discussion.update({ where: { id: row.id }, data: { encryptionMode: input.toMode,
             dataEncryptionKey: privacyKit.decodeBase64(item.dataEncryptionKey), titleContent: item.titleContent } });
-        for (const message of item.messages) await tx.discussionMessage.update({ where: { id: message.id }, data: { content: message.content } });
+        for (const message of item.messages) {
+            await tx.discussionMessage.update({ where: { id: message.id }, data: { content: message.content } });
+            for (const { expected, replacement } of message.reactions ?? []) {
+                const { targetKind, targetId, actorId, equalityToken } = expected;
+                const migrated = await tx.messageReaction.updateMany({ where: { targetKind, targetId, actorId, equalityToken },
+                    data: { equalityToken: replacement.equalityToken, encryptedPayload: replacement.encryptedPayload } });
+                if (migrated.count !== 1) return { status: 'migration_incomplete' };
+            }
+        }
         for (const message of item.messages) for (const attachment of message.attachments ?? []) {
             const prepared = input.preparedAttachments!.get(discussionConversionAttachmentKey(message.id, attachment.blobId))!;
             await tx.uploadedFile.upsert({ where: { accountId_path: { accountId: input.accountId, path: prepared.source.storageKey } },

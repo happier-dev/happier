@@ -178,6 +178,11 @@ describe('Task Discussion first comment', () => {
             value: { discussions: [{ id: discussionId }], nextCursor: null } });
         expect(await db.discussion.count({ where: { id: discussionId } })).toBe(1);
         expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(1);
+        const reactionTargetId = created.value.firstMessage.id;
+        await db.messageReaction.create({ data: {
+            targetKind: 'discussion_message', targetId: reactionTargetId, actorId: member.id, equalityToken: 'A'.repeat(43),
+            encryptedPayload: { t: 'plain', v: { kind: 'unicode', emoji: '👍' } },
+        } });
 
         expect(await deleteTaskResource({ ownerAccountId: owner.id, taskId, actorAccountId: owner.id, authentication })).toEqual({
             ok: true, value: { deleted: true },
@@ -200,6 +205,7 @@ describe('Task Discussion first comment', () => {
 
         expect(await db.discussion.count({ where: { id: discussionId } })).toBe(0);
         expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(0);
+        expect(await db.messageReaction.count({ where: { targetKind: 'discussion_message', targetId: reactionTargetId } })).toBe(0);
         expect(await db.discussionReadState.count({ where: { discussionId } })).toBe(0);
         expect(await db.discussionGrant.count({ where: { discussionId } })).toBe(0);
         expect(await db.discussionKeyEnvelope.count({ where: { discussionId } })).toBe(0);

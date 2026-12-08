@@ -220,6 +220,7 @@ model Account {
     SessionPendingMessage  SessionPendingMessage[]
     /// Receipt-derived historical authorship, never an access or membership fact.
     authoredSessionMessages SessionMessage[]          @relation("AuthoredSessionMessages")
+    messageReactions MessageReaction[]
     SessionSystemRecord    SessionSystemRecord[]
     SessionSubagentCustody SessionSubagentCustody[]
     SessionSubagentCustodyReceipt SessionSubagentCustodyReceipt[]
@@ -2733,6 +2734,21 @@ model SessionFollowEdge {
     @@index([sourceExecutionRunSessionId, sourceExecutionRunId], map: "SessionFollowEdge_executionRunSource_idx")
     @@index([sourceExecutionRunMachineId, sourceExecutionRunId], map: "SessionFollowEdge_executionRunMachineSource_idx")
     @@index([sourceWorkflowRunId])
+}
+
+/// One reaction from an authenticated Account on an exact message.
+model MessageReaction {
+    targetKind       String
+    targetId         String
+    actorId          String
+    equalityToken    String
+    encryptedPayload Json
+    /// The queued input identity for the current add or replacement occurrence, when it can wake an Agent.
+    wakeLocalId      String?
+    actor            Account @relation(fields: [actorId], references: [id], onDelete: Cascade)
+
+    @@id([targetKind, targetId, actorId, equalityToken])
+    @@index([actorId, targetKind, targetId], map: "MessageReaction_actor_target_idx")
 }
 
 model SessionMessage {

@@ -507,6 +507,7 @@ describe("external Session historical import create-race settlement", () => {
             sessionMessage: {
                 deleteMany: vi.fn().mockResolvedValueOnce({ count: 1 }),
             },
+            messageReaction: { deleteMany: async () => ({ count: 0 }) },
             sessionSystemRecord: {
                 findFirst: vi.fn().mockResolvedValue(storedJob),
                 update: vi.fn(),

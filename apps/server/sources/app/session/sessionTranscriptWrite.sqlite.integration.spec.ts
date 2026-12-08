@@ -3203,6 +3203,14 @@ describe("canonical transcript sequence writer on SQLite", () => {
                     UsageAnalyticsQueryRequestSchema.parse({}),
                     [session.id],
                 )).resolves.toEqual({ messageCount: 3 });
+                const targets = await db.sessionMessage.findMany({
+                    where: { sessionId: session.id, seq: { in: [1, 2, 3] } },
+                    select: { id: true, seq: true },
+                });
+                await db.messageReaction.createMany({ data: targets.map(message => ({
+                    targetKind: 'session_message', targetId: message.id, actorId: account.id, equalityToken: 'A'.repeat(43),
+                    encryptedPayload: { t: 'plain', v: { kind: 'unicode', emoji: '👍' } },
+                })) });
 
                 await expect(executeExternalSessionHistoricalImportCommand({
                     actorUserId: account.id,
@@ -3215,6 +3223,10 @@ describe("canonical transcript sequence writer on SQLite", () => {
                     revision: 1,
                 });
 
+                await expect(db.messageReaction.findMany({
+                    where: { actorId: account.id, targetId: { in: targets.map(message => message.id) } },
+                    select: { targetId: true },
+                })).resolves.toEqual([{ targetId: targets.find(message => message.seq === 2)!.id }]);
                 await expect(readMessages()).resolves.toEqual([]);
                 expect((await readTailByLocalId()).statusCode).toBe(404);
                 await expect(loadUsageMessageStatsForQuery(

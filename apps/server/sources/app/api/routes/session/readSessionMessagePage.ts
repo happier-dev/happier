@@ -22,6 +22,7 @@ import { PRESENT_USER_REQUIRED_ERROR } from "@/app/api/utils/apiTokenRouteAdmiss
 import { type SessionMessagePageResponse, type SessionListPreviewQuery, isAdmittedSessionListPreviewRequest, readExternalShareableSequence, projectExternalShareableReferencedUserRow, resolveRequestedMessageRoles, buildRequestedMessageRoleWhere, SESSION_MESSAGE_PAGE_ROW_SELECT, findAvailableSessionToolOutputs, projectSessionMessagePage, SESSION_MESSAGE_PAGE_DEFAULT_LIMIT, POSTGRES_SESSION_MESSAGE_PAGE_COLUMNS_SQL, getPostgresSessionMessageRawReader, normalizePostgresSessionMessageRawRow, collectAvailableSessionToolOutputsFromProjection, type PostgresSessionMessagePageRawRow } from './sessionMessagePageProjection';
 import { decodeSessionMessageToolOutput } from '@/storage/sessionMessageToolOutput';
 import { readSessionMessagePageActivity } from './readSessionMessagePageActivity';
+import { readMessageReactionsForTargetsInTx } from '@/app/expressions/messageReactions';
 const POSTGRES_MESSAGE_PUBLICATION_CEILING_CLAUSE = `(
     sa."currentStorageState" = 'hosted'
     OR (
@@ -353,6 +354,8 @@ ORDER BY pr."__rn" ASC NULLS LAST`;
                         authorAccountId: v.authorAccountId,
                     })));
                 }
+                const reactionFactsByTarget = sessionListPreviewProjection || resultMessages.length === 0
+                    ? undefined : await readMessageReactionsForTargetsInTx(db, 'session_message', resultMessages.map(message => message.id));
                 return projectSessionMessagePage({
                     sessionId,
                     resultMessages,
@@ -365,6 +368,7 @@ ORDER BY pr."__rn" ASC NULLS LAST`;
                     pendingOwnsTranscriptLocalIds: undefined,
                     availableToolOutputIds,
                     exactToolOutput: undefined,
+                    reactionFactsByTarget,
                     sessionListPreviewProjection,
                     externalShareableProjection: false,
                     turnProjection: false,
@@ -658,6 +662,8 @@ ORDER BY pr."__rn" ASC NULLS LAST`;
         return {
             messages,
             hasMore,
+            reactionFactsByTarget: externalShareableProjection || sessionListPreviewProjection
+                ? undefined : await readMessageReactionsForTargetsInTx(tx, 'session_message', messages.map(message => message.id)),
             exactToolOutput: exactOutput?.toolOutputBytes && exactRow ? {
                 id: exactRow.id,
                 part: decodeSessionMessageToolOutput(exactOutput.toolOutputBytes, exactRow.content.t),
@@ -683,7 +689,7 @@ ORDER BY pr."__rn" ASC NULLS LAST`;
         };
     };
     const { messages: resultMessages, hasMore, publicationBlocked, externalShareableSnapshot, accessDecision,
-        turnProjectionNextBeforeSeq, pageAccountActors, activity, pendingOwnsTranscriptLocalIds, availableToolOutputIds, exactToolOutput,
+        turnProjectionNextBeforeSeq, pageAccountActors, activity, pendingOwnsTranscriptLocalIds, availableToolOutputIds, exactToolOutput, reactionFactsByTarget,
     } = await captureReadSnapshot(readPageInTx);
     if (accessDecision.status === "authentication_required") {
         return { status: 403, body: { error: "team_authentication_required" } };
@@ -695,5 +701,5 @@ ORDER BY pr."__rn" ASC NULLS LAST`;
         return { status: 404, body: { error: 'Session not found' } };
     }
     return projectSessionMessagePage({ sessionId, resultMessages, hasMore, publicationBlocked, externalShareableSnapshot,
-        turnProjectionNextBeforeSeq, pageAccountActors, activity, pendingOwnsTranscriptLocalIds, availableToolOutputIds, exactToolOutput, sessionListPreviewProjection, externalShareableProjection, turnProjection, afterSeq });
+        turnProjectionNextBeforeSeq, pageAccountActors, activity, pendingOwnsTranscriptLocalIds, availableToolOutputIds, exactToolOutput, reactionFactsByTarget, sessionListPreviewProjection, externalShareableProjection, turnProjection, afterSeq });
 }

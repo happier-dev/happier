@@ -1,0 +1,208 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { randomBytes } from 'node:crypto';
+import { DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1 } from '@happier-dev/protocol/discussions/api';
+import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
+import type { MessageReactionV1, ReactionTargetKindV1 } from '@happier-dev/protocol/expressions/reactionsV1';
+import { buildSessionReactionWakeMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
+
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
+import { createDiscussion } from '@/app/discussions/mutations';
+import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { db } from '@/storage/db';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
+import { encodeBase64, encrypt } from '../../../../../../cli/src/api/encryption';
+import { registerSessionMessageRoutes } from './registerSessionMessageRoutes';
+
+const authentication = createPresentUserSessionAccessAuthentication();
+const thumbsUp = { kind: 'unicode', emoji: '👍' } as const;
+const thumbsDown = { kind: 'unicode', emoji: '👎' } as const;
+const celebrate = { kind: 'unicode', emoji: '🎉' } as const;
+const seal = (key: Uint8Array, value: unknown) => ({ t: 'encrypted' as const, c: encodeBase64(encrypt(key, 'dataKey', value)) });
+function addReaction(targetKind: ReactionTargetKindV1, targetId: string, actorId: string, reaction: MessageReactionV1, key: Uint8Array | null = null) {
+    return {
+        operation: 'add' as const,
+        equalityToken: deriveMessageReactionEqualityTokenV1({ targetKind, targetId, actorId }, reaction, key),
+        encryptedPayload: key ? seal(key, reaction) : { t: 'plain' as const, v: reaction },
+    };
+}
+
+const accountHeaders = (accountId: string) => ({ 'x-test-user-id': accountId });
+
+describe('Message reactions through Discussion and Session HTTP owners', () => {
+    let harness: LightSqliteHarness;
+
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: 'happier-message-reactions-',
+            env: {
+                HAPPIER_FEATURE_SESSIONS__ENABLED: '1',
+                HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED: '1',
+                HAPPIER_FEATURE_SESSIONS_REACTIONS__ENABLED: '1',
+            },
+        });
+    }, 120_000);
+
+    afterAll(async () => { await harness?.close(); });
+
+    it('projects idempotent Discussion facts attributed to the authenticated actor', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
+        const reactor = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
+        await makeShareEligibleForTest(owner.id, [reactor.id, outsider.id]);
+        const created = await createDiscussion({ authentication, actorAccountId: owner.id, request: {
+            creationLocalId: crypto.randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Reactions' } },
+            participants: [{ kind: 'account', accountId: reactor.id }],
+            firstMessage: { localId: crypto.randomUUID(), content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Review' }] } },
+                mentionedAccountIds: [] },
+        } });
+        if (!created.ok || !created.value.firstMessage) throw new Error('Expected the committed Discussion fixture');
+        const { discussion, firstMessage } = created.value;
+        const messagesUrl = `/v1/discussions/${discussion.id}/messages`;
+        const reactionUrl = `${messagesUrl}/${firstMessage.id}/reactions`;
+        await withAuthenticatedTestApp(registerDiscussionRoutes, async app => {
+            const page = (accountId: string, includeReactions = true) => app.inject({
+                url: messagesUrl,
+                headers: { ...accountHeaders(accountId), ...(includeReactions ? { accept: DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1 } : {}) },
+            });
+            const add = addReaction('discussion_message', firstMessage.id, reactor.id, thumbsUp);
+            const { equalityToken } = add;
+            const react = (accountId: string, payload: Record<string, unknown> = add) => app.inject({
+                method: 'PUT', url: reactionUrl, headers: accountHeaders(accountId), payload,
+            });
+            const baseline = await page(reactor.id);
+            expect(baseline.statusCode, baseline.body).toBe(200);
+            expect(baseline.json().messages.map((message: { id: string }) => message.id)).toEqual([firstMessage.id]);
+
+            const response = await react(reactor.id);
+            expect(response.statusCode, response.body).toBe(200);
+            const fact = { targetKind: 'discussion_message', targetId: firstMessage.id, actorId: reactor.id,
+                equalityToken, encryptedPayload: add.encryptedPayload };
+            expect(response.json()).toStrictEqual({ facts: [fact] });
+            const changes = () => db.accountChange.findMany({ where: { entityId: discussion.id }, orderBy: { accountId: 'asc' } });
+            const afterFirst = await changes();
+            expect(afterFirst.find(change => change.accountId === owner.id)?.hint).toMatchObject({ messageChanges: { latestSeq: firstMessage.seq } });
+            expect((await react(reactor.id)).json()).toStrictEqual({ facts: [fact] });
+            expect(await changes()).toStrictEqual(afterFirst);
+            expect((await react(reactor.id, { ...add, actorId: owner.id })).statusCode).toBe(400);
+            expect((await react(outsider.id)).statusCode).toBe(404);
+            expect((await page(owner.id)).json().messages[0].reactions).toStrictEqual([fact]);
+            expect((await page(owner.id, false)).json().messages[0]).not.toHaveProperty('reactions');
+            expect((await react(reactor.id, { operation: 'remove', equalityToken })).json()).toStrictEqual({ facts: [] });
+            expect((await react(reactor.id, { operation: 'remove', equalityToken })).json()).toStrictEqual({ facts: [] });
+            expect((await page(owner.id)).json().messages[0].reactions ?? []).toStrictEqual([]);
+        });
+    });
+
+    it('admits a read-only Session collaborator and never publishes reactions above the transcript ceiling', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
+        const reactor = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
+        await makeShareEligibleForTest(owner.id, [reactor.id, outsider.id]);
+        const session = await db.session.create({ data: {
+            accountId: owner.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain', seq: 2,
+            currentStorageState: 'snapshot_complete', acceptedThroughServerSeq: 2,
+            materializationPublicationId: 'published-reaction-target', materializedThroughSourceAt: BigInt(Date.now()),
+            publishedThroughServerSeq: 1,
+        } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, createdByAccountId: owner.id,
+            accountId: reactor.id, accessLevel: 'view' } });
+        const [visible, hidden] = await Promise.all([1, 2].map(seq => db.sessionMessage.create({ data: {
+            sessionId: session.id, seq, messageRole: 'agent', content: { t: 'plain', v: { text: `message ${seq}` } },
+        } })));
+        const messagesUrl = `/v1/sessions/${session.id}/messages`;
+        await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
+            const page = (accountId: string) => app.inject({ url: messagesUrl, headers: accountHeaders(accountId) });
+            const react = (accountId: string, messageId: string) => app.inject({
+                method: 'PUT', url: `${messagesUrl}/${messageId}/reactions`, headers: accountHeaders(accountId),
+                payload: addReaction('session_message', messageId, accountId, thumbsUp),
+            });
+            const baseline = await page(reactor.id);
+            expect(baseline.statusCode, baseline.body).toBe(200);
+            expect(baseline.json().messages.map((message: { id: string }) => message.id)).toStrictEqual([visible!.id]);
+
+            const result = await react(reactor.id, visible!.id);
+            expect(result.statusCode, result.body).toBe(200);
+            const add = addReaction('session_message', visible!.id, reactor.id, thumbsUp);
+            expect(result.json()).toStrictEqual({ facts: [{ actorId: reactor.id, targetKind: 'session_message',
+                targetId: visible!.id, equalityToken: add.equalityToken, encryptedPayload: add.encryptedPayload }], wakeStatus: 'fact_only' });
+            const change = () => db.accountChange.findFirst({ where: { accountId: reactor.id, kind: 'session', entityId: session.id } });
+            const afterFirst = await change();
+            expect(afterFirst?.hint).toMatchObject({ updatedMessageId: visible!.id, updatedMessageSeq: 1 });
+            expect((await react(reactor.id, visible!.id)).json()).toStrictEqual(result.json());
+            expect((await react(reactor.id, hidden!.id)).statusCode).toBe(404);
+            expect((await react(outsider.id, visible!.id)).statusCode).toBe(404);
+            expect(await change()).toStrictEqual(afterFirst);
+            expect((await page(reactor.id)).json().messages).toMatchObject([{ id: visible!.id, reactions: result.json().facts }]);
+            expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(0);
+        });
+    });
+
+    it('keeps keyed encrypted facts target-local and joins each submit-authorized occurrence to an opaque wake', async () => {
+        const owner = await db.account.create({ data: createSignedAccountContentBinding(), select: { id: true } });
+        const setup = async () => {
+            const key = new Uint8Array(randomBytes(32));
+            const session = await db.session.create({ data: {
+                accountId: owner.id, tag: crypto.randomUUID(), metadata: 'ciphertext', encryptionMode: 'e2ee', seq: 1,
+            } });
+            const message = await db.sessionMessage.create({ data: {
+                sessionId: session.id, seq: 1, messageRole: 'agent', content: seal(key, { text: 'Continue?' }),
+            } });
+            return { key, session, message };
+        };
+        const first = await setup();
+        const next = await setup();
+        const requestFor = (target: typeof first, reaction: MessageReactionV1) =>
+            addReaction('session_message', target.message.id, owner.id, reaction, target.key);
+        const enqueue = (target: typeof first, reaction: typeof thumbsUp | typeof thumbsDown | typeof celebrate, changedFrom?: string) =>
+            seal(target.key, buildSessionReactionWakeMessageV1({ emoji: reaction.emoji, quote: 'Continue?', changedFrom }));
+        await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
+            const path = (target: typeof first) => `/v1/sessions/${target.session.id}/messages`;
+            const react = (target: typeof first, payload: Record<string, unknown>) => app.inject({
+                method: 'PUT', url: `${path(target)}/${target.message.id}/reactions`, headers: accountHeaders(owner.id), payload,
+            });
+            const firstAdd = requestFor(first, thumbsUp);
+            const nextAdd = requestFor(next, thumbsUp);
+            expect(firstAdd.equalityToken).not.toEqual(nextAdd.equalityToken);
+            expect(firstAdd.equalityToken).not.toEqual(addReaction('session_message', first.message.id, owner.id, thumbsUp).equalityToken);
+            expect((await react(first, addReaction('session_message', first.message.id, owner.id, thumbsUp))).statusCode).toBe(409);
+            expect((await react(first, firstAdd)).statusCode).toBe(400);
+
+            const firstWake = enqueue(first, thumbsUp);
+            const initial = await react(first, { ...firstAdd, wake: firstWake });
+            expect(initial.statusCode, initial.body).toBe(200);
+            expect(initial.json().wakeStatus).toBe('queued');
+            const stored = () => db.sessionPendingMessage.findMany({ where: { sessionId: first.session.id, status: 'queued' } });
+            const firstQueued = await stored();
+            expect(firstQueued).toHaveLength(1);
+            expect(firstQueued[0]).toMatchObject({ content: firstWake, authorAccountId: owner.id });
+            expect((await react(first, { ...firstAdd, wake: enqueue(first, thumbsUp) })).json()).toStrictEqual(initial.json());
+            expect(await stored()).toStrictEqual(firstQueued);
+
+            expect((await react(next, { ...nextAdd, wake: enqueue(next, thumbsUp) })).statusCode).toBe(200);
+            const additive = requestFor(first, celebrate);
+            expect((await react(first, { ...additive, wake: enqueue(first, celebrate) })).json().facts).toHaveLength(2);
+            const replacement = requestFor(first, thumbsDown);
+            const changedFrom = enqueue(first, thumbsDown, thumbsUp.emoji);
+            const changed = await react(first, { ...replacement, replacesEqualityToken: firstAdd.equalityToken, wake: changedFrom });
+            expect(changed.statusCode, changed.body).toBe(200);
+            expect(new Set(changed.json().facts.map((fact: { equalityToken: string }) => fact.equalityToken)))
+                .toStrictEqual(new Set([additive.equalityToken, replacement.equalityToken]));
+            const queued = await stored();
+            expect(queued).toHaveLength(2);
+            expect(queued.map(row => row.localId)).not.toContain(firstQueued[0]!.localId);
+            expect(queued).toContainEqual(expect.objectContaining({ authorAccountId: owner.id, content: changedFrom }));
+
+            const exact = await app.inject({ url: `${path(first)}?messageId=${first.message.id}`, headers: accountHeaders(owner.id) });
+            expect(exact.statusCode, exact.body).toBe(200);
+            expect(exact.json().messages[0].reactions).toEqual(expect.arrayContaining(changed.json().facts));
+            expect(exact.body).not.toContain(thumbsDown.emoji);
+            expect(await db.messageReaction.findMany({ where: { targetId: next.message.id }, select: { equalityToken: true, encryptedPayload: true } }))
+                .toStrictEqual([{ equalityToken: nextAdd.equalityToken, encryptedPayload: nextAdd.encryptedPayload }]);
+            expect((await react(first, { operation: 'remove', equalityToken: replacement.equalityToken })).json().wakeStatus).toBe('removed');
+            expect(await stored()).toHaveLength(1);
+        });
+    });
+});

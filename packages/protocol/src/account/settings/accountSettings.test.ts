@@ -76,6 +76,11 @@ it('links agent nicknames by default and preserves an explicit opt-out', () => {
   expect(accountSettingsParse({ transcriptLinkAgentNames: false })).toHaveProperty('transcriptLinkAgentNames', false);
 });
 
+it('preserves the Account choice to ask before loading external GIFs', () => {
+  expect(accountSettingsParse({}).askBeforeLoadingExternalGifs).toBe(false);
+  expect(accountSettingsParse({ askBeforeLoadingExternalGifs: true }).askBeforeLoadingExternalGifs).toBe(true);
+});
+
 it('enables side question transcript access by default and preserves an explicit opt-out', () => {
   expect(accountSettingsParse({}).sideQuestionTranscriptAccess).toBe(true);
   expect(accountSettingsParse({ sideQuestionTranscriptAccess: false }).sideQuestionTranscriptAccess).toBe(false);

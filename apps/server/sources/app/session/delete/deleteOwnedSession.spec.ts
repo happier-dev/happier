@@ -9,6 +9,12 @@ import { inTxPostgresControlStatementMock } from '@/app/api/testkit/dbMocks';
 
 import { deleteOwnedSession } from './deleteOwnedSession';
 
+// Keep SQL construction real while this test supplies the database boundary.
+vi.mock('@/storage/prisma', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/storage/prisma')>();
+    return { ...actual, getActivePrismaRuntime: () => actual.prismaRuntime };
+});
+
 const emitUpdate = vi.hoisted(() => vi.fn());
 // Socket emission is the transport boundary; deletion and change projection stay real.
 vi.mock('@/app/events/eventRouter', async () => {
@@ -57,6 +63,7 @@ function createTx() {
     return {
             machine: { findUnique: findMachine },
             ...inTxPostgresControlStatementMock,
+            $executeRaw: async () => 0,
             // Prisma's SQLite metadata fence is a no-op row write at the database boundary.
             $executeRawUnsafe: async (query: string, ...values: unknown[]) => {
                 if (query === 'UPDATE "Account" SET "settingsVersion" = "settingsVersion" WHERE "id" = ?') return 1;

@@ -63,6 +63,16 @@ it('stores a saved Workflow binding as an exact recipe reference through command
   }
 });
 
+it('lets Settings Actions enable and clear external GIF consent', () => {
+  const declaration = readBuiltInSettingDeclarationV1('transcript.askBeforeLoadingExternalGifs');
+  if (!declaration) throw new Error('External GIF consent preference is not declared');
+  const settings = accountSettingsParse({});
+  expect(readBuiltInAccountSettingValueV1(declaration, settings)).toBe(false);
+  const changes = buildBuiltInAccountSettingMutationV1(declaration, settings, true);
+  expect(readBuiltInAccountSettingValueV1(declaration, accountSettingsParse({ ...settings, ...changes }))).toBe(true);
+  expect(resolveBuiltInAccountSettingResetValueV1(declaration)).toEqual({ success: true, value: false });
+});
+
 it('exposes deletion reminder lead time to the existing Settings Actions with one shared default', () => {
   const declaration = readBuiltInSettingDeclarationV1('machines.defaults.deletionReminderLeadTime');
   expect(declaration).toMatchObject({ storage: {

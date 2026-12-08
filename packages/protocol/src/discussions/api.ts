@@ -10,7 +10,7 @@ import { SessionMessageDiscussionReplyReturnV1Schema } from '../sessions/message
 import { WorkflowDiscussionOriginV1Schema } from '../workflows/workflowDestinationsV1.js';
 import { DiscussionAttachmentBindingsV1Schema, DiscussionAttachmentSourcesV1Schema } from './attachments.js';
 import { readDiscussionAttachmentReferencesV1 } from './content.js';
-import { DiscussionErrorCodeV1Schema } from './errors.js';
+import { DiscussionErrorCodeV1Schema, MESSAGE_REACTION_MUTATION_ERROR_CODES_V1 } from './errors.js';
 import { TaskResourcePromotionV1Schema } from '../todos/taskResourceV1.js';
 export { DISCUSSION_ERROR_CODES_V1, DiscussionErrorCodeV1Schema } from './errors.js';
 export type { DiscussionErrorCodeV1 } from './errors.js';
@@ -71,6 +71,12 @@ export const DiscussionErrorResponseV1Schema = lazyZodSchema(() => z.strictObjec
   ]),
 }));
 export type DiscussionErrorResponseV1 = z.infer<typeof DiscussionErrorResponseV1Schema>;
+
+export const DiscussionReactionErrorResponseV1Schema = lazyZodSchema(() => z.union([
+  DiscussionErrorResponseV1Schema,
+  z.strictObject({ error: z.enum(MESSAGE_REACTION_MUTATION_ERROR_CODES_V1) }),
+  z.strictObject({ error: z.literal('present_user_required') }),
+]));
 
 /**
  * One path owner shared by the Action catalog, explicit server routes, and
@@ -147,6 +153,7 @@ export type DiscussionAttentionQueryV1 = z.infer<typeof DiscussionAttentionQuery
 export type DiscussionAttentionResponseV1 = z.infer<typeof DiscussionAttentionResponseV1Schema>;
 
 export const DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1 = 'application/json;happier-discussion-projection=exact-message-key-context';
+export const DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1 = 'application/json;happier-discussion-projection=message-reactions';
 
 const DiscussionMessageKeyContextV1Schema = lazyZodSchema(() => z.strictObject({
   encryptionMode: DiscussionSummaryV1Schema.shape.encryptionMode,

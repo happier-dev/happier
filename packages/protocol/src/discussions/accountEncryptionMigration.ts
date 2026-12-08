@@ -5,9 +5,11 @@ import { ResourceRecipientKeyEnvelopesV1Schema } from '../teams/resourceGrantAcc
 import { DiscussionAccessRecipientCensusResponseV1Schema } from './access.js';
 import { DiscussionIdSchema } from './content.js';
 import { BinaryBlobAccountEncryptionStageV1Schema } from '../storage/binaryBlobV1.js';
+import { ReactionFactV1Schema } from '../expressions/reactionsV1.js';
 
 const Content = StrictSessionStoredMessageContentEnvelopeSchema;
 const Message = lazyZodSchema(() => z.strictObject({ id: z.string().check(z.minLength(1)), content: Content,
+  reactions: z.optional(z.array(ReactionFactV1Schema)),
   attachments: z.optional(z.array(z.strictObject({ blobId: z.string().check(z.uuid()), encryptionMode: z.enum(['plain', 'e2ee']),
     storedSizeBytes: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)) }))),
   removedAttachmentBlobIds: z.optional(z.array(z.string().check(z.uuid()))),
@@ -35,6 +37,7 @@ export const AccountEncryptionMigrateDiscussionsDirectiveV1Schema = lazyZodSchem
     expectedTitleContent: Content,
     titleContent: Content,
     messages: z.array(z.strictObject({ id: z.string().check(z.minLength(1)), expectedContent: Content, content: Content,
+      reactions: z.optional(z.array(z.strictObject({ expected: ReactionFactV1Schema, replacement: ReactionFactV1Schema }))),
       attachments: z.optional(z.array(z.strictObject({ blobId: z.string().check(z.uuid()),
         expectedContentSha256: z.string().check(z.regex(/^[a-f0-9]{64}$/)), content: BinaryBlobAccountEncryptionStageV1Schema }))),
     })),

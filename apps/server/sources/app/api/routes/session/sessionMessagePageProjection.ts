@@ -3,6 +3,8 @@ import { SessionMessagePageActivityV1Schema, type SessionMessagePageActivityV1 }
 import type { Prisma } from "@prisma/client";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod/mini";
+import { ReactionFactV1Schema, type ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
+import { projectMessageReactions } from '@/app/expressions/messageReactions';
 import { SessionTranscriptSurfaceItemReferenceInputV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { catchupFollowupReturnedCounter } from "@/app/monitoring/metrics/index";
 import { SessionMessageDeliveryResolutionV1Schema, readStoredSessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
@@ -88,6 +90,7 @@ export const SessionTranscriptMessagePageResponseSchema = z.strictObject({
         id: z.string(),
         seq: z.number().check(z.int(), z.minimum(0)),
         content: SessionStoredMessageContentSchema,
+        reactions: z.optional(z.array(ReactionFactV1Schema)),
         toolOutputAvailability: z.optional(SessionMessageToolOutputAvailabilitySchema),
         toolOutputPart: z.optional(StrictSessionStoredMessageContentEnvelopeSchema),
         localId: z.nullable(z.string()),
@@ -432,6 +435,7 @@ export function projectSessionMessagePage(input: Readonly<{
     activity?: SessionMessagePageActivityV1;
     availableToolOutputIds?: ReadonlySet<string>;
     exactToolOutput?: Readonly<{ id: string; part: StrictSessionStoredMessageContentEnvelope }>;
+    reactionFactsByTarget?: ReadonlyMap<string, readonly ReactionFactV1[]>;
     pendingOwnsTranscriptLocalIds?: ReadonlySet<string>;
     turnProjectionNextBeforeSeq: number | null;
     pageAccountActors: readonly (z.infer<typeof SessionMessageAccountActorV1Schema> | null)[] | undefined;
@@ -440,7 +444,7 @@ export function projectSessionMessagePage(input: Readonly<{
     turnProjection: boolean;
     afterSeq?: number;
 }>): SessionMessagePageResponse {
-    const { sessionId, resultMessages, hasMore, publicationBlocked, externalShareableSnapshot, activity, availableToolOutputIds, exactToolOutput, pendingOwnsTranscriptLocalIds, turnProjectionNextBeforeSeq, pageAccountActors, sessionListPreviewProjection, externalShareableProjection, turnProjection, afterSeq } = input;
+    const { sessionId, resultMessages, hasMore, publicationBlocked, externalShareableSnapshot, activity, availableToolOutputIds, exactToolOutput, reactionFactsByTarget, pendingOwnsTranscriptLocalIds, turnProjectionNextBeforeSeq, pageAccountActors, sessionListPreviewProjection, externalShareableProjection, turnProjection, afterSeq } = input;
     const parsedResultContents: SessionStoredMessageContent[] = new Array(resultMessages.length);
     for (let i = 0; i < resultMessages.length; i += 1) {
         const parsedContent = parseStoredSessionMessageContentFast(resultMessages[i]!.content);
@@ -475,6 +479,7 @@ export function projectSessionMessagePage(input: Readonly<{
             id: v.id,
             seq: v.seq,
             content: parsedResultContents[index]!,
+            ...projectMessageReactions(reactionFactsByTarget?.get(v.id), parsedResultContents[index]!.t),
             localId: v.localId,
             createdAt: v.createdAt.getTime(),
             updatedAt: v.updatedAt.getTime(),

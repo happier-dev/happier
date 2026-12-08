@@ -79,6 +79,14 @@ describe('sessionSidechainMessageRetentionRule', () => {
         await createMessage({ sessionId: 'z-target', seq: 4, sidechainId: 'mixed', createdAt: old });
         await createMessage({ sessionId: 'z-target', seq: 5, sidechainId: 'mixed', createdAt: recent });
         await createMessage({ sessionId: 'z-target', seq: 6, sidechainId: 'recent', createdAt: recent });
+        const messages = await db.sessionMessage.findMany({
+            where: { sessionId: 'z-target', sidechainId: { in: ['expired', 'mixed'] } },
+            select: { id: true, sidechainId: true },
+        });
+        await db.messageReaction.createMany({ data: messages.map(message => ({
+            targetKind: 'session_message', targetId: message.id, actorId: 'owner', equalityToken: 'A'.repeat(43),
+            encryptedPayload: { t: 'plain', v: { kind: 'unicode', emoji: '👍' } },
+        })) });
 
         const { runSessionSidechainMessageRetentionRule } = await import('./sessionSidechainMessageRetentionRule');
         const result = await runSessionSidechainMessageRetentionRule({
@@ -99,6 +107,9 @@ describe('sessionSidechainMessageRetentionRule', () => {
             { sessionId: 'z-target', seq: 5, sidechainId: 'mixed' },
             { sessionId: 'z-target', seq: 6, sidechainId: 'recent' },
         ]);
+        const reactions = await db.messageReaction.findMany({ select: { targetId: true } });
+        expect(new Set(reactions.map(row => row.targetId)))
+            .toEqual(new Set(messages.filter(message => message.sidechainId === 'mixed').map(message => message.id)));
     });
 
     it('honors dry-run and the per-rule delete cap across short database batches', async () => {

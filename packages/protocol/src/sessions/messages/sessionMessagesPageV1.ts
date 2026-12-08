@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { ReactionFactV1Schema } from '../../expressions/reactionsV1.js';
 import { MessageActionReferenceV1Schema } from './messageActionReferenceV1.js';
 import { SessionMessageAccountActorV1Schema } from './sessionMessageAccountActorV1.js';
 import { SessionInputAdmissionReceiptV1Schema } from './sessionInputAdmission.js';
@@ -21,6 +22,7 @@ export const SessionMessageV1Schema = lazyZodSchema(() => z.object({
   messageRole: z.nullish(SessionMessageRoleSchema),
   attentionImpact: z.optional(SessionMessageAttentionImpactSchema),
   content: SessionStoredMessageContentSchema,
+  reactions: z.optional(z.array(ReactionFactV1Schema)),
   toolOutputAvailability: z.optional(SessionMessageToolOutputAvailabilitySchema),
   toolOutputPart: z.optional(StrictSessionStoredMessageContentEnvelopeSchema),
   createdAt: z.number(), updatedAt: z.optional(z.number()),
@@ -57,7 +59,7 @@ export const SESSION_MESSAGES_PAGE_SIZE = 150;
 // An external publication row may be an opaque cursor witness. Invalid content
 // and coarse actors are omitted; Account identity never crosses this projection.
 export const SessionExternalShareableMessagesPageV1Schema = lazyZodSchema(() => z.extend(z.omit(SessionMessagesPageV1Schema, { activity: true }), {
-  messages: z.array(z.extend(z.omit(SessionMessageV1Schema, { content: true, accountActor: true, inputAdmissionReceipt: true, followDeliveryProjection: true, pendingOwnsTranscript: true, toolOutputAvailability: true, toolOutputPart: true }), {
+  messages: z.array(z.extend(z.omit(SessionMessageV1Schema, { content: true, reactions: true, accountActor: true, inputAdmissionReceipt: true, followDeliveryProjection: true, pendingOwnsTranscript: true, toolOutputAvailability: true, toolOutputPart: true }), {
     content: z.pipe(z.optional(z.unknown()), z.transform((input) => {
       const parsed = SessionStoredMessageContentSchema.safeParse(input);
       return parsed.success ? parsed.data : undefined;

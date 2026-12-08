@@ -36,6 +36,7 @@ import { admitAccountDataEraseThroughEncryptionTransitionInTx } from "@/app/encr
 import { cleanupPluginWebhooksForAccountDeletionTxV1 } from "@/app/plugins/webhooks/accountDeletion";
 import { deleteDefaultAccountPetPrivateObject } from "@/app/pets/accountPetLibraryRuntime";
 import { deleteSessionWithRecipientsInTx } from "@/app/session/delete/deleteOwnedSession";
+import { deleteDiscussionMessageReactionsInTx } from "@/app/expressions/deleteMessageReactions";
 import { SessionDeleteConditionLostError } from "@/app/session/delete/deleteSessionTree";
 import { publishNativeCredentialPolicyChangesInTx } from '@/app/teams/credentials/nativePolicyChanges';
 import { eraseSessionAccessGrantsForAccountInTx, readSessionAccessGrantsForAccountErasureInTx } from "@/app/session/access/sessionAccessGrantService";
@@ -1162,6 +1163,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             await eraseSessionRetentionNoticeInTx(publicationTx, deletedAccountId);
             await publicationTx.simpleCache.deleteMany({ where: { key: { in: pendingKeys } } });
             await eraseCommunityIndexAccountInTx(publicationTx, deletedAccountId);
+            await deleteDiscussionMessageReactionsInTx(publicationTx, { ownerAccountId: deletedAccountId });
             await publicationTx.account.delete({ where: { id: deletedAccountId } });
             await refreshTeamCredentialUsageCountersInTx(publicationTx, {
                 resourceIds: usageResources.flatMap(row => row.teamCredentialResourceId ? [row.teamCredentialResourceId] : []),

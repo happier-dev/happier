@@ -350,6 +350,7 @@ export const SETTINGS_DISCOVERY_ENGLISH: Readonly<Record<string, string>> = {
   "settingsSession.toolRendering.timelineChrome.activityFeedTitle": "Tool feed",
   "settingsSession.toolRendering.timelineChrome.cardsTitle": "Cards",
   "settingsSession.transcript.advanced.performanceTitle": "Performance",
+  "settingsSession.transcript.askBeforeLoadingExternalGifsSubtitle": "GIFs from an external provider load only after you tap them.",
   "settingsSession.transcript.layout.linearTitle": "Linear",
   "settingsSession.transcript.layout.turnsTitle": "Turns",
   "settingsSession.transcript.layoutTitle": "Layout",
