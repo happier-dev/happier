@@ -1,7 +1,7 @@
 import {join} from 'node:path';
 import * as undici from 'undici';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
-import {createPluginCompatibilityProjectionV1,PluginManifestV2Schema,computeExternalActionRequestEnvelopeDigestV1} from '@happier-dev/protocol';
+import {createPluginCompatibilityProjectionV1,FeaturesResponseSchema,PluginManifestV2Schema,computeExternalActionRequestEnvelopeDigestV1} from '@happier-dev/protocol';
 import {createMarketplaceNpmDiscoveryProjectionV1} from '@happier-dev/protocol/marketplace/marketplaceIndexV1';
 import {resolveExactMarketplaceListingForInstall} from './exactInstall';
 import {createMarketplaceIndexService} from './service';
@@ -46,11 +46,19 @@ vi.mock('undici',async original=>{const actual=await original<typeof import('und
 const homes:string[]=[];
 const accountHttp:Array<{app:FastifyInstance;restore:()=>void}>=[];
 const COMMUNITY_NPM_MARKETPLACE_SOURCE=communityMarketplaceSourceFixture();
+const MARKETPLACE_HOME_ORIGIN='http://selected-marketplace-home.test';
 const INTEGRITY='sha512-'+Buffer.alloc(64,1).toString('base64');
 const MANIFEST_DIGEST='sha256:'+'a'.repeat(64);
 // The Registry host uses platform fetch; the retired marketplace loader uses undici.
 const registryFetch=vi.fn<typeof fetch>((input,init)=>undici.fetch(input as Parameters<typeof undici.fetch>[0],init as Parameters<typeof undici.fetch>[1]) as unknown as Promise<Response>);
-beforeEach(()=>{registryFetch.mockClear();vi.stubGlobal('fetch',registryFetch);});
+beforeEach(()=>{
+  registryFetch.mockClear();
+  vi.stubGlobal('fetch',(async (input,init)=>{
+    const url=typeof input==='string'?input:input instanceof URL?input.href:input.url;
+    if(url===`${MARKETPLACE_HOME_ORIGIN}/v1/features`)return Response.json(FeaturesResponseSchema.parse({features:{}}));
+    return registryFetch(input,init);
+  }) satisfies typeof fetch);
+});
 const user=()=>accountMarketplaceUserSourceFixture({sourceUrl:'https://catalog.example/team.json',title:'Team'});
 function snapshot(source:{id:string;title:string;sourceUrl:string;origin:'curated'|'user'},options:{updatePolicy?:'pinned'|'allowed';review?:'approved'|'withdrawn';registryOrigin?:string;registryProfileId?:string;packageName?:string}={}){
   return {source:{id:source.id,title:source.title,kind:source.origin,sourceUrl:source.sourceUrl},freshness:{state:'fresh',fetchedAtMs:1},diagnostics:[],entries:[{
@@ -64,7 +72,7 @@ function snapshot(source:{id:string;title:string;sourceUrl:string;origin:'curate
 const committedChange=()=>vi.fn(async()=>({kind:'committed' as const,pluginId:SAMPLE_PLUGIN_ID,desiredGeneration:'generation-1',appliedGeneration:'generation-1',pendingSurfaces:[]}));
 async function home(){const value=await createTempDir('happier-exact-account-marketplace-');homes.push(value);return value;}
 async function marketplaceActionComposition(happyHomeDir:string){
-  const origin='http://selected-marketplace-home.test';
+  const origin=MARKETPLACE_HOME_ORIGIN;
   const credentials={token:`e30.${Buffer.from(JSON.stringify({sub:'selected-account'})).toString('base64url')}.fixture`,credentialProvenance:'stored_session' as const,encryption:null};
   const active=getActiveAccountSettingsSnapshot();
   if(!active||active.promptLibraryCatalog?.status!=='ready')throw new Error('Expected source fixture');
@@ -133,7 +141,7 @@ describe('exact Account marketplace install',()=>{
     }
     expect(daemonBoundary.decide).not.toHaveBeenCalled();
   });
-  it('acquires one exact listing through the Account-bound Registry host in production Action wiring',async()=>{
+  it('delivers the exact marketplace pointer without a separate catalog read in the requesting Action',async()=>{
     const happyHomeDir=await home();publishAccountRegistrySourcesFixture();const source=curatedMarketplaceSourceFixture();
     const body=snapshot(source);body.entries[0]!.distribution.version='3.0.0';
     vi.mocked(undici.fetch).mockImplementation(async()=>new undici.Response(JSON.stringify(body),{status:200}));
@@ -143,6 +151,8 @@ describe('exact Account marketplace install',()=>{
       pluginId:SAMPLE_PLUGIN_ID,packageName:'@acme/sample',version:'3.0.0'}},{surface:'cli'});
     expect(result).toMatchObject({ok:true,result:{ok:true,outcome:'applied'}});
     expect(registryFetch).not.toHaveBeenCalled();
+    expect(undici.fetch).not.toHaveBeenCalled();
+    expect(daemonBoundary.request).toHaveBeenCalledTimes(1);
     expect(daemonBoundary.request).toHaveBeenCalledWith({kind:'installMarketplace',sourceId:source.id,pluginId:SAMPLE_PLUGIN_ID,packageName:'@acme/sample',version:'3.0.0'});
   });
   it.each(['@acme/sample','happier-plugin-qa-capabilities'])('produces an approvable external marketplace review with the source-bound private-network profile for %s',async packageName=>{
@@ -197,7 +207,7 @@ describe('exact Account marketplace install',()=>{
       expect(host.delivered[2]).toMatchObject({target:mounted,input});
       expect(await host.executeInstall(input,{},'machine-1')).toMatchObject({ok:false,errorCode:'target_unavailable'});
       expect(await host.executeInstall(input,{externalActionTarget:{kind:'machine',machineId:'machine-1'}}))
-        .toMatchObject({ok:false,errorCode:'target_unavailable'});
+        .toMatchObject({ok:false,errorCode:'target_not_local',details:{phase:'target_machine_selection'}});
       expect(await host.executeInstall(input,{externalActionTarget:{kind:'machine',machineId:'machine-2'}},'machine-1'))
         .toMatchObject({ok:false,errorCode:'target_unavailable'});
       expect(host.delivered).toHaveLength(3);
@@ -216,9 +226,9 @@ describe('exact Account marketplace install',()=>{
     const input={machineId:'machine-1',source:{kind:'marketplace' as const,sourceId:source.id,pluginId:SAMPLE_PLUGIN_ID,version:'2.0.0'}};
     expect(getActionSpec('plugins.install').inputSchema.safeParse(input).success).toBe(true);
     const result=await executor.execute('plugins.install',input,{surface:'cli'});
-    expect(result).toMatchObject({ok:true,result:{ok:false,kind:'plugins_install',outcome:'failed',diagnostics:[{code:'install_unavailable'}]}});
-    if(result.ok)expect(getActionSpec('plugins.install').outputSchema?.safeParse(result.result).success).toBe(true);
+    expect(result).toMatchObject({ok:false,errorCode:'install_unavailable'});
     expect(daemonBoundary.request).toHaveBeenCalledWith({kind:'installMarketplace',sourceId:source.id,pluginId:SAMPLE_PLUGIN_ID,version:'2.0.0'});
+    expect(daemonBoundary.decide).not.toHaveBeenCalled();
   });
   it('executes the policy-waived exact candidate through production Action wiring',async()=>{
     const happyHomeDir=await home(),stored=user();publishAccountRegistrySourcesFixture([stored]);const source={...stored,sourceUrl:stored.url,origin:'user' as const};
