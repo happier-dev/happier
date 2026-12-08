@@ -51,9 +51,9 @@ Happier currently detects Copilot auth from:
 - `GH_TOKEN`
 - `GITHUB_TOKEN`
 - the accounts `copilot login` records in `~/.copilot/config.json` (or `$COPILOT_HOME/config.json` when `COPILOT_HOME` is set)
-- the local GitHub CLI auth state when available, including a GitHub CLI that Happier installed
+- the local GitHub CLI auth state when available. Copilot uses GitHub CLI on the launch PATH first, or the copy installed by Happier if none is present.
 
-If that file lists no signed-in accounts, Happier shows Copilot as signed out.
+If the file explicitly lists no accounts, Happier shows Copilot as signed out when neither an environment token nor GitHub CLI credentials are available. An unreadable or unrecognized file alone leaves the status unknown.
 
 For the shared user guide, see [Provider authentication](/agents/provider-authentication).
 

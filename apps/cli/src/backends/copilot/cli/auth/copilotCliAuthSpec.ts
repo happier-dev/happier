@@ -1,10 +1,10 @@
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 
 import { getAgentAuthProbeConfig } from '@happier-dev/agents';
 import { parse as parseJsonc, type ParseError } from 'jsonc-parser';
 
-import { resolveGithubCliCommandPath } from '@/capabilities/deps/gh';
+import { resolveGithubCliForChild } from '@/capabilities/deps/gh';
 import { createCatalogCliAuthSpec } from '@/capabilities/cliAuth/createCatalogCliAuthSpec';
 import { resolveCommonApiKeyStatus, runCliCommandBestEffort } from '@/capabilities/cliAuth/shared';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
@@ -26,14 +26,18 @@ async function readGhAuthTokenStatus(): Promise<Readonly<{
   ok: boolean;
   exitCode: number | null;
 }>> {
+  const githubCli = resolveGithubCliForChild(process.env);
+  if (!githubCli.binPath) return { ok: false, exitCode: null };
+
+  const hostname = process.env.COPILOT_GH_HOST?.trim() || process.env.GH_HOST?.trim() || 'github.com';
   const result = await runCliCommandBestEffort({
-    resolvedPath: resolveGithubCliCommandPath(),
-    args: ['auth', 'token'],
+    resolvedPath: githubCli.binPath,
+    args: ['auth', 'token', '--hostname', hostname],
+    env: { ...process.env, ...githubCli.env },
     timeoutMs: resolveCopilotCliAuthProbeTimeoutMs(),
   });
-  const token = `${result.stdout}\n${result.stderr}`.trim();
   return {
-    ok: result.ok && token.length > 0,
+    ok: result.ok && result.stdout.trim().length > 0,
     exitCode: result.exitCode,
   };
 }
@@ -63,12 +67,12 @@ function resolveCopilotConfigPath(): string | null {
     : expandHomeDirPath(catalogPath, process.env);
 }
 
-function readCopilotLoginRecord(): CopilotLoginRecord {
+async function readCopilotLoginRecord(): Promise<CopilotLoginRecord> {
   const configPath = resolveCopilotConfigPath();
   if (!configPath) return { kind: 'unavailable' };
   let text: string;
   try {
-    text = readFileSync(configPath, 'utf8');
+    text = await readFile(configPath, 'utf8');
   } catch {
     return { kind: 'unavailable' };
   }
@@ -77,9 +81,9 @@ function readCopilotLoginRecord(): CopilotLoginRecord {
   if (errors.length > 0 || !parsed || typeof parsed !== 'object') return { kind: 'unavailable' };
 
   const { loggedInUsers, lastLoggedInUser } = parsed as { loggedInUsers?: unknown; lastLoggedInUser?: unknown };
-  const logins = Array.isArray(loggedInUsers)
-    ? loggedInUsers.map(readLoginName).filter((login): login is string => login !== null)
-    : [];
+  if (!Array.isArray(loggedInUsers)) return { kind: 'unavailable' };
+  const logins = loggedInUsers.map(readLoginName).filter((login): login is string => login !== null);
+  if (loggedInUsers.length > 0 && logins.length === 0) return { kind: 'unavailable' };
   return { kind: 'read', logins, lastLogin: readLoginName(lastLoggedInUser) };
 }
 
@@ -90,7 +94,7 @@ export const copilotCliAuthSpec: CliAuthSpec = createCatalogCliAuthSpec('copilot
       return envStatus;
     }
 
-    const loginRecord = readCopilotLoginRecord();
+    const loginRecord = await readCopilotLoginRecord();
     if (loginRecord.kind === 'read' && loginRecord.logins.length > 0) {
       const lastLogin = loginRecord.lastLogin;
       return {

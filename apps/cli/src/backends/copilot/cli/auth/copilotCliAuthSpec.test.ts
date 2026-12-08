@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -18,6 +19,9 @@ describe('copilotCliAuthSpec', () => {
     'GITHUB_TOKEN',
     'COPILOT_GITHUB_TOKEN',
     'COPILOT_HOME',
+    'HAPPIER_COPILOT_PATH',
+    'COPILOT_GH_HOST',
+    'GH_HOST',
     'HAPPIER_HOME_DIR',
   ] as const;
   let envScope = createEnvKeyScope(envKeys);
@@ -62,6 +66,8 @@ describe('copilotCliAuthSpec', () => {
         PATH: dir,
         HOME: dir,
         USERPROFILE: dir,
+        COPILOT_HOME: undefined,
+        HAPPIER_HOME_DIR: join(dir, 'happier-home'),
         COPILOT_GITHUB_TOKEN: undefined,
         GH_TOKEN: undefined,
         GITHUB_TOKEN: undefined,
@@ -95,6 +101,8 @@ describe('copilotCliAuthSpec', () => {
         PATH: dir,
         HOME: dir,
         USERPROFILE: dir,
+        COPILOT_HOME: undefined,
+        HAPPIER_HOME_DIR: join(dir, 'happier-home'),
         COPILOT_GITHUB_TOKEN: undefined,
         GH_TOKEN: undefined,
         GITHUB_TOKEN: undefined,
@@ -188,20 +196,58 @@ describe('copilotCliAuthSpec', () => {
     });
   });
 
-  // The managed install is a real gh.exe on Windows, which a script shim cannot stand in for.
-  it.skipIf(process.platform === 'win32')('checks the Happier-managed gh when gh is not on PATH', async () => {
-    await withTempDir('happier-copilot-auth-spec-managed-gh-', async (dir) => {
-      await writeExecutableShim({
-        dir: join(dir, 'happier-home', 'tools', 'gh', 'current', 'bin'),
-        fileName: 'gh',
-        contents: '#!/bin/sh\nif [ "$1" = "auth" ] && [ "$2" = "token" ]; then\n  echo gh-token\n  exit 0\nfi\nexit 1\n',
-      });
+  it.each([
+    { firstLaunchAt: '2026-01-01T00:00:00.000Z' },
+    { loggedInUsers: 'invalid' },
+    { loggedInUsers: [{}] },
+  ])('leaves auth unknown when the config has no recognized account list (%j)', async (config) => {
+    await withTempDir('happier-copilot-auth-spec-invalid-record-', async (dir) => {
+      const copilotHome = join(dir, '.copilot');
+      await mkdir(copilotHome, { recursive: true });
+      await writeFile(join(copilotHome, 'config.json'), JSON.stringify(config));
 
-      await expect(detectWithoutGh(dir)).resolves.toMatchObject({
-        state: 'logged_in',
-        method: 'oauth_cli',
-        source: 'command',
-      });
+      await expect(detectWithoutGh(dir)).resolves.toMatchObject({ state: 'unknown' });
     });
   });
+
+  // The managed install is a real gh.exe on Windows, which a script shim cannot stand in for.
+  it.skipIf(process.platform === 'win32').each(['managed', 'system'])(
+    'uses the same %s gh for detection and the Copilot subprocess',
+    async (source) => {
+      await withTempDir('happier-copilot-auth-spec-gh-launch-', async (dir) => {
+        const systemBin = join(dir, 'system-bin');
+        const host = 'copilot.example.test';
+        const shim = (name: string) =>
+          `#!/bin/sh\nif [ "$*" = "auth token --hostname ${host}" ]; then printf '%s\\n' '${name}-token'; exit 0; fi\nexit 1\n`;
+        await writeExecutableShim({
+          dir: join(dir, 'happier-home', 'tools', 'gh', 'current', 'bin'),
+          fileName: 'gh',
+          contents: shim('managed'),
+        });
+        if (source === 'system') {
+          await writeExecutableShim({ dir: systemBin, fileName: 'gh', contents: shim('system') });
+        }
+        const copilotPath = await writeExecutableShim({
+          dir: join(dir, 'copilot-bin'),
+          fileName: 'copilot',
+          contents: '#!/bin/sh\nexec gh auth token --hostname "$COPILOT_GH_HOST"\n',
+        });
+
+        await expect(detectWithoutGh(dir, {
+          PATH: systemBin,
+          HAPPIER_COPILOT_PATH: copilotPath,
+          COPILOT_GH_HOST: host,
+          GH_HOST: 'other.example.test',
+        })).resolves.toMatchObject({ state: 'logged_in', method: 'oauth_cli', source: 'command' });
+
+        const { buildCopilotAcpBackendOptions } = await import('@/backends/copilot/acp/backend');
+        const launch = buildCopilotAcpBackendOptions({ cwd: dir });
+        const output = execFileSync(launch.command, launch.args, {
+          env: { ...process.env, ...launch.env },
+          encoding: 'utf8',
+        });
+        expect(output.trim()).toBe(`${source}-token`);
+      });
+    },
+  );
 });

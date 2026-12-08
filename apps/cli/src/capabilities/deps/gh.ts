@@ -77,8 +77,34 @@ export function resolveSystemGhBinPath(processEnv: NodeJS.ProcessEnv = process.e
   return null;
 }
 
+function resolveGithubCliExecutable(processEnv: NodeJS.ProcessEnv) {
+  const systemPath = resolveSystemGhBinPath(processEnv);
+  if (systemPath) return { binPath: systemPath, source: 'system' } as const;
+
+  const managedPath = resolveExistingGhManagedBinPath();
+  return managedPath ? { binPath: managedPath, source: 'managed' } as const : null;
+}
+
 export function resolveGithubCliCommandPath(): string {
-  return resolveSystemGhBinPath() ?? resolveExistingGhManagedBinPath() ?? 'gh';
+  return resolveGithubCliExecutable(process.env)?.binPath ?? 'gh';
+}
+
+/** Select the GitHub CLI a child process can invoke by name, exposing the managed fallback when needed. */
+export function resolveGithubCliForChild(processEnv: NodeJS.ProcessEnv): Readonly<{
+  binPath: string | null;
+  env: Readonly<Record<string, string>>;
+}> {
+  const executable = resolveGithubCliExecutable(processEnv);
+  if (executable?.source !== 'managed') return { binPath: executable?.binPath ?? null, env: {} };
+
+  const pathKey = process.platform === 'win32' && typeof processEnv.PATH !== 'string'
+    ? Object.keys(processEnv).find((key) => key.toLowerCase() === 'path') ?? 'PATH'
+    : 'PATH';
+  const originalPath = processEnv[pathKey];
+  return {
+    binPath: executable.binPath,
+    env: { [pathKey]: originalPath ? [dirname(executable.binPath), originalPath].join(pathDelimiter) : dirname(executable.binPath) },
+  };
 }
 
 async function readGhState(): Promise<GhState> {
@@ -259,7 +285,7 @@ export async function getGhDepStatus(opts?: {
 }): Promise<GhDepData> {
   const installDir = ghInstallDir();
   const state = await readGhState();
-  const resolvedBinPath = resolveSystemGhBinPath() ?? resolveExistingGhManagedBinPath();
+  const resolvedBinPath = resolveGithubCliExecutable(process.env)?.binPath ?? null;
   const includeLatestVersion = opts?.includeLatestVersion === true;
   const onlyIfInstalled = opts?.onlyIfInstalled === true;
   const latestVersionCheck = includeLatestVersion && (!onlyIfInstalled || resolvedBinPath !== null)
