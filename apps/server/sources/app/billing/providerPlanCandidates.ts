@@ -110,19 +110,45 @@ export async function readProviderQueueFactsBatchInTx(tx: Tx, accountIds: readon
     return result;
 }
 
-/** Null means the provider snapshot has never been verified or cannot be read safely. */
-export async function readProviderPlanCandidatesInTx(tx: Tx, accountId: string): Promise<
-    Readonly<{ verified: true; candidates: DerivedPlanFacts[] }> | Readonly<{ verified: false; fallback: DerivedPlanFacts[] }> | null
-> {
+export const providerPlanProjectionSelect = {
+    plan: true, planSource: true, planEndsAt: true, planRenews: true, planVoiceBillingBlocked: true,
+} as const;
+
+type ProviderPlanProjection = Readonly<{
+    plan: string | null;
+    planSource: string | null;
+    planEndsAt: Date | null;
+    planRenews: boolean;
+    planVoiceBillingBlocked: boolean;
+}>;
+
+/** Preserve paid provider facts from the legacy Account projection until a snapshot is available. */
+export async function readProviderPlanCandidatesInTx(
+    tx: Tx,
+    accountId: string,
+    now: Date,
+    existingAccount?: ProviderPlanProjection,
+): Promise<Readonly<{ hasSnapshot: boolean; verified: boolean; candidates: DerivedPlanFacts[] }>> {
     const row = await tx.simpleCache.findUnique({ where: { key: keyFor(accountId) }, select: { value: true } });
     const snapshot = parseProviderPlanSnapshot(row?.value);
-    if (!snapshot) return null;
+    if (!snapshot) {
+        const account = existingAccount ?? await tx.account.findUnique({
+            where: { id: accountId }, select: providerPlanProjectionSelect,
+        });
+        const candidates: DerivedPlanFacts[] = account?.plan && account.planSource
+            && account.planSource !== "manual" && account.planSource !== "team"
+            && (!account.planEndsAt || account.planEndsAt > now)
+            ? [{ planId: account.plan, source: account.planSource as DerivedPlanFacts["source"],
+                endsAt: account.planEndsAt, renews: account.planRenews, voiceBillingBlocked: account.planVoiceBillingBlocked }]
+            : [];
+        return { hasSnapshot: false, verified: false, candidates };
+    }
     const candidates = snapshot.candidates.map((candidate): DerivedPlanFacts => {
         // This cache is written only from typed provider facts in this module.
         return { ...candidate, source: candidate.source as DerivedPlanFacts["source"],
             endsAt: candidate.endsAtMs === null ? null : new Date(candidate.endsAtMs) };
     });
-    return snapshot.verified ? { verified: true, candidates } : { verified: false, fallback: candidates };
+    return { hasSnapshot: true, verified: snapshot.verified, candidates };
 }
 
 export async function clearProviderPlanCandidatesInTx(tx: Tx, accountId: string): Promise<void> {

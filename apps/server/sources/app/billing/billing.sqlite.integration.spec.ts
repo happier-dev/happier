@@ -740,6 +740,60 @@ describe("RevenueCat billing on SQLite", () => {
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
+    it.each(["app_store", "play_store"])("refuses a second monthly plan checkout while %s still bills the account", async (store) => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const product = "dev.happier.app.plus.monthly";
+        const polarProductId = randomUUID();
+        const env = {
+            ...CLOUD_ENV,
+            HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 90, teams: null, supporter: null, plans: [
+                { ...PLUS, prices: [{ ...PLUS.prices[0], polarProductId }] },
+            ] }),
+            REVENUECAT_SECRET_KEY: "rc-test-secret",
+            REVENUECAT_WEBHOOK_AUTH: "Bearer webhook-test",
+        };
+        const polar = createFakePolar();
+        const app = createAuthenticatedTestApp();
+        billingRoutes(app, { env, fetchImpl: async (input, init) => {
+            const url = new URL(String(input));
+            if (url.hostname === "api.revenuecat.com") {
+                return Response.json({ subscriber: {
+                    entitlements: { plus: { product_identifier: product } },
+                    subscriptions: { [product]: { purchase_date: new Date(Date.now() - DAY_MS).toISOString(),
+                        expires_date: new Date(Date.now() + DAY_MS).toISOString(), store, is_sandbox: false } },
+                    non_subscriptions: {},
+                } });
+            }
+            if (url.pathname === "/v1/checkouts/") return Response.json({ url: "https://buy.polar.sh/test" });
+            return polar.fetchImpl(input, init);
+        } });
+        try {
+            const checkout = () => app.inject({ method: "POST", url: "/v1/billing/checkout",
+                headers: { "x-test-user-id": account.id },
+                payload: { product: "plan:plus:month", returnUrl: "https://app.happier.dev/settings/plan" } });
+            expect((await checkout()).statusCode).toBe(200);
+            const settled = await app.inject({ method: "POST", url: "/v1/billing/revenuecat",
+                headers: { authorization: env.REVENUECAT_WEBHOOK_AUTH },
+                payload: { event: { type: "INITIAL_PURCHASE", app_user_id: account.id, environment: "PRODUCTION" } } });
+            expect(settled.statusCode, settled.body).toBe(200);
+            const refused = await checkout();
+            expect(refused.statusCode, refused.body).toBe(409);
+            expect(refused.json()).toMatchObject({ error: "store_subscription_active", store });
+
+            const legacyAccount = await db.account.create({ data: {
+                publicKey: randomUUID(), plan: "plus", planSource: store === "play_store" ? "play" : "app_store",
+                planEndsAt: new Date(Date.now() + DAY_MS), planRenews: true,
+            } });
+            const legacyRefused = await app.inject({ method: "POST", url: "/v1/billing/checkout",
+                headers: { "x-test-user-id": legacyAccount.id },
+                payload: { product: "plan:plus:month", returnUrl: "https://app.happier.dev/settings/plan" } });
+            expect(legacyRefused.statusCode, legacyRefused.body).toBe(409);
+            expect(legacyRefused.json()).toMatchObject({ error: "store_subscription_active", store });
+        } finally {
+            await app.close();
+        }
+    });
+
     it("settles production, transfers the number, revokes a refund, and gives sandbox no lasting grant", async () => {
         const from = await db.account.create({ data: { publicKey: randomUUID() } });
         const to = await db.account.create({ data: { publicKey: randomUUID() } });

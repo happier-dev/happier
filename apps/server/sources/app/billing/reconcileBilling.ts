@@ -23,7 +23,7 @@ import { applySupporterPurchaseFactsInTx, isSupporterCode, transferSupporterReco
 import type { RevenueCatClient, RevenueCatSubscriber } from "./revenueCatClient";
 import { recordVerifiedPolarOrdersInTx } from './revenueLedger';
 import { combineBillingFacts, deriveRevenueCatFacts, isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES, pickBillingPlan } from "./billingFacts";
-import { readProviderPlanCandidatesInTx, readTeamGraceInTx, rememberTeamGraceInTx, writeProviderPlanCandidatesInTx,
+import { providerPlanProjectionSelect, readProviderPlanCandidatesInTx, readTeamGraceInTx, rememberTeamGraceInTx, writeProviderPlanCandidatesInTx,
     type QueueProviderFacts, type QueueProviderHealth } from "./providerPlanCandidates";
 
 /** A quantity is usable only on live subscriptions for the operator's exact product. */
@@ -296,23 +296,15 @@ export async function reconcileLocalBillingInTx(tx: Tx, accountId: string, input
     if (!table.ok) throw new Error(`Billing reconciliation stopped: ${table.error}`);
     const now = input.now ?? new Date();
     const account = await tx.account.findUnique({ where: { id: accountId },
-        select: { id: true, plan: true, planSource: true, planEndsAt: true, planRenews: true, planVoiceBillingBlocked: true } });
+        select: { id: true, ...providerPlanProjectionSelect } });
     if (!account) return { changed: false };
     if (account.planSource === "team" && account.plan && account.planEndsAt) {
         await rememberTeamGraceInTx(tx, accountId, { planId: account.plan, endsAt: account.planEndsAt,
             voiceBillingBlocked: account.planVoiceBillingBlocked });
     }
-    const persisted = await readProviderPlanCandidatesInTx(tx, accountId);
-    const providerRecoveryNeeded = persisted === null || !persisted.verified;
-    const knownPaidFloor: DerivedPlanFacts[] = persisted
-        ? (persisted.verified ? persisted.candidates : persisted.fallback) : (
-        account.plan && account.planSource && account.planSource !== "manual" && account.planSource !== "team"
-            && (!account.planEndsAt || account.planEndsAt > now)
-            ? [{ planId: account.plan, source: account.planSource as AccountPlanSource,
-                endsAt: account.planEndsAt, renews: account.planRenews, voiceBillingBlocked: account.planVoiceBillingBlocked }]
-            : []
-    );
-    if (persisted === null && knownPaidFloor.length) {
+    const { hasSnapshot, verified, candidates: knownPaidFloor } = await readProviderPlanCandidatesInTx(tx, accountId, now, account);
+    const providerRecoveryNeeded = !verified;
+    if (!hasSnapshot && knownPaidFloor.length) {
         await writeProviderPlanCandidatesInTx(tx, accountId, knownPaidFloor, false);
     }
     const grant = await readActivePlanGrantInTx(tx, accountId, table.planOrder, now);

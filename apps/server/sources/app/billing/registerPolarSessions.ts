@@ -22,6 +22,7 @@ import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverF
 
 import { type createPolarClient, PolarRequestError, readPolarConfig } from "./polarClient";
 import { changePolarAccountPlanSubscription } from "./accountPlanSubscription";
+import { readProviderPlanCandidatesInTx } from "./providerPlanCandidates";
 import { claimAndReadAccountReferral, readAffonsoReferralCookie } from './accountReferralAttribution';
 import { resolvePolarSupporterProduct } from "./supporterCheckout";
 
@@ -112,6 +113,10 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
                 statusCode: z.optional(z.number()),
             }),
             404: z.object({ error: z.literal("checkout_unavailable") }),
+            409: z.object({
+                error: z.literal("store_subscription_active"),
+                store: z.enum(["app_store", "play_store"]),
+            }),
         } },
     }, async (request, reply) => {
         const requestEnv = env ?? await readRequestHomeEnv(request);
@@ -160,6 +165,16 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
         // Polar's success URL accepts HTTP(S). Desktop and native use the Cloud plan page.
         const successUrl = isWebDestination ? destination.href : DEFAULT_PLAN_RETURN_URL;
         try {
+            if (isPlan) {
+                const now = new Date();
+                const { candidates } = await inReadSnapshot(tx => readProviderPlanCandidatesInTx(tx, request.userId, now));
+                const activeStore = candidates.find(({ source, endsAt }) =>
+                    (source === "app_store" || source === "play") && (endsAt === null || endsAt > now));
+                if (activeStore) return reply.code(409).send({
+                    error: "store_subscription_active",
+                    store: activeStore.source === "play" ? "play_store" : "app_store",
+                });
+            }
             const affonsoReferral = isPlan && returnUrl && isWebDestination
                 && isServerFeatureEnabledForRequest('plans', requestEnv)
                 ? await claimAndReadAccountReferral(request.userId, readAffonsoReferralCookie(request.headers))
