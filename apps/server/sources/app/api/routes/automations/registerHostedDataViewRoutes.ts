@@ -5,6 +5,7 @@ import { asProtocolZod } from '@happier-dev/protocol/plugins/actions/internalPro
 import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HostedDataViewPublishInputV1Schema,
     HostedDataViewPublishSuccessV1Schema, HostedDataViewPublishFailureV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import type { Fastify } from '../../types';
+import { PresentUserRequiredResponseSchema, requirePresentUser } from '@/app/api/utils/requirePresentUser';
 import { HostedAnalyticsViewSourceSchema } from '@/app/dataViews/hostedAnalyticsViewSource';
 import { publishHostedDataView, readHostedDataView } from '@/app/dataViews/hostedDataViewPublication';
 
@@ -42,10 +43,12 @@ function refusalStatus(code: string): 400 | 403 | 404 | 409 {
 }
 
 export function registerHostedDataViewRoutes(app: Fastify): void {
+    // Granting Cloud read of SQL and a database login is a person's decision, like its withdrawal.
     app.post(HOSTED_DATA_VIEW_PUBLISH_PATH_V1, {
-        preHandler: app.authenticate,
+        preHandler: [app.authenticate, requirePresentUser],
         schema: { body: HostedDataViewPublishInputV1Schema, response: {
-            200: HostedDataViewPublishSuccessV1Schema, 400: FailureSchema, 403: FailureSchema, 404: FailureSchema, 409: FailureSchema,
+            200: HostedDataViewPublishSuccessV1Schema, 400: FailureSchema,
+            403: z.union([FailureSchema, PresentUserRequiredResponseSchema]), 404: FailureSchema, 409: FailureSchema,
         } },
     }, async (request, reply) => {
         reply.header('Cache-Control', 'no-store');

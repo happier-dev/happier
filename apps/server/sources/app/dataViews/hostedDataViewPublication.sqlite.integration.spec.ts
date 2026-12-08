@@ -12,6 +12,9 @@ import { createRouteTestBuilder } from '@/app/api/testkit/routeTestBuilder';
 import { registerHostedDataViewRoutes } from '@/app/api/routes/automations/registerHostedDataViewRoutes';
 import { updateArtifactTx, deleteArtifact } from '@/app/artifacts/artifactWriteService';
 import { inTx } from '@/storage/inTx';
+import { PRESENT_USER_REQUIRED_ERROR } from '@/app/api/utils/requirePresentUser';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { HOSTED_DATA_VIEW_PUBLISH_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import { publishHostedDataView, readHostedDataView } from './hostedDataViewPublication';
 
 describe('hosted Data View publication', () => {
@@ -67,7 +70,7 @@ describe('hosted Data View publication', () => {
         const app = Fastify().withTypeProvider<ZodTypeProvider>() as Parameters<typeof registerHostedDataViewRoutes>[0];
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
-        app.decorate('authenticate', async (request: FastifyRequest) => { request.userId = owner.id; });
+        app.decorate('authenticate', async (request: FastifyRequest) => { request.userId = owner.id; request.authTokenKind = 'account'; });
         registerHostedDataViewRoutes(app);
         try {
             const { actorAccountId: _actorAccountId, ...body } = input;
@@ -79,6 +82,51 @@ describe('hosted Data View publication', () => {
                 payload: { ...body, source: undefined, sourceJson: '{' } });
             expect(malformed.statusCode, malformed.body).toBe(400);
             expect(malformed.json()).toEqual({ ok: false, code: 'data_view_invalid_request' });
+        } finally { await app.close(); }
+    });
+
+    it('grants Cloud consent only for a person credential, refusing API tokens and attributing agent calls', async () => {
+        // The Action executor reaches this route only through the plugin surface, after blocking approval.
+        expect(getActionSpec(HOSTED_DATA_VIEW_PUBLISH_ACTION_ID_V1)).toMatchObject({
+            approval: { result: 'required', flow: 'blocking' }, surfaces: { plugin: true, api: false, agent: false } });
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        type Credential = Readonly<{ authTokenKind: string; authAuthority: string; externalActionExecutionAuthorized?: true }>;
+        const app = Fastify().withTypeProvider<ZodTypeProvider>() as Parameters<typeof registerHostedDataViewRoutes>[0];
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        // Authentication is the verification boundary: it stamps the verified credential exactly as
+        // enableAuthentication does after a signed external Action execution proof, so the route's
+        // own guards decide. A direct API token never gets here (isRestrictedAuthTokenDeniedForRoute).
+        app.decorate('authenticate', async (request: FastifyRequest) => {
+            const credential = JSON.parse(String(request.headers['x-test-credential'])) as Credential;
+            Object.assign(request, { userId: owner.id, ...credential });
+        });
+        registerHostedDataViewRoutes(app);
+        const publish = async (credential: Credential) => {
+            const artifact = await viewArtifact(owner.id);
+            const id = randomUUID();
+            const response = await app.inject({ method: 'POST', url: '/v3/data-views/hosted',
+                headers: { 'x-test-credential': JSON.stringify(credential) },
+                payload: { id, viewArtifactId: artifact.id, viewRevision: 1, consent: { cloudMayReadSource: true },
+                    sourceJson: JSON.stringify({ kind: 'analytics_view', definition: { operation: 'trend', input: { metric: 'checkout' } } }) } });
+            return { response, row: await db.dataView.findUnique({ where: { id } }) };
+        };
+        try {
+            // An API token or Session runner executing the consent Action is not a person.
+            for (const authTokenKind of ['api_token', 'ephemeral_session_runner']) {
+                const refused = await publish({ authTokenKind, authAuthority: 'account_automation', externalActionExecutionAuthorized: true });
+                expect(refused.response.statusCode, authTokenKind).toBe(403);
+                expect(refused.response.json()).toEqual({ error: PRESENT_USER_REQUIRED_ERROR });
+                expect(refused.row).toBeNull();
+            }
+            // A person, and an agent's Action executor call (account_automation ceiling, gated by the
+            // daemon's per-Action externalSideEffect approval), publish under the requester's Account.
+            for (const credential of [{ authTokenKind: 'account', authAuthority: 'present_user' },
+                { authTokenKind: 'terminal', authAuthority: 'account_automation', externalActionExecutionAuthorized: true as const }]) {
+                const admitted = await publish(credential);
+                expect(admitted.response.statusCode, admitted.response.body).toBe(200);
+                expect(admitted.row?.accountId).toBe(owner.id);
+            }
         } finally { await app.close(); }
     });
 
