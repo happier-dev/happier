@@ -6238,9 +6238,7 @@ intervals, and entitlements. Put the deployment's product IDs in
 cannot edit this value.
 
 - Set `POLAR_ACCESS_TOKEN` and `POLAR_WEBHOOK_SECRET` for Cloud billing.
-- Cloud startup checks the active Polar product prices and billing intervals against the catalog. Keep the product IDs and prices aligned before deploying.
-- Deployment-supplied `HAPPIER_PLANS__OVERRIDES` can set fields at or above the Cloud catalog. Schedule reductions through the Home Plans editor so affected Accounts get notice.
-  Supply `polar.planPrices` with one
+- Supply `polar.planPrices` with one
   `{ planId, interval, productId }` per paid price. Supply the Polar UUIDs in
   `polar.teamSeat`, `polar.supporter.monthly`, `polar.supporter.once`,
   `polar.alwaysOn.managedServers`, and `polar.alwaysOn.serverMonitors`.
@@ -6250,6 +6248,13 @@ cannot edit this value.
 - Omit the store section if RevenueCat is unconfigured. Voice Packs and Backup Vault
   still use their respective provider settings. Their configured Polar IDs,
   including legacy Vault IDs, must be distinct from the plan and add-on IDs.
+- Deployment-supplied `HAPPIER_PLANS__OVERRIDES` can set fields at or above the Cloud catalog. Schedule reductions through the Home Plans editor so affected Accounts get notice.
+
+Before rollout, run `happier-server --check-cloud-polar-products` with the Cloud
+deployment environment. The command checks the live prices and billing intervals
+for the configured Polar products. It exits with an error if Polar is unreachable
+or a product does not match the catalog. Ordinary server startup can proceed
+during a Polar outage.
 
 Startup refuses incomplete Polar credentials, missing, duplicate, unknown,
 or malformed mappings, and configured add-ons whose amounts or entitlements

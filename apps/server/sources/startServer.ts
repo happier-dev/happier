@@ -75,7 +75,7 @@ import { startRetentionWorker } from '@/app/retention/runtime/startRetentionWork
 import { startInstanceHeartbeat } from '@/app/monitoring/instanceHeartbeat';
 import { startVoiceProviderIdentityBackfillWorker } from '@/app/voice/providerIdentityBackfill/worker';
 import { readHostedVoiceProviderDollarCapSeconds } from '@/app/voice/hostedVoiceQuota';
-import { assertCloudBillingStartup, verifyCloudPolarPrices } from '@/app/plans/assertCloudBillingStartup';
+import { assertCloudBillingStartup } from '@/app/plans/assertCloudBillingStartup';
 import { isCloudPlansCatalog } from '@/app/plans/plansConfig';
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { startSessionMessageContentByteUpgrade } from '@/app/session/messages/sessionMessageContentByteUpgrade';
@@ -342,8 +342,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
                 && readHostedVoiceProviderDollarCapSeconds(process.env) === null) {
                 throw new Error('voice_provider_dollar_cap_required');
             }
-            const billing = assertCloudBillingStartup(process.env, deploymentEnv);
-            await verifyCloudPolarPrices(process.env, billing);
+            assertCloudBillingStartup(process.env, deploymentEnv);
         }
         initializeServerLogging(process.env);
         initializeServerSentry(process.env);

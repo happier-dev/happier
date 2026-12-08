@@ -16,6 +16,16 @@ export async function runFullServerMain(argv: readonly string[] = process.argv.s
     process.env.HAPPY_SERVER_FLAVOR = 'full';
     process.env.HAPPIER_SERVER_FLAVOR = 'full';
 
+    if (argv.includes('--check-cloud-polar-products')) {
+        const { isCloudPlansCatalog } = await import('@/app/plans/plansConfig');
+        if (!isCloudPlansCatalog(process.env)) {
+            throw new Error('--check-cloud-polar-products requires HAPPIER_PLANS__CONFIG=cloud');
+        }
+        const { assertCloudBillingStartup, verifyCloudPolarPrices } = await import('@/app/plans/assertCloudBillingStartup');
+        await verifyCloudPolarPrices(process.env, assertCloudBillingStartup(process.env));
+        return;
+    }
+
     const claimHomeOwner = readHomeOwnerClaimRequest(argv);
     const printHomeClaimCode = !claimHomeOwner && readPrintHomeClaimCodeRequest(argv);
 

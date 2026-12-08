@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { join } from "node:path";
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
 import { homedir } from "node:os";
 import {
     createStartServerDbMocks,
@@ -110,6 +111,63 @@ describe("startServer DB provider selection", () => {
             POLAR_WEBHOOK_SECRET: "fixture-webhook",
         })).rejects.toMatchObject({ code: "cloud_provider_products_missing" });
         expect(initializeServerIdentityCache).not.toHaveBeenCalled();
+    });
+
+    function cloudPolarEnv() {
+        const productId = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+        const planPrices = HAPPIER_CLOUD_PLANS_CATALOG_V1.config.plans
+            .flatMap(({ id: planId, prices }) => prices
+                .filter(({ amountMinor }) => amountMinor > 0)
+                .map(({ interval }) => ({ planId, interval })))
+            .map((price, index) => ({ ...price, productId: productId(index + 1) }));
+
+        return {
+            SERVER_ROLE: "api",
+            HAPPIER_DB_PROVIDER: "postgres",
+            HAPPIER_FEATURE_VOICE__ENABLED: "false",
+            HAPPIER_PLANS__CONFIG: "cloud",
+            HAPPIER_PLANS__OVERRIDES: undefined,
+            REVENUECAT_SECRET_KEY: undefined,
+            HAPPIER_BACKUP_VAULT__CONFIG: undefined,
+            HAPPIER_VOICE_PACKS__CONFIG: undefined,
+            POLAR_ACCESS_TOKEN: "fixture-token",
+            POLAR_WEBHOOK_SECRET: "fixture-webhook",
+            HAPPIER_PLANS__PROVIDER_PRODUCTS: JSON.stringify({ polar: {
+                planPrices,
+                teamSeat: productId(20),
+                supporter: { monthly: productId(21), once: productId(22) },
+                alwaysOn: { managedServers: productId(23), serverMonitors: productId(24) },
+            } }),
+        };
+    }
+
+    it("opens the Cloud API even if Polar product reads are unavailable", async () => {
+        const polarFetch = vi.fn(async () => Response.json({}, { status: 503 }));
+        vi.stubGlobal("fetch", polarFetch);
+        try {
+            await startServerHarness.start("full", cloudPolarEnv());
+
+            const { startApi } = await import("@/app/api/api");
+            expect(startApi).toHaveBeenCalledOnce();
+            expect(polarFetch).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it("reports a Polar outage in the deployment check without opening the database or API", async () => {
+        vi.stubGlobal("fetch", vi.fn(async () => Response.json({}, { status: 503 })));
+        try {
+            startServerHarness.prepareImport(cloudPolarEnv());
+            const { runFullServerMain } = await import("@/flavors/full/main");
+
+            await expect(runFullServerMain(["--check-cloud-polar-products"])).rejects.toMatchObject({ status: 503 });
+            const { startApi } = await import("@/app/api/api");
+            expect(initDbPostgres).not.toHaveBeenCalled();
+            expect(startApi).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 
     it("opens the API without reading or converting any historical turn pages", async () => {
