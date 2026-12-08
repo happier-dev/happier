@@ -53,6 +53,8 @@ export class ConnectedAccountRequestAuthError extends Error {
 
 /** Process-local ports captured from the exact purpose lease's owner at issuance. */
 export type ConnectedAccountRequestAuthBindingAuthority = Readonly<{
+    /** Process-local owner identity (one per Happier Account purpose-binding owner) so bearer leases never cross Accounts. */
+    ownerScope?: object;
     resolveCurrentBinding(input: Readonly<{ binding: QualifiedConnectedAccountPurposeBindingV1; signal: AbortSignal }>): Promise<ConnectedAccountRequestAuthResolvedBinding | null>;
     materializeHeaders(input: Readonly<{ binding: QualifiedConnectedAccountPurposeBindingV1; resolved: ConnectedAccountRequestAuthResolvedBinding;
         materialization: QualifiedConnectedAccountRequestAuthUseV1['materialization']; signal: AbortSignal }>): Promise<HeadersMaterial>;
@@ -321,8 +323,10 @@ function leaseKey(
     resolved: ConnectedAccountRequestAuthResolvedBinding,
     materialization: QualifiedConnectedAccountRequestAuthUseV1['materialization'],
     subject: ConnectedAccountRequestAuthSubject,
+    authorityScopeId: number | null,
 ): string {
     return JSON.stringify([
+        authorityScopeId,
         subject.parentSessionId ?? null,
         resolved.account.service.pluginId,
         resolved.account.service.localId,
@@ -428,6 +432,18 @@ export function createConnectedAccountRequestAuthService(
             ? configuredAuthFailureOperationDeadlineMs
             : DEFAULT_REQUEST_AUTH_RECOVERY_DEADLINE_MS;
     const leases = new Map<string, CachedHeadersMaterial>();
+    const bindingAuthorityScopeIds = new WeakMap<object, number>();
+    let nextBindingAuthorityScopeId = 1;
+    const resolveAuthorityScopeId = (subject: ConnectedAccountRequestAuthSubject): number | null => {
+        const authority = subject.bindingAuthority;
+        if (!authority) return null;
+        const scope = authority.ownerScope ?? authority;
+        const existing = bindingAuthorityScopeIds.get(scope);
+        if (existing !== undefined) return existing;
+        const assigned = nextBindingAuthorityScopeId++;
+        bindingAuthorityScopeIds.set(scope, assigned);
+        return assigned;
+    };
     const registeredLeases = new WeakMap<CachedHeadersMaterial, WeakMap<ConnectedAccountRequestAuthSubject, string | Promise<string>>>();
     const fills = new Map<string, RequestAuthSharedOperation<CachedHeadersMaterial>>();
     const authFailures = new Map<string, Readonly<{
@@ -620,7 +636,7 @@ export function createConnectedAccountRequestAuthService(
                     lifetime.signal,
                 );
                 phase = 'materialization';
-                const key = leaseKey(resolved, use.materialization, input.subject);
+                const key = leaseKey(resolved, use.materialization, input.subject, resolveAuthorityScopeId(input.subject));
                 let material = leases.get(key);
                 if (!material || isExpired(material, nowMs())) {
                     if (material) leases.delete(key);
@@ -677,7 +693,7 @@ export function createConnectedAccountRequestAuthService(
                     phase = 'binding_after';
                     const after = await resolveAuthorizedBinding(input.subject, input.purpose, lifetime.signal);
                     if (
-                        leaseKey(after.resolved, after.use.materialization, input.subject) !== key
+                        leaseKey(after.resolved, after.use.materialization, input.subject, resolveAuthorityScopeId(input.subject)) !== key
                         || !sameResolvedBinding(resolved, after.resolved)
                     ) {
                         await startRequestAuthOperation(lifetime.signal, () => setImmediate());
@@ -760,7 +776,7 @@ export function createConnectedAccountRequestAuthService(
             if (!subject.isCurrent()) return null;
             if (!resolved || !resolvedMatchesBinding(currentUse.binding, resolved)) continue;
             if (!contextMatchesResolved(context, resolved, allowReplacedCredential)) continue;
-            const cacheKey = leaseKey(resolved, currentUse.use.materialization, subject);
+            const cacheKey = leaseKey(resolved, currentUse.use.materialization, subject, resolveAuthorityScopeId(subject));
             return {
                 resolved,
                 cacheKey,

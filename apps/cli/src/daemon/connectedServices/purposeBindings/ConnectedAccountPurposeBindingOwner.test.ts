@@ -2620,4 +2620,52 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
       },
     });
   });
+
+  it('allows concurrent operation, platform_operation, action_operation and agent_catalog_observation leases for distinct consumers under the same operationId', () => {
+    const { owner } = createOwner();
+    const consumerA = { pluginId: 'happier.deploy.vercel', localId: 'projects' };
+    const consumerB = { pluginId: 'happier.deploy.cloudflare', localId: 'workers' };
+
+    const opA = owner.activatePurposeBindings({
+      subject: { kind: 'operation', operationId: 'op-shared-1', consumer: consumerA, isCurrent: () => true },
+      purposes: [],
+      bindings: [],
+    });
+    const opB = owner.activatePurposeBindings({
+      subject: { kind: 'operation', operationId: 'op-shared-1', consumer: consumerB, isCurrent: () => true },
+      purposes: [],
+      bindings: [],
+    });
+    expect(opA.isCurrent()).toBe(true);
+    expect(opB.isCurrent()).toBe(true);
+    expect(() => owner.activatePurposeBindings({
+      subject: { kind: 'operation', operationId: 'op-shared-1', consumer: consumerA, isCurrent: () => true },
+      purposes: [],
+      bindings: [],
+    })).toThrow('connected_account_operation_binding_already_active');
+    opA.dispose();
+    expect(opA.isCurrent()).toBe(false);
+    expect(opB.isCurrent()).toBe(true);
+    opB.dispose();
+
+    const catA = owner.activatePurposeBindings({
+      subject: { kind: 'agent_catalog_observation', operationId: 'obs-shared-1', consumer: consumerA, isCurrent: () => true },
+      purposes: [],
+      bindings: [],
+    });
+    const catB = owner.activatePurposeBindings({
+      subject: { kind: 'agent_catalog_observation', operationId: 'obs-shared-1', consumer: consumerB, isCurrent: () => true },
+      purposes: [],
+      bindings: [],
+    });
+    expect(catA.isCurrent()).toBe(true);
+    expect(catB.isCurrent()).toBe(true);
+    expect(() => owner.activatePurposeBindings({
+      subject: { kind: 'agent_catalog_observation', operationId: 'obs-shared-1', consumer: consumerA, isCurrent: () => true },
+      purposes: [],
+      bindings: [],
+    })).toThrow('connected_account_agent_catalog_observation_binding_already_active');
+    catA.dispose();
+    catB.dispose();
+  });
 });

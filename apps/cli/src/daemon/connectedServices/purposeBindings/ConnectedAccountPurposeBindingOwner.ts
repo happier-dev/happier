@@ -825,6 +825,7 @@ export function createConnectedAccountPurposeBindingOwner(
     directMaterialOriginByPurposeKey: ReadonlyMap<string, ActiveConnectedAccountTeamDirectMaterialOrigin>;
     recordOperationCredentialUse?: (use: ActionOperationCredentialUseV1) => void;
   }>;
+  const ownerScope = Object.freeze({});
   const purposeBindingsBySubjectKey = new Map<string, PurposeBindingState>();
   const purposeBindingsBySubjectId = new Map<string, PurposeBindingState>();
   const readAdmittedConfigurationBasis = (subjectId: string | undefined, account: QualifiedConnectedAccountRef): Readonly<{
@@ -997,7 +998,12 @@ export function createConnectedAccountPurposeBindingOwner(
           );
         }
         return {
-          subjectKey: JSON.stringify(['agent_catalog_observation', operationId]),
+          subjectKey: JSON.stringify([
+            'agent_catalog_observation',
+            operationId,
+            consumer.pluginId,
+            consumer.localId,
+          ]),
           subjectId:
             `agent-catalog-observation:${operationId}/agent:${consumer.pluginId}/${consumer.localId}`,
           isSubjectCurrent: subject.isCurrent,
@@ -1017,7 +1023,12 @@ export function createConnectedAccountPurposeBindingOwner(
         }
         const launchSessionId = subject.kind === 'operation' ? subject.sessionId?.trim() ?? '' : '';
         return {
-          subjectKey: JSON.stringify([subject.kind, operationId]),
+          subjectKey: JSON.stringify([
+            subject.kind,
+            operationId,
+            consumer.pluginId,
+            consumer.localId,
+          ]),
           subjectId:
             `${subject.kind}:${operationId}/consumer:${consumer.pluginId}/${consumer.localId}`,
           isSubjectCurrent: subject.isCurrent,
@@ -1204,6 +1215,7 @@ export function createConnectedAccountPurposeBindingOwner(
     return Object.freeze({
       subjectId: state.subjectId,
       requestAuth: Object.freeze({
+        ownerScope,
         resolveCurrentBinding: async (request: Parameters<ConnectedAccountRequestAuthBindingAuthority['resolveCurrentBinding']>[0]) => {
           if (!isCurrent()) return null;
           return await resolveCurrentRequestAuthBinding({ ...request, subjectId: state.subjectId });

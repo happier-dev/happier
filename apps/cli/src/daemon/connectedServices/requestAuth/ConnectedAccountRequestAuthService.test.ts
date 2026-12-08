@@ -1527,4 +1527,48 @@ describe('ConnectedAccountRequestAuthService', () => {
         await expect(owner.lookupRequestAuth({ subject: capability, purpose }))
             .rejects.toMatchObject({ code: 'request_auth_purpose_forbidden' });
     });
+
+    it('isolates cached headers across distinct bindingAuthority owners while reusing within the same ownerScope', async () => {
+        let materializations = 0;
+        const ownerScopeA = Object.freeze({});
+        const ownerScopeB = Object.freeze({});
+        const makeAuthority = (token: string, ownerScope: object) => ({
+            ownerScope,
+            resolveCurrentBinding: async () => resolved({ accountId: 'default', revision: revision1 }),
+            materializeHeaders: async () => {
+                materializations += 1;
+                return { headers: { authorization: `Bearer ${token}` }, facts: {} };
+            },
+        });
+        const owner = createConnectedAccountRequestAuthService({
+            resolveCurrentBinding: async input => input.subject.bindingAuthority!.resolveCurrentBinding(input),
+            materializeHeaders: async input => input.subject.bindingAuthority!.materializeHeaders(input),
+            refreshAfterAuthFailure: async () => ({ status: 'current_changed' }),
+            reportQuotaFailure: async () => ({ status: 'current_unchanged' }),
+        });
+        const subjectA1: ConnectedAccountRequestAuthSubject = {
+            ...subject(accountBinding('default')),
+            subjectId: 'operation:op-a-1',
+            bindingAuthority: makeAuthority('token-account-a', ownerScopeA),
+        };
+        const subjectA2: ConnectedAccountRequestAuthSubject = {
+            ...subject(accountBinding('default')),
+            subjectId: 'operation:op-a-2',
+            bindingAuthority: makeAuthority('token-account-a', ownerScopeA),
+        };
+        const subjectB: ConnectedAccountRequestAuthSubject = {
+            ...subject(accountBinding('default')),
+            subjectId: 'operation:op-b-1',
+            bindingAuthority: makeAuthority('token-account-b', ownerScopeB),
+        };
+
+        const firstA = await owner.lookupRequestAuth({ subject: subjectA1, purpose });
+        const secondA = await owner.lookupRequestAuth({ subject: subjectA2, purpose });
+        const firstB = await owner.lookupRequestAuth({ subject: subjectB, purpose });
+
+        expect(firstA.headers.authorization).toBe('Bearer token-account-a');
+        expect(secondA.headers.authorization).toBe('Bearer token-account-a');
+        expect(firstB.headers.authorization).toBe('Bearer token-account-b');
+        expect(materializations).toBe(2);
+    });
 });
