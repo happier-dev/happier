@@ -398,6 +398,25 @@ const EX_CARD = (() => {
 const exPrLeft = (mode) => `<div class="tr-acts"><div class="tr-split"><button type="button" class="tr-split__go" data-ex-go><span>${HO_I.spark}${mode === 'explain' ? 'Explain this PR' : 'Review'}</span><small>with Claude</small></button><span class="tr-split__more" aria-hidden="true">${HO_I.chev}</span></div><span class="rp-btn tr-ask" aria-hidden="true">Ask</span></div>
     <ul class="ex__facts2">${EX_FACTS[mode].map((t) => `<li>${CHECK}<span>${esc(t)}</span></li>`).join('')}</ul>`;
 const exPrIdle = (mode) => `<div class="tr-idle"><p><b>Nothing started yet</b></p><p>${mode === 'explain' ? 'Explain this PR opens a session with the answer; your files stay as they are.' : 'Review prepares a worktree at the PR’s head and starts your reviewers read-only.'}</p></div>`;
+/* Choose evidence: the event user line in both states (the pane keeps the taller one, engines/reserve.js), and the draft
+   side before Add, which lists exactly what the message will carry. Both confirmations open as sheets over the entry pane,
+   as the app's confirm dialogs do, so neither pushes the pane. */
+const exUserV = (shown) => (shown
+  ? '<p class="ex__userv"><span>Priya R. · priya@tidewater.shop · 81.2.69.142</span><small>Shown to you. Still never sent to the agent.</small></p>'
+  : '<p class="ex__userv"><span>Hidden</span><small>Names, emails and IP addresses stay hidden until you show them.</small></p>');
+const exEvidenceIdle = () => `<div class="ex__send"><p class="ex__h">Sent with your message</p><ul class="ex__fields2 ex__fixed">${EX_FIELDS.map(([l, s]) => `<li>${CHECK}<span><b>${l}</b><small>${s}</small></span></li>`).join('')}
+    <li class="ex__red2"><span><b>Never sent</b><small>${EX_OUT}</small></span></li></ul><p class="ex__sendf">Press Add selected occurrence to message. It lands in this draft, and nothing is sent until you press Send.</p></div>`;
+const EX_SAY = {
+  explainDone: 'Done: a plain-English answer in a new session, and nothing on your Machine changed.',
+  reviewDone: 'Done: the Review card lands in the session. One verified blocker waits for your decision; nothing is posted to the PR until you publish.',
+  evidence: 'Choose evidence: pick the occurrence; the same safe set of fields travels with it, and personal data never does.',
+  occ: (k) => `The agent gets ${EX_OCC.find((x) => x[0] === k)[1].toLowerCase()}, not whichever event came last.`,
+  hidden: 'User details hidden again.',
+  notShown: 'Nothing shown.',
+  shown: 'Shown to you on this screen. The agent still never receives them.',
+  notAdded: 'Nothing added.',
+  added: 'Added to your draft. It travels only when you press Send, and personal data stays out.',
+};
 const exPrSays = (mode) => (mode === 'explain' ? 'Explain this PR answers in a session. It never checks out the branch.' : 'Review checks out the PR’s exact head and runs your reviewers read-only.');
 const explainHTML = () => `<div class="ex rp" data-ex data-mode="explain">
     <div class="ho__top" data-quiet><div class="ho__seg" role="radiogroup" aria-label="What to show">${EX_MODES.map(([k, l], i) => `<button type="button" role="radio" aria-checked="${i === 0}" data-ex-mode="${k}"><span>${l}</span></button>`).join('')}</div><p class="ho__hint" data-ex-hint>Press the Action on the left to see what you get.</p></div>
@@ -418,7 +437,7 @@ const explainHTML = () => `<div class="ex rp" data-ex data-mode="explain">
         </div>
       </figure>
     </div>
-    <div class="ho__foot" data-quiet><p class="ho__status" aria-live="polite" data-ex-status>${esc(exPrSays('explain'))}</p></div>
+    <div class="ho__foot" data-quiet><p class="ho__status ed-reserve"><span aria-live="polite" data-ex-status>${esc(exPrSays('explain'))}</span>${reserveHTML([exPrSays('explain'), exPrSays('review'), ...Object.values(EX_SAY).flatMap((v) => (typeof v === 'function' ? EX_OCC.map(([k]) => v(k)) : [v]))].map(esc))}</p></div>
   </div>`;
 
 function mountExplain(sec) {
@@ -437,15 +456,13 @@ function mountExplain(sec) {
   };
   const evidenceLeft = () => `<p class="ex__lead">Pick the occurrence the agent should look at. Its evidence is added to your message; personal data stays out.</p>
     <p class="ex__h">Occurrence</p><div class="ex__occ2" role="radiogroup" aria-label="Occurrence">${EX_OCC.map(([k, l, s]) => `<button type="button" role="radio" aria-checked="${k === occ}" data-ex-occ="${k}"><i aria-hidden="true"></i><span><b>${l}</b><small>${s}</small></span></button>`).join('')}</div>
-    <p class="ex__h">Sent with your message</p><ul class="ex__fields2 ex__fixed">${EX_FIELDS.map(([l, s]) => `<li>${CHECK}<span><b>${l}</b><small>${s}</small></span></li>`).join('')}
-    <li class="ex__red2"><span><b>Never sent</b><small>${EX_OUT}</small></span></li></ul>
-    <div class="ex__user"><p class="ex__h">Event user</p>${reveal ? '<p class="ex__userv"><span>Priya R. · priya@tidewater.shop · 81.2.69.142</span><small>Shown to you. Still never sent to the agent.</small></p>' : '<p class="ex__userv"><span>Hidden</span><small>Names, emails and IP addresses stay hidden until you show them.</small></p>'}<button type="button" class="rp-btn" data-ex-reveal>${reveal ? 'Hide' : 'Show event user details'}</button></div>
+    <div class="ex__user"><p class="ex__h">Event user</p><div class="ed-reserve">${exUserV(reveal)}${reserveHTML([exUserV(false), exUserV(true)], 'div')}</div><button type="button" class="rp-btn" data-ex-reveal>${reveal ? 'Hide' : 'Show event user details'}</button></div>
     <div class="ex__confirm2" data-ex-confirm hidden><p><b>Show event user details?</b><small>Event user details may include names, email addresses and IP addresses.</small></p><div class="ho__row"><button type="button" class="rp-btn" data-ex-no>Cancel</button><button type="button" class="rp-primary" data-ex-yes>Show</button></div></div>
     <div class="tr-acts ex__add"><button type="button" class="rp-primary" data-ex-add>Add selected occurrence to message</button></div>
     <div class="ex__confirm2" data-ex-addc hidden><p><b>Add selected occurrence to message</b><small>The selected occurrence will be attached to this message. Its title, stack frames, source context, breadcrumbs and allowed tags may be sent to the agent when you send the message. User fields, frame local variables and raw request data are excluded.</small></p><div class="ho__row"><button type="button" class="rp-btn" data-ex-addno>Cancel</button><button type="button" class="rp-primary" data-ex-addyes>Add</button></div></div>`;
   const renderEvidenceOut = () => {
     const o = EX_OCC.find((x) => x[0] === occ);
-    if (!added) { out.innerHTML = `<div class="tr-idle"><p><b>Nothing attached yet</b></p><p>Press Add selected occurrence to message. It lands in this draft, and nothing is sent until you press Send.</p></div>`; return; }
+    if (!added) { out.innerHTML = exEvidenceIdle(); return; }
     const chips = [`<span class="tr-att">${dotMark('sentry', 12)}CHECKOUT-WEB-4F2 · ${esc(o[1])}</span>`, ...EX_FIELDS.map((f) => `<span class="tr-att">${CHECK}${esc(f[0])}</span>`)];
     out.innerHTML = `<p class="ex__note"><b>Left out:</b> ${EX_OUT.toLowerCase()}${reveal ? ', even though you are viewing the user details' : ''}.</p>
       <div class="tr-comp ex__comp2 rp-in"><div class="tr-comp__in"><div class="tr-comp__att">${chips.join('')}</div><p>Why do carts restored from the v1 cache crash in formatTotal?</p></div><div class="tr-comp__bar"><span class="tr-comp__plus">${HO_I.plus}</span><span class="tr-comp__agent">${dotMark('claude', 13)}<span>Claude</span></span><span class="tr-comp__send" aria-hidden="true">${HO_I.up}</span></div></div>`;
@@ -461,7 +478,7 @@ function mountExplain(sec) {
       $('[data-ex-left]').innerHTML = evidenceLeft(); $('[data-ex-hint]').textContent = 'Pick an occurrence, then add it to your message.';
       sess('draft', 'Investigate CHECKOUT-WEB-4F2', 'checkout-web · build-vps · Reference only', added ? 'Draft' : '');
       renderEvidenceOut();
-      status('Choose evidence: pick the occurrence; the same safe set of fields travels with it, and personal data never does.');
+      status(EX_SAY.evidence);
     } else {
       $('[data-ex-left]').innerHTML = exPrLeft(mode); $('[data-ex-hint]').textContent = `Press ${mode === 'explain' ? 'Explain this PR' : 'Review'} on the left to see what you get.`;
       sess('idle', 'No session yet', 'Opens here when you press the Action');
@@ -480,7 +497,7 @@ function mountExplain(sec) {
       later(1300, () => {
         out.insertAdjacentHTML('beforeend', `<div class="tr-reply rp-in"><p>${esc(pr.replies.explain)}</p></div><p class="tr-okline rp-in">${CHECK}No checkout · your working tree is untouched</p>`);
         sess('done', 'Explain #2481', 'payments-api · build-vps · Reference only', 'Answered');
-        status('Done: a plain-English answer in a new session, and nothing on your Machine changed.');
+        status(EX_SAY.explainDone);
       });
     } else {
       sess('work', 'Review · PR #2481', 'payments-api · build-vps · PR worktree at 4c1e9a2', 'Reviewing');
@@ -489,7 +506,7 @@ function mountExplain(sec) {
       later(1600, () => {
         out.insertAdjacentHTML('beforeend', `${EX_CARD}<p class="tr-next rp-in"><a href="/features/reviews#decide-fix">Open the Review →</a></p>`);
         sess('ready', 'Review · PR #2481', 'payments-api · build-vps · PR worktree at 4c1e9a2', 'Needs decision');
-        status('Done: the Review card lands in the session. One verified blocker waits for your decision; nothing is posted to the PR until you publish.');
+        status(EX_SAY.reviewDone);
       });
     }
   };
@@ -499,14 +516,14 @@ function mountExplain(sec) {
     const m = t.closest('[data-ex-mode]'); if (m) { played = true; mode = m.dataset.exMode; render(); return; }
     if (t.closest('[data-ex-go]')) { played = true; go(); return; }
     const o = t.closest('[data-ex-occ]');
-    if (o) { occ = o.dataset.exOcc; $$('[data-ex-occ]').forEach((b) => b.setAttribute('aria-checked', String(b === o))); renderEvidenceOut(); status(`The agent gets ${EX_OCC.find((x) => x[0] === occ)[1].toLowerCase()}, not whichever event came last.`); return; }
+    if (o) { occ = o.dataset.exOcc; $$('[data-ex-occ]').forEach((b) => b.setAttribute('aria-checked', String(b === o))); renderEvidenceOut(); status(EX_SAY.occ(occ)); return; }
     const relist = () => { $('[data-ex-left]').innerHTML = evidenceLeft(); renderEvidenceOut(); };
-    if (t.closest('[data-ex-reveal]')) { if (reveal) { reveal = false; relist(); status('User details hidden again.'); } else { $('[data-ex-confirm]').hidden = false; $('[data-ex-yes]').focus(); } return; }
-    if (t.closest('[data-ex-no]')) { $('[data-ex-confirm]').hidden = true; status('Nothing shown.'); return; }
-    if (t.closest('[data-ex-yes]')) { reveal = true; relist(); status('Shown to you on this screen. The agent still never receives them.'); return; }
+    if (t.closest('[data-ex-reveal]')) { if (reveal) { reveal = false; relist(); status(EX_SAY.hidden); } else { $('[data-ex-confirm]').hidden = false; $('[data-ex-yes]').focus(); } return; }
+    if (t.closest('[data-ex-no]')) { $('[data-ex-confirm]').hidden = true; status(EX_SAY.notShown); return; }
+    if (t.closest('[data-ex-yes]')) { reveal = true; relist(); status(EX_SAY.shown); return; }
     if (t.closest('[data-ex-add]')) { $('[data-ex-addc]').hidden = false; $('[data-ex-addyes]').focus(); return; }
-    if (t.closest('[data-ex-addno]')) { $('[data-ex-addc]').hidden = true; status('Nothing added.'); return; }
-    if (t.closest('[data-ex-addyes]')) { added = true; relist(); sess('draft', 'Investigate CHECKOUT-WEB-4F2', 'checkout-web · build-vps · Reference only', 'Draft'); status('Added to your draft. It travels only when you press Send, and personal data stays out.'); }
+    if (t.closest('[data-ex-addno]')) { $('[data-ex-addc]').hidden = true; status(EX_SAY.notAdded); return; }
+    if (t.closest('[data-ex-addyes]')) { added = true; relist(); sess('draft', 'Investigate CHECKOUT-WEB-4F2', 'checkout-web · build-vps · Reference only', 'Draft'); status(EX_SAY.added); }
   });
   root.addEventListener('keydown', (ev) => {
     const g = ev.target.closest('[role="radiogroup"]'); if (!g) return;
@@ -546,6 +563,7 @@ const bulkHTML = () => `<div class="bk" data-bk>
           <span class="bk__t"><b>${esc(r.title)}</b><small>${esc(r.meta)}</small></span>
           <span class="bk__st" data-bk-st></span>
         </li>`).join('')}</ul>
+        <div class="bk__dock"><div class="bk__draft" data-bk-draft hidden></div></div>
         <div class="bk__bar" data-bk-bar aria-label="Bulk actions" role="group" hidden>
           <span class="bk__n" data-bk-n></span>
           <div class="bk__menu"><button type="button" class="bk__btn" data-bk-actbtn aria-haspopup="menu" aria-expanded="false"><span data-bk-actlbl>Action</span>${CHEV}</button>
@@ -555,7 +573,6 @@ const bulkHTML = () => `<div class="bk" data-bk>
         </div>
         <div class="bk__run" data-bk-run hidden><span class="bk__prog"><i data-bk-bar-fill></i></span><span data-bk-runt></span><button type="button" class="bk__btn" data-bk-stop>Stop</button></div>
         <p class="bk__msg ed-reserve"><span data-bk-msg aria-live="polite"></span>${reserveHTML([BK_NONE, BK_STOPPED, bkStarted(5, true)].map(esc))}</p>
-        <div class="bk__draft" data-bk-draft hidden></div>
       </figure>
     </div>
   </div>`;
@@ -964,7 +981,7 @@ const EXTRAS = [
   more('/features/software-factory', 'Ready lists and agent queues', 'Take, Ready for review, complete on merge.', 'factory'),
   more('/features/channels', 'Talk through GitHub comments', 'Steer an agent from the issue thread.', 'channels'),
   more('/features/agents#orchestrate', 'Orchestrator sessions', 'Plan with a panel, then Approve and start.', 'subagents'),
-  more('/features/agents#review-changes', 'PRs from your sessions', 'Create, check out and link PRs.', 'branch'),
+  more('/features/agents#session-tools', 'PRs from your sessions', 'Create, check out and link PRs.', 'branch'),
   more('/features/files', 'GitHub PR files and Viewed marks', 'Review long PRs in Happier.', 'file'),
   more('#sources-wall', 'Write your own source', 'A plugin adds any tracker.', 'cube'),
   more('/features/teams', 'Shared Happier tasks', 'Share a task to view or edit, end-to-end encrypted.', 'team'),

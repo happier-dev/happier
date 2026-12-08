@@ -1,6 +1,7 @@
-// The home's journey figures: the steps of "From first idea to production" that have no real capture yet (Design
-// variants, a Side Chat edit on the canvas, a Social draft from Design, a post-deploy SEO crawl, Happier Analytics after
-// a deploy) and the "Keep only what you use" plugin sheet. Each draws one idea as the app would show it, on one fictional
+// The home's journey figures: the steps of "From first idea to production" that have no real Northwind capture yet (a
+// Session talked through by Voice, Design variants, a Side Chat edit on the canvas, the chosen frame in a coding Session,
+// a Social draft from Design, a post-deploy SEO crawl, Happier Analytics after a deploy) and the "Keep only what you use"
+// plugin sheet. Each draws one idea as the app would show it, on one fictional
 // project (Northwind, a coffee roaster's storefront, the same one /features/design draws). Strings only, so the server
 // render (home.ts) and the client (home-long.js, day-strip.js) share one owner; armJourneyFigs() wires the one
 // interaction a figure has. Nothing moves on arrival: every state's space is reserved and only a press changes it.
@@ -28,6 +29,9 @@ const G = {
   spark:
     '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M5.6 18.4l2.8-2.8M15.6 8.4l2.8-2.8"/>',
   bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
+  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>',
+  end: '<path d="M6 6l12 12M18 6 6 18"/>',
+  wave: '<path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/>',
 };
 const bar = (glyph, title, meta) =>
   `<div class="jf__bar"><span class="jf__glyph">${svg(G[glyph], 15)}</span><b>${esc(title)}</b>${meta ? `<span class="jf__meta">${meta}</span>` : ''}</div>`;
@@ -51,6 +55,31 @@ function nwFrame(kind) {
   if (kind === 'steps')
     return `<span class="nw" data-kind="steps">${head}<span class="nw__steps"><b>1 Details</b><i>2 Delivery</i><i>3 Pay</i></span><span class="nw__peek"><i>3 items</i><b>$26</b></span>${field('Email')}${field('Name')}${pay}</span>`;
   return `<span class="nw" data-kind="one">${head}<span class="nw__t">Checkout</span>${field('Email')}${field('Card')}${summary()}${pay}</span>`;
+}
+
+/* ── 0 · Talk the idea through: a Session about the checkout, with a Voice conversation on it ─────────────────────── */
+const SCOPE = [
+  'Keep the order summary in view on phones',
+  'Ask for email and address only, then payment',
+  'Leave payment providers as they are',
+];
+function talkHTML() {
+  return `<div class="jf jf--talk" data-jf="talk" role="group" aria-label="A Session about Northwind’s checkout, talked through with a Voice conversation: the agent proposes a three-point scope and asks to draft it in Design">
+    ${bar('chat', 'Checkout drop-off on phones', 'northwind-web · Claude Code')}
+    <div class="jf-talk">
+      <p class="jf-talk__you">Checkout drops off on phones. Where do people give up, and what should we change first?</p>
+      <div class="jf-talk__say">
+        <p>Most phone visitors stop at <b>Details</b>. The order total stays hidden until the last step, and the form asks for nine fields before payment.</p>
+        <div class="jf-talk__scope"><p class="jf-talk__k">Proposed scope</p><ol>${SCOPE.map((s) => `<li>${esc(s)}</li>`).join('')}</ol></div>
+      </div>
+    </div>
+    <div class="jf-talk__voice">
+      <span class="jf-talk__mark">${svg(G.wave, 16)}</span>
+      <span class="jf-talk__line"><b>Speaking <small>1:42</small></b><span>Want me to draft it in Design first?</span></span>
+      <span class="jf-talk__ib" title="Mute">${svg(G.mic, 15)}</span>
+      <span class="jf-talk__ib jf-talk__ib--end" title="End">${svg(G.end, 15)}</span>
+    </div>
+  </div>`;
 }
 
 /* ── 1 · Designs and variants: compare three layouts, choose one ───────────────────────────────────────────────────── */
@@ -93,6 +122,41 @@ function sideChatHTML() {
         <div class="jf-side__act"><button type="button" class="jf__btn jf__btn--solid" data-jf-apply aria-pressed="false"><span data-when="before">${svg(G.check, 13)}Apply edit</span><span data-when="after">${svg(G.undo, 13)}Undo</span></button><span class="jf__note" data-when="after">One step back, any time</span></div>
       </div>
     </div>
+  </div>`;
+}
+
+/* ── 2b · Build: the chosen frame in a coding Session, in its own worktree, with a note on the diff ─────────────────── */
+// One hunk of the change, as the diff view shows it: [old line, new line, sign, code]; `note` marks the line a note is on.
+const HUNK = [
+  [18, 18, ' ', 'export function OrderSummary({ lines, total }: Props) {'],
+  [19, null, '-', '  return <details className="summary">'],
+  [null, 19, '+', '  return <aside className="summary" data-sticky>'],
+  [20, 20, ' ', '    {lines.map((l) => <Line key={l.id} {...l} />)}'],
+  [21, null, '-', '    <Total value={total} compact />'],
+  [null, 21, '+', '    <Total value={total} row="own" />', 'note'],
+  [null, 22, '+', '    <PayButton total={total} />'],
+];
+const SUBS = [
+  ['UI track', 'Codex', 'Done'],
+  ['Test track', 'Claude Code', '12 passed'],
+];
+function buildHTML() {
+  const ln = ([a, b, s, code, note]) =>
+    `<li data-s="${s === '+' ? 'add' : s === '-' ? 'del' : 'ctx'}"${note ? ' data-note' : ''}><i>${a ?? ''}</i><i>${b ?? ''}</i><code>${s === ' ' ? '' : s}${esc(code)}</code></li>`;
+  return `<div class="jf jf--build" data-jf="build" role="group" aria-label="The chosen checkout frame attached to a coding Session in its own Git worktree: two subagents finished the UI and test tracks, and a review note sits on one line of the diff">
+    ${bar('diff', 'Build checkout B', 'northwind-web · worktree checkout-b')}
+    <div class="jf-build">
+      <div class="jf-build__ctx">
+        <div class="jf-build__from"><span class="jf-build__frame">${nwFrame('split')}</span><span class="jf-build__cap"><i>From Design</i><b>Checkout · B</b><i>Frame and tokens attached</i></span></div>
+      </div>
+      <div class="jf-build__diff">
+        <ul class="jf-build__subs" aria-label="Subagents">${SUBS.map(([t, a, st]) => `<li><span><b>${t}</b><i>${a}</i></span><em>${svg(G.check, 12)}${st}</em></li>`).join('')}</ul>
+        <p class="jf-build__file"><code>src/checkout/OrderSummary.tsx</code><span><b data-s="add">+38</b><b data-s="del">−12</b></span></p>
+        <ol class="jf-dl">${HUNK.map(ln).join('')}</ol>
+        <p class="jf-build__note"><span class="jf-build__av">You</span><span><b>Note on line 21</b>Keep the total on its own row on phones, too.</span></p>
+      </div>
+    </div>
+    <div class="jf__foot"><span class="jf__note">1 note · branch nw/checkout-b</span><span class="jf__btn jf__btn--solid">Send notes to the Session</span></div>
   </div>`;
 }
 
@@ -212,18 +276,19 @@ const RAIL = [
     plugin: true,
   })),
 ];
-function modHTML() {
-  return `<div class="jf jf--mod" data-jf="mod" role="group" aria-label="Built-in plugins switched on and off, and the workspace they appear in">
+/** `off`: plugin ids that start switched off (a still figure of the result, as the your-stack story's Trim step shows). */
+function modHTML({ off = [] } = {}) {
+  return `<div class="jf jf--mod" data-jf="mod"${off.length ? ' data-some-off' : ''} role="group" aria-label="Built-in plugins switched on and off, and the workspace they appear in">
     <div class="jf-mod">
       <div class="jf-mod__set">
         <p class="jf-mod__t">Built-in plugins</p>
-        <ul class="jf-mod__list">${PLUGINS.map((p) => `<li><span><b>${p.name}</b><i>${p.say}</i></span><button type="button" class="jf-sw" role="switch" aria-checked="true" data-jf-switch="${p.id}" aria-label="${p.name}"><i></i></button></li>`).join('')}</ul>
+        <ul class="jf-mod__list">${PLUGINS.map((p) => `<li><span><b>${p.name}</b><i>${p.say}</i></span><button type="button" class="jf-sw" role="switch" aria-checked="${!off.includes(p.id)}" data-jf-switch="${p.id}" aria-label="${p.name}"><i></i></button></li>`).join('')}</ul>
         <p class="jf-mod__t">Your tools</p>
         <ul class="jf-mod__tools"><li><b>Sentry</b><i>Connected</i></li><li><b>PostHog</b><i>Connected</i></li><li><b>Linear</b><i>Through MCP</i></li></ul>
       </div>
       <div class="jf-mod__ws">
         <p class="jf-mod__t">Your workspace</p>
-        <ul class="jf-mod__rail">${RAIL.map((r) => `<li data-rail="${r.id}"${r.plugin ? ' data-plugin' : ''}>${svg(G[r.glyph], 15)}<b>${r.name}</b>${r.meta ? `<i>${r.meta}</i>` : ''}</li>`).join('')}</ul>
+        <ul class="jf-mod__rail">${RAIL.map((r) => `<li data-rail="${r.id}"${r.plugin ? ' data-plugin' : ''}${off.includes(r.id) ? ' data-off' : ''}>${svg(G[r.glyph], 15)}<b>${r.name}</b>${r.meta ? `<i>${r.meta}</i>` : ''}</li>`).join('')}</ul>
         <p class="jf-mod__kept" aria-live="polite"><span>Saved data kept · turn back on anytime.</span></p>
       </div>
     </div>
@@ -233,11 +298,12 @@ function modHTML() {
 // Each figure sits in its own size container, so it recomposes by the width it is given (a home plate, a phone, a day
 // strip card), not by the viewport.
 const wrap = (html) => `<div class="jfw">${html}</div>`;
-const FIGS = { variants: variantsHTML, side: sideChatHTML, social: socialHTML, seo: seoHTML, ins: analyticsHTML, mod: modHTML };
-/** A journey figure by id (variants, side, social, seo, ins, mod). */
+const FIGS = { talk: talkHTML, variants: variantsHTML, side: sideChatHTML, build: buildHTML, social: socialHTML, seo: seoHTML, ins: analyticsHTML, mod: modHTML };
+/** A journey figure by id (talk, variants, side, build, social, seo, ins, mod). */
 export const journeyFigHTML = (id) => (FIGS[id] ? wrap(FIGS[id]()) : '');
-/** The sheet for the home's "Keep only what you use" section (server-rendered in home.ts). */
-export const modularFigHTML = () => journeyFigHTML('mod');
+/** The sheet for the home's "Keep only what you use" section (server-rendered in home.ts), and the your-stack story's Trim
+ *  step with some plugins already off (`off`). */
+export const modularFigHTML = (opts) => wrap(modHTML(opts));
 
 /** Wire every figure under `root`: one delegated listener, idempotent. */
 export function armJourneyFigs(root = document) {

@@ -69,10 +69,12 @@ declare module '*.js' {
     // data/agents.js: the one-thread agent-switch demo's markup and its client mount (reused by AgentSwitchIsland).
     export function switchHTML(): string;
     export function mountSwitch(scope: Element): void;
+    // engines/lab-shim.js: copy controls shared by editorial pages and store listings.
+    export function armCopy(root?: ParentNode): void;
     // engines/step-rail.js: the site's one step rail (markup, ids and client arming).
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     export function stepRailHTML(opts: { id: string; stops: Array<Record<string, any>>; label: string; selected?: number; panel?: string }): string;
-    export function modularFigHTML(): string;
+    export function modularFigHTML(opts?: { off?: string[] }): string;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     export function stepTabIds(id: string, stop: Record<string, any> | undefined, i: number): { tab: string; panel: string };
     export function armStepRail(

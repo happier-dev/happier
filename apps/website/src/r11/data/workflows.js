@@ -568,6 +568,12 @@ const WFI_LOVE = [
   { icon: 'rocket', t: 'Runs and Actions as steps', d: 'Commands, webhooks, deploys, any Happier Action' },
   { icon: 'workflow', t: 'Save it to run again', d: 'On every PR, on a schedule, or in one click' },
 ];
+// The beat labels follow the mode; each keeps the room of its longer wording in both modes (engines/reserve.js), so a phone's
+// rail never rewraps when you switch to Saved. The ghosts are space-separated, so the rail's fit() still reads whole words.
+const wfiRailHTML = () => WFI_BEATS.reduce(
+  (html, b) => html.replace(`<b>${esc(b.once[0])}</b>`, `<b class="ed-reserve"><span data-wfi-bl>${esc(b.once[0])}</span> ${reserveHTML([esc(b.once[0]), esc(b.save[0])]).replace(/></g, '> <')}</b>`),
+  stepRailHTML({ id: 'wfi', label: 'The journey, step by step', panel: 'wfi-panel', stops: WFI_BEATS.map((b) => ({ label: b.once[0], icon: b.icon })) }),
+);
 const inSessionHTML = () => `<div class="wfi" data-wfi data-mode="once" data-step="0">
     <ul class="wfi__love" aria-label="What a session Workflow can combine" data-quiet>${WFI_LOVE.map((l) => `<li><span class="wfi__lic">${l.marks ? `<span class="wfi__marks">${l.marks.map((m) => dotMark(m, 18)).join('')}</span>` : dotIcon(l.icon, 22)}</span><span class="wfi__lt"><b>${esc(l.t)}</b><small>${esc(l.d)}</small></span></li>`).join('')}</ul>
     <div class="wfi__top" data-quiet>
@@ -615,7 +621,7 @@ const inSessionHTML = () => `<div class="wfi" data-wfi data-mode="once" data-ste
       </div>
     </div>
     <div class="wfi__foot" data-quiet>
-      ${stepRailHTML({ id: 'wfi', label: 'The journey, step by step', panel: 'wfi-panel', stops: WFI_BEATS.map((b) => ({ label: b.once[0], icon: b.icon })) })}
+      ${wfiRailHTML()}
       <p class="wfi__status ed-reserve"><span aria-live="polite" data-wfi-status>${WFI_STATUS.once[0]}</span>${reserveHTML([...WFI_STATUS.once, ...WFI_STATUS.save, WFI_PAUSED_SAY])}</p>
     </div>
   </div>`;
@@ -624,7 +630,7 @@ function mountInSession(sec) {
   const root = sec.querySelector('[data-wfi]');
   const q = (s) => root.querySelector(s), qa = (s) => [...root.querySelectorAll(s)];
   const tabs = qa('[data-wfi-mode]'), nodes = qa('[data-wfi-node]'), fans = qa('.wfi__fan');
-  const beatLabels = qa('[data-step-rail] .ed-stop b');
+  const beatLabels = qa('[data-step-rail] [data-wfi-bl]');
   const insp = q('[data-wfi-insp]'), status = q('[data-wfi-status]'), panel = q('#wfi-panel'), pause = q('[data-wfi-pause]');
   const WAIT = [2000, 2400, 2000, 2200, 2500, 2300, 2300];
   let mode = 'once', step = 0, sel = null, timer = 0, visible = false, paused = false;

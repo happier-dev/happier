@@ -22,7 +22,7 @@ const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 
 /** A use-case shot as the editorial renderer's picture: real captures, lab exports and media exports keep their crops.
  *  `mcrop` is the phone framing (editorialRenderer `shot()`); without one the shot keeps its desktop crop on phones. */
-function picOf(s: UseCaseShot, mcrop = s.mcrop) {
+export function picOf(s: UseCaseShot, mcrop = s.mcrop) {
     if (s.kind === 'demo') return { html: demoHTML(s.id), ar: s.ar, w: s.w, alt: s.alt };
     if (s.kind === 'real') return { real: s.id, size: s.size, density: s.density, crop: s.crop, mcrop, alt: s.alt };
     const src = s.kind === 'lab' ? { lab: s.id } : { r11: s.id };

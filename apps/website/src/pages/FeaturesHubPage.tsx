@@ -1,5 +1,6 @@
 import { NAMED_AGENTS } from '../r11/agentRoster';
 import { Island } from '../islands';
+import { R11PageClose } from '../r11/components/R11PageClose';
 import { R11Layout } from '../r11/components/R11Layout';
 import { R11PageBootIsland } from '../r11/components/R11PageBootIsland';
 import { LITE_PRICE } from '../r11/data/cloudPlans';
@@ -106,25 +107,12 @@ export function FeaturesHubPage() {
                     </section>
                 ))}
 
-                <section className="ed-sec" style={{ paddingBottom: 96 }} aria-label="Get started">
-                    <div className="wrap" style={{ textAlign: 'center' }}>
-                        <h2 style={{ fontSize: 'var(--fs-h2)', marginBottom: 16 }}>
-                            One workspace, your machines, MIT open source.
-                        </h2>
-                        <p style={{ color: 'var(--fg-2)', maxWidth: '52ch', margin: '0 auto 28px', fontSize: 17 }}>
-                            Every feature above runs on your own subscriptions and hardware, with end-to-end encryption
-                            by default and zero token resale.
-                        </p>
-                        <div className="ed-acts" style={{ justifyContent: 'center' }}>
-                            <button type="button" className="btn btn--solid" data-open-waitlist="features-close">
-                                Join 0.3 Alpha
-                            </button>
-                            <a className="btn btn--ghost" href="/plans">
-                                See plans &amp; self-hosting
-                            </a>
-                        </div>
-                    </div>
-                </section>
+                <R11PageClose
+                    title="One workspace, your machines, MIT open source."
+                    text="Every feature above runs on your own subscriptions and hardware, with end-to-end encryption by default and zero token resale."
+                    waitlist="features-close"
+                    secondary={{ href: '/plans', label: 'See plans & self-hosting' }}
+                />
             </div>
             <Island name="r11-page-boot" component={R11PageBootIsland} props={{ page: 'features' }} />
         </R11Layout>

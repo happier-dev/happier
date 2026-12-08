@@ -221,26 +221,45 @@ const vmark = (size) => `<span class="vtw__mark" style="--vm:${size}px" aria-hid
 
 const DICTATE_WORDS =
   'The settings modal still flickers on the narrow layout. Check the resize test at 390 pixels before you commit.'.split(' ');
+// The conversation stays on this session's own work (the settings modal), so it does not repeat the Relay retry call
+// that the hero and #voice-agent show.
+const TALK_SESSION = 'Fix settings modal remount';
 const TALK = [
-  { k: 'you', state: 'Listening', line: 'Where are we on the relay retry?' },
-  { k: 'work', state: 'Working', line: 'Checking Relay retry with backoff' },
-  { k: 'say', state: 'Speaking', line: 'Codex finished the backoff. Two of five relay tests pass, and it is running the rest now. Want me to tell you when they are done?' },
-  { k: 'you2', state: 'Listening', line: 'Yes, and tell it to open a pull request after.' },
-  { k: 'sent', state: 'Speaking', line: 'Done. I asked Relay retry to open a pull request once the tests pass.' },
+  { k: 'you', state: 'Listening', line: 'Did the resize test pass on the narrow layout?' },
+  { k: 'work', state: 'Working', line: `Checking ${TALK_SESSION}` },
+  { k: 'say', state: 'Speaking', line: 'It passes at 390 and 1440 pixels. The modal is keyed by route now, so resizing keeps its state. Want a pull request?' },
+  { k: 'you2', state: 'Listening', line: 'Yes, once the full suite passes.' },
+  { k: 'sent', state: 'Speaking', line: 'Done. It opens a pull request when the full suite passes.' },
 ];
+// Every line the note can show. The note keeps the height of the longest, so nothing below it moves on a mode switch,
+// a replay or on arrival.
+const NOTE = {
+  dictate: 'Tap the microphone in the composer and speak. Your words appear in the draft as you talk.',
+  dictated: 'The text is in your draft. Fix a word, add a file, then press Send when you are ready. Nothing was sent.',
+  talk: 'Tap the Voice mark beside Send and just talk. Voice answers out loud and can act on your sessions.',
+  listening: 'Voice is listening. The dot moves only when your microphone hears you.',
+  asking: 'Voice asks the session for its status instead of guessing.',
+  speaking: 'The answer is spoken aloud. Start talking any time to interrupt it.',
+  kept: 'Spoken turns stay in the session or Voice History. Mute pauses your microphone; End finishes the call.',
+  muted: 'Muted. Voice keeps the call open but stops listening until you unmute.',
+  unmuted: 'Listening again.',
+  ended: 'Call ended. Work Voice already started keeps running, and the transcript stays in the session.',
+};
+const VTW_BASE = () => `${auiYou('The settings modal flickers when the window resizes. Find out why and fix it.')}${auiSay('It remounts because the modal key includes the window width. I keyed it by route and added a resize test.')}`;
+const vtwFacts = (m) => VTW_COPY[m].facts.map((f) => `<li>${auiIcon('check', 13)}<span>${f}</span></li>`).join('');
 
-const twoWaysHTML = () => `<div class="vtw" data-vtw>
+const twoWaysHTML = () => `<div class="vtw" data-vtw data-mode="dictate">
   <div class="tm__top" data-quiet>
     <div class="seg" role="radiogroup" aria-label="Choose how to talk">
-      <button type="button" role="radio" aria-checked="true" tabindex="0" data-vtw-mode="talk">${vmark(16)}<span>Voice conversation</span></button>
-      <button type="button" role="radio" aria-checked="false" tabindex="-1" data-vtw-mode="dictate">${MIC}<span>Dictation</span></button>
+      <button type="button" role="radio" aria-checked="true" tabindex="0" data-vtw-mode="dictate">${MIC}<span>Dictation</span></button>
+      <button type="button" role="radio" aria-checked="false" tabindex="-1" data-vtw-mode="talk">${vmark(16)}<span>Voice conversation</span></button>
     </div>
     <button type="button" class="ed-bars__replay" data-vtw-replay><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v4.6h4.6"/></svg><span>Replay</span></button>
   </div>
   <div class="ed-plate vtw__stage" data-palette="lagoon" data-disc="0.5,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
     <figure class="aui vtw__win" aria-label="A Happier session with its composer and live Voice controls">
       ${auiHead({ mark: 'm:claude', title: 'Fix settings modal remount', sub: 'happier · MacBook Pro', pill: { tone: 'work', text: 'Working' } })}
-      <div class="aui-feed vtw__feed"><div class="aui-feed__in" data-vtw-feed></div></div>
+      <div class="aui-feed vtw__feed"><div class="aui-feed__in" data-vtw-feed>${VTW_BASE()}</div></div>
       <div class="vtw__island" data-vtw-island hidden>
         ${vmark(26)}
         <span class="vtw__is-t"><b><span data-vtw-state>Listening</span><small data-vtw-time>0:04</small></b><span data-vtw-line></span></span>
@@ -248,15 +267,15 @@ const twoWaysHTML = () => `<div class="vtw" data-vtw>
         <button type="button" class="vtw__ib vtw__ib--end" data-vtw-end aria-label="End">${END}</button>
       </div>
       <div class="aui-comp vtw__comp" data-vtw-comp>
-        <span class="aui-comp__in" data-vtw-draft>Message this session…</span>
+        <span class="aui-comp__in is-final" data-vtw-draft>${DICTATE_WORDS.join(' ')}</span>
         <button type="button" class="vtw__mic" data-vtw-mic aria-label="Dictate">${MIC}</button>
         <span class="aui-comp__row"><span class="aui-comp__chip">${auiIcon('laptop', 14)}<span>MacBook Pro</span></span><span class="aui-comp__chip">${auiMark('claude', 14)}<span>Opus 5.5</span></span><span class="vtw__vm" data-vtw-vm>${vmark(20)}</span><span class="aui-comp__send aui-comp__send--send">${auiIcon('arrowUp', 15)}</span></span>
       </div>
     </figure>
     <aside class="vtw__note ed-glass" aria-live="polite">
-      <p class="vtw__note-k" data-vtw-k>Voice conversation</p>
-      <p class="vtw__note-t" data-vtw-note></p>
-      <ul class="vtw__facts" data-vtw-facts></ul>
+      <p class="vtw__note-k" data-vtw-k>${VTW_COPY.dictate.k}</p>
+      <p class="vtw__note-t ed-reserve"><span data-vtw-note>${NOTE.dictated}</span>${reserveHTML(Object.values(NOTE))}</p>
+      <ul class="vtw__facts" data-vtw-facts>${vtwFacts('dictate')}</ul>
     </aside>
   </div>
 </div>`;
@@ -277,7 +296,7 @@ function mountTwoWays(sec) {
   if (!root) return;
   const q = (s) => root.querySelector(s);
   const still = reduced();
-  let mode = 'talk';
+  let mode = 'dictate';
   let timers = [];
   let muted = false;
   const clear = () => { timers.forEach(clearTimeout); timers = []; };
@@ -286,7 +305,7 @@ function mountTwoWays(sec) {
   const draft = q('[data-vtw-draft]');
   const island = q('[data-vtw-island]');
   const note = q('[data-vtw-note]');
-  const base = `${auiYou('The settings modal flickers when the window resizes. Find out why and fix it.')}${auiSay('It remounts because the modal key includes the window width. I keyed it by route and added a resize test.')}`;
+  const base = VTW_BASE();
 
   const setNote = (t) => { note.textContent = t; };
   const setMode = (m) => {
@@ -298,7 +317,7 @@ function mountTwoWays(sec) {
       b.tabIndex = on ? 0 : -1;
     });
     q('[data-vtw-k]').textContent = VTW_COPY[m].k;
-    q('[data-vtw-facts]').innerHTML = VTW_COPY[m].facts.map((f) => `<li>${auiIcon('check', 13)}<span>${f}</span></li>`).join('');
+    q('[data-vtw-facts]').innerHTML = vtwFacts(m);
     play();
   };
 
@@ -308,12 +327,12 @@ function mountTwoWays(sec) {
     draft.classList.remove('is-final');
     draft.textContent = 'Message this session…';
     root.dataset.listen = '1';
-    setNote('Tap the microphone in the composer and speak. Your words appear in the draft as you talk.');
+    setNote(NOTE.dictate);
     if (still) {
       draft.textContent = DICTATE_WORDS.join(' ');
       draft.classList.add('is-final');
       root.dataset.listen = '';
-      setNote('The text is in your draft. Fix a word, add a file, then press Send when you are ready.');
+      setNote(NOTE.dictated);
       return;
     }
     let i = 0;
@@ -325,7 +344,7 @@ function mountTwoWays(sec) {
         draft.textContent = DICTATE_WORDS.join(' ');
         draft.classList.add('is-final');
         root.dataset.listen = '';
-        setNote('The text is in your draft. Fix a word, add a file, then press Send when you are ready. Nothing was sent.');
+        setNote(NOTE.dictated);
       });
     };
     later(700, step);
@@ -339,7 +358,7 @@ function mountTwoWays(sec) {
     muted = false;
     q('[data-vtw-mute]').setAttribute('aria-pressed', 'false');
     feed.innerHTML = base;
-    setNote('Tap the Voice mark beside Send and just talk. Voice answers out loud and can act on your sessions.');
+    setNote(NOTE.talk);
     const turns = [];
     const show = (n) => {
       const t = TALK[n];
@@ -348,14 +367,14 @@ function mountTwoWays(sec) {
       q('[data-vtw-time]').textContent = `0:${String(4 + n * 6).padStart(2, '0')}`;
       q('[data-vtw-line]').textContent = t.k === 'work' ? t.line : `“${t.line}”`;
       if (t.k === 'you' || t.k === 'you2') turns.push(`<div class="aui-you"><small>${MIC.replace('width="16" height="16"', 'width="11" height="11"')} Spoken</small><p>${t.line}</p></div>`);
-      if (t.k === 'work') turns.push(`<p class="vtw__tool">${auiIcon('chat', 14)}<span>Asked <b>Relay retry with backoff</b> for its status</span></p>`);
+      if (t.k === 'work') turns.push(`<p class="vtw__tool">${auiIcon('chat', 14)}<span>Asked <b>${TALK_SESSION}</b> for its status</span></p>`);
       if (t.k === 'say' || t.k === 'sent') turns.push(`<p class="aui-say vtw__spoken">${t.line}<small>Spoken aloud</small></p>`);
-      if (t.k === 'sent') turns.splice(turns.length - 1, 0, `<p class="vtw__tool">${auiIcon('send', 14)}<span>Sent to <b>Relay retry with backoff</b></span></p>`);
+      if (t.k === 'sent') turns.splice(turns.length - 1, 0, `<p class="vtw__tool">${auiIcon('send', 14)}<span>Sent to <b>${TALK_SESSION}</b></span></p>`);
       feed.innerHTML = turns.join('');
-      if (n === 0) setNote('Voice is listening. The dot moves only when your microphone hears you.');
-      if (n === 1) setNote('Voice asks the session for its status instead of guessing.');
-      if (n === 2) setNote('The answer is spoken aloud. Start talking any time to interrupt it.');
-      if (n === 4) setNote('Spoken turns are kept in the session or Voice History, so you can reread them later. Mute pauses your microphone; End finishes the call.');
+      if (n === 0) setNote(NOTE.listening);
+      if (n === 1) setNote(NOTE.asking);
+      if (n === 2) setNote(NOTE.speaking);
+      if (n === 4) setNote(NOTE.kept);
     };
     if (still || instant) { [0, 1, 2, 3, 4].forEach(show); return; }
     TALK.forEach((_, n) => later(500 + n * 2300, () => show(n)));
@@ -378,20 +397,16 @@ function mountTwoWays(sec) {
     muted = !muted;
     e.currentTarget.setAttribute('aria-pressed', String(muted));
     island.toggleAttribute('data-muted', muted);
-    setNote(muted ? 'Muted. Voice keeps the call open but stops listening until you unmute.' : 'Listening again.');
+    setNote(muted ? NOTE.muted : NOTE.unmuted);
   });
   q('[data-vtw-end]').addEventListener('click', () => {
     clear();
     island.hidden = true;
-    setNote('Call ended. Work Voice already started keeps running, and the transcript stays in the session.');
+    setNote(NOTE.ended);
   });
 
   new MutationObserver(() => paintAll(root)).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-  root.dataset.mode = mode;
-  q('[data-vtw-k]').textContent = VTW_COPY[mode].k;
-  q('[data-vtw-facts]').innerHTML = VTW_COPY[mode].facts.map((f) => `<li>${auiIcon('check', 13)}<span>${f}</span></li>`).join('');
-  // Nothing plays on arrival: the conversation opens on its finished state, and plays only on Replay or a mode switch.
-  talk(true);
+  // Nothing plays on arrival: the server draws the finished dictation, and it plays only on Replay or a mode switch.
   paintAll(root);
 }
 
@@ -761,7 +776,7 @@ export default {
   hero: {
     layout: 'center',
     title: 'Talk through the work with an agent that knows your sessions',
-    lede: 'Happier’s voice agent is a colleague you talk things through with while your coding sessions run. During a call it watches the sessions you follow, tells you when one needs you, knows which Happier screen you have open, and acts under your normal approvals. Run it on your own models and agents, or use Happier Voice with nothing to install. Composer dictation and Read aloud are built in separately.',
+    lede: 'A colleague you talk things through with while your coding sessions run. It tells you when a session you follow needs you, sees the Happier screen you have open, and acts under your normal approvals.',
     desk: { ...ISLAND, crop: CROP_HERO_ISLAND, alt: 'Happier desktop session with the floating Voice Island active in the top right, showing live spoken status and the Daybreak dot mark.' },
     narrow: { ...ISLAND_PHONE, crop: [0, 0, 780, 1688], alt: 'Happier mobile session with the floating Voice Island above the bottom navigation bar and the composer Dictation microphone.' },
     cap: 'A live Voice conversation in the Companion and floating Island while coding sessions keep running.',
