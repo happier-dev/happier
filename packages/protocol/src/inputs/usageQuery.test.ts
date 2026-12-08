@@ -33,6 +33,18 @@ it('keeps host projection demand out of accounting and Session evidence transpor
 });
 
 describe('shared UsageQuery', () => {
+  it('batches omitted and explicitly enabled allowance and Coach reads together', () => {
+    const batch = normalizeUsageQueryBatchInput({ queries: [
+      {}, { includeQuota: true }, { includeCoach: true }, { includeQuota: true, includeCoach: true },
+      { includeQuota: false }, { includeCoach: false },
+    ] });
+    expect(batch.queries.map(getUsageQueryKey)).toEqual([
+      getUsageQueryKey({ includeCoach: false }),
+      getUsageQueryKey({ includeQuota: false }),
+      getUsageQueryKey({}),
+    ].sort());
+  });
+
   it.each([false, true])('shares timeline queries when explicit engine demand equals the model default (%s)', includeModelTimeline => {
     const implicit = { includeModelTimeline };
     const same = { ...implicit, includeEngineTimeline: includeModelTimeline };
