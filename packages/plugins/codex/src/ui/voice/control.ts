@@ -10,8 +10,6 @@ import {
 } from '@happier-dev/plugin-sdk/voice/client';
 
 const PROVIDER_NAMESPACE = 'codex-v3';
-const MAX_UPSTREAM_TURN_ID_CODE_UNITS = 192;
-const MAX_TRANSCRIPT_CODE_UNITS = 64 * 1024;
 // Pinned openai/codex d91294c... methods_frameless_bidi.rs sends native
 // context appends in at most 500 UTF-8 bytes, preserving character boundaries.
 const CONTEXT_APPEND_MAX_BYTES = 500;
@@ -102,12 +100,10 @@ function decodeTurnDone(value: VoiceRealtimeJsonValue): CodexV3TurnDone | null {
   if (
     typeof upstreamTurnId !== 'string'
     || upstreamTurnId.length === 0
-    || upstreamTurnId.length > MAX_UPSTREAM_TURN_ID_CODE_UNITS
     || upstreamTurnId.trim() !== upstreamTurnId
     || (role !== 'user' && role !== 'assistant')
     || typeof transcript !== 'string'
     || transcript.trim().length === 0
-    || transcript.length > MAX_TRANSCRIPT_CODE_UNITS
   ) {
     return null;
   }

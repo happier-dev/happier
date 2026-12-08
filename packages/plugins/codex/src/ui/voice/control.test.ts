@@ -242,35 +242,12 @@ describe('Codex V3 oai-events decoder', () => {
     expect(nextAttemptDiagnostics).toEqual(['codex_v3_unknown_control_event']);
   });
 
-  it('bounds opaque identity and transcript before canonical projection', () => {
+  it('rejects unnormalized turn identities before canonical projection', () => {
     const decode = createCodexV3ControlDecoder({ attemptId: 1 });
 
     expect(decode({
       type: 'turn.done',
-      turn: {
-        id: '\0'.repeat(192),
-        role: 'assistant',
-        transcript: '\0'.repeat(64 * 1024),
-      },
-    })).toEqual([
-      expect.objectContaining({
-        type: 'transcript',
-        event: expect.objectContaining({
-          text: '\0'.repeat(64 * 1024),
-        }),
-      }),
-    ]);
-    expect(decode({
-      type: 'turn.done',
-      turn: { id: `turn-${'x'.repeat(193)}`, role: 'assistant', transcript: 'too long id' },
-    })).toEqual([]);
-    expect(decode({
-      type: 'turn.done',
       turn: { id: ' turn-with-space ', role: 'assistant', transcript: 'not normalized' },
-    })).toEqual([]);
-    expect(decode({
-      type: 'turn.done',
-      turn: { id: 'turn-1', role: 'assistant', transcript: 'x'.repeat(64 * 1024 + 1) },
     })).toEqual([]);
   });
 
@@ -378,5 +355,28 @@ describe('Codex V3 oai-events decoder', () => {
     expect(afterStartDiagnostics).toEqual([
       'codex_v3_conversational_transcript_unavailable',
     ]);
+  });
+
+  it('defers turn id and transcript bounds to VoiceTranscriptCanonicalEventV1Schema instead of lower local caps', () => {
+    const decode = createCodexV3ControlDecoder({ attemptId: 25 });
+    const longTurnId = `turn-${'a'.repeat(210)}`;
+    const longTranscript = 'word '.repeat(20_000);
+
+    const decoded = decode({
+      type: 'turn.done',
+      turn: {
+        id: longTurnId,
+        role: 'assistant',
+        transcript: longTranscript,
+      },
+    });
+    expect(decoded).toHaveLength(1);
+    expect(decoded[0]).toMatchObject({
+      type: 'transcript',
+      event: {
+        itemId: `codex-v3:25:${longTurnId}`,
+        text: longTranscript,
+      },
+    });
   });
 });

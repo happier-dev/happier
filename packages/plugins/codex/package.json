@@ -299,11 +299,6 @@
       "types": "./dist/agent/rollout/discovery/candidates.d.ts",
       "default": "./dist/agent/rollout/discovery/candidates.js"
     },
-    "./agent/rollout/session/cachePolicy": {
-      "happier-source": "./src/agent/rollout/session/cachePolicy.ts",
-      "types": "./dist/agent/rollout/session/cachePolicy.d.ts",
-      "default": "./dist/agent/rollout/session/cachePolicy.js"
-    },
     "./agent/usage/tokenCountMessage": {
       "happier-source": "./src/agent/usage/tokenCountMessage.ts",
       "types": "./dist/agent/usage/tokenCountMessage.d.ts",

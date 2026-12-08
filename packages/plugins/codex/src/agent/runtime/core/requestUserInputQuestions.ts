@@ -39,9 +39,6 @@ export type CodexAsyncUserInputItem = Readonly<{
   questions: readonly CodexAsyncUserInputQuestion[];
 }>;
 
-const CODEX_ASYNC_MAX_SUGGESTED_OPTIONS = 32;
-const CODEX_ASYNC_MAX_OPTION_UTF8_BYTES = 512;
-
 function normalizeProviderItemType(value: unknown): string {
   return normalizeString(value).replace(/[^a-z0-9]/gi, '').toLowerCase();
 }
@@ -60,12 +57,8 @@ export function readCodexAsyncUserInputItem(value: unknown): CodexAsyncUserInput
     if (!title) continue;
     const options = Array.isArray(question?.options)
       ? question.options
-        .slice(0, CODEX_ASYNC_MAX_SUGGESTED_OPTIONS)
         .map(normalizeString)
-        .filter((option) => (
-          option.length > 0
-          && Buffer.byteLength(option, 'utf8') <= CODEX_ASYNC_MAX_OPTION_UTF8_BYTES
-        ))
+        .filter((option) => option.length > 0)
       : [];
     questions.push({
       index,

@@ -20,7 +20,6 @@ export * from './rollout/discovery/homeEntries.js';
 export * from './rollout/discovery/sessionsForHome.js';
 export * from './rollout/discovery/sessionsForHomes.js';
 export * from './rollout/discovery/indexData.js';
-export * from './rollout/session/cachePolicy.js';
 export * from './runtime/appServer/state/controls.js';
 export * from './runtime/appServer/client.js';
 export * from './runtime/appServer/work/goalControl.js';
