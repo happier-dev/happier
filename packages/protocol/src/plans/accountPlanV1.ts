@@ -127,6 +127,8 @@ export type PlanDefinitionV1 = z.infer<typeof PlanDefinitionV1Schema>;
 export const SupporterOfferV1Schema = lazyZodSchema(() => z.object({
   ...supporterOfferShape(),
   presets: z.object(supporterPresetsShape()),
+  /** Availability of a signed-in Account web checkout for each interval. */
+  accountCheckoutAvailable: z.optional(z.object({ monthly: z.boolean(), once: z.boolean() })),
 }));
 export type SupporterOfferV1 = z.infer<typeof SupporterOfferV1Schema>;
 

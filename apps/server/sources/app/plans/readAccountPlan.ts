@@ -4,6 +4,7 @@ import { SERVER_MONITOR_ADD_ON_PACK_SIZE } from "@happier-dev/protocol/plans/acc
 import { readArtifactStorageUsageInTx } from "@/app/artifacts/artifactStorageService";
 import { countAccountManagedServersInTx, countAccountServerMonitorsInTx, readAccountManagedServerEnrollmentsInTx, readAccountPlanEntitlementInTx, readAlwaysOnCapacityInTx, resolveHostedAccountLimits, withAlwaysOnLimits } from "./accountPlanEntitlement";
 import { readBillingConfig } from "@/app/billing/readBillingConfig";
+import { resolvePolarSupporterProduct } from "@/app/billing/supporterCheckout";
 import { isActiveSupporterRecord } from "@/app/billing/supporterRecords";
 import { countAccountPinsInTx } from "@/app/session/organization/sessionPinLimit";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
@@ -65,7 +66,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     const serverMonitors = showAlwaysOnOffer ? await countAccountServerMonitorsInTx(tx, params.accountId) : undefined;
     const supporterActive = isActiveSupporterRecord(record);
     const config = table.ok ? table.config : null;
-    const { billingReference, revenueCat } = readBillingConfig(params.env);
+    const { billingReference, polar, revenueCat } = readBillingConfig(params.env);
     const plans = params.bits.plans ? config?.plans ?? [] : [];
     const supporter = params.bits.supporter ? config?.supporter ?? defaultSupporterOffer() : null;
     const quota = params.includeQuota && params.bits.plans
@@ -117,7 +118,13 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
             }),
             teams: params.bits.plans && config?.teams
                 ? { freeSeats: config.teams.freeSeats, seatPrices: config.teams.seatPrices.filter((price) => price.interval === "month").map(withoutStorePrice) } : null,
-            supporter: supporter && (revenueCat ? supporter : withoutStoreSupporter(supporter)),
+            supporter: supporter && {
+                ...(revenueCat ? supporter : withoutStoreSupporter(supporter)),
+                ...(billingReference === "account" && { accountCheckoutAvailable: {
+                    monthly: Boolean(polar && resolvePolarSupporterProduct(config?.supporter, "monthly").productId),
+                    once: Boolean(polar && resolvePolarSupporterProduct(config?.supporter, "once").productId),
+                } }),
+            },
             portalUrl: config?.portalUrl ?? null,
             billingReference,
             ...(showAlwaysOnOffer && enrolledMachines !== undefined && serverMonitors !== undefined && { alwaysOn: {

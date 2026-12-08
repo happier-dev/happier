@@ -35,6 +35,13 @@ Load matching server, Protocol, SDK and client readers together for the Team
 Seats response change. The released 0.2 frontier has no corresponding Home
 Billing or Team Seats contract.
 
+The Account plan Supporter offer adds the optional `accountCheckoutAvailable`
+monthly and one-time flags for the signed-in Polar checkout. The offer is an
+additive-open/drop read projection, so older readers discard the flags. Updated
+clients also use any public checkout links supplied by the Home, including
+those used for a Supporter Code purchase. The authenticated checkout endpoint
+continues to resolve the requested interval against the Home's billing setup.
+
 ## Review start and replay (unreleased 0.3)
 
 Person-only Review creation and new rounds write `completed` start metadata with

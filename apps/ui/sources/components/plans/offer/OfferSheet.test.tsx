@@ -81,6 +81,42 @@ describe('OfferSheet', () => {
         expect(url.searchParams.get('amount')).toBe('1000');
     });
 
+    it('opens the Account checkout for an available one-time offer without a public link', async () => {
+        const accountOffer = { ...offer, checkoutUrls: undefined, accountCheckoutAvailable: { monthly: false, once: true } };
+        const checkouts: unknown[] = [];
+        setRuntimeFetch(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/billing/checkout') {
+                checkouts.push(JSON.parse(String(init?.body)));
+                return Response.json({ url: 'https://buy.example.test/account-checkout' });
+            }
+            return Response.json({
+                plan: null,
+                limits: { sessionRetentionDays: 60, subagentRetentionDays: 7, toolOutputRetentionDays: null, pinnedSessions: 10, artifactStorageBytes: null },
+                usage: { pinnedSessions: 0, artifactStorageBytes: null },
+                supporter: { active: false, since: null, number: null, recurringSince: null },
+                supporterRing: false,
+                offers: { baseLimits: null, graceDays: 0, plans: [], teams: null, supporter: accountOffer, portalUrl: null, billingReference: 'account' },
+            });
+        });
+        await refreshAccountPlan();
+        const screen = await renderScreen(
+            <ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={() => {}} offer={accountOffer} accountId="acct-1" allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>,
+        );
+        const cta = () => screen.root.find((node) => node.props.testID === 'supporter-checkout-cta' && node.props.title !== undefined);
+        const monthly = screen.root.find((node) => node.props.testID === 'supporter-interval:monthly' && typeof node.props.onPress === 'function');
+
+        expect(cta().props.disabled).toBe(false);
+        await act(async () => monthly.props.onPress());
+        expect(cta().props.disabled).toBe(true);
+        const once = screen.root.find((node) => node.props.testID === 'supporter-interval:once' && typeof node.props.onPress === 'function');
+        await act(async () => once.props.onPress());
+        await act(async () => cta().props.onPress());
+
+        expect(checkouts).toEqual([expect.objectContaining({ product: 'supporter:once', amountCents: 1000 })]);
+        expect(opened).toEqual(['https://buy.example.test/account-checkout']);
+    });
+
     it.each(['web', 'android', 'ios'] as const)('shows purchase fine print and opens its legal links on %s', async (os) => {
         Platform.OS = os;
         const screen = await renderScreen(<ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={() => {}} offer={offer} accountId="acct-1" allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>);

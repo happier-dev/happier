@@ -23,6 +23,7 @@ import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverF
 import { type createPolarClient, PolarRequestError, readPolarConfig } from "./polarClient";
 import { changePolarAccountPlanSubscription } from "./accountPlanSubscription";
 import { claimAndReadAccountReferral, readAffonsoReferralCookie } from './accountReferralAttribution';
+import { resolvePolarSupporterProduct } from "./supporterCheckout";
 
 const checkoutRequest = z.strictObject({
     product: z.string().check(z.minLength(1)),
@@ -36,10 +37,10 @@ const billingSessionResponse = {
 
 function resolveCheckoutProduct(config: PlansConfigV1, product: string) {
     if (product === "supporter:monthly" || product === "supporter_monthly") {
-        return { productId: config.supporter?.polarProductIds?.monthly, minimumMinor: config.supporter?.minimumMinor, isPlan: false };
+        return { ...resolvePolarSupporterProduct(config.supporter, "monthly"), isPlan: false };
     }
     if (product === "supporter:once" || product === "supporter_once") {
-        return { productId: config.supporter?.polarProductIds?.once, minimumMinor: config.supporter?.minimumMinor, isPlan: false };
+        return { ...resolvePolarSupporterProduct(config.supporter, "once"), isPlan: false };
     }
     const selector = product === "lite" || product === "plus" || product === "pro" ? `plan:${product}:month` : product;
     // Monthly-only launch rule: reject yearly plan checkout until annual billing is enabled.

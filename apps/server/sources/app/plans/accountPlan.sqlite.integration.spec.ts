@@ -379,6 +379,26 @@ describe("Account plan state on a real database", () => {
         } finally { delete process.env.HAPPIER_CANONICAL_SERVER_URL; }
     });
 
+    it("projects Account Supporter checkout availability without publishing provider product IDs", async () => {
+        const once = randomUUID();
+        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify({
+            v: 1, graceDays: 0, plans: [LITE, PLUS], teams: null,
+            supporter: { suggestedMonthlyMinor: 500, minimumMinor: 300, currency: 'usd', presets: { monthly: [500], once: [1000] }, polarProductIds: { once } },
+        });
+        process.env.POLAR_ACCESS_TOKEN = 'test-sandbox-token';
+        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+        const response = await getPlan(account.id);
+
+        expect(response.statusCode).toBe(200);
+        expect(response.body).not.toContain(once);
+        const offers = AccountPlanResponseV1Schema.parse(response.json()).offers;
+        expect(offers).toMatchObject({
+            billingReference: 'account',
+            supporter: { accountCheckoutAvailable: { monthly: false, once: true } },
+        });
+        expect(offers?.supporter?.checkoutUrls).toBeUndefined();
+    });
+
     it("accountTierWhere selects exactly the rows resolveAccountPlan puts in each tier", async () => {
         const now = new Date();
         const table = resolveLimitTable(process.env);

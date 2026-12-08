@@ -54,6 +54,10 @@ export type OfferSheetProps = CustomModalInjectedProps & Readonly<{
 const selectSupporterIdentity = (entry: AccountPlanEntry) => entry.data?.supporter ?? null;
 const selectNextSupporterNumber = (entry: AccountPlanEntry) => entry.data?.nextSupporterNumber ?? null;
 
+function hasHostedCheckout(offer: SupporterOfferV1, interval: Interval): boolean {
+    return offer.accountCheckoutAvailable?.[interval] === true || Boolean(offer.checkoutUrls?.[interval]);
+}
+
 function initialChoice(offer: SupporterOfferV1, interval: Interval, amountMinor?: number): AmountChoice {
     const presets = offer.presets[interval];
     if (amountMinor !== undefined) {
@@ -73,8 +77,7 @@ export function OfferSheet(props: OfferSheetProps) {
     const { offer, setChrome } = props;
     const [step, setStep] = React.useState<Step>('choose');
     const [interval, setInterval] = React.useState<Interval>(() =>
-        props.initialInterval === 'once' && offer.checkoutUrls?.once ? 'once'
-            : !offer.checkoutUrls?.monthly && offer.checkoutUrls?.once ? 'once' : 'monthly',
+        hasHostedCheckout(offer, 'once') && (props.initialInterval === 'once' || !hasHostedCheckout(offer, 'monthly')) ? 'once' : 'monthly',
     );
     const [choice, setChoice] = React.useState<AmountChoice>(() =>
         initialChoice(offer, interval, interval === props.initialInterval ? props.initialAmountMinor : undefined));
@@ -131,15 +134,15 @@ export function OfferSheet(props: OfferSheetProps) {
 
     const amountMinor = resolveAmountMinor(choice);
     const belowMinimum = amountMinor !== null && amountMinor < offer.minimumMinor;
-    const checkoutUrl = offer.checkoutUrls?.[interval] ?? null;
+    const checkoutAvailable = hasHostedCheckout(offer, interval);
     const amountLabel = amountMinor !== null ? formatMinorAmount(amountMinor, offer.currency) : null;
     const minimumReason = t('planSurface.minimumAmount', { amount: formatMinorAmount(offer.minimumMinor, offer.currency) });
-    const disabledReason = !checkoutUrl
+    const disabledReason = !checkoutAvailable
         ? t('planSurface.checkoutUnavailable')
         : amountMinor === null || belowMinimum ? minimumReason : null;
 
     const pay = React.useCallback(async (storeProductId?: string) => {
-        if (hosted && (amountMinor === null || belowMinimum || !checkoutUrl)) return;
+        if (hosted && (amountMinor === null || belowMinimum || !checkoutAvailable)) return;
         setBusy(true);
         setError(null);
         const result = await openSupporterCheckout({
@@ -152,7 +155,7 @@ export function OfferSheet(props: OfferSheetProps) {
             setStep('pending');
         }
         else setError(result === 'unavailable' ? t('planSurface.checkoutUnavailable') : t('planSurface.checkoutOpenFailed'));
-    }, [amountMinor, belowMinimum, checkoutUrl, hosted, interval, offer, props.accountId]);
+    }, [amountMinor, belowMinimum, checkoutAvailable, hosted, interval, offer, props.accountId]);
 
     const checkAgain = React.useCallback(async () => {
         if (step !== 'pending' || busy) return;
@@ -277,7 +280,7 @@ export function OfferSheet(props: OfferSheetProps) {
                         disabled={busy}
                     />
                     {disabledReason && 'otherText' in choice ? <Text style={styles.reason}>{disabledReason}</Text> : null}
-                    {!checkoutUrl ? <Text style={styles.reason}>{t('planSurface.checkoutUnavailable')}</Text> : null}
+                    {!checkoutAvailable ? <Text style={styles.reason}>{t('planSurface.checkoutUnavailable')}</Text> : null}
                 </> : (
                     <View style={styles.storeTiers}>
                         {storePackages?.length === 0 ? <Text style={styles.reason}>{t('planSurface.checkoutUnavailable')}</Text> : null}
