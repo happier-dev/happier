@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 
 import { extractReleasePayloadRootFromArchive } from '@happier-dev/cli-common/firstPartyRuntime';
 import { downloadGitHubReleaseAsset } from '@happier-dev/cli-common/providers';
-import { resolveWindowsCommandOnPath } from '@happier-dev/cli-common/process';
+import { resolveExecutableCommand, resolveExecutableSearchPath } from '@happier-dev/cli-common/process';
 import { fetchGitHubLatestRelease } from '@happier-dev/release-runtime/github';
 
 import { configuration } from '@/configuration';
@@ -53,32 +53,12 @@ export function resolveExistingGhManagedBinPath(): string | null {
   }
 }
 
-export function resolveSystemGhBinPath(processEnv: NodeJS.ProcessEnv = process.env): string | null {
-  if (process.platform === 'win32') {
-    return resolveWindowsCommandOnPath('gh', processEnv) ?? null;
-  }
-
-  const pathDirs = String(processEnv.PATH ?? '')
-    .split(pathDelimiter)
-    .map((value) => value.trim())
-    .filter(Boolean);
-
-  for (const dir of pathDirs) {
-    const candidatePath = join(dir, 'gh');
-    try {
-      if (existsSync(candidatePath) && isGhManagedBinRunnable(candidatePath)) {
-        return candidatePath;
-      }
-    } catch {
-      // Ignore invalid PATH entries and keep searching.
-    }
-  }
-
-  return null;
+export function resolveSystemGhBinPath(processEnv: NodeJS.ProcessEnv = process.env, cwd?: string): string | null {
+  return resolveExecutableCommand('gh', { env: processEnv, cwd });
 }
 
-function resolveGithubCliExecutable(processEnv: NodeJS.ProcessEnv) {
-  const systemPath = resolveSystemGhBinPath(processEnv);
+function resolveGithubCliExecutable(processEnv: NodeJS.ProcessEnv, cwd?: string) {
+  const systemPath = resolveSystemGhBinPath(processEnv, cwd);
   if (systemPath) return { binPath: systemPath, source: 'system' } as const;
 
   const managedPath = resolveExistingGhManagedBinPath();
@@ -90,20 +70,20 @@ export function resolveGithubCliCommandPath(): string {
 }
 
 /** Select the GitHub CLI a child process can invoke by name, exposing the managed fallback when needed. */
-export function resolveGithubCliForChild(processEnv: NodeJS.ProcessEnv): Readonly<{
+export function resolveGithubCliForChild(processEnv: NodeJS.ProcessEnv, cwd?: string): Readonly<{
   binPath: string | null;
   env: Readonly<Record<string, string>>;
 }> {
-  const executable = resolveGithubCliExecutable(processEnv);
+  const executable = resolveGithubCliExecutable(processEnv, cwd);
   if (executable?.source !== 'managed') return { binPath: executable?.binPath ?? null, env: {} };
 
   const pathKey = process.platform === 'win32' && typeof processEnv.PATH !== 'string'
     ? Object.keys(processEnv).find((key) => key.toLowerCase() === 'path') ?? 'PATH'
     : 'PATH';
-  const originalPath = processEnv[pathKey];
+  const originalPath = resolveExecutableSearchPath(processEnv);
   return {
     binPath: executable.binPath,
-    env: { [pathKey]: originalPath ? [dirname(executable.binPath), originalPath].join(pathDelimiter) : dirname(executable.binPath) },
+    env: { [pathKey]: [originalPath, dirname(executable.binPath)].join(pathDelimiter) },
   };
 }
 

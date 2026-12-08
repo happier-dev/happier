@@ -1,7 +1,8 @@
+import { spawnSync } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
@@ -86,6 +87,22 @@ describe('gh release-binary installer', () => {
       binPath: ghBinPath(),
       sourceKind: 'github_release_binary',
     });
+  });
+
+  it.skipIf(process.platform === 'win32')('preserves default and explicit tool lookup when exposing managed GitHub CLI', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-gh-child-path-'));
+    tempDirs.add(home);
+    envScope.patch({ HAPPIER_HOME_DIR: home });
+    const { ghBinPath, resolveGithubCliForChild } = await import('./gh');
+    const managedBin = dirname(ghBinPath());
+    await writeExecutableShim({ dir: managedBin, fileName: 'gh', contents: '#!/bin/sh\necho gh\n' });
+
+    const { env } = resolveGithubCliForChild({});
+    expect(spawnSync('sh', ['-c', 'printf available'], { env, encoding: 'utf8' }).stdout).toBe('available');
+
+    const explicit = resolveGithubCliForChild({ PATH: home });
+    expect(explicit.binPath).toBe(ghBinPath());
+    expect(explicit.env.PATH?.split(delimiter)).toEqual([home, managedBin]);
   });
 
   it('prefers a system GitHub CLI on PATH for runtime resolution when both system and managed binaries exist', async () => {
