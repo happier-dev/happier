@@ -29,7 +29,9 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { readStoreAppTemplate } from '@/components/store/presets/storePresetDoor';
 import { useRegistryItem } from '@/registries/useRegistryItem';
+import type { QualifiedMachineV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 import type { DeploymentRailpackPreparation } from '../deployments/DeploymentRailpackFields';
@@ -54,9 +56,13 @@ export type NewAppDeploySource =
 export function NewAppDeploySteps(
   props: Readonly<{
     serverId: string;
+    /** One Home-bound lifetime owned by the entry; standalone callers fall back to resolving `serverId`. */
+    lifetime?: ServerAccountScopeLifetime | null;
     source: NewAppDeploySource;
-    /** A "Deploy an app here" door's Machine; the person can still choose another. */
-    machineId: string | null;
+    /** A "Deploy an app here" door's qualified Machine; validated against the bound Home before preselection. */
+    machine?: QualifiedMachineV1 | null;
+    /** Standalone tests only; prefer `machine` with its Home identity. */
+    machineId?: string | null;
     /** The Project the dialog was opened from: a definition or catalog app goes there unless the person changes it. */
     projectSourceId?: string | null;
     phone: boolean;
@@ -67,7 +73,10 @@ export function NewAppDeploySteps(
   }>,
 ) {
   const railpackScope = props.source.kind === 'repository' ? props.source.prepareRailpack?.scope : undefined;
-  const { binding } = useServerCredentialAccountScopeBinding(railpackScope?.serverId ?? props.serverId);
+  const resolved = useServerCredentialAccountScopeBinding(
+    props.lifetime ? null : (railpackScope?.serverId ?? props.serverId),
+  );
+  const binding = props.lifetime ?? resolved.binding;
   if (!binding)
     return (
       <SurfaceStateCard
@@ -80,10 +89,14 @@ export function NewAppDeploySteps(
   if (railpackScope && !areServerAccountScopesEqual(railpackScope, binding.scope)) {
     return <SurfaceStateCard kind="unavailable" layout="inline" title={t('common.unavailable')} />;
   }
+  const machineId = props.machine
+    ? (areServerProfileIdentifiersEquivalent(props.machine.serverId, binding.scope.serverId) ? props.machine.machineId : null)
+    : (props.machineId ?? null);
   return props.source.kind === 'repository' ? (
     <RepositoryDeploy
       key={`${binding.scope.serverId}:${binding.scope.accountId}`}
       {...props}
+      machineId={machineId}
       lifetime={binding}
       projectSourceId={props.source.projectSourceId}
       prepareRailpack={props.source.prepareRailpack}
@@ -92,6 +105,7 @@ export function NewAppDeploySteps(
     <CatalogAppDeploy
       key={`${binding.scope.serverId}:${binding.scope.accountId}`}
       {...props}
+      machineId={machineId}
       lifetime={binding}
       app={props.source.app}
       targetId={props.source.targetId ?? null}
@@ -100,6 +114,7 @@ export function NewAppDeploySteps(
     <DefinitionDeploy
       key={`${binding.scope.serverId}:${binding.scope.accountId}`}
       {...props}
+      machineId={machineId}
       lifetime={binding}
       definitionKind={props.source.definitionKind}
     />

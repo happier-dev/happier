@@ -43,7 +43,7 @@ export type StoreInstalledInput = Readonly<{
     machine: MachineAdministrationTargetV1 | null;
     projectKey: string | null;
 }>;
-export type StoreListInput = Readonly<{ query: string; sourceIds?: readonly string[]; softwareTarget?: StoreSoftwareTarget | null; refreshKey?: string }>;
+export type StoreListInput = Readonly<{ query: string; sourceIds?: readonly string[]; softwareTarget?: StoreSoftwareTarget | null; refreshKey?: string; scope?: ServerAccountScope }>;
 export type StoreItemSummary<Ref> = Readonly<{
     key: string;
     ref: Ref;

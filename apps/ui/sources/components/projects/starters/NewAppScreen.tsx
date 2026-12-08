@@ -48,7 +48,7 @@ import type { CustomModalInjectedProps } from '@/modal/types';
 import { randomUUID } from '@/platform/randomUUID';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { useActiveMachineFacts } from '@/sync/store/hooks';
+import { useActiveMachineFacts, useMachineListForServer } from '@/sync/store/hooks';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { resolveMachineActionCandidates } from '@/utils/sessions/resolveMachineActionCandidates';
@@ -84,8 +84,11 @@ import type { NewAppSuggestionContext } from './newAppPresentation';
 import { useNewAppForges, type ForgeOwnerFact } from './useNewAppForges';
 import { isRepositoryAddressCandidate } from '@/components/projects/sources/projectSourceAddress';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import {
+  ServerCredentialAccountScopeBindingProvider,
+  useServerCredentialAccountScopeBinding,
+} from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { QualifiedMachineV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 
 import type { MachineCreationContinuationDraft } from '@/components/machines/add/MachineCreationContinuation';
@@ -117,6 +120,7 @@ const readStarterOption = (id: string): string | null => id.startsWith('starter:
 
 /** The Action each control uses (lab s1 NOTES "actions"). */
 const CREATE_ACTION = 'projects.starters.create' as const;
+const EMPTY_MACHINES: ReturnType<typeof useActiveMachineFacts> = Object.freeze([]) as unknown as ReturnType<typeof useActiveMachineFacts>;
 
 type CreateState =
   | Readonly<{ kind: 'running' }>
@@ -140,6 +144,8 @@ export type NewAppScreenProps = Partial<
     onClone?: (() => void) | null;
     /** Deploy an app here (a Machine's Services): that Machine stays chosen through every source that places work. */
     machine?: QualifiedMachineV1 | null;
+    /** Explicit Home id when opened on a non-active Home without a Machine or Project context. */
+    serverId?: string | null;
     /** A Project's Deploy an app: that Project's code starts chosen as Your code. */
     projectSourceId?: string | null;
     projectSourceServerId?: string | null;
@@ -181,8 +187,27 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   // The page's sections stand on PageFrame's reading column; the pinned bar's contents take the same one.
   const pageMaxWidth = useLayoutMaxWidth('reading');
   const dialog = props.setChrome !== undefined;
-  const scope = useActiveServerAccountScope();
-  const knownMachines = useActiveMachineFacts();
+  const activeScope = useActiveServerAccountScope();
+  const explicitServerId = props.prepareRailpack?.scope.serverId
+    ?? props.projectSourceServerId
+    ?? props.serverId
+    ?? props.machine?.serverId
+    ?? null;
+  const targetServerId = explicitServerId ?? activeScope?.serverId ?? null;
+  const scopeBindingState = useServerCredentialAccountScopeBinding(targetServerId);
+  const railpackScope = props.prepareRailpack?.scope;
+  const lifetime: ServerAccountScopeLifetime | null =
+    scopeBindingState.binding && (!railpackScope || areServerAccountScopesEqual(railpackScope, scopeBindingState.binding.scope))
+      ? scopeBindingState.binding
+      : null;
+  const scope = lifetime?.scope ?? null;
+  const scopedMachine = props.machine && scope && areServerProfileIdentifiersEquivalent(props.machine.serverId, scope.serverId)
+    ? props.machine
+    : null;
+  const isActiveHome = Boolean(scope && activeScope && areServerProfileIdentifiersEquivalent(scope.serverId, activeScope.serverId));
+  const serverMachines = useMachineListForServer(scope?.serverId ?? '', scope != null);
+  const activeMachines = useActiveMachineFacts(isActiveHome && serverMachines === null);
+  const knownMachines = serverMachines ?? (isActiveHome ? activeMachines : EMPTY_MACHINES);
   const presenceNowMs = useMachinePresenceNowMs(knownMachines);
   const reachabilityRevision = useMachineReachabilityRevision(scope != null, scope ?? undefined);
   // Only a Machine that is online now can build the app (a Home can hold hundreds of offline ones).
@@ -197,10 +222,12 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   );
   const initialSessionDraft = React.useMemo(
     () => (draftScopeKey && !hasExplicitEntry ? readNewAppSessionDraft(draftScopeKey) : null),
-    // Read once on mount for the active scope when no explicit deep-link overrides it.
+    // Read once on mount for the bound scope when already available synchronously.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
+  const restoredDraftScopeRef = React.useRef<string | null>(draftScopeKey);
+  const userInteractedRef = React.useRef(false);
   const [restoredFromClosed, setRestoredFromClosed] = React.useState(initialSessionDraft !== null);
   // The step's one search (lab f1src): Your code narrows its repositories, starters and the catalog ask their
   // registry read with the same query (the Store's search owner).
@@ -214,6 +241,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     { delay: REGISTRY_SEARCH_PAUSE_MS, immediateCount: 0 }), []);
   React.useEffect(() => registrySearch.cancel, [registrySearch]);
   const changeQuery = React.useCallback((next: string) => {
+    userInteractedRef.current = true;
     setQuery(next);
     const term = isRepositoryAddressCandidate(next) ? '' : next.trim();
     if (term) registrySearch.debounced(term);
@@ -231,9 +259,13 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const resolvingSuggestedStarter = step === 'describe' && pickedStarter === null
     && appliedSuggestion?.recommendation.source.kind === 'starter';
   const { read: starterCatalog, items: starters, state: starterState } =
-    useDeploymentStarterList({ query: search }, { presented: step === 'start' || resolvingSuggestedStarter }, machines.length > 0);
+    useDeploymentStarterList(
+      { query: search, scope: scope ?? undefined },
+      { presented: (step === 'start' || resolvingSuggestedStarter) && scope !== null },
+      machines.length > 0,
+    );
   // Describe your app (journey-deploy S1/S2/S!): the suggestion owner's last report, and the setup the person chose.
-  const auto = useNewAppAutoSuggestions({ serverId: props.projectSourceServerId ?? scope?.serverId ?? null, active: step === 'auto',
+  const auto = useNewAppAutoSuggestions({ serverId: scope?.serverId ?? null, active: step === 'auto',
     projectSourceId: props.projectSourceId ?? null,
     initial: props.suggestion ? { description: props.suggestion.description, chosen: props.suggestion } : null });
   // The open questions round's answers (journey-deploy F2): the step owns them, the footer sends them.
@@ -271,6 +303,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     setStep('deploy');
   }, []);
   const chooseCode = React.useCallback((next: Pick<ProjectSourceV1, 'id' | 'name'> | null) => {
+    userInteractedRef.current = true;
     setCodeSource(next);
     if (next) {
       setStarterId(null);
@@ -279,6 +312,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     }
   }, []);
   const chooseStarter = React.useCallback((next: string | null) => {
+    userInteractedRef.current = true;
     setStarterId(next);
     setPickedStarter(next ? starters.find((candidate) => candidate.itemId === next) ?? null : null);
     if (next) {
@@ -288,6 +322,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     }
   }, [starters]);
   const chooseDoor = React.useCallback((next: Door | null) => {
+    userInteractedRef.current = true;
     setDoor(next);
     if (next) {
       setStarterId(null);
@@ -297,15 +332,31 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   }, []);
   const choosePastedRepository = React.useCallback((selector: ProjectSourceRepositorySelectorV1,
     save: () => Promise<ProjectSourceV1 | undefined>) => {
+    userInteractedRef.current = true;
     setPastedRepository({ selector, save });
     setStarterId(null);
     setCodeSource(null);
     setDoor(null);
   }, []);
   // The catalog's first apps, read only while the person is choosing a way in.
-  const appCatalog = useAppList({ query: search }, { presented: step === 'start' });
+  const appCatalog = useAppList(
+    { query: search, scope: scope ?? undefined },
+    { presented: step === 'start' && scope !== null },
+  );
   // Keep the selected version if the catalog refreshes or the draft is reopened.
   const [chosenCatalogApp, setChosenCatalogApp] = React.useState<RegistryCatalogItemSummary | null>(initialSessionDraft?.catalogApp ?? null);
+  React.useEffect(() => {
+    if (!draftScopeKey || hasExplicitEntry || restoredDraftScopeRef.current !== null || userInteractedRef.current) return;
+    restoredDraftScopeRef.current = draftScopeKey;
+    const saved = readNewAppSessionDraft(draftScopeKey);
+    if (!saved) return;
+    setRestoredFromClosed(true);
+    setQuery(saved.query);
+    setSearch(saved.query && !isRepositoryAddressCandidate(saved.query) ? saved.query.trim() : '');
+    setCodeSource(saved.codeSource);
+    setDoor(saved.door);
+    setChosenCatalogApp(saved.catalogApp ?? null);
+  }, [draftScopeKey, hasExplicitEntry]);
   // Back from the chooser the chosen tile is brought into view: on a phone the catalog sits below the fold.
   const [revealChosenApp, setRevealChosenApp] = React.useState(0);
   const bodyScrollRef = React.useRef<ScrollView>(null);
@@ -362,7 +413,11 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   })), [catalogApps]);
   const [description, setDescription] = React.useState('');
   const [name, setName] = React.useState('');
-  const [machineId, setMachineId] = React.useState<string | null>(props.machine?.machineId ?? null);
+  const initialMachineId = props.machine
+    && (!explicitServerId || areServerProfileIdentifiersEquivalent(props.machine.serverId, explicitServerId))
+    ? props.machine.machineId
+    : null;
+  const [machineId, setMachineId] = React.useState<string | null>(initialMachineId);
   const [addingMachine, setAddingMachine] = React.useState(false);
   const [machineHomeMismatch, setMachineHomeMismatch] = React.useState(false);
   const [machineCreationDraft, setMachineCreationDraft] = React.useState<MachineCreationContinuationDraft | null>(null);
@@ -560,15 +615,16 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const startSession = React.useCallback(
     async (
       outcome: Extract<StarterCreateOutcome, { kind: 'created' }>,
-      lifetime: ServerAccountScopeLifetime | null = captureActiveServerAccountScopeLifetime(),
-    ): Promise<boolean> => lifetime ? openStarterBuildSession(outcome, name, lifetime, openProject) : false,
-    [name, openProject],
+      boundLifetime: ServerAccountScopeLifetime | null = lifetime,
+    ): Promise<boolean> => (boundLifetime && boundLifetime.isCurrent()
+      ? openStarterBuildSession(outcome, name, boundLifetime, openProject)
+      : false),
+    [lifetime, name, openProject],
   );
 
   const submit = React.useCallback(async (retry = false) => {
     const reviewedInput = retry ? submittedInput.current ?? input : input;
-    const lifetime = captureActiveServerAccountScopeLifetime();
-    if (!reviewedInput || !scope || !lifetime) return;
+    if (!reviewedInput || !scope || !lifetime || !lifetime.isCurrent()) return;
     const actionInput = retry && create?.kind === 'failed' && create.resume
       ? { ...reviewedInput, resume: create.resume }
       : reviewedInput;
@@ -627,7 +683,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       return;
     }
     if (outcome.kind === 'created') settleCreated(outcome, await startSession(outcome, lifetime));
-  }, [create, forge.markNeedsAccount, input, scope, settleCreated, startSession, suggestion]);
+  }, [create, forge.markNeedsAccount, input, lifetime, scope, settleCreated, startSession, suggestion]);
 
   // Use this setup (journey-deploy F4): the suggestion owner routes it. A starter continues in this flow's review, which
   // creates through the owner with the plan brief; a catalog app continues in this dialog's Where it runs.
@@ -977,7 +1033,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
         ) : null}
       </>
     );
-  } else if (step === 'deploy' && deploySource && scope) {
+  } else if (step === 'deploy' && deploySource && lifetime) {
     const named = deployFrame?.source?.title ?? null;
     const name = deployFrame?.appName ?? null;
     const target = deployFrame?.runsOn?.title ?? null;
@@ -1005,7 +1061,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       <View testID="newApp.deploy">
         {header(deployHandedOff ? bandTitle : title, deployHandedOff ? '' : heroDescription)}
         <React.Suspense fallback={<SurfaceStateCard kind="loading" layout="inline" title={t('common.loading')} />}>
-          <NewAppDeploySteps serverId={scope.serverId} source={deploySource} machineId={props.machine?.machineId ?? null}
+          <NewAppDeploySteps serverId={lifetime.scope.serverId} lifetime={lifetime} source={deploySource} machine={scopedMachine}
             projectSourceId={props.projectSourceId ?? null} phone={phone} steps={deploySteps} setupActive={deployStep === 'configure'} onLeave={stepAside} />
         </React.Suspense>
       </View>
@@ -1261,6 +1317,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     });
   }, []);
   const startOver = React.useCallback(() => {
+    userInteractedRef.current = true;
     if (draftScopeKey) resetNewAppSessionDraft(draftScopeKey);
     registrySearch.cancel();
     setRestoredFromClosed(false);
@@ -1364,53 +1421,55 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   useModalCardChrome(props.setChrome, dialogChrome);
 
   return (
-    <View testID="newApp" style={styles.root} onLayout={(event) => {
-      const width = Math.round(event.nativeEvent.layout.width);
-      setBodyWidth((current) => current === width ? current : width);
-    }}>
-      {/* Starters need each installation's registry sources, not every plugin's UI (cold open: ~75 serial frames).
-          The auto step's catalog read waits on the same sources, so it keeps them read. */}
-      <PluginSurfaceProjectionDemand accountScope={scope} presents="allInstallations" sections={REGISTRY_SOURCE_PROJECTION_SECTIONS}
-        enabled={step === 'start' || step === 'auto'} />
-      <ItemList ref={bodyScrollRef} innerViewRef={bodyContentRef} testID="newApp.body" style={styles.list}>
-        {body}
-      </ItemList>
-      {dialog || (!primary && !autoSecondary && !making) ? null : (
-        <KeyboardStickyFooter>
-          {/* On a wide page the bar's contents stand on the page's content column (QA #35), not across the pane. */}
-          <PagePinnedBar style={phone ? styles.phoneFooter : [styles.wideFooter, { maxWidth: pageMaxWidth }]}>
-            {footerStatus ?? footerNote ? (
-              <Text
-                testID={footerStatus ? 'newApp.footerStatus' : undefined}
-                variant="meta"
-                numberOfLines={footerStatus ? 2 : 1}
-                style={{ color: theme.colors.text.secondary }}
-              >
-                {footerStatus ?? footerNote}
-              </Text>
-            ) : null}
-            {/* The secondary and the primary stand together on the right (jdF lab footers); only the note leads. */}
-            <View style={phone ? styles.phoneFooterActions : styles.wideFooterActions}>
-              {autoSecondary?.map((action) => (
-                <RoundButton key={action.testID} testID={action.testID} size="normal" display="inverted"
-                  style={phone ? styles.phoneFooterAction : undefined}
-                  title={action.title} loading={action.loading ?? false} disabled={action.disabled ?? false} onPress={action.onPress} />
-              ))}
-              {primary ? (
-                <RoundButton
-                  testID={primary.testID}
-                  size="normal"
-                  style={phone ? styles.phoneFooterAction : undefined}
-                  title={primary.title}
-                  disabled={primary.disabled}
-                  onPress={primary.onPress}
-                />
+    <ServerCredentialAccountScopeBindingProvider serverId={targetServerId} state={scopeBindingState}>
+      <View testID="newApp" style={styles.root} onLayout={(event) => {
+        const width = Math.round(event.nativeEvent.layout.width);
+        setBodyWidth((current) => current === width ? current : width);
+      }}>
+        {/* Starters need each installation's registry sources, not every plugin's UI (cold open: ~75 serial frames).
+            The auto step's catalog read waits on the same sources, so it keeps them read. */}
+        <PluginSurfaceProjectionDemand accountScope={scope} presents="allInstallations" sections={REGISTRY_SOURCE_PROJECTION_SECTIONS}
+          enabled={step === 'start' || step === 'auto'} />
+        <ItemList ref={bodyScrollRef} innerViewRef={bodyContentRef} testID="newApp.body" style={styles.list}>
+          {body}
+        </ItemList>
+        {dialog || (!primary && !autoSecondary && !making) ? null : (
+          <KeyboardStickyFooter>
+            {/* On a wide page the bar's contents stand on the page's content column (QA #35), not across the pane. */}
+            <PagePinnedBar style={phone ? styles.phoneFooter : [styles.wideFooter, { maxWidth: pageMaxWidth }]}>
+              {footerStatus ?? footerNote ? (
+                <Text
+                  testID={footerStatus ? 'newApp.footerStatus' : undefined}
+                  variant="meta"
+                  numberOfLines={footerStatus ? 2 : 1}
+                  style={{ color: theme.colors.text.secondary }}
+                >
+                  {footerStatus ?? footerNote}
+                </Text>
               ) : null}
-            </View>
-          </PagePinnedBar>
-        </KeyboardStickyFooter>
-      )}
-    </View>
+              {/* The secondary and the primary stand together on the right (jdF lab footers); only the note leads. */}
+              <View style={phone ? styles.phoneFooterActions : styles.wideFooterActions}>
+                {autoSecondary?.map((action) => (
+                  <RoundButton key={action.testID} testID={action.testID} size="normal" display="inverted"
+                    style={phone ? styles.phoneFooterAction : undefined}
+                    title={action.title} loading={action.loading ?? false} disabled={action.disabled ?? false} onPress={action.onPress} />
+                ))}
+                {primary ? (
+                  <RoundButton
+                    testID={primary.testID}
+                    size="normal"
+                    style={phone ? styles.phoneFooterAction : undefined}
+                    title={primary.title}
+                    disabled={primary.disabled}
+                    onPress={primary.onPress}
+                  />
+                ) : null}
+              </View>
+            </PagePinnedBar>
+          </KeyboardStickyFooter>
+        )}
+      </View>
+    </ServerCredentialAccountScopeBindingProvider>
   );
 });
 

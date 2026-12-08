@@ -25,7 +25,7 @@ function appChoiceIdentity(item: RegistryCatalogItemSummary): string {
 }
 
 export function useAppList(input: StoreListInput, demand: StoreDemand) {
-    const read = useRegistryItems({ kind: 'app', query: input.query, sourceIds: input.sourceIds }, demand.presented);
+    const read = useRegistryItems({ kind: 'app', query: input.query, sourceIds: input.sourceIds }, demand.presented, input.scope);
     const items = useMemo(() => {
         const choices = new Map<string, { item: RegistryCatalogItemSummary; available: boolean }>();
         for (const page of read.pages) {
@@ -42,7 +42,7 @@ export function useAppList(input: StoreListInput, demand: StoreDemand) {
 }
 
 export function useStarterList(input: StoreListInput, demand: StoreDemand) {
-    return useRegistryItems({ kind: 'starter', query: input.query, sourceIds: input.sourceIds }, demand.presented);
+    return useRegistryItems({ kind: 'starter', query: input.query, sourceIds: input.sourceIds }, demand.presented, input.scope);
 }
 
 export function useDeploymentStarterList(input: StoreListInput, demand: StoreDemand, hasOnlineMachine: boolean) {

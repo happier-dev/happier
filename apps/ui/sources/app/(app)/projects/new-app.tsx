@@ -4,9 +4,10 @@ import { useLocalSearchParams } from '@/components/appShell/workspace/destinatio
 
 export function WorkspaceRouteBody() {
   const params = useLocalSearchParams<{ starterId?: string; serverId?: string; machineId?: string }>();
-  const machine = params.serverId && params.machineId ? { serverId: params.serverId, machineId: params.machineId } : null;
+  const serverId = params.serverId ?? null;
+  const machine = serverId && params.machineId ? { serverId, machineId: params.machineId } : null;
   const starterId = params.starterId ?? null;
-  return <NewAppScreen key={JSON.stringify([starterId, machine?.serverId, machine?.machineId])} starterId={starterId} machine={machine} />;
+  return <NewAppScreen key={JSON.stringify([starterId, serverId, machine?.machineId])} starterId={starterId} serverId={serverId} machine={machine} />;
 }
 export default function RouteEntry() {
   return <WorkspaceRouteEntry Body={WorkspaceRouteBody} />;
