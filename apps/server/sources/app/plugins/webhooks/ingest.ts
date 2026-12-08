@@ -53,6 +53,7 @@ export type PluginWebhookIngestDependenciesV1 = Readonly<{
         routeId: string;
         verifierKind: PluginWebhookVerifierV1['kind'];
         credentialVersionId?: string;
+        providerDeliveryId?: string;
         deliveryIdentityDigest: string;
         stored: PluginWebhookStoredEnvelopeReadyV1;
         now?: Date;
@@ -318,10 +319,12 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
             routeId: route.routeId,
             verifierKind: route.verifierKind,
             ...(credentialVersionId ? { credentialVersionId } : {}),
+            providerDeliveryId,
             deliveryIdentityDigest: createPluginWebhookDeliveryIdentityDigestV1({
                 verifierKind: route.verifierKind,
                 routeId: route.routeId,
                 providerDeliveryId,
+                ...(providerInstallationId ? { providerInstallationId } : {}),
             }),
             stored,
             now,

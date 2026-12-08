@@ -76,10 +76,27 @@ export async function recordPluginWebhookAutomationReply(input: Readonly<{
                 id: input.runId,
                 accountId: input.accountId,
                 state: "succeeded",
-                causeKind: "conversation",
-                replyHandoffId: input.handoffId,
-                replyHandoffTargetMachineId: input.machineId,
-                replyHandoffTargetMachineInstallationId: input.machineInstallationId,
+                OR: [
+                    {
+                        causeKind: "conversation",
+                        replyHandoffId: input.handoffId,
+                        replyHandoffTargetMachineId: input.machineId,
+                        replyHandoffTargetMachineInstallationId: input.machineInstallationId,
+                    },
+                    {
+                        causeKind: "trigger",
+                        causeTriggerKind: "pluginEvent",
+                        replyHandoffId: input.handoffId,
+                        replyHandoffTargetMachineId: input.machineId,
+                        replyHandoffTargetMachineInstallationId: input.machineInstallationId,
+                    },
+                    {
+                        causeKind: "trigger",
+                        causeTriggerKind: "pluginEvent",
+                        replyHandoffId: null,
+                        claimedByMachineId: input.machineId,
+                    },
+                ],
             },
             select: { id: true },
         });

@@ -24,6 +24,8 @@ import {
     validateCurrentPluginWebhookInvocationReferenceTxV1,
     type PluginWebhookInvocationReferenceValidationResultV1,
 } from "@/app/plugins/webhooks/claimStore";
+import { linkPluginWebhookAutomationRunInTx } from "@/app/plugins/webhooks/automationCustody";
+import { createVerifiedWebhookIngressEventDedupeKeyV1 } from "@/app/plugins/webhooks/deliveryIdentity";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { inTx, type Tx } from "@/storage/inTx";
 
@@ -875,11 +877,283 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
     }, { transactionClass: "automation-event-admit-encrypted" }));
 }
 
+export type VerifiedWebhookIngressEventInputV1 = Readonly<{
+    deliveryId: string;
+    providerDeliveryId: string;
+    deliveryIdentityDigest: string;
+    endpointId: string;
+    routeId: string;
+    pluginId: string;
+    verifierKind: string;
+    providerInstallationId: string | null;
+    sourceInstanceId: string;
+    receivedAt: Date;
+}>;
+
+export type VerifiedWebhookIngressEventAdmissionResultV1 =
+    | Readonly<{ kind: "admitted" | "rejoined"; runIds: readonly string[]; dedupeKey: string }>
+    | Readonly<{ kind: "noMatchingTrigger" }>
+    | Readonly<{ kind: "refused"; reason: "deliveryUnverified" | "accountUnavailable" | "occurrenceConflict" }>
+    | Readonly<{ kind: "ineligible"; reason: AutomationRunAdmissionIneligibleReason }>;
+
+async function admitVerifiedWebhookIngressEventInTx(params: Readonly<{
+    tx: Tx;
+    accountId: string;
+    delivery: VerifiedWebhookIngressEventInputV1;
+}>): Promise<VerifiedWebhookIngressEventAdmissionResultV1> {
+    const { tx, accountId } = params;
+    const delivery = await tx.pluginWebhookDelivery.findFirst({
+        where: {
+            id: params.delivery.deliveryId,
+            accountId,
+            endpointId: params.delivery.endpointId,
+            routeId: params.delivery.routeId,
+            verifierKind: params.delivery.verifierKind,
+            deliveryIdentityDigest: params.delivery.deliveryIdentityDigest,
+            targetPluginId: params.delivery.pluginId,
+            endpoint: {
+                accountId,
+                enabled: true,
+                revokedAt: null,
+                releasedAt: null,
+                route: {
+                    enabled: true,
+                    revokedAt: null,
+                },
+            },
+        },
+        select: {
+            id: true,
+            endpointId: true,
+            routeId: true,
+            verifierKind: true,
+            deliveryIdentityDigest: true,
+            targetPluginId: true,
+            endpointWebhookContributionId: true,
+            endpointHandlerActionId: true,
+            endpointSourceInstanceId: true,
+            payloadKind: true,
+            receivedAt: true,
+            endpoint: {
+                select: {
+                    providerInstallationId: true,
+                },
+            },
+        },
+    });
+    if (!delivery) {
+        return { kind: "refused", reason: "deliveryUnverified" };
+    }
+
+    const receivedAtMs = delivery.receivedAt.getTime();
+    const triggers = await tx.automationTrigger.findMany({
+        where: {
+            automation: {
+                accountId,
+                enabled: true,
+                deletedAt: null,
+            },
+            kind: "pluginEvent",
+            enabled: true,
+            deletedAt: null,
+            observationTransport: "durablePush",
+            webhookEndpointId: delivery.endpointId,
+            eventPluginId: delivery.targetPluginId,
+        },
+        select: currentEventAdmissionTriggerSelect,
+        orderBy: [{ automationId: "asc" }, { id: "asc" }],
+    });
+    const eligibleTriggers = triggers.filter((trigger) => (
+        trigger.eventPluginId !== null
+        && trigger.eventLocalId !== null
+        && trigger.sourceSelectorId !== null
+        && (trigger.observationStartsAt === null || receivedAtMs > trigger.observationStartsAt.getTime())
+    ));
+    if (eligibleTriggers.length === 0) {
+        return { kind: "noMatchingTrigger" };
+    }
+
+    const dedupeKey = createVerifiedWebhookIngressEventDedupeKeyV1({
+        accountId,
+        pluginId: delivery.targetPluginId,
+        verifierKind: delivery.verifierKind,
+        routeId: delivery.routeId,
+        endpointId: delivery.endpointId,
+        providerInstallationId: delivery.endpoint.providerInstallationId,
+        sourceInstanceId: delivery.endpointSourceInstanceId,
+        providerDeliveryId: params.delivery.providerDeliveryId,
+    });
+    // Non-secret verified delivery reference so E2EE payloads remain sealed
+    // until an enrolled daemon claims and decrypts the delivery record.
+    const payload: Record<string, unknown> = {
+        kind: "verified_webhook_delivery_v1",
+        deliveryId: delivery.id,
+        endpointId: delivery.endpointId,
+        routeId: delivery.routeId,
+        pluginId: delivery.targetPluginId,
+        verifierKind: delivery.verifierKind,
+        webhookContributionId: delivery.endpointWebhookContributionId,
+        handlerActionId: delivery.endpointHandlerActionId,
+        sourceInstanceId: delivery.endpointSourceInstanceId,
+        providerDeliveryId: params.delivery.providerDeliveryId,
+        deliveryIdentityDigest: delivery.deliveryIdentityDigest,
+        payloadKind: delivery.payloadKind,
+        receivedAtMs,
+        ...(delivery.endpoint.providerInstallationId
+            ? { providerInstallationId: delivery.endpoint.providerInstallationId }
+            : {}),
+    };
+
+    const prepared = eligibleTriggers.map((trigger) => {
+        const triggerId = AutomationTriggerIdSchema.parse(trigger.id);
+        const eventRef = {
+            pluginId: trigger.eventPluginId!,
+            localId: trigger.eventLocalId!,
+        };
+        const sourceSelectorId = trigger.sourceSelectorId! as AutomationSourceSelectorIdV1;
+        const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
+            eventRef,
+            sourceSelectorId,
+            occurrenceId: dedupeKey,
+            occurredAt: receivedAtMs,
+            payload,
+        });
+        const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence });
+        return {
+            trigger,
+            triggerId,
+            eventRef,
+            sourceSelectorId,
+            evidence,
+            occurrenceKey,
+        };
+    });
+
+    const existingOccurrences = await findAutomationOccurrencesTx({
+        tx,
+        accountId,
+        occurrences: prepared.map((item) => ({
+            automationId: item.trigger.automationId,
+            occurrenceKey: item.occurrenceKey,
+        })),
+        select: existingEventOccurrenceSelect,
+    });
+    const existingByOccurrence = new Map(existingOccurrences.map((row) => {
+        if (row.automationId === null || row.causeKind === null) {
+            throw new Error("Stored Automation occurrence has invalid origin correspondence");
+        }
+        const occurrence = { ...row, automationId: row.automationId, causeKind: row.causeKind };
+        return [occurrenceLookupKey(occurrence.automationId, occurrence.occurrenceKey!), occurrence] as const;
+    }));
+
+    const runIds: string[] = [];
+    const missing: typeof prepared = [];
+    for (const item of prepared) {
+        const existing = existingByOccurrence.get(occurrenceLookupKey(
+            item.trigger.automationId,
+            item.occurrenceKey,
+        )) ?? null;
+        if (existing === null) {
+            missing.push(item);
+            continue;
+        }
+        const disposition = existingEvidenceDisposition({
+            row: existing,
+            automationId: item.trigger.automationId,
+            triggerId: item.triggerId,
+            occurrenceKey: item.occurrenceKey,
+            sourceSelectorId: item.sourceSelectorId,
+            evidence: item.evidence,
+        });
+        if (disposition !== "match") {
+            return { kind: "refused", reason: disposition === "mismatch" ? "occurrenceConflict" : "accountUnavailable" };
+        }
+        runIds.push(existing.id);
+    }
+
+    let anyAdmitted = false;
+    let firstIneligible: AutomationRunAdmissionIneligibleReason | null = null;
+    if (missing.length > 0) {
+        await acquireWorkflowPublicationLocksInTx(tx, {
+            accountId,
+            automationIds: missing.map((item) => item.trigger.automationId),
+        }, { intent: "exclusive" });
+        const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "exclusive");
+        if (accountFence.status !== "ready") {
+            return { kind: "refused", reason: "accountUnavailable" };
+        }
+        const now = delivery.receivedAt;
+        const preloadedTriggers = new Map(missing.map((item) => [item.trigger.id, {
+            id: item.trigger.id,
+            automationId: item.trigger.automationId,
+            enabled: item.trigger.enabled,
+            revision: item.trigger.revision,
+            kind: item.trigger.kind,
+            scheduleKind: item.trigger.scheduleKind,
+            scopeSessionId: item.trigger.automation.scopeSessionId,
+        }] as const));
+        const admissions = await admitAutomationRunsTx({
+            tx,
+            accountId,
+            preloadedTriggers,
+            knownAbsentOccurrences: true,
+            admissions: missing.map((item) => ({
+                automationId: item.trigger.automationId,
+                now,
+                triggerEvidenceEnvelope: encodePlainAutomationOccurrenceEvidence(item.evidence),
+                executionTriggerEvidenceEnvelope: encodeExecutionTriggerEvidence({
+                    ...item.evidence,
+                    sourceInstanceId: delivery.endpointSourceInstanceId,
+                    sourceContractVersion: item.trigger.sourceContractVersion ?? 1,
+                    observationReceivedAt: receivedAtMs,
+                    filter: { version: null, result: "matched" },
+                }),
+                cause: {
+                    kind: "trigger",
+                    triggerId: item.triggerId,
+                    triggerRevision: item.trigger.revision,
+                    triggerKind: "pluginEvent",
+                    occurrenceKey: item.occurrenceKey,
+                    occurredAt: receivedAtMs,
+                    evidence: {
+                        eventRef: item.eventRef,
+                        sourceSelectorId: item.sourceSelectorId,
+                    },
+                },
+            })),
+        });
+        for (const admitted of admissions) {
+            if (admitted.kind === "ineligible") {
+                firstIneligible ??= admitted.reason;
+                continue;
+            }
+            if (admitted.kind === "admitted") anyAdmitted = true;
+            runIds.push(admitted.run.id);
+        }
+    }
+
+    if (runIds.length === 0) {
+        return { kind: "ineligible", reason: firstIneligible ?? "target_unavailable" };
+    }
+    await linkPluginWebhookAutomationRunInTx(tx, {
+        accountId,
+        deliveryId: delivery.id,
+        pluginId: delivery.targetPluginId,
+        runId: runIds[0]!,
+    });
+    return {
+        kind: anyAdmitted ? "admitted" : "rejoined",
+        runIds,
+        dedupeKey,
+    };
+}
+
 /**
  * Sole server writer for a plugin Event occurrence. It validates the current
- * host-stamped caller and Event declaration, admits through the existing
- * AutomationRun ledger, and leaves execution/Session/Pending ownership to the
- * incumbent worker after the durable Run exists.
+ * host-stamped caller (or verified webhook/channel ingress delivery) and Event
+ * declaration, admits through the existing AutomationRun ledger, and leaves
+ * execution/Session/Pending ownership to the incumbent worker after the durable
+ * Run exists.
  */
 export async function admitAutomationEventV1(params: Readonly<{
     accountId: string;
@@ -887,7 +1161,45 @@ export async function admitAutomationEventV1(params: Readonly<{
     request: unknown;
     io?: MachineDaemonPresenceSocketServer;
     forwardRpcForUser?: Fastify['forwardRpcForUser'];
-}>): Promise<AutomationEventAdmitHttpResultV1> {
+}>): Promise<AutomationEventAdmitHttpResultV1>;
+export async function admitAutomationEventV1(params: Readonly<{
+    kind: "verifiedWebhookIngress";
+    tx?: Tx;
+    accountId: string;
+    delivery: VerifiedWebhookIngressEventInputV1;
+}>): Promise<VerifiedWebhookIngressEventAdmissionResultV1>;
+export async function admitAutomationEventV1(
+    params:
+        | Readonly<{
+            accountId: string;
+            caller: AutomationEventAdmissionCallerV1;
+            request: unknown;
+            io?: MachineDaemonPresenceSocketServer;
+            forwardRpcForUser?: Fastify['forwardRpcForUser'];
+        }>
+        | Readonly<{
+            kind: "verifiedWebhookIngress";
+            tx?: Tx;
+            accountId: string;
+            delivery: VerifiedWebhookIngressEventInputV1;
+        }>,
+): Promise<AutomationEventAdmitHttpResultV1 | VerifiedWebhookIngressEventAdmissionResultV1> {
+    if ("kind" in params && params.kind === "verifiedWebhookIngress") {
+        if (params.tx) {
+            return await admitVerifiedWebhookIngressEventInTx({
+                tx: params.tx,
+                accountId: params.accountId,
+                delivery: params.delivery,
+            });
+        }
+        return await rejoinAutomationOccurrenceInsertRace(() => inTx(async (tx) => (
+            await admitVerifiedWebhookIngressEventInTx({
+                tx,
+                accountId: params.accountId,
+                delivery: params.delivery,
+            })
+        ), { transactionClass: "automation-event-admit-webhook-ingress" }));
+    }
     const admission = AutomationEventAdmitHttpRequestV1Schema.parse(params.request);
     if (isHomeMonitorTransitionEventV1('input' in admission ? admission.input.eventRef : admission.hostEvidence.eventRef)) {
         throw new AutomationEventAdmissionError('event_contribution_not_current');

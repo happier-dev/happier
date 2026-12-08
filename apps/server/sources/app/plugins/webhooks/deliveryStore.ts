@@ -6,6 +6,7 @@ import { PLUGIN_WEBHOOK_MAX_STORED_ENVELOPE_BYTES_V1 } from '@happier-dev/protoc
 import { canManagedControllerAcquirePresetForRequesterV1, ExecutionTargetV1Schema, type ExecutionTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 
 import { ensureAutomationEventCatalogStateTx } from "@/app/automations/automationEnabledTransition";
+import { admitAutomationEventV1 } from "@/app/automations/automationEventAdmissionService";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { readAccountSealRecipientInTx, type AccountSealRecipient } from "@/app/encryption/accountRecipientEnvelopeReadiness";
@@ -280,6 +281,16 @@ function isPluginWebhookCredentialAcceptedAt(params: Readonly<{
         );
 }
 
+class WebhookIngressEventAdmissionRollbackError extends Error {
+    readonly resultKind: "targetUnavailable" | "quotaExceeded";
+
+    constructor(resultKind: "targetUnavailable" | "quotaExceeded") {
+        super(resultKind);
+        this.name = "WebhookIngressEventAdmissionRollbackError";
+        this.resultKind = resultKind;
+    }
+}
+
 export async function admitPluginWebhookDeliveryV1(params: Readonly<{
     endpointId: string;
     expectedEndpointRevision: number;
@@ -288,6 +299,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
     /** The exact credential version whose secret verified this delivery. */
     credentialVersionId?: string;
     githubHookId?: string;
+    providerDeliveryId?: string;
     deliveryIdentityDigest: string;
     stored: PluginWebhookStoredEnvelopeReadyV1;
     now?: Date;
@@ -345,6 +357,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                     webhookContributionId: true,
                     handlerActionId: true,
                     sourceInstanceId: true,
+                    providerInstallationId: true,
                     providerConfirmedAt: true,
                     providerRepositoryHookId: true,
                     setupKind: true,
@@ -364,13 +377,18 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                     },
                 },
             });
+            const parsedTarget = endpoint ? ExecutionTargetV1Schema.safeParse(endpoint.executionTarget) : null;
+            if (endpoint?.executionTarget != null && !parsedTarget?.success) return { kind: "targetUnavailable" };
+            const isManagedPreset = parsedTarget?.data?.kind === "managedPreset";
             if (
                 !endpoint
                 || endpoint.accountId === null
                 || endpoint.pluginId === null
-                || endpoint.targetMachineId === null
-                || endpoint.targetMachineInstallationId === null
-                || endpoint.targetMaterializationId === null
+                || (!isManagedPreset && (
+                    endpoint.targetMachineId === null
+                    || endpoint.targetMachineInstallationId === null
+                    || endpoint.targetMaterializationId === null
+                ))
                 || endpoint.targetPluginVersion === null
                 || endpoint.webhookContributionId === null
                 || endpoint.handlerActionId === null
@@ -378,10 +396,9 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
             ) {
                 return { kind: "endpointUnavailable" };
             }
-            const parsedTarget = ExecutionTargetV1Schema.safeParse(endpoint.executionTarget);
-            if (endpoint.executionTarget != null && !parsedTarget.success) return { kind: "targetUnavailable" };
-            const executionTarget: ExecutionTargetV1 = parsedTarget.data?.kind === "managedPreset" ? parsedTarget.data
-                : { kind: "materializedMachine", machineId: endpoint.targetMachineId };
+            const executionTarget: ExecutionTargetV1 = parsedTarget?.data?.kind === "managedPreset"
+                ? parsedTarget.data
+                : { kind: "materializedMachine", machineId: endpoint.targetMachineId! };
 
             // Verification streams the request before this transaction. Recheck
             // the exact credential membership at durable admission so retiring
@@ -422,15 +439,17 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
             return { kind: "accountEncryptionChanged" };
         }
 
-        const presetController = executionTarget.kind === "managedPreset"
+        const isControllerlessPreset = executionTarget.kind === "managedPreset"
+            && executionTarget.controllerMachineId === undefined;
+        const presetController = executionTarget.kind === "managedPreset" && !isControllerlessPreset
             ? await resolveManagedPresetWakeControllerInTx(tx, { accountId: endpoint.accountId, target: executionTarget })
             : null;
-        if (executionTarget.kind === "managedPreset") {
+        if (executionTarget.kind === "managedPreset" && !isControllerlessPreset) {
             if (!presetController) return { kind: "targetUnavailable" };
-        } else {
+        } else if (executionTarget.kind === "materializedMachine") {
             const target = await resolveCurrentClaimablePluginMachineMaterializationTx({
                 tx, accountId: endpoint.accountId, serverIdentityId, machineId: executionTarget.machineId,
-                machineInstallationId: endpoint.targetMachineInstallationId, materializationId: endpoint.targetMaterializationId,
+                machineInstallationId: endpoint.targetMachineInstallationId!, materializationId: endpoint.targetMaterializationId!,
                 pluginId: endpoint.pluginId, version: endpoint.targetPluginVersion, requiredMachineOperationCapability: "pluginWebhookClaim",
             });
             if (target.kind !== "current") return { kind: "targetUnavailable" };
@@ -576,7 +595,33 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
             pluginId: endpoint.pluginId,
         });
         let shouldSendStatusNotice = false;
-        if (executionTarget.kind === "managedPreset" && presetController) {
+        if (isControllerlessPreset) {
+            const eventAdmission = await admitAutomationEventV1({
+                kind: "verifiedWebhookIngress",
+                tx,
+                accountId,
+                delivery: {
+                    deliveryId: created.id,
+                    providerDeliveryId: params.providerDeliveryId ?? params.deliveryIdentityDigest,
+                    deliveryIdentityDigest: params.deliveryIdentityDigest,
+                    endpointId: endpoint.id,
+                    routeId: endpoint.routeId,
+                    pluginId: endpoint.pluginId,
+                    verifierKind: params.verifierKind,
+                    providerInstallationId: endpoint.providerInstallationId,
+                    sourceInstanceId: endpoint.sourceInstanceId,
+                    receivedAt: now,
+                },
+            });
+            if (eventAdmission.kind !== "admitted" && eventAdmission.kind !== "rejoined") {
+                const resultKind = eventAdmission.kind === "ineligible"
+                    && (eventAdmission.reason === "concurrentRunLimitReached" || eventAdmission.reason === "hostedEventLimitReached")
+                    ? "quotaExceeded" as const
+                    : "targetUnavailable" as const;
+                throw new WebhookIngressEventAdmissionRollbackError(resultKind);
+            }
+            shouldSendStatusNotice = true;
+        } else if (executionTarget.kind === "managedPreset" && presetController) {
             await publishManagedPresetAcquisitionWakeInTx(tx, {
                 homeId: executionTarget.homeId, presetId: executionTarget.presetId, controller: presetController,
             });
@@ -605,6 +650,9 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
         } } : {}) };
         }, transactionOptions);
     } catch (error) {
+        if (error instanceof WebhookIngressEventAdmissionRollbackError) {
+            return { kind: error.resultKind };
+        }
         if (!isPrismaErrorCode(error, "P2002")) throw error;
         const duplicate = await inTx(async (tx) => {
             const endpoint = await tx.pluginWebhookEndpoint.findFirst({
