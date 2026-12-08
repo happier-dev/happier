@@ -27,6 +27,8 @@ export async function openUsageCompactInput(input: Readonly<{
     recordKinds?: readonly UsageSessionFactKindV1[];
     /** Work already opened for this finite selection. An incompatible admission needs the full compact row. */
     priorWork?: SessionInputEvidence;
+    /** Already-opened summary behind the same admitted Session version. */
+    priorFallback?: SessionInputEvidence;
 }>): Promise<SessionInputEvidence | null> {
     const compact = input.row.workFacts;
     if (!compact || compact.session.id !== input.row.sessionId) {
@@ -35,12 +37,14 @@ export async function openUsageCompactInput(input: Readonly<{
     const identity = compact.session;
     const requested = input.recordKinds ?? ['work'];
     const access = normalizeSessionAccessProjection({ effectiveAccess: identity.access }) ?? undefined;
-    const prior = input.priorWork;
-    const priorFact = prior && readCurrentUsageSessionFactRecordV1(identity, prior.session.usageWorkFactsV1);
-    if (prior && (!priorFact || prior.session.id !== identity.id || prior.session.encryptionMode !== identity.encryptionMode
-        || prior.callerDataKeyEnvelope !== identity.dataEncryptionKey || prior.session.metadataVersion !== identity.metadataVersion
-        || prior.session.agentStateVersion !== identity.agentStateVersion || prior.session.metadataLayoutVersion !== identity.metadataLayoutVersion
-        || !sameStrictJsonValue(prior.session.access, access))) return null;
+    const previous = input.priorWork ?? input.priorFallback;
+    const prior = previous?.session.id === identity.id && previous.session.seq === identity.seq
+        && previous.session.encryptionMode === identity.encryptionMode
+        && previous.callerDataKeyEnvelope === identity.dataEncryptionKey && previous.session.metadataVersion === identity.metadataVersion
+        && previous.session.agentStateVersion === identity.agentStateVersion && previous.session.metadataLayoutVersion === identity.metadataLayoutVersion
+        && sameStrictJsonValue(previous.session.access, access) ? previous : undefined;
+    const priorFact = prior && input.priorWork && readCurrentUsageSessionFactRecordV1(identity, prior.session.usageWorkFactsV1);
+    if (input.priorWork && !priorFact) return null;
     const contentContext = identity.encryptionMode === 'plain' ? { mode: 'plain' as const }
         : { mode: 'e2ee' as const, encryption: await resolveScopedSessionEncryption({ context: input.opening,
             sessionId: identity.id, admittedSession: { ...identity, isCurrent: input.isCurrent },
@@ -60,7 +64,10 @@ export async function openUsageCompactInput(input: Readonly<{
         coach: coach?.evidence ?? { compositionCoverage: 'unknown' as const,
             detail: { ...work.evidence.coach?.detail, coverage: 'unknown' as const } },
     } : {}) } } : null;
-    if (!current && input.row.turns?.status !== 200) return null;
+    if (!current && input.row.turns?.status !== 200) {
+        return input.row.turns === undefined && !coach && prior === input.priorFallback && prior?.session.sessionTurns
+            && prior.session.updatedAt === identity.updatedAt && prior.session.active === identity.active ? prior : null;
+    }
     const revisions = input.row.workFactRevisions;
     const writes = revisions && USAGE_SESSION_FACT_KINDS.filter(kind => (kind === 'work' ? !work : !coach)
         && (revisions[kind] === null || requested.includes(kind)));
@@ -73,7 +80,7 @@ export async function openUsageCompactInput(input: Readonly<{
         metadata: current?.session?.metadata ?? null, agentState: null,
         ownerMetadata: current?.session?.ownerMetadata ?? null, agentTarget: current?.session?.agentTarget ?? null,
         ...(input.row.turns?.status === 200 ? { sessionTurns: input.row.turns.body }
-            : prior?.session.sessionTurns ? { sessionTurns: prior.session.sessionTurns } : {}),
+            : input.priorWork && prior?.session.sessionTurns ? { sessionTurns: prior.session.sessionTurns } : {}),
         ...(current ? { usageWorkFactsV1: current } : {}),
     };
     return { session, callerDataKeyEnvelope: identity.dataEncryptionKey,

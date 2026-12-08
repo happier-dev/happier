@@ -988,8 +988,9 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
             if (row.workFactRevisions) revisions.set(row.sessionId, row.workFactRevisions);
         };
         const openCompact = async (row: UsageSessionEvidenceResponse['results'][number],
-            recordKinds: typeof factKinds, work?: SessionInputEvidence) => {
-            const value = await openUsageCompactInput({ context, opening: (await openAuthority()).context, row, recordKinds, priorWork: work,
+            recordKinds: typeof factKinds, work?: SessionInputEvidence, priorFallback?: SessionInputEvidence) => {
+            const value = await openUsageCompactInput({ context, opening: (await openAuthority()).context,
+                row, recordKinds, priorWork: work, priorFallback,
                 isCurrent: () => context.accountLifetime.isCurrent() && accountCurrentnessSource.isCurrent(),
                 readAccountCurrentness: accountCurrentnessSource.read });
             const workFactRevisions = row.workFactRevisions ?? work?.workFactRevisions;
@@ -1017,7 +1018,7 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
                 },
                     fallbackIds ? undefined : candidates, fallbackIds ? undefined : factKinds),
                 prepareRow: async () => { await openAuthority(); },
-                openCompact: row => openCompact(row, factKinds),
+                openCompact: row => openCompact(row, factKinds, undefined, priorWork?.get(row.sessionId) ?? undefined),
                 openDetail: async row => {
                     const value = await openDetail(row);
                     const observed = revisions.get(row.sessionId);

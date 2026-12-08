@@ -1097,6 +1097,21 @@ describe('usage query captured Resource adapter', () => {
       const work = (await open(['work']))!;
       expect(await open(['coach'], work)).toEqual(opened);
       expect(await open(['coach'], work, { ...identity, seq: 3 })).toBeNull();
+      // The Work phase already opened the ordinary snapshot for this Session.
+      // An absent compact record for that same admission needs no second open.
+      const priorFallback = { ...work, session: { ...work.session, usageWorkFactsV1: undefined,
+        sessionTurns: { v: 1 as const, sessionId: id, updatedAt: identity.updatedAt, turns: [] } },
+        completeMessageCoverage: false };
+      const reopen = (seq: number, turns?: UsageSessionEvidenceResponse['results'][number]['turns']) =>
+        openUsageCompactInput({ context: captured, opening: authority.context,
+          isCurrent: captured.accountLifetime.isCurrent, recordKinds: ['work', 'coach'], priorFallback,
+          row: { sessionId: id, turns, workFacts: { session: { ...identity, seq }, records: [
+            { kind: 'work', content: null }, { kind: 'coach', content: null },
+          ] } } });
+      expect(await reopen(identity.seq), 'ordinary evidence opens per Session for an unchanged admission').toBe(priorFallback);
+      expect(await reopen(identity.seq + 1), 'a changed admission cannot reuse private evidence').toBeNull();
+      expect(await reopen(identity.seq, { status: 403, body: { error: 'forbidden' } }),
+        'a refused turns read cannot reuse private evidence').toBeNull();
     } finally { await authority.release(); }
   });
 
