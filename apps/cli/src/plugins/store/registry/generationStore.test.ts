@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { access, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, truncate, writeFile } from 'node:fs/promises';
+import { access, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -15,7 +15,7 @@ const packagedRuntime = vi.hoisted(() => ({ root: '' }));
 
 vi.mock('node:fs/promises', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...fs, lstat: vi.fn(fs.lstat) };
+  return { ...fs, lstat: vi.fn(fs.lstat), readFile: vi.fn(fs.readFile), copyFile: vi.fn(fs.copyFile) };
 });
 
 vi.mock('../../../configuration', () => ({ configuration: { happyHomeDir: join(tmpdir(), 'unused-registry-home') } }));
@@ -2034,4 +2034,134 @@ describe('immutable plugin generation store', () => {
     await expect(persistInstallationStateRevision({ paths, state })).rejects.toThrow(/bounded rollback retention/i);
   });
 
+
+  it('reads each generation record once and bounds ancestor lstats with concurrent file materialization (W43-B cost contracts)', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-generation-perf-'));
+    const sourceRoot = join(happyHomeDir, 'source');
+    const paths = resolvePluginStorePaths({ happyHomeDir });
+    const fsActual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    try {
+      await mkdir(sourceRoot, { recursive: true });
+      await writeFile(join(sourceRoot, 'plugin.json'), JSON.stringify({ id: 'acme.perf', version: '1.0.0' }));
+      for (let d = 0; d < 4; d++) {
+        const sub = join(sourceRoot, 'pkg', `dir-${d}`, 'dist');
+        await mkdir(sub, { recursive: true });
+        for (let f = 0; f < 6; f++) {
+          await writeFile(join(sub, `file-${f}.js`), `export const v = ${d * 10 + f};\n`);
+        }
+      }
+      const distribution = { kind: 'localPath' as const, canonicalPath: sourceRoot };
+      const record = await createImmutablePluginGenerationRecordFromSource({
+        pluginId: 'acme.perf',
+        sourceRootPath: sourceRoot,
+        manifestRelativePath: 'plugin.json',
+        distribution,
+        updatePolicy: 'allowed',
+        createdAtMs: 1_700_000_000_000,
+        immutableGenerationId: 'gen-perf-1',
+      });
+
+      // 1. prepareImmutablePluginGeneration: concurrent copies + bounded ancestor lstats
+      let copyInFlight = 0;
+      let copyPeak = 0;
+      let lstatCount = 0;
+      vi.mocked(copyFile).mockImplementation(async (src, dest, mode) => {
+        copyInFlight++;
+        copyPeak = Math.max(copyPeak, copyInFlight);
+        await new Promise(resolve => setTimeout(resolve, 10));
+        copyInFlight--;
+        return fsActual.copyFile(src, dest, mode);
+      });
+      vi.mocked(lstat).mockImplementation(async (target, options) => {
+        lstatCount++;
+        return fsActual.lstat(target, options);
+      });
+      try {
+        await prepareImmutablePluginGeneration({ paths, sourceRootPath: sourceRoot, record });
+      } finally {
+        vi.mocked(copyFile).mockImplementation(fsActual.copyFile);
+        vi.mocked(lstat).mockImplementation(fsActual.lstat);
+      }
+      // 25 files across 4 depth-3 dirs: serial ran peak=1 and ~265 lstats; concurrent+memoized runs peak>=4 and <=90 lstats.
+      expect(copyPeak).toBeGreaterThanOrEqual(4);
+      expect(lstatCount).toBeLessThanOrEqual(90);
+
+      // 2. readPreparedImmutablePluginGeneration: reads plugin-generation.v1.json ONCE (not twice!)
+      let genRecordReads = 0;
+      vi.mocked(readFile).mockImplementation((async (target: Parameters<typeof fsActual.readFile>[0], options?: Parameters<typeof fsActual.readFile>[1]) => {
+        if (typeof target === 'string' && target.endsWith('plugin-generation.v1.json')) genRecordReads++;
+        return fsActual.readFile(target, options);
+      }) as typeof fsActual.readFile);
+      try {
+        const prepared = await readPreparedImmutablePluginGeneration({ paths, immutableGenerationId: 'gen-perf-1' });
+        expect(prepared.record.immutableGenerationId).toBe('gen-perf-1');
+        expect(genRecordReads).toBe(1);
+      } finally {
+        vi.mocked(readFile).mockImplementation(fsActual.readFile);
+      }
+
+      // 3. readCurrentPluginImmutableGenerationIntegrityCurrentness (with factory): reads plugin-generation.v1.json ONCE (not 4x!)
+      await persistValidatedAgentSessionRunnerFactories({
+        paths,
+        record,
+        manifestAuthority: 'external',
+        factories: [{
+          localAgentId: 'agent-perf',
+          locator: { module: './pkg/dir-0/dist/file-0.js', export: 'v', runtimeApiVersion: 1 },
+          normalizedModulePath: 'pkg/dir-0/dist/file-0.js',
+          loadMode: 'immutable-js',
+        }],
+      });
+      const stateRef = await persistInstallationStateRevision({
+        paths,
+        state: {
+          t: 'happier_plugin_installations_v1',
+          schemaVersion: 1,
+          revisionId: 'rev-perf-1',
+          createdAtMs: 1_700_000_000_000,
+          plugins: {
+            'acme.perf': {
+              enabled: true,
+              trust: { state: 'trusted', pluginId: 'acme.perf', distribution, approvedAtMs: 1_700_000_000_000 },
+              source: { distribution },
+              updatePolicy: 'allowed',
+              optionalAccess: [],
+            },
+          },
+          rollbackRetention: [],
+        },
+      });
+      await mkdir(paths.stateDir, { recursive: true });
+      await writeFile(paths.registryCurrentFilePath, JSON.stringify({
+        t: 'happier_plugin_registry_commit_v1',
+        schemaVersion: 1,
+        revision: 0,
+        transactionId: 'tx-perf-1',
+        baseRevision: null,
+        installationState: stateRef,
+        pluginOccurrenceIds: { 'acme.perf': { immutableGenerationId: 'gen-perf-1' } },
+        createdAtMs: 1_700_000_000_000,
+        creator: { pid: process.pid, instanceId: 'perf-inst' },
+      }));
+      genRecordReads = 0;
+      vi.mocked(readFile).mockImplementation((async (target: Parameters<typeof fsActual.readFile>[0], options?: Parameters<typeof fsActual.readFile>[1]) => {
+        if (typeof target === 'string' && target.endsWith('plugin-generation.v1.json')) genRecordReads++;
+        return fsActual.readFile(target, options);
+      }) as typeof fsActual.readFile);
+      try {
+        const current = await readCurrentPluginImmutableGenerationIntegrityCurrentness({
+          paths,
+          pluginId: 'acme.perf',
+          immutableGenerationId: 'gen-perf-1',
+          requiredAgentSessionRunnerFactoryLocalAgentId: 'agent-perf',
+        });
+        expect(current).toBe(true);
+        expect(genRecordReads).toBe(1);
+      } finally {
+        vi.mocked(readFile).mockImplementation(fsActual.readFile);
+      }
+    } finally {
+      await rm(happyHomeDir, { recursive: true, force: true });
+    }
+  });
 });

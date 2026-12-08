@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
+import { constants, type Stats } from 'node:fs';
 import { chmod, copyFile, lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -150,12 +150,52 @@ function validatedAgentSessionRunnerFactoriesRecordPath(
 // This is an exact storage-identity fact, not a health, revocation, or
 // currentness registry. Its only purpose is to prevent a completed retirement
 // from being undone by the old directory reappearing after cleanup/restart.
+const StoredValidatedAgentSessionRunnerFactoriesRecordV1Schema = createStoredReadSchema(
+  ValidatedAgentSessionRunnerFactoriesRecordV1Schema,
+);
+
 const RetiredPluginGenerationMarkerV1Schema = z.strictObject({
   t: z.literal('happier_retired_plugin_generation_v1'),
   schemaVersion: z.literal(1),
   pluginId: asHostProtocolZod(PluginIdSchema),
   immutableGenerationId: PortableStorageIdSchema,
 });
+const StoredRetiredPluginGenerationMarkerV1Schema = createStoredReadSchema(
+  RetiredPluginGenerationMarkerV1Schema,
+);
+
+// Bounded per-operation filesystem concurrency stays well below POSIX NOFILE
+// soft limits (1024) while overlapping file copy/stat/chmod/fsync syscalls.
+const GENERATION_FILE_IO_CONCURRENCY = 32;
+
+async function runWithBoundedConcurrency<T>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  const concurrency = Math.max(1, Math.min(limit, items.length));
+  let nextIndex = 0;
+  let failure: unknown;
+  let failed = false;
+  await Promise.all(Array.from({ length: concurrency }, async () => {
+    while (!failed) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= items.length) return;
+      try {
+        await worker(items[index]!, index);
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          failure = error;
+        }
+        return;
+      }
+    }
+  }));
+  if (failed) throw failure;
+}
 
 export const ImmutablePluginGenerationRecordSchema = z.strictObject({
   t: z.literal('happier_plugin_generation_v1'),
@@ -195,6 +235,9 @@ export const ImmutablePluginGenerationRecordSchema = z.strictObject({
   }
 }));
 export type ImmutablePluginGenerationRecord = z.infer<typeof ImmutablePluginGenerationRecordSchema>;
+const StoredImmutablePluginGenerationRecordSchema = createStoredReadSchema(
+  ImmutablePluginGenerationRecordSchema,
+);
 
 export type ImmutablePluginGenerationMaterialization = Readonly<{
   copiedFileCount: number;
@@ -585,8 +628,8 @@ async function readRetiredPluginGenerationMarker(
 ): Promise<z.infer<typeof RetiredPluginGenerationMarkerV1Schema> | null> {
   const expectedId = PortableStorageIdSchema.parse(immutableGenerationId);
   try {
-    const marker = createStoredReadSchema(RetiredPluginGenerationMarkerV1Schema).parse(JSON.parse(await readFile(
-      retiredPluginGenerationMarkerPath(paths, expectedId),
+    const marker = StoredRetiredPluginGenerationMarkerV1Schema.parse(JSON.parse(await readFile(
+      join(paths.generationsDir, `.retired-${expectedId}.v1.json`),
       'utf8',
     )) as unknown);
     if (marker.immutableGenerationId !== expectedId) {
@@ -604,17 +647,25 @@ async function assertGenerationNotRetired(
   immutableGenerationId: string,
 ): Promise<void> {
   const expectedId = PortableStorageIdSchema.parse(immutableGenerationId);
-  for (const path of [
-    join(paths.generationsDir, `.retiring-${expectedId}`),
-    retiredPluginGenerationMarkerPath(paths, expectedId),
-  ]) {
-    try {
-      await lstat(path);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') continue;
-      throw error;
+  const probes = await Promise.all([
+    lstat(join(paths.generationsDir, `.retiring-${expectedId}`)).then(
+      () => ({ exists: true as const }),
+      (error: unknown) => ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT'
+        ? { exists: false as const }
+        : { error }),
+    ),
+    lstat(join(paths.generationsDir, `.retired-${expectedId}.v1.json`)).then(
+      () => ({ exists: true as const }),
+      (error: unknown) => ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT'
+        ? { exists: false as const }
+        : { error }),
+    ),
+  ]);
+  for (const probe of probes) {
+    if ('error' in probe) throw probe.error;
+    if (probe.exists) {
+      throw new Error(`Immutable generation '${expectedId}' is retired or staged for retirement`);
     }
-    throw new Error(`Immutable generation '${expectedId}' is retired or staged for retirement`);
   }
 }
 
@@ -752,30 +803,45 @@ export async function createImmutablePluginGenerationRecordFromSource(input: Rea
       files.push({ relativePath, byteLength: metadata.size });
     }
   }
-  while (pending.length > 0) {
-    const relativeDirectory = pending.pop()!;
-    const directoryPath = relativeDirectory
-      ? join(rootPath, ...relativeDirectory.split('/'))
-      : rootPath;
-    const entries = await readdir(directoryPath, { withFileTypes: true, encoding: 'utf8' });
-    for (const entry of entries) {
-      const relativePath = PortableRelativePathSchema.parse(
-        relativeDirectory ? `${relativeDirectory}/${entry.name}` : entry.name,
-      );
-      const absolutePath = join(directoryPath, entry.name);
+  let currentDirs = pending;
+  while (currentDirs.length > 0) {
+    const nextDirs: string[] = [];
+    const filesToStat: Array<Readonly<{ relativePath: string; absolutePath: string }>> = [];
+    await runWithBoundedConcurrency(currentDirs, GENERATION_FILE_IO_CONCURRENCY, async (relativeDirectory) => {
+      const directoryPath = relativeDirectory
+        ? join(rootPath, ...relativeDirectory.split('/'))
+        : rootPath;
+      const entries = await readdir(directoryPath, { withFileTypes: true, encoding: 'utf8' });
+      for (const entry of entries) {
+        const relativePath = PortableRelativePathSchema.parse(
+          relativeDirectory ? `${relativeDirectory}/${entry.name}` : entry.name,
+        );
+        if (entry.isSymbolicLink()) {
+          throw new Error(`Immutable plugin generation source contains a symbolic link: ${relativePath}`);
+        }
+        if (entry.isDirectory()) {
+          nextDirs.push(relativePath);
+          continue;
+        }
+        const absolutePath = join(directoryPath, entry.name);
+        filesToStat.push({ relativePath, absolutePath });
+      }
+    });
+    await runWithBoundedConcurrency(filesToStat, GENERATION_FILE_IO_CONCURRENCY, async ({ relativePath, absolutePath }) => {
       const metadata = await lstat(absolutePath);
       if (metadata.isSymbolicLink()) {
         throw new Error(`Immutable plugin generation source contains a symbolic link: ${relativePath}`);
       }
       if (metadata.isDirectory()) {
-        pending.push(relativePath);
-        continue;
+        nextDirs.push(relativePath);
+        return;
       }
       if (!metadata.isFile()) {
         throw new Error(`Immutable plugin generation source contains a non-file entry: ${relativePath}`);
       }
       files.push({ relativePath, byteLength: metadata.size });
-    }
+    });
+    currentDirs = nextDirs;
   }
   if (input.generatedFiles || input.generatedManifestContents !== undefined) {
     const generated = new Map(input.generatedFiles);
@@ -803,14 +869,14 @@ export async function createImmutablePluginGenerationRecordFromSource(input: Rea
 async function readGenerationRecord(
   path: string,
 ): Promise<ImmutablePluginGenerationRecord> {
-  const raw = await readFile(path);
+  const raw = await readFile(path, 'utf8');
   let value: unknown;
   try {
-    value = JSON.parse(raw.toString('utf8')) as unknown;
+    value = JSON.parse(raw) as unknown;
   } catch (error) {
     throw new Error('Invalid immutable plugin generation record', { cause: error });
   }
-  return createStoredReadSchema(ImmutablePluginGenerationRecordSchema).parse(value);
+  return StoredImmutablePluginGenerationRecordSchema.parse(value);
 }
 
 /**
@@ -855,6 +921,90 @@ async function assertGenerationRootDirectory(root: string): Promise<void> {
   }
 }
 
+type VerifiedAncestorOutcome =
+  | Readonly<{ ok: true }>
+  | Readonly<{ ok: false; failure: 'missing' | 'escaped' | 'not_regular' }>;
+
+type VerifiedAncestorCache = Map<string, Promise<VerifiedAncestorOutcome>>;
+
+function verifyAncestorDirectory(
+  directoryPath: string,
+  cache?: VerifiedAncestorCache,
+): Promise<VerifiedAncestorOutcome> {
+  const existing = cache?.get(directoryPath);
+  if (existing) return existing;
+  const check = (async (): Promise<VerifiedAncestorOutcome> => {
+    let metadata: Stats;
+    try {
+      metadata = await lstat(directoryPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+        return { ok: false, failure: 'missing' };
+      }
+      throw error;
+    }
+    if (metadata.isSymbolicLink()) return { ok: false, failure: 'escaped' };
+    if (!metadata.isDirectory()) return { ok: false, failure: 'not_regular' };
+    return { ok: true };
+  })();
+  cache?.set(directoryPath, check);
+  return check;
+}
+
+async function assertContainedRegularFileWithinVerifiedRoot(
+  root: string,
+  normalizedPath: string,
+  label: string,
+  options?: Readonly<{
+    expectedByteLength?: number;
+    requireExclusiveInode?: boolean;
+    verifiedAncestors?: VerifiedAncestorCache;
+  }>,
+): Promise<Stats> {
+  let currentPath = root;
+  const segments = normalizedPath.split('/');
+  const lastIndex = segments.length - 1;
+  for (let index = 0; index < lastIndex; index += 1) {
+    currentPath = join(currentPath, segments[index]!);
+    const outcome = await verifyAncestorDirectory(currentPath, options?.verifiedAncestors);
+    if (!outcome.ok) {
+      if (outcome.failure === 'missing') {
+        throw new ContainedGenerationFileError('missing', normalizedPath, `${label} is missing from the immutable generation root: ${normalizedPath}`);
+      }
+      if (outcome.failure === 'escaped') {
+        throw new ContainedGenerationFileError('escaped', normalizedPath, `${label} must be contained in the immutable generation root, not a symbolic link: ${normalizedPath}`);
+      }
+      throw new ContainedGenerationFileError('not_regular', normalizedPath, `${label} ancestor must be a real directory: ${normalizedPath}`);
+    }
+  }
+  currentPath = join(currentPath, segments[lastIndex]!);
+  let metadata: Stats;
+  try {
+    metadata = await lstat(currentPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+      throw new ContainedGenerationFileError('missing', normalizedPath, `${label} is missing from the immutable generation root: ${normalizedPath}`);
+    }
+    throw error;
+  }
+  if (metadata.isSymbolicLink()) {
+    throw new ContainedGenerationFileError('escaped', normalizedPath, `${label} must be contained in the immutable generation root, not a symbolic link: ${normalizedPath}`);
+  }
+  if (!metadata.isFile()) {
+    throw new ContainedGenerationFileError('not_regular', normalizedPath, `${label} must be a regular file: ${normalizedPath}`);
+  }
+  if (
+    options?.expectedByteLength !== undefined
+    && metadata.size !== options.expectedByteLength
+  ) {
+    throw new ContainedGenerationFileError('size_mismatch', normalizedPath, `${label} has an unexpected byte length: ${normalizedPath}`);
+  }
+  if (options?.requireExclusiveInode && metadata.nlink > 1) {
+    throw new ContainedGenerationFileError('shared_inode', normalizedPath, `${label} must not share a writable inode: ${normalizedPath}`);
+  }
+  return metadata;
+}
+
 async function assertContainedRegularFile(
   root: string,
   relativePath: string,
@@ -866,39 +1016,7 @@ async function assertContainedRegularFile(
 ): Promise<void> {
   const normalizedPath = PortableRelativePathSchema.parse(relativePath);
   await assertGenerationRootDirectory(root);
-  let currentPath = root;
-  const segments = normalizedPath.split('/');
-  for (const [index, segment] of segments.entries()) {
-    currentPath = join(currentPath, segment);
-    let metadata: Awaited<ReturnType<typeof lstat>>;
-    try {
-      metadata = await lstat(currentPath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
-        throw new ContainedGenerationFileError('missing', normalizedPath, `${label} is missing from the immutable generation root: ${normalizedPath}`);
-      }
-      throw error;
-    }
-    if (metadata.isSymbolicLink()) {
-      throw new ContainedGenerationFileError('escaped', normalizedPath, `${label} must be contained in the immutable generation root, not a symbolic link: ${normalizedPath}`);
-    }
-    if (index === segments.length - 1) {
-      if (!metadata.isFile()) {
-        throw new ContainedGenerationFileError('not_regular', normalizedPath, `${label} must be a regular file: ${normalizedPath}`);
-      }
-      if (
-        options?.expectedByteLength !== undefined
-        && metadata.size !== options.expectedByteLength
-      ) {
-        throw new ContainedGenerationFileError('size_mismatch', normalizedPath, `${label} has an unexpected byte length: ${normalizedPath}`);
-      }
-      if (options?.requireExclusiveInode && metadata.nlink > 1) {
-        throw new ContainedGenerationFileError('shared_inode', normalizedPath, `${label} must not share a writable inode: ${normalizedPath}`);
-      }
-    } else if (!metadata.isDirectory()) {
-      throw new ContainedGenerationFileError('not_regular', normalizedPath, `${label} ancestor must be a real directory: ${normalizedPath}`);
-    }
-  }
+  await assertContainedRegularFileWithinVerifiedRoot(root, normalizedPath, label, options);
 }
 
 export async function assertContainedRegularGenerationFile(
@@ -914,16 +1032,48 @@ export async function assertContainedRegularGenerationFile(
       : { expectedByteLength: options.expectedByteLength }),
   });
 }
-async function verifyPersistedGeneration(root: string, expected: ImmutablePluginGenerationRecord): Promise<void> {
+
+async function readAndVerifyPersistedGeneration(
+  root: string,
+  options?: Readonly<{
+    expected?: ImmutablePluginGenerationRecord;
+    expectedIdentity?: Readonly<{
+      pluginId?: string;
+      immutableGenerationId?: string;
+      mismatchMessage: string;
+    }>;
+  }>,
+): Promise<ImmutablePluginGenerationRecord> {
   await assertGenerationRootDirectory(root);
   const recordPath = join(root, 'plugin-generation.v1.json');
-  await assertContainedRegularGenerationFile(
-    root,
-    'plugin-generation.v1.json',
-    'Immutable plugin generation record',
-  );
+  try {
+    await assertContainedRegularFileWithinVerifiedRoot(
+      root,
+      'plugin-generation.v1.json',
+      'Immutable plugin generation record',
+      { requireExclusiveInode: true },
+    );
+  } catch (error) {
+    if (
+      options?.expected === undefined
+      && error instanceof ContainedGenerationFileError
+      && error.failure === 'missing'
+    ) {
+      throw Object.assign(new Error(error.message), { code: 'ENOENT' });
+    }
+    throw error;
+  }
   const record = await readGenerationRecord(recordPath);
-  if (JSON.stringify(record) !== JSON.stringify(expected)) {
+  if (options?.expectedIdentity) {
+    const { pluginId, immutableGenerationId, mismatchMessage } = options.expectedIdentity;
+    if (
+      (pluginId !== undefined && record.pluginId !== pluginId)
+      || (immutableGenerationId !== undefined && record.immutableGenerationId !== immutableGenerationId)
+    ) {
+      throw new Error(mismatchMessage);
+    }
+  }
+  if (options?.expected !== undefined && !isDeepStrictEqual(record, options.expected)) {
     throw new Error('Immutable plugin generation substitution detected');
   }
   const manifestFile = record.files.find(
@@ -932,7 +1082,7 @@ async function verifyPersistedGeneration(root: string, expected: ImmutablePlugin
   if (!manifestFile) {
     throw new Error('Immutable plugin generation manifest is absent from the structural inventory');
   }
-  await assertContainedRegularFile(
+  await assertContainedRegularFileWithinVerifiedRoot(
     root,
     record.manifestRelativePath,
     'Immutable plugin generation manifest',
@@ -941,6 +1091,11 @@ async function verifyPersistedGeneration(root: string, expected: ImmutablePlugin
       requireExclusiveInode: true,
     },
   );
+  return record;
+}
+
+async function verifyPersistedGeneration(root: string, expected: ImmutablePluginGenerationRecord): Promise<void> {
+  await readAndVerifyPersistedGeneration(root, { expected });
 }
 
 export async function persistValidatedAgentSessionRunnerFactories(input: Readonly<{
@@ -969,7 +1124,7 @@ export async function persistValidatedAgentSessionRunnerFactories(input: Readonl
     generation.immutableGenerationId,
   );
   try {
-    const existing = createStoredReadSchema(ValidatedAgentSessionRunnerFactoriesRecordV1Schema).parse(
+    const existing = StoredValidatedAgentSessionRunnerFactoriesRecordV1Schema.parse(
       JSON.parse(await readFile(path, 'utf8')) as unknown,
     );
     if (!isDeepStrictEqual(existing, validated)) {
@@ -1003,7 +1158,7 @@ export async function readValidatedAgentSessionRunnerFactories(input: Readonly<{
     input.paths,
     input.record.immutableGenerationId,
   );
-  const parsed = createStoredReadSchema(ValidatedAgentSessionRunnerFactoriesRecordV1Schema).parse(
+  const parsed = StoredValidatedAgentSessionRunnerFactoriesRecordV1Schema.parse(
     JSON.parse(await readFile(path, 'utf8')) as unknown,
   );
   const expected = ImmutablePluginGenerationRecordSchema.parse(input.record);
@@ -1070,7 +1225,7 @@ export async function readCurrentCommittedPluginGenerations(
 
   const generations = new Map<string, CurrentCommittedPluginGeneration>();
   const rejectedGenerations = new Map<string, RejectedCommittedPluginGeneration>();
-  const installationState = await readPluginRegistryCommitInstallationAuthority(paths, commit);
+  const installationState = await readPluginRegistryCommitInstallationAuthorityInternal(paths, commit);
   const executionAuthority = installationState
     ? pluginExecutionAuthority(commit, installationState)
     : null;
@@ -1079,16 +1234,16 @@ export async function readCurrentCommittedPluginGenerations(
   // together, then consume the results in commit order before checking currentness.
   const verified = await Promise.allSettled(references.map(async ([pluginId, reference]) => {
     await assertGenerationNotRetired(paths, reference.immutableGenerationId);
-    const generationRootPath = join(paths.generationsDir, reference.immutableGenerationId);
-    const record = await readGenerationRecord(
-      join(generationRootPath, 'plugin-generation.v1.json'),
-    );
-    if (record.pluginId !== pluginId || record.immutableGenerationId !== reference.immutableGenerationId) {
-      throw new Error(`Committed plugin generation identity mismatch for '${pluginId}'`);
-    }
     const installation = installationState?.plugins[pluginId];
     if (!installation) throw new Error(`Committed plugin generation is missing installation authority for '${pluginId}'`);
-    await verifyPersistedGeneration(generationRootPath, record);
+    const generationRootPath = join(paths.generationsDir, reference.immutableGenerationId);
+    const record = await readAndVerifyPersistedGeneration(generationRootPath, {
+      expectedIdentity: {
+        pluginId,
+        immutableGenerationId: reference.immutableGenerationId,
+        mismatchMessage: `Committed plugin generation identity mismatch for '${pluginId}'`,
+      },
+    });
     const rootPath = await realpath(generationRootPath);
     const catalogRecord = installationState?.runtimeCatalog?.plugins[pluginId];
     const catalogTrust = catalogRecord?.install.trust;
@@ -1127,7 +1282,7 @@ export async function readCurrentCommittedPluginGenerations(
     if (!after || !executionAuthority) {
       throw new Error('Plugin registry execution authority changed while resolving immutable generations');
     }
-    const afterInstallationState = await readPluginRegistryCommitInstallationAuthority(paths, after);
+    const afterInstallationState = await readPluginRegistryCommitInstallationAuthorityInternal(paths, after);
     if (!afterInstallationState) {
       throw new Error('Plugin registry execution authority changed while resolving immutable generations');
     }
@@ -1165,7 +1320,7 @@ export async function readCurrentCommittedPluginGenerations(
           : null;
       }
       while (current) {
-        const currentInstallationState = await readPluginRegistryCommitInstallationAuthority(
+        const currentInstallationState = await readPluginRegistryCommitInstallationAuthorityInternal(
           paths,
           current,
         );
@@ -1195,11 +1350,10 @@ export async function readCurrentCommittedPluginGenerations(
 /** Verifies desired-current immutable generations referenced by a candidate commit.
  * Rollback retention is optional fallback custody and is re-verified when selected;
  * corrupt retained bytes must not make the desired-current registry unreadable. */
-export async function readPluginRegistryCommitInstallationAuthority(
+async function readPluginRegistryCommitInstallationAuthorityInternal(
   paths: PluginStorePaths,
-  commit: PluginRegistryCommitRecord,
+  parsed: PluginRegistryCommitRecord,
 ): Promise<PluginInstallationStateRevision | null> {
-  const parsed = PluginRegistryCommitRecordSchema.parse(commit);
   const isEmptyBootstrap = parsed.revision === 0
     && parsed.baseRevision === null
     && Object.keys(parsed.pluginOccurrenceIds).length === 0
@@ -1209,7 +1363,7 @@ export async function readPluginRegistryCommitInstallationAuthority(
     : await readInstallationStateRevision({
         paths,
         reference: parsed.installationState,
-        commit,
+        commit: parsed,
       });
   for (const pluginId of Object.keys(parsed.pluginOccurrenceIds)) {
     if (!state?.plugins[pluginId]) {
@@ -1227,6 +1381,16 @@ export async function readPluginRegistryCommitInstallationAuthority(
   return state;
 }
 
+export async function readPluginRegistryCommitInstallationAuthority(
+  paths: PluginStorePaths,
+  commit: PluginRegistryCommitRecord,
+): Promise<PluginInstallationStateRevision | null> {
+  return await readPluginRegistryCommitInstallationAuthorityInternal(
+    paths,
+    PluginRegistryCommitRecordSchema.parse(commit),
+  );
+}
+
 export async function verifyPluginRegistryCommitGenerationReferences(
   paths: PluginStorePaths,
   commit: PluginRegistryCommitRecord,
@@ -1235,30 +1399,39 @@ export async function verifyPluginRegistryCommitGenerationReferences(
   }>,
 ): Promise<void> {
   const parsed = PluginRegistryCommitRecordSchema.parse(commit);
-  const state = await readPluginRegistryCommitInstallationAuthority(paths, commit);
-  for (const [pluginId, reference] of Object.entries(parsed.pluginOccurrenceIds)) {
+  const state = await readPluginRegistryCommitInstallationAuthorityInternal(paths, parsed);
+  const references = Object.entries(parsed.pluginOccurrenceIds);
+  const referenceOutcomes = await Promise.allSettled(references.map(async ([pluginId, reference]) => {
     // An unchanged-reference allowance can preserve unrelated corrupt/missing
     // bytes across a transaction, but it cannot republish an identity that
     // this store has already retired.
     await assertGenerationNotRetired(paths, reference.immutableGenerationId);
     try {
       const rootPath = join(paths.generationsDir, reference.immutableGenerationId);
-      const record = await readGenerationRecord(
-        join(rootPath, 'plugin-generation.v1.json'),
-      );
-      if (record.pluginId !== pluginId || record.immutableGenerationId !== reference.immutableGenerationId) {
-        throw new Error(`Plugin registry commit generation identity mismatch for '${pluginId}'`);
-      }
-      await verifyPersistedGeneration(rootPath, record);
+      await readAndVerifyPersistedGeneration(rootPath, {
+        expectedIdentity: {
+          pluginId,
+          immutableGenerationId: reference.immutableGenerationId,
+          mismatchMessage: `Plugin registry commit generation identity mismatch for '${pluginId}'`,
+        },
+      });
     } catch (error) {
       const prior = options?.allowInvalidUnchangedReferencesFrom?.pluginOccurrenceIds[pluginId];
-      if (prior && JSON.stringify(prior) === JSON.stringify(reference)) continue;
+      if (prior && isDeepStrictEqual(prior, reference)) return;
       throw error;
     }
+  }));
+  for (const outcome of referenceOutcomes) {
+    if (outcome.status === 'rejected') throw outcome.reason;
   }
-  for (const retention of state?.rollbackRetention ?? []) {
-    if (retention.byteAvailability !== 'available') continue;
-    await assertGenerationNotRetired(paths, retention.immutableGenerationId);
+  const availableRetentions = (state?.rollbackRetention ?? []).filter(
+    (retention) => retention.byteAvailability === 'available',
+  );
+  const retentionOutcomes = await Promise.allSettled(availableRetentions.map((retention) => (
+    assertGenerationNotRetired(paths, retention.immutableGenerationId)
+  )));
+  for (const outcome of retentionOutcomes) {
+    if (outcome.status === 'rejected') throw outcome.reason;
   }
 }
 
@@ -1323,21 +1496,43 @@ async function prepareImmutablePluginGenerationWithReuse(input: Readonly<{
   try {
     await mkdir(stagingRoot, { recursive: true });
     const stagedDirectories = new Set<string>([stagingRoot]);
+    const destinationDirectories = new Set<string>();
+    for (const file of record.files) {
+      const destinationDirectory = dirname(join(stagingRoot, ...file.relativePath.split('/')));
+      if (destinationDirectory !== stagingRoot) {
+        destinationDirectories.add(destinationDirectory);
+      }
+      for (const directory of collectPluginGenerationStagingAncestorDirectories(
+        stagingRoot,
+        destinationDirectory,
+      )) {
+        stagedDirectories.add(directory);
+      }
+    }
+    const leafDirectoriesToCreate = [...destinationDirectories].filter((dir) => {
+      const prefix = dir + sep;
+      for (const other of destinationDirectories) {
+        if (other.length > dir.length && other.startsWith(prefix)) return false;
+      }
+      return true;
+    });
+    await runWithBoundedConcurrency(leafDirectoriesToCreate, GENERATION_FILE_IO_CONCURRENCY, async (directory) => {
+      await mkdir(directory, { recursive: true });
+    });
     const reusableFiles = input.reuseUnchangedFilesFrom
       ? new Map(input.reuseUnchangedFilesFrom.record.files.map((file) => [file.relativePath, file]))
       : null;
-    for (const file of record.files) {
+    await Promise.all([
+      assertGenerationRootDirectory(sourceRootPath),
+      assertGenerationRootDirectory(stagingRoot),
+      ...(input.reuseUnchangedFilesFrom ? [assertGenerationRootDirectory(input.reuseUnchangedFilesFrom.rootPath)] : []),
+    ]);
+    const sourceAncestors: VerifiedAncestorCache = new Map();
+    const reuseAncestors: VerifiedAncestorCache = new Map();
+    const stagingAncestors: VerifiedAncestorCache = new Map();
+    const shouldChmod = process.platform !== 'win32';
+    await runWithBoundedConcurrency(record.files, GENERATION_FILE_IO_CONCURRENCY, async (file) => {
       const destination = join(stagingRoot, ...file.relativePath.split('/'));
-      const destinationDirectory = dirname(destination);
-      if (!stagedDirectories.has(destinationDirectory)) {
-        await mkdir(destinationDirectory, { recursive: true });
-        for (const directory of collectPluginGenerationStagingAncestorDirectories(
-          stagingRoot,
-          destinationDirectory,
-        )) {
-          stagedDirectories.add(directory);
-        }
-      }
       const reusableFile = reusableFiles?.get(file.relativePath);
       const canReuse = input.reuseUnchangedFilesFrom !== undefined
         && !input.reuseUnchangedFilesFrom.sourceFileRelativePaths.has(file.relativePath)
@@ -1359,33 +1554,57 @@ async function prepareImmutablePluginGenerationWithReuse(input: Readonly<{
           ? input.reuseUnchangedFilesFrom!.rootPath
           : sourceRootPath;
         const source = join(sourceRoot, ...file.relativePath.split('/'));
-        await assertContainedRegularFile(
+        await assertContainedRegularFileWithinVerifiedRoot(
           sourceRoot,
           file.relativePath,
           'Immutable plugin generation materialization source',
           {
             expectedByteLength: file.byteLength,
             ...(canReuse ? { requireExclusiveInode: true } : {}),
+            verifiedAncestors: canReuse ? reuseAncestors : sourceAncestors,
           },
         );
         await copyOwnedPluginGenerationFile(source, destination);
       }
       copiedFileCount += 1;
       copiedByteCount += file.byteLength;
-      await assertContainedRegularFile(
+      const destStats = await assertContainedRegularFileWithinVerifiedRoot(
         stagingRoot,
         file.relativePath,
         'Immutable plugin generation materialization destination',
-        { expectedByteLength: file.byteLength, requireExclusiveInode: true },
+        {
+          expectedByteLength: file.byteLength,
+          requireExclusiveInode: true,
+          verifiedAncestors: stagingAncestors,
+        },
       );
+      if (shouldChmod) {
+        await chmod(destination, destStats.mode & 0o111 ? 0o755 : 0o644);
+      }
       await flushFileDurably(destination);
-    }
+    });
     const generationRecordPath = join(stagingRoot, 'plugin-generation.v1.json');
     await writeJsonAtomic(generationRecordPath, record);
-    await makePluginGenerationCodeReadable(stagingRoot, record);
-    await flushFileDurably(generationRecordPath);
-    for (const directory of [...stagedDirectories].sort((left, right) => right.length - left.length)) {
-      await flushDirectoryDurably(directory);
+    await Promise.all([
+      flushFileDurably(generationRecordPath),
+      ...(shouldChmod
+        ? [runWithBoundedConcurrency([...stagedDirectories], GENERATION_FILE_IO_CONCURRENCY, async (directory) => {
+            await chmod(directory, 0o755);
+          })]
+        : []),
+    ]);
+    // Flush staged directories deepest-first, overlapping sibling directories at each depth.
+    const directoriesByDepth = new Map<number, string[]>();
+    for (const directory of stagedDirectories) {
+      const depth = directory.split(sep).length;
+      const group = directoriesByDepth.get(depth);
+      if (group) group.push(directory);
+      else directoriesByDepth.set(depth, [directory]);
+    }
+    for (const depth of [...directoriesByDepth.keys()].sort((left, right) => right - left)) {
+      await runWithBoundedConcurrency(directoriesByDepth.get(depth)!, GENERATION_FILE_IO_CONCURRENCY, async (directory) => {
+        await flushDirectoryDurably(directory);
+      });
     }
     await verifyPersistedGeneration(stagingRoot, record);
     try {
@@ -1415,15 +1634,17 @@ async function prepareImmutablePluginGenerationWithReuse(input: Readonly<{
 async function makePluginGenerationCodeReadable(root: string, record: ImmutablePluginGenerationRecord): Promise<void> {
   if (process.platform === 'win32') return;
   const directories = new Set<string>([root]);
-  for (const file of record.files) {
+  await runWithBoundedConcurrency(record.files, GENERATION_FILE_IO_CONCURRENCY, async (file) => {
     const path = join(root, ...file.relativePath.split('/'));
     const stats = await lstat(path);
     await chmod(path, stats.mode & 0o111 ? 0o755 : 0o644);
     for (const directory of collectPluginGenerationStagingAncestorDirectories(root, dirname(path))) {
       directories.add(directory);
     }
-  }
-  for (const directory of directories) await chmod(directory, 0o755);
+  });
+  await runWithBoundedConcurrency([...directories], GENERATION_FILE_IO_CONCURRENCY, async (directory) => {
+    await chmod(directory, 0o755);
+  });
 }
 
 export async function prepareImmutablePluginGeneration(input: Readonly<{
@@ -1541,13 +1762,12 @@ export async function readPreparedImmutablePluginGeneration(input: Readonly<{
   const immutableGenerationId = PortableStorageIdSchema.parse(input.immutableGenerationId);
   await assertGenerationNotRetired(input.paths, immutableGenerationId);
   const rootPath = join(input.paths.generationsDir, immutableGenerationId);
-  const record = await readGenerationRecord(
-    join(rootPath, 'plugin-generation.v1.json'),
-  );
-  if (record.immutableGenerationId !== immutableGenerationId) {
-    throw new Error(`Immutable generation identity mismatch for '${immutableGenerationId}'`);
-  }
-  await verifyPersistedGeneration(rootPath, record);
+  const record = await readAndVerifyPersistedGeneration(rootPath, {
+    expectedIdentity: {
+      immutableGenerationId,
+      mismatchMessage: `Immutable generation identity mismatch for '${immutableGenerationId}'`,
+    },
+  });
   return Object.freeze({
     rootPath,
     record,
@@ -1568,7 +1788,7 @@ export async function persistInstallationStateRevision(input: Readonly<{
   try {
     const existing = await readFile(path, 'utf8');
     const persistedState = PluginInstallationStateRevisionSchema.parse(JSON.parse(JSON.stringify(state)));
-    if (!isDeepStrictEqual(createStoredReadSchema(PluginInstallationStateRevisionSchema).parse(JSON.parse(existing)), persistedState)) {
+    if (!isDeepStrictEqual(StoredInstallationStateRevisionSchema.parse(JSON.parse(existing)), persistedState)) {
       throw new Error(`Immutable installation state revision '${state.revisionId}' already exists with different content`);
     }
     return reference;
@@ -1629,7 +1849,7 @@ export async function readCurrentPluginRevocationAuthority(input: Readonly<{
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const before = await readPluginRegistryCommitRecord(input.paths);
     if (!before) return { revision: 0, installed: false };
-    const state = await readPluginRegistryCommitInstallationAuthority(input.paths, before);
+    const state = await readPluginRegistryCommitInstallationAuthorityInternal(input.paths, before);
     const after = await readPluginRegistryCommitRecord(input.paths);
     if (pluginRegistryCommitRecordsEqual(after, before)) {
       return {
@@ -1662,46 +1882,43 @@ export async function readCurrentPluginImmutableGenerationIntegrityCurrentness(
   const immutableGenerationId = PortableStorageIdSchema.parse(
     input.immutableGenerationId,
   );
-  try {
-    await assertGenerationNotRetired(input.paths, immutableGenerationId);
-  } catch {
-    return false;
-  }
   const requiredAgentSessionRunnerFactoryLocalAgentId =
     input.requiredAgentSessionRunnerFactoryLocalAgentId?.trim();
-  if (requiredAgentSessionRunnerFactoryLocalAgentId) {
-    try {
-      const prepared = await readPreparedImmutablePluginGeneration({
-        paths: input.paths,
-        immutableGenerationId,
-      });
-      if (prepared.record.pluginId !== pluginId) return false;
-      const factories = await readValidatedAgentSessionRunnerFactories({
-        paths: input.paths,
-        record: prepared.record,
-      });
-      if (!factories.factories.some((factory) =>
-        factory.localAgentId
-          === requiredAgentSessionRunnerFactoryLocalAgentId)) {
-        return false;
-      }
-    } catch {
-      return false;
-    }
-  }
+  const rootPath = join(input.paths.generationsDir, immutableGenerationId);
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const before = await readPluginRegistryCommitRecord(input.paths);
     if (!before) return false;
-    const state = await readPluginRegistryCommitInstallationAuthority(input.paths, before);
+    const state = await readPluginRegistryCommitInstallationAuthorityInternal(input.paths, before);
     const after = await readPluginRegistryCommitRecord(input.paths);
     if (pluginRegistryCommitRecordsEqual(after, before)) {
       if (!state?.plugins[pluginId]) return false;
       try {
-        const prepared = await readPreparedImmutablePluginGeneration({
-          paths: input.paths,
-          immutableGenerationId,
+        await assertGenerationNotRetired(input.paths, immutableGenerationId);
+        const record = await readAndVerifyPersistedGeneration(rootPath, {
+          expectedIdentity: {
+            pluginId,
+            immutableGenerationId,
+            mismatchMessage: `Immutable generation identity mismatch for '${immutableGenerationId}'`,
+          },
         });
-        if (prepared.record.pluginId !== pluginId) return false;
+        if (requiredAgentSessionRunnerFactoryLocalAgentId) {
+          const factoriesPath = validatedAgentSessionRunnerFactoriesRecordPath(
+            input.paths,
+            immutableGenerationId,
+          );
+          const factories = StoredValidatedAgentSessionRunnerFactoriesRecordV1Schema.parse(
+            JSON.parse(await readFile(factoriesPath, 'utf8')) as unknown,
+          );
+          if (
+            factories.pluginId !== record.pluginId
+            || factories.immutableGenerationId !== record.immutableGenerationId
+            || !factories.factories.some((factory) => (
+              factory.localAgentId === requiredAgentSessionRunnerFactoryLocalAgentId
+            ))
+          ) {
+            return false;
+          }
+        }
       } catch {
         return false;
       }
@@ -1844,41 +2061,36 @@ export async function cleanupUnreferencedPluginGenerations(input: Readonly<{
           generationId,
         );
         if (retiredMarker) {
-          const record = await readGenerationRecord(
-            join(generationRoot, 'plugin-generation.v1.json'),
-          );
-          if (
-            record.pluginId !== retiredMarker.pluginId
-            || record.immutableGenerationId !== retiredMarker.immutableGenerationId
-            || record.immutableGenerationId !== generationId
-          ) {
+          const record = await readAndVerifyPersistedGeneration(generationRoot, {
+            expectedIdentity: {
+              pluginId: retiredMarker.pluginId,
+              immutableGenerationId: generationId,
+              mismatchMessage: `Retired generation marker identity mismatch for '${generationId}'`,
+            },
+          });
+          if (record.immutableGenerationId !== retiredMarker.immutableGenerationId) {
             throw new Error(
               `Retired generation marker identity mismatch for '${generationId}'`,
             );
           }
-          await verifyPersistedGeneration(generationRoot, record);
           return {
             claimed: true,
             record,
             retirementAlreadyCompleted: true,
           };
         }
-        const record = await readGenerationRecord(
-          join(generationRoot, 'plugin-generation.v1.json'),
-        );
-        if (record.immutableGenerationId !== generationId) {
-          throw new Error(`Obsolete generation record identity mismatch for '${generationId}'`);
-        }
-        await verifyPersistedGeneration(generationRoot, record);
+        const record = await readAndVerifyPersistedGeneration(generationRoot, {
+          expectedIdentity: {
+            immutableGenerationId: generationId,
+            mismatchMessage: `Obsolete generation record identity mismatch for '${generationId}'`,
+          },
+        });
         for (const duplicateRoot of generationRootsToRemove) {
           if (duplicateRoot === generationRoot) continue;
-          const duplicateRecord = await readGenerationRecord(
-            join(duplicateRoot, 'plugin-generation.v1.json'),
-          );
+          const duplicateRecord = await readAndVerifyPersistedGeneration(duplicateRoot);
           if (!isDeepStrictEqual(duplicateRecord, record)) {
             throw new Error(`Obsolete generation duplicate content mismatch for '${generationId}'`);
           }
-          await verifyPersistedGeneration(duplicateRoot, duplicateRecord);
         }
         if (!grouped.retiringName) {
           const retiringRoot = join(input.paths.generationsDir, `.retiring-${generationId}`);

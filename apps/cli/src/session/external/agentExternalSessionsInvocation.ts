@@ -331,16 +331,53 @@ const timeout = (): AgentExternalSessionsResult<never> => Object.freeze({
     retryable: true,
 });
 
+const STRICT_RECORD_CANDIDATE_KEYS: ReadonlySet<string> = new Set([
+    'remoteSessionId', 'updatedAtMs',
+    'title', 'cwd', 'messageCount', 'createdAtMs', 'archived', 'thread', 'linkData',
+    'resolvedSource', 'candidateIndexState', 'match', 'logFacts',
+]);
+const STRICT_RECORD_LOG_FACTS_KEYS: ReadonlySet<string> = new Set([
+    'sizeBytes', 'primaryPath', 'relatedPaths', 'segments',
+]);
+const STRICT_RECORD_LOG_SEGMENT_KEYS: ReadonlySet<string> = new Set(['path', 'sizeBytes']);
+const STRICT_RECORD_TRANSCRIPT_ITEM_KEYS: ReadonlySet<string> = new Set([
+    'id', 'raw',
+    'createdAtMs', 'localId', 'sidechainId', 'messageRole', 'userProjection', 'toolResultMedia',
+]);
+const STRICT_RECORD_QUALIFIED_CURSOR_KEYS: ReadonlySet<string> = new Set([
+    'v', 'p', 'a', 'g', 's', 'm', 'r', 'c', 't',
+]);
+const STRICT_RECORD_FAILURE_KEYS: ReadonlySet<string> = new Set(['ok', 'code', 'message', 'retryable']);
+const STRICT_RECORD_RESOLVE_SOURCE_KEYS: ReadonlySet<string> = new Set([
+    'source', 'transcriptMediaReadRoots', 'accountingSource',
+]);
+const STRICT_RECORD_LIST_CANDIDATES_KEYS: ReadonlySet<string> = new Set([
+    'candidates', 'nextCursor', 'searchIncomplete', 'contentCoverage',
+]);
+const STRICT_RECORD_CANDIDATES_ONLY_KEYS: ReadonlySet<string> = new Set(['candidates']);
+const STRICT_RECORD_RESOLVED_IDENTITY_KEYS: ReadonlySet<string> = new Set([
+    'source', 'remoteSessionId', 'linkData', 'transcriptMediaReadRoots',
+]);
+const STRICT_RECORD_TRANSCRIPT_PAGE_KEYS: ReadonlySet<string> = new Set([
+    'items', 'nextCursor', 'tailCursor', 'tailCursorSource', 'hasMore', 'truncated', 'diagnostics',
+]);
+const STRICT_RECORD_READ_AFTER_ANY_KEYS: ReadonlySet<string> = new Set([
+    'outcome', 'items', 'nextCursor', 'boundary', 'hasMore', 'diagnostics',
+]);
+const STRICT_RECORD_OUTCOME_ONLY_KEYS: ReadonlySet<string> = new Set(['outcome']);
+const STRICT_RECORD_READ_FAILED_KEYS: ReadonlySet<string> = new Set(['outcome', 'diagnostics']);
+const STRICT_RECORD_RESULT_ENVELOPE_KEYS: ReadonlySet<string> = new Set(['ok', 'value']);
+const STRICT_RECORD_STATUS_ONLY_KEYS: ReadonlySet<string> = new Set(['status']);
+
 function readStrictRecord(
     value: unknown,
-    required: readonly string[],
-    optional: readonly string[] = [],
+    allowed: ReadonlySet<string>,
 ): StrictRecord | null {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
-    const allowed = new Set([...required, ...optional]);
     const keys = Reflect.ownKeys(value);
-    if (keys.some((key) => typeof key !== 'string' || !allowed.has(key))) {
-        return null;
+    for (let index = 0; index < keys.length; index += 1) {
+        const key = keys[index];
+        if (typeof key !== 'string' || !allowed.has(key)) return null;
     }
     return value as StrictRecord;
 }
@@ -450,11 +487,7 @@ function parseCandidateDisplay(record: StrictRecord): Pick<AgentExternalSessionC
 }
 
 function parseCandidate(value: unknown, admittedSource: AgentExternalSessionSource): AgentExternalSessionCandidate | null {
-    const record = readStrictRecord(
-        value,
-        ['remoteSessionId', 'updatedAtMs'],
-        ['title', 'cwd', 'messageCount', 'createdAtMs', 'archived', 'thread', 'linkData', 'resolvedSource', 'candidateIndexState', 'match', 'logFacts'],
-    );
+    const record = readStrictRecord(value, STRICT_RECORD_CANDIDATE_KEYS);
     if (!record) return null;
     const remoteSessionId = parseRemoteSessionId(record.remoteSessionId);
     const updatedAtMs = parseTimestamp(record.updatedAtMs);
@@ -505,7 +538,7 @@ function parseCandidate(value: unknown, admittedSource: AgentExternalSessionSour
 }
 
 function parseLocalHistoryLogFacts(value: unknown): AgentExternalSessionCandidate['logFacts'] | null {
-    const record = readStrictRecord(value, ['sizeBytes'], ['primaryPath', 'relatedPaths', 'segments']);
+    const record = readStrictRecord(value, STRICT_RECORD_LOG_FACTS_KEYS);
     if (!record) return null;
     const sizeBytes = record.sizeBytes === null ? null : parseTimestamp(record.sizeBytes);
     const primaryPath = record.primaryPath;
@@ -523,7 +556,7 @@ function parseLocalHistoryLogFacts(value: unknown): AgentExternalSessionCandidat
     if (record.segments !== undefined) {
         if (!Array.isArray(record.segments)) return null;
         for (const segment of record.segments) {
-            const parsed = readStrictRecord(segment, ['path', 'sizeBytes']);
+            const parsed = readStrictRecord(segment, STRICT_RECORD_LOG_SEGMENT_KEYS);
             const segmentSize = parsed ? parseTimestamp(parsed.sizeBytes) : null;
             if (!parsed || typeof parsed.path !== 'string' || !isFilesystemPathAbsolute(parsed.path) || segmentSize === null) return null;
             segments.push({ path: parsed.path, sizeBytes: segmentSize });
@@ -541,17 +574,15 @@ function parseTranscriptItemId(value: unknown): string | null {
 }
 
 function parseTranscriptItem(value: unknown, readUserText?: (text: string) => string, allowTranscriptMedia = false): AgentExternalSessionTranscriptItem | null {
-    const record = readStrictRecord(
-        value,
-        ['id', 'raw'],
-        ['createdAtMs', 'localId', 'sidechainId', 'messageRole', 'userProjection', 'toolResultMedia'],
-    );
+    const record = readStrictRecord(value, STRICT_RECORD_TRANSCRIPT_ITEM_KEYS);
     if (!record) return null;
     const id = parseTranscriptItemId(record.id);
-    const parsedCreatedAtMs = ExternalSessionTranscriptSourceTimestampV1Schema
-        .safeParse(record.createdAtMs);
-    const createdAtMs = record.createdAtMs === undefined ? undefined
-        : parsedCreatedAtMs.success ? parsedCreatedAtMs.data : null;
+    const createdAtMs = record.createdAtMs === undefined
+        ? undefined
+        : (() => {
+            const parsedCreatedAtMs = ExternalSessionTranscriptSourceTimestampV1Schema.safeParse(record.createdAtMs);
+            return parsedCreatedAtMs.success ? parsedCreatedAtMs.data : null;
+        })();
     const localId = record.localId === undefined || record.localId === null
         ? record.localId
         : parseTranscriptItemId(record.localId);
@@ -664,7 +695,7 @@ function decodeInputCursor(
     }
     try {
         const decoded: unknown = JSON.parse(Buffer.from(cursor.slice(prefix.length), 'base64url').toString('utf8'));
-        const record = readStrictRecord(decoded, ['v', 'p', 'a', 'g', 's', 'm', 'r', 'c'], ['t']);
+        const record = readStrictRecord(decoded, STRICT_RECORD_QUALIFIED_CURSOR_KEYS);
         const expectedSource = scope.sourceDigest ?? sourceDigest(scope.source);
         if (
             !record
@@ -685,7 +716,7 @@ function decodeInputCursor(
 }
 
 function parseFailure(value: unknown): AgentExternalSessionsResult<never> | null {
-    const record = readStrictRecord(value, ['ok', 'code'], ['message', 'retryable']);
+    const record = readStrictRecord(value, STRICT_RECORD_FAILURE_KEYS);
     if (!record || record.ok !== false || !isAgentExternalSessionsFailureCode(record.code)) {
         return null;
     }
@@ -702,7 +733,7 @@ function parseFailure(value: unknown): AgentExternalSessionsResult<never> | null
 
 /** Strict shared reader for a source-resolution value from an Agent leaf. */
 function parseAgentExternalSessionsResolveSourceResult(value: unknown): AgentExternalSessionsResolveSourceResult | null {
-    const record = readStrictRecord(value, ['source'], ['transcriptMediaReadRoots', 'accountingSource']);
+    const record = readStrictRecord(value, STRICT_RECORD_RESOLVE_SOURCE_KEYS);
     const parsedSource = record ? parseSource(record.source) : null;
     const transcriptMediaReadRoots = record
         ? parseTranscriptMediaReadRoots(record.transcriptMediaReadRoots)
@@ -726,7 +757,7 @@ function parseListCandidatesValue(
     scope: CursorScope,
     includeLogFacts: boolean,
 ): AgentExternalSessionsListCandidatesResult | null {
-    const record = readStrictRecord(value, ['candidates', 'nextCursor'], ['searchIncomplete', 'contentCoverage']);
+    const record = readStrictRecord(value, STRICT_RECORD_LIST_CANDIDATES_KEYS);
     if (!record || !Array.isArray(record.candidates) || record.candidates.length > maxItems) return null;
     const candidates = record.candidates.map(candidate => parseCandidate(candidate, scope.source));
     if (candidates.some((candidate) => candidate === null)) return null;
@@ -760,7 +791,7 @@ function parseHydratedCandidatesValue(
     value: unknown,
     selected: readonly AgentExternalSessionCandidate[],
 ): AgentExternalSessionsHydrateCandidatesResult | null {
-    const record = readStrictRecord(value, ['candidates']);
+    const record = readStrictRecord(value, STRICT_RECORD_CANDIDATES_ONLY_KEYS);
     if (!record || !Array.isArray(record.candidates) || record.candidates.length !== selected.length) return null;
     const candidates: AgentExternalSessionCandidate[] = [];
     for (const [index, original] of selected.entries()) {
@@ -776,11 +807,7 @@ function parseHydratedCandidatesValue(
 }
 
 function parseResolvedIdentityValue(value: unknown): AgentExternalSessionsResolvedIdentity | null {
-    const record = readStrictRecord(
-        value,
-        ['source', 'remoteSessionId', 'linkData'],
-        ['transcriptMediaReadRoots'],
-    );
+    const record = readStrictRecord(value, STRICT_RECORD_RESOLVED_IDENTITY_KEYS);
     if (!record) return null;
     const parsedSource = parseSource(record.source);
     const remoteSessionId = parseRemoteSessionId(record.remoteSessionId);
@@ -803,7 +830,7 @@ function parseTranscriptPageValue(
     scope: CursorScope,
     projection?: 'terminal',
 ): AgentExternalSessionsTranscriptPage | null {
-    const record = readStrictRecord(value, ['items', 'nextCursor'], ['tailCursor', 'tailCursorSource', 'hasMore', 'truncated', 'diagnostics']);
+    const record = readStrictRecord(value, STRICT_RECORD_TRANSCRIPT_PAGE_KEYS);
     if (!record || !Array.isArray(record.items) || record.items.length > maxItems) {
         throw new ExternalSessionsResultAdmissionError('transcript_page_envelope');
     }
@@ -874,18 +901,18 @@ function parseReadAfterTranscriptValue(
     scope: CursorScope,
     projection?: 'terminal',
 ): AgentExternalSessionsReadAfterTranscriptResult | null {
-    const discriminator = readStrictRecord(value, ['outcome'], ['items', 'nextCursor', 'boundary', 'hasMore', 'diagnostics']);
+    const discriminator = readStrictRecord(value, STRICT_RECORD_READ_AFTER_ANY_KEYS);
     if (!discriminator || typeof discriminator.outcome !== 'string') return null;
     switch (discriminator.outcome) {
         case 'already_current':
         case 'gap_or_cursor_expired':
         case 'source_replaced':
         case 'source_unavailable': {
-            const record = readStrictRecord(value, ['outcome']);
+            const record = readStrictRecord(value, STRICT_RECORD_OUTCOME_ONLY_KEYS);
             return record ? Object.freeze({ outcome: discriminator.outcome }) : null;
         }
         case 'read_failed': {
-            const record = readStrictRecord(value, ['outcome'], ['diagnostics']);
+            const record = readStrictRecord(value, STRICT_RECORD_READ_FAILED_KEYS);
             if (!record) return null;
             const diagnostics = ExternalSessionProducerReadDiagnosticsSchema.safeParse(record.diagnostics);
             if (!diagnostics.success) return null;
@@ -895,7 +922,7 @@ function parseReadAfterTranscriptValue(
             });
         }
         case 'advanced': {
-            const record = readStrictRecord(value, ['outcome', 'items', 'nextCursor', 'boundary', 'hasMore'], ['diagnostics']);
+            const record = readStrictRecord(value, STRICT_RECORD_READ_AFTER_ANY_KEYS);
             if (
                 !record
                 || !Array.isArray(record.items)
@@ -953,6 +980,24 @@ function serializedResultBytes(value: unknown, maxSerializedBytes?: number): num
     );
 }
 
+/**
+ * Already-admitted frozen results are plain strict-JSON trees. Measure them
+ * through V8's native JSON serializer + well-formed Unicode check, falling
+ * back to the iterative Protocol measurer on deep nesting (RangeError) or
+ * non-well-formed Unicode so the exact byte and error contract stays intact.
+ */
+function serializedValidatedResultBytes(value: unknown, maxSerializedBytes?: number): number {
+    try {
+        const serialized = JSON.stringify(value);
+        if (serialized !== undefined && serialized.isWellFormed()) {
+            return Buffer.byteLength(serialized, 'utf8');
+        }
+    } catch (error) {
+        if (!(error instanceof RangeError)) throw error;
+    }
+    return serializedResultBytes(value, maxSerializedBytes);
+}
+
 class ExternalSessionsResultAdmissionError extends Error {}
 
 function parseAndBoundResult<T>(
@@ -962,11 +1007,11 @@ function parseAndBoundResult<T>(
 ): AgentExternalSessionsResult<T> {
     const failure = parseFailure(value);
     if (failure) {
-        return maxSerializedBytes === undefined || serializedResultBytes(failure, maxSerializedBytes) <= maxSerializedBytes
+        return maxSerializedBytes === undefined || serializedValidatedResultBytes(failure, maxSerializedBytes) <= maxSerializedBytes
             ? failure
             : agentError('failure_byte_budget');
     }
-    const record = readStrictRecord(value, ['ok', 'value']);
+    const record = readStrictRecord(value, STRICT_RECORD_RESULT_ENVELOPE_KEYS);
     if (!record || record.ok !== true) return agentError('result_envelope');
     let parsedValue: T | null;
     try {
@@ -977,7 +1022,7 @@ function parseAndBoundResult<T>(
     }
     if (parsedValue === null) return agentError('result_value');
     const result = Object.freeze({ ok: true as const, value: parsedValue });
-    return maxSerializedBytes === undefined || serializedResultBytes(result, maxSerializedBytes) <= maxSerializedBytes ? result : agentError('result_byte_budget');
+    return maxSerializedBytes === undefined || serializedValidatedResultBytes(result, maxSerializedBytes) <= maxSerializedBytes ? result : agentError('result_byte_budget');
 }
 
 function readMaxSerializedBytes(value: unknown): number | null {
@@ -1173,7 +1218,7 @@ async function invokeBoundedQualifiedTranscriptPage<T>(params: Readonly<{
                 const nativeBytes = serializedResultBytes(value, producerBytes);
                 if (nativeBytes > producerBytes) return agentError('transcript_page_byte_budget');
                 if (!parsed.ok) return parsed;
-                const qualifiedBytes = serializedResultBytes(parsed);
+                const qualifiedBytes = serializedValidatedResultBytes(parsed);
                 if (qualifiedBytes <= params.maxSerializedBytes) {
                     return { [PREVALIDATED_BOUNDED_RESULT]: parsed } satisfies PrevalidatedBoundedResult<T>;
                 }
@@ -1361,7 +1406,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
                 const paths = z.array(absolutePath).safeParse(request.paths);
                 if (!paths.success) return invalidRequest();
                 return await historyOperation(request, context => nativeHistory.findCandidates!({ ...context, paths: paths.data }), value => {
-                    const record = readStrictRecord(value, ['candidates']);
+                    const record = readStrictRecord(value, STRICT_RECORD_CANDIDATES_ONLY_KEYS);
                     if (!record || !Array.isArray(record.candidates)) return null;
                     const candidates: AgentExternalSessionCandidate[] = [];
                     for (const rawCandidate of record.candidates) {
@@ -1421,7 +1466,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
                         signal, deadlineAtMs, maxSerializedBytes, ...invocation, media });
                 },
                 parse: value => parseAndBoundResult(value, candidate => {
-                    const record = readStrictRecord(candidate, ['status'], []);
+                    const record = readStrictRecord(candidate, STRICT_RECORD_STATUS_ONLY_KEYS);
                     return record?.status === 'published' ? { status: 'published' as const } : null;
                 }, maxSerializedBytes),
             });
@@ -1590,7 +1635,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
                 if (!candidate) return invalidRequest();
                 candidates.push(candidate);
             }
-            if (serializedResultBytes({ candidates }, maxSerializedBytes) > maxSerializedBytes) return invalidRequest();
+            if (serializedValidatedResultBytes({ candidates }, maxSerializedBytes) > maxSerializedBytes) return invalidRequest();
             return await invokeBounded({
                 signal: request.signal,
                 retirementSignal: params.retirementSignal,

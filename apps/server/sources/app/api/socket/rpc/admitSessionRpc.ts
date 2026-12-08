@@ -1,5 +1,6 @@
 import type { Server } from 'socket.io';
 import type { SocketRpcSessionWriteClassificationV1 } from '@happier-dev/protocol/socketRpc';
+import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { isSignedSideQuestionSessionRpc } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { hasAgentMachineDriveActionV1, isAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
@@ -50,39 +51,77 @@ export async function admitSessionRpc(input: Readonly<{
             return { status: 'unavailable' };
         }
     }
-    const apiTokenAction = viewerPrincipal && rule.actionId ? {
-        actionId: rule.actionId,
-        targetMachineId: await resolveCurrentSessionMachineFromServer({
-            io: input.io, presence: input.presence, accountId: input.credentialAccountId, sessionId,
-        }),
-    } : undefined;
-    const tokenAdmission = viewerPrincipal && apiTokenAction
-        ? await admitApiTokenSessionOperation({
+    let resolvedTokenTargetMachineId: string | null | undefined;
+    let tokenAdmission: Awaited<ReturnType<typeof admitApiTokenSessionOperation>> | null = null;
+    if (viewerPrincipal) {
+        if (!rule.actionId) return { status: 'unavailable' };
+        // Evaluate the canonical grant owner before touching Socket.IO/presence:
+        // unrestricted, session-scoped, and grant-denied tokens never depend on
+        // the Session's current publisher Machine id.
+        const grantPrecheck = evaluateApiTokenGrantV1({
+            grant: viewerPrincipal.grant,
+            actionId: rule.actionId,
+            target: { kind: 'session', sessionId },
+        });
+        if (!grantPrecheck.ok) {
+            if (grantPrecheck.reason !== 'target_not_granted' || !viewerPrincipal.grant.targets?.machines.length) {
+                return { status: 'unavailable' };
+            }
+            resolvedTokenTargetMachineId = await resolveCurrentSessionMachineFromServer({
+                io: input.io, presence: input.presence, accountId: input.credentialAccountId, sessionId,
+            });
+        }
+        tokenAdmission = await admitApiTokenSessionOperation({
             principal: viewerPrincipal, sessionId,
-            ...apiTokenAction,
+            actionId: rule.actionId,
+            ...(resolvedTokenTargetMachineId !== undefined ? { targetMachineId: resolvedTokenTargetMachineId } : {}),
             ...(rule.authority === 'sessionOwner' ? {} : { capability: rule.authority }),
             authentication: input.tokenAuthentication,
-        }) : null;
-    if (viewerPrincipal && !tokenAdmission?.ok) return { status: 'unavailable' };
-    const { driveCallerMachineId } = input;
-    if (!input.verifiedExternalAction && driveCallerMachineId !== undefined && rule.actionId
-        && (isAgentStartActionV1(rule.actionId) || hasAgentMachineDriveActionV1(rule.actionId))) {
-        const denied = await readSessionMachineDriveRefusalInTx(db, {
-            accountId: input.actorAccountId, sessionId, callerMachineId: driveCallerMachineId,
-            resolveCurrentSessionMachine: target => resolveCurrentSessionMachineFromServer({
-                ...target, io: input.io, presence: input.presence,
-            }),
         });
-        if (denied) return { status: 'unavailable', machineReachDenied: denied.details };
+        if (!tokenAdmission.ok) return { status: 'unavailable' };
     }
-    const decision: SessionAccessOperationDecision = tokenAdmission?.ok
-        ? { status: 'allowed', access: tokenAdmission.access }
-        : await resolveSessionAccessForOperation(db, {
+    const { driveCallerMachineId } = input;
+    const needsMachineDriveCheck = !input.verifiedExternalAction && driveCallerMachineId !== undefined && rule.actionId !== undefined
+        && (isAgentStartActionV1(rule.actionId) || hasAgentMachineDriveActionV1(rule.actionId));
+    const readMachineDriveRefusal = () => readSessionMachineDriveRefusalInTx(db, {
+        accountId: input.actorAccountId, sessionId, callerMachineId: driveCallerMachineId!,
+        resolveCurrentSessionMachine: target => (
+            resolvedTokenTargetMachineId !== undefined
+            && target.accountId === input.credentialAccountId
+            && target.sessionId === sessionId
+                ? Promise.resolve(resolvedTokenTargetMachineId)
+                : resolveCurrentSessionMachineFromServer({
+                    ...target, io: input.io, presence: input.presence,
+                })
+        ),
+    });
+    if (tokenAdmission?.ok) {
+        if (needsMachineDriveCheck) {
+            const denied = await readMachineDriveRefusal();
+            if (denied) return { status: 'unavailable', machineReachDenied: denied.details };
+        }
+        const decision: SessionAccessOperationDecision = { status: 'allowed', access: tokenAdmission.access };
+        return rule.authority === 'sessionOwner' && decision.access.level !== 'owner'
+            ? { status: 'unavailable' }
+            : decision;
+    }
+    const [denied, decision] = needsMachineDriveCheck
+        ? await Promise.all([
+            readMachineDriveRefusal(),
+            resolveSessionAccessForOperation(db, {
+                accountId: input.actorAccountId,
+                sessionId,
+                authentication: input.authentication,
+                ...(rule.authority === 'sessionOwner' ? {} : { capability: rule.authority }),
+            }),
+        ])
+        : [null, await resolveSessionAccessForOperation(db, {
             accountId: input.actorAccountId,
             sessionId,
             authentication: input.authentication,
             ...(rule.authority === 'sessionOwner' ? {} : { capability: rule.authority }),
-        });
+        })];
+    if (denied) return { status: 'unavailable', machineReachDenied: denied.details };
     return decision.status === 'allowed' && rule.authority === 'sessionOwner' && decision.access.level !== 'owner'
         ? { status: 'unavailable' }
         : decision;

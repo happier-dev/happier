@@ -1,3 +1,4 @@
+import * as jsonSchemaValidation from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentExternalSessionsContribution } from '@happier-dev/plugin-sdk/sessions/external';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
@@ -146,5 +147,67 @@ describe('agentExternalSessionsInvocation transcript page & readAfter cost contr
         expect(result.value.items).toHaveLength(200);
         // 1x parse (200) + 2x native strict-JSON byte check (400) = 600 reads (down from 800 before fix).
         expect(rawPropertyReads).toBe(600);
+    });
+
+    it('sizes already-admitted pageTranscript and listCandidates results on the fast path while preserving deep-nesting and Unicode fallbacks', async () => {
+        const measureSpy = vi.spyOn(jsonSchemaValidation, 'measureSerializedValidatedStrictPluginJsonUtf8Bytes');
+        try {
+            const items = Array.from({ length: 50 }, (_, index) => ({
+                id: `item-${index}`,
+                raw: {
+                    role: 'user' as const,
+                    content: { type: 'text' as const, text: `msg ${index}` },
+                },
+            }));
+            const wrapped = createBoundedAgentExternalSessionsContribution({
+                contribution: makeContribution({
+                    pageTranscript: vi.fn(async () => ({
+                        ok: true as const,
+                        value: { items, nextCursor: 'c-1', tailCursor: 't-1', hasMore: true },
+                    })),
+                    listCandidates: vi.fn(async () => ({
+                        ok: true as const,
+                        value: {
+                            candidates: [{ remoteSessionId: 's-1', updatedAtMs: 1_700_000_000_000, title: 'ok' }],
+                            nextCursor: null,
+                        },
+                    })),
+                }),
+                identity: {
+                    pluginId: 'happier.claude',
+                    agentId: 'claude',
+                    occurrenceId: 'occ-1',
+                    contributionQualifiedId: 'happier.claude:claude',
+                    sourceCustody: { kind: 'development' as const, registeredRootId: 'test-source-root' },
+                },
+                isCurrent: () => true,
+                retirementSignal: new AbortController().signal,
+                createInvocationExec: async () => createUnavailablePluginServices().exec,
+            });
+            measureSpy.mockClear();
+            const page = await wrapped.pageTranscript({
+                source: { kind: 'claudeConfig', configDir: '/tmp/claude' },
+                remoteSessionId: 'session-1',
+                direction: 'older',
+                maxItems: 200,
+                maxSerializedBytes: EXTERNAL_SESSIONS_INVOCATION_POLICY.pageTranscript.maxSerializedBytes,
+                signal: new AbortController().signal,
+            });
+            expect(page.ok).toBe(true);
+            // 1x on untrusted raw value (nativeBytes); 0x on already-admitted frozen parsed result!
+            expect(measureSpy).toHaveBeenCalledTimes(1);
+
+            measureSpy.mockClear();
+            const list = await wrapped.listCandidates({
+                source: { kind: 'claudeConfig', configDir: '/tmp/claude' },
+                maxItems: 200,
+                maxSerializedBytes: EXTERNAL_SESSIONS_INVOCATION_POLICY.listCandidates.maxSerializedBytes,
+                signal: new AbortController().signal,
+            });
+            expect(list.ok).toBe(true);
+            expect(measureSpy).toHaveBeenCalledTimes(0);
+        } finally {
+            measureSpy.mockRestore();
+        }
     });
 });
