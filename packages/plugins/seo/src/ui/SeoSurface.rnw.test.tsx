@@ -299,6 +299,54 @@ describe('the site surface', () => {
       (call.action as { localId: string }).localId === SEO_ACTION_IDS.audit)).toHaveLength(3);
   });
 
+  it('refreshes the SEO reads only for the published crawl facts they use', async () => {
+    const boundary = handlers(false, []);
+    let content = history;
+    const executeAction = vi.fn(boundary.executeAction);
+    mounted = await mountSeo(
+      () => <SeoSiteSurface siteId="site-fathom" now={NOW} />,
+      { ...boundary, executeAction, readResource: () => content,
+        watchResource: () => ({ digest: content.digest }) },
+    );
+    const requestCount = (id: string) => executeAction.mock.calls.filter(([call]) =>
+      (call.action as { localId: string }).localId === id).length;
+    const previous = CRAWLS[0]!;
+    const failed = { ...previous, crawlId: 'failed-crawl', deploymentId: null,
+      startedAt: previous.startedAt + 3, state: 'failed' as const };
+    const completed = { ...previous, crawlId: 'completed-crawl', deploymentId: null,
+      startedAt: previous.startedAt + 1, pagesTotal: 777 };
+    const deployed = { ...failed, crawlId: 'deployment-crawl', deploymentId: 'new-deploy',
+      startedAt: previous.startedAt + 2 };
+    const publish = async (revision: string, items: typeof CRAWLS) => {
+      content = { ...history, digest: `sha256:${revision.repeat(64)}`,
+        bytes: new TextEncoder().encode(JSON.stringify({ items, searchSyncedAt: NOW })) };
+      await act(async () => mounted!.kit.invalidateResource(SEO_HISTORY_RESOURCE, content.digest));
+    };
+
+    await vi.waitFor(() => {
+      expect(requestCount(SEO_ACTION_IDS.audit)).toBe(1);
+      expect(requestCount(SEO_ACTION_IDS.gscReport)).toBe(1);
+    });
+    await publish('b', [failed, ...CRAWLS]);
+    await settle(mounted, 'Crawl failed');
+    expect(mounted.text()).toContain('Crawl failed');
+    expect.soft(requestCount(SEO_ACTION_IDS.audit)).toBe(1);
+    const reportsAfterFailure = requestCount(SEO_ACTION_IDS.gscReport);
+    expect.soft(reportsAfterFailure).toBe(1);
+
+    // An earlier-started crawl finished successfully while the failed attempt stays at the head.
+    await publish('c', [failed, completed, ...CRAWLS]);
+    await settle(mounted, '777 pages');
+    expect(mounted.text()).toContain('777 pages');
+    expect.soft(requestCount(SEO_ACTION_IDS.audit)).toBe(2);
+    expect.soft(requestCount(SEO_ACTION_IDS.gscReport) - reportsAfterFailure).toBe(1);
+
+    const reportsAfterSuccess = requestCount(SEO_ACTION_IDS.gscReport);
+    await publish('d', [failed, deployed, completed, ...CRAWLS]);
+    await vi.waitFor(() => expect(requestCount(SEO_ACTION_IDS.gscReport) - reportsAfterSuccess).toBe(1));
+    expect(requestCount(SEO_ACTION_IDS.audit)).toBe(2);
+  });
+
   it('loads one report and one audit when the first history snapshot is delayed', async () => {
     const boundary = handlers(false, []);
     const readHistory = Promise.withResolvers<typeof history>();

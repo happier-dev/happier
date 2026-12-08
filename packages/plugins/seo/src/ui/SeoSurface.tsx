@@ -165,11 +165,20 @@ export function SeoSiteSurface(
 
   // Crawls are pushed: the history Resource re-reads crawls.list whenever a crawl or sync commits on the home Machine.
   const { resource: historyResource, refresh: refreshHistory } = useSeoHistory(initialSite?.id);
-  const crawls = React.useMemo(() => parseHistory(historyResource.value), [historyResource.value]);
+  const { crawls, latest, deploymentCrawlIds } = React.useMemo(() => {
+    const crawls = parseHistory(historyResource.value);
+    return {
+      crawls,
+      latest: crawls?.items.find((item) => item.state === 'succeeded') ?? null,
+      // The Search report includes deployment attempts regardless of crawl outcome.
+      deploymentCrawlIds: JSON.stringify(crawls?.items.filter((item) => item.deploymentId !== null)
+        .map((item) => item.crawlId) ?? []),
+    };
+  }, [historyResource.value]);
   // The initial history revision is the baseline for these reads. Starting earlier
   // can issue both requests again as soon as the first snapshot arrives.
   const historyReady = historyResource.value !== undefined || historyResource.error !== undefined;
-  const generation = crawls?.items[0]?.crawlId ?? null;
+  const latestCrawlId = latest?.crawlId ?? null;
   const syncedAt = crawls?.searchSyncedAt ?? null;
 
   const [reportRead, retryReport] = useSeoRead(
@@ -181,21 +190,21 @@ export function SeoSiteSurface(
             signal,
           )
       : null,
-    [exec, site?.id, syncedAt, generation],
+    [exec, site?.id, syncedAt, latestCrawlId, deploymentCrawlIds],
   );
   const [filteredReport, retryFilteredReport] = useSeoRead(
     site && historyReady && connectedAccount && (device !== 'all' || country)
       ? signal => exec<SeoReport>(SEO_ACTION_IDS.gscReport, { siteId, connectedAccount,
           ...(device !== 'all' ? { device } : {}), ...(country ? { country } : {}) }, signal)
       : null,
-    [exec, site?.id, connectedAccount?.accountId, device, country, syncedAt, generation],
+    [exec, site?.id, connectedAccount?.accountId, device, country, syncedAt, latestCrawlId, deploymentCrawlIds],
     true,
   );
   const [auditRead, retryAudit] = useSeoRead(
     site && historyReady
       ? (signal) => exec<SeoAuditRead>(SEO_ACTION_IDS.audit, { siteId }, signal)
       : null,
-    [exec, site?.id, syncedAt, generation],
+    [exec, site?.id, syncedAt, latestCrawlId],
   );
   const [diffRead, retryDiff] = useSeoRead(
     site && tab === 'audit' && auditMode === 'diff' && diffCrawlId
@@ -205,7 +214,6 @@ export function SeoSiteSurface(
 
   // What the open issue's pages send, read from the latest crawl's pages only when a social-card issue is open.
   const openCode = openIssueId === 'missing_og_card' ? openIssueId : null;
-  const latestCrawlId = crawls?.items.find((item) => item.state === 'succeeded')?.crawlId ?? null;
   const needCrawlPages = tab === 'audit' && auditMode === 'audit' && !!openCode || tab === 'growth' && growthTab === 'crawled';
   const [crawlPagesRead, retryCrawlPages] = useSeoRead(
     site && needCrawlPages && latestCrawlId
@@ -312,9 +320,6 @@ export function SeoSiteSurface(
   const hasSelection = device !== 'all' || country !== null;
   const chartReport = hasSelection && filteredReport.kind === 'ready' ? filteredReport.value : report;
   const days = chartReport ? chartDays(chartReport.daily, period) : [];
-  const latest =
-    crawls?.items.find((item) => item.state === 'succeeded') ?? null;
-
   const history: SeoOverviewHistory = offline
     ? { kind: 'offline', machine: machineName, lastSeen: null }
     : reportRead.kind === 'failed'
