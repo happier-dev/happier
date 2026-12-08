@@ -22090,6 +22090,11 @@ const pluralPl = Shared_workflowTranslations.pluralPl;
 const pluralRu = Shared_workflowTranslations.pluralRu;
 
 const es = translated(workflowValueReferenceTranslations.es, {
+    bi: {
+        digestSchedule: "Programar resumen",
+        digestName: ({ board }) => `Resumen de ${board}`,
+        digestDisclosure: "Permitir que Home lea cada resumen para generarlo",
+    },
     testRun: {
         title: "Ejecución de prueba",
         savedNotice: "Ejecuta de verdad la versión guardada. Los cambios sin guardar se quedan aquí.",

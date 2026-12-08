@@ -22026,6 +22026,11 @@ const pluralPl = Shared_workflowTranslations.pluralPl;
 const pluralRu = Shared_workflowTranslations.pluralRu;
 
 const zhHans = translated(workflowValueReferenceTranslations.zh, {
+    bi: {
+        digestSchedule: "安排摘要",
+        digestName: ({ board }) => `${board}的摘要`,
+        digestDisclosure: "允许 Home 读取每份摘要以生成其呈现内容",
+    },
     testRun: {
         title: "测试运行",
         savedNotice: "实际运行已保存的版本。未保存的编辑会留在这里。",

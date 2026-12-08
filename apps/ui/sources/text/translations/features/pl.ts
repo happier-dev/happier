@@ -22178,6 +22178,11 @@ const pluralPl = Shared_workflowTranslations.pluralPl;
 const pluralRu = Shared_workflowTranslations.pluralRu;
 
 const pl = translated(workflowValueReferenceTranslations.pl, {
+    bi: {
+        digestSchedule: "Zaplanuj podsumowanie",
+        digestName: ({ board }) => `Podsumowanie tablicy ${board}`,
+        digestDisclosure: "Zezwól Home na odczyt każdego podsumowania w celu jego wygenerowania",
+    },
     testRun: {
         title: "Uruchomienie próbne",
         savedNotice: "Naprawdę uruchamia zapisaną wersję. Niezapisane zmiany zostają tutaj.",

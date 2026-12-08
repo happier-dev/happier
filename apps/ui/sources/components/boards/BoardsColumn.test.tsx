@@ -6,6 +6,7 @@ import { createWorkBoardV1, type WorkBoardV1 } from '@happier-dev/protocol/board
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createDeferred, createPlainAccountEncryptionCurrentnessFixture, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { pressTestInstanceAsync } from '@/dev/testkit/render/renderScreen';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -165,7 +166,7 @@ describe('BoardsColumn collection search', () => {
         await screen.unmount();
     });
 
-    it('opens the ordinary Workflow editor with a digest for the displayed Board', async () => {
+    it('opens the Workflow editor with the digest disclosure choice off for the displayed Board', async () => {
         vi.useRealTimers();
         await home!.restoreActiveConnection();
         const serverId = home!.homes.boards!.id;
@@ -179,9 +180,32 @@ describe('BoardsColumn collection search', () => {
         const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
         const seed = readWorkflowDefinitionDraftSeed(String(destination.params.definitionDraftSeedId), { serverId, accountId: 'owner' });
         expect(seed?.definition?.blocks).toMatchObject([{
-            kind: 'action', actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1, input: { boardId: { kind: 'literal', value: 'alpha' } },
+            kind: 'action', actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1, input: {
+                boardId: { kind: 'literal', value: 'alpha' },
+                discloseSnapshotToHomeForRender: { kind: 'literal', value: false },
+            },
         }]);
         await screen.unmount();
+
+        if (!seed?.definition) throw new Error('Expected a Workflow definition draft');
+        const definition = seed.definition;
+        const block = definition.blocks[0];
+        if (block?.kind !== 'action') throw new Error('Expected a digest Action draft');
+        const { buildWorkflowEditorDraftFromDefinition } = await import('@/sync/domains/workflows/workflowAuthoring');
+        const { WorkflowActionBlockEditor } = await import('@/components/workflows/editor/WorkflowActionBlockEditor');
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'digest', name: seed.name, definition });
+        const onChangeBlock = vi.fn();
+        const editor = await renderScreen(<WorkflowActionBlockEditor block={block} draft={draft} ordinal={1} total={1}
+            selected actions={[]} onSelect={() => {}} onChangeBlock={onChangeBlock} testIDPrefix="digest" />);
+        const disclosure = editor.findAllByProps({
+            accessibilityRole: 'switch', accessibilityLabel: t('workflows.bi.digestDisclosure'),
+        }).find(node => typeof node.props.onPress === 'function');
+        expect(disclosure?.props.checked ?? disclosure?.props.accessibilityState?.checked).toBe(false);
+        await pressTestInstanceAsync(disclosure, 'digest disclosure');
+        expect(onChangeBlock).toHaveBeenLastCalledWith(expect.objectContaining({ input: {
+            ...block.input, discloseSnapshotToHomeForRender: { kind: 'literal', value: true },
+        } }));
+        await editor.unmount();
     });
 
     it('lets the answering agent open a named Board', async () => {

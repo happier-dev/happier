@@ -285,7 +285,10 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
             name: t('workflows.bi.digestName', { board: board.name }),
             definition: { version: 1, defaults: {}, inputs: [], blocks: [
                 { kind: 'action', id: 'digest', actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1,
-                    input: { boardId: { kind: 'literal', value: board.id } } },
+                    input: {
+                        boardId: { kind: 'literal', value: board.id },
+                        discloseSnapshotToHomeForRender: { kind: 'literal', value: false },
+                    } },
             ] },
         });
         router.push({ pathname: '/workflows/new',

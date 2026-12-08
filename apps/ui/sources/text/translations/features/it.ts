@@ -22150,6 +22150,11 @@ const pluralPl = Shared_workflowTranslations.pluralPl;
 const pluralRu = Shared_workflowTranslations.pluralRu;
 
 const it = translated(workflowValueReferenceTranslations.it, {
+    bi: {
+        digestSchedule: "Pianifica il riepilogo",
+        digestName: ({ board }) => `Riepilogo di ${board}`,
+        digestDisclosure: "Consenti a Home di leggere ogni riepilogo per generarlo",
+    },
     testRun: {
         title: "Esecuzione di prova",
         savedNotice: "Esegue davvero la versione salvata. Le modifiche non salvate restano qui.",

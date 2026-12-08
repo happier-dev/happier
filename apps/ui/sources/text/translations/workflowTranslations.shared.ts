@@ -49,10 +49,13 @@ const preExecutionProblemCopy = {
 const biCopy = {
     digestSchedule: 'Schedule digest',
     digestName: ({ board }: { board: string }) => `${board} digest`,
+    digestDisclosure: 'Let Home read each digest to render it',
 };
 
+type DigestCopyKey = 'digestSchedule' | 'digestName' | 'digestDisclosure';
+
 export type WorkflowTranslatedLocale = Omit<typeof en, 'bi' | 'input' | 'problem'> & Readonly<{
-    bi?: Partial<typeof biCopy>;
+    bi: Pick<typeof biCopy, DigestCopyKey> & Partial<Omit<typeof biCopy, DigestCopyKey>>;
     problem: Omit<typeof en.problem, 'preExecution'> & {
         preExecution?: Readonly<Partial<Record<keyof typeof preExecutionProblemCopy, string>>>;
     };

@@ -22182,6 +22182,11 @@ const pluralPl = Shared_workflowTranslations.pluralPl;
 const pluralRu = Shared_workflowTranslations.pluralRu;
 
 const ru = translated(workflowValueReferenceTranslations.ru, {
+    bi: {
+        digestSchedule: "Запланировать сводку",
+        digestName: ({ board }) => `Сводка по доске «${board}»`,
+        digestDisclosure: "Разрешить Home читать каждую сводку для её формирования",
+    },
     testRun: {
         title: "Пробный запуск",
         savedNotice: "Запускает сохранённую версию по-настоящему. Несохранённые изменения остаются здесь.",

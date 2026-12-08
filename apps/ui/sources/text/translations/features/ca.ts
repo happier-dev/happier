@@ -22168,6 +22168,11 @@ const pluralPl = Shared_workflowTranslations.pluralPl;
 const pluralRu = Shared_workflowTranslations.pluralRu;
 
 const ca = translated(workflowValueReferenceTranslations.ca, {
+    bi: {
+        digestSchedule: "Programa el resum",
+        digestName: ({ board }) => `Resum de ${board}`,
+        digestDisclosure: "Permet que el Home llegeixi cada resum per generar-lo",
+    },
     testRun: {
         title: "Execució de prova",
         savedNotice: "Executa la versió desada de debò. Els canvis sense desar es queden aquí.",

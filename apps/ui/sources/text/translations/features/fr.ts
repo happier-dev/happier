@@ -22211,6 +22211,11 @@ const pluralPl = Shared_workflowTranslations.pluralPl;
 const pluralRu = Shared_workflowTranslations.pluralRu;
 
 const fr = translated(workflowValueReferenceTranslations.fr, {
+    bi: {
+        digestSchedule: "Planifier le récapitulatif",
+        digestName: ({ board }) => `Récapitulatif de ${board}`,
+        digestDisclosure: "Autoriser Home à lire chaque récapitulatif pour le générer",
+    },
     testRun: {
         title: "Exécution de test",
         savedNotice: "Exécute réellement la version enregistrée. Les modifications non enregistrées restent ici.",

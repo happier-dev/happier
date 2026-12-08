@@ -22086,6 +22086,11 @@ const pluralPl = Shared_workflowTranslations.pluralPl;
 const pluralRu = Shared_workflowTranslations.pluralRu;
 
 const ja = translated(workflowValueReferenceTranslations.ja, {
+    bi: {
+        digestSchedule: "ダイジェストを予約",
+        digestName: ({ board }) => `${board}のダイジェスト`,
+        digestDisclosure: "Home が各ダイジェストをレンダリングするために読み取ることを許可",
+    },
     testRun: {
         title: "テスト実行",
         savedNotice: "保存済みのバージョンを実際に実行します。未保存の編集はここに残ります。",

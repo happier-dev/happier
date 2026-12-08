@@ -19,6 +19,7 @@ const BUILTIN_PROMPT_KEYS = {
  */
 const BUILTIN_LABEL_KEYS = {
   'Your delivery default': 'workflows.triggers.then.deliveryDefault',
+  'Allow one-time Home rendering': 'workflows.bi.digestDisclosure',
   Period: 'usage.board.page.periodLabel',
   Agents: 'usage.board.page.filterAgents',
   Machines: 'usage.board.page.filterMachines',

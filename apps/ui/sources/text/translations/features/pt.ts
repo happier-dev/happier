@@ -22136,6 +22136,11 @@ const pluralPl = Shared_workflowTranslations.pluralPl;
 const pluralRu = Shared_workflowTranslations.pluralRu;
 
 const pt = translated(workflowValueReferenceTranslations.pt, {
+    bi: {
+        digestSchedule: "Agendar resumo",
+        digestName: ({ board }) => `Resumo de ${board}`,
+        digestDisclosure: "Permitir que o Home leia cada resumo para o gerar",
+    },
     testRun: {
         title: "Execução de teste",
         savedNotice: "Executa a versão salva de verdade. As alterações não salvas ficam aqui.",
