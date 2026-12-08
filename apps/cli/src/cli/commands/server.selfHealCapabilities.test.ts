@@ -102,6 +102,6 @@ describe('happier server add (self-heal from /v1/features capabilities)', () => 
       await app.close();
       await rm(home, { recursive: true, force: true });
     }
-  }, 15_000);
+  });
 });
 
