@@ -106,6 +106,7 @@ describe('provider stable errors and compatibility envelopes', () => {
   it.each([
     ['provider_catalog_unavailable', 'database_transaction_timeout', 'provider_catalog_unavailable', 'retry', true],
     ['provider_catalog_outcome_unknown', 'ECONNRESET', 'provider_rpc_mutation_outcome_unknown', 'review_current_state', false],
+    ['action_outcome_unknown', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, 'provider_rpc_mutation_outcome_unknown', 'review_current_state', false],
     ['provider_rpc_mutation_outcome_unknown', 'agent_timeout', 'provider_rpc_mutation_outcome_unknown', 'review_current_state', false],
   ])('preserves %s recovery with %s in the Action diagnostic', (errorCode, causeCode, code, action, retryable) => {
     const failureCause = { phase: 'providers.connections.save', errorClass: 'Error', errorCode: causeCode, httpStatus: 503 };

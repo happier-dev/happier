@@ -8,7 +8,7 @@ import { isMachineRpcTimeoutError, MACHINE_RPC_TIMEOUT_ERROR_CODE, readRpcErrorC
 import { ConnectedServiceCredentialKindRecoverySchema, type ConnectedServiceCredentialKindRecovery } from '../connect/connectedServiceCredentialKind.js';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '../connect/connectedServiceUxDiagnostics.js';
 import { QualifiedConnectedAccountPurposeBindingTargetV1Schema, type QualifiedConnectedAccountPurposeBindingTargetV1 } from '../connect/connectedAccountPurposeBindings.js';
-import { ActionFailureCauseV1Schema, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '../actions/actionExecutionResult.js';
+import { ActionFailureCauseV1Schema, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '../actions/actionExecutionResult.js';
 import {
   SavedSecretOperationAdmissionFailureReasonV1Schema,
   type SavedSecretOperationAdmissionFailureReasonV1,
@@ -193,6 +193,7 @@ export function createProviderErrorV1(
 }
 
 function readProviderRecoveryCode(code: string | undefined): ProviderErrorCodeV1 | undefined {
+  if (isActionOutcomeUnknownErrorCodeV1(code)) return 'provider_rpc_mutation_outcome_unknown';
   switch (code) {
     case 'provider_catalog_outcome_unknown': return 'provider_rpc_mutation_outcome_unknown';
     case 'provider_catalog_conflict': return 'provider_connection_changed';
