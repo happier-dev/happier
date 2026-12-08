@@ -1,11 +1,113 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import type { AgentExternalSessionsReadAccountingRequest } from '@happier-dev/plugin-sdk/sessions/external';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { zstdCompressSync } from 'node:zlib';
 import { afterEach, expect, it } from 'vitest';
 import { createCodexExternalSessionsContribution } from '../surfaces/sessions/external/contribution.js';
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
+
+it('discovers and accounts a compressed-only rollout once, then replays a replacement without duplicating observations', async () => {
+  const homePath = await realpath(await mkdtemp(join(tmpdir(), 'happier-codex-accounting-')));
+  roots.push(homePath);
+  const dir = join(homePath, 'archived_sessions');
+  await mkdir(dir);
+  const file = join(dir, 'rollout.jsonl');
+  const records = [
+    { type: 'session_meta', payload: { id: 'native' }, timestamp: '2026-01-01T00:00:00.000Z' },
+    { type: 'token_usage_record', timestamp: '2026-01-01T00:00:01.000Z', payload: {
+      thread_id: 'native', response_id: 'inference', model: 'gpt-5.4',
+      usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 },
+    } },
+  ].map(record => JSON.stringify(record) + '\n').join('');
+  await writeFile(`${file}.zst`, zstdCompressSync(records));
+  const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: homePath } });
+  const request = accountingRequest(homePath);
+  expect(await contribution.resolveSource?.(request)).toMatchObject({ ok: true, value: { accountingSource: {
+    discoveredFileCount: 1, watchFileChanges: { files: [`${file}.zst`] },
+  } } });
+  const first = await contribution.readAccounting?.(request);
+  expect(first).toMatchObject({ ok: true, value: { outcome: 'advanced', coverage: { complete: true }, observations: [
+    { inferenceId: 'inference', observation: { tokens: { total: 12 } } },
+  ] } });
+  if (!first?.ok || first.value.outcome !== 'advanced') throw new Error('Missing accounting cursor');
+  await expect(contribution.readAccounting?.({ ...request, cursor: first.value.nextCursor, changedFiles: [`${file}.zst`] }))
+    .resolves.toEqual({ ok: true, value: { outcome: 'unchanged' } });
+  await writeFile(file, records);
+  const fresh = await contribution.readAccounting?.(request);
+  if (!fresh?.ok || fresh.value.outcome !== 'advanced') throw new Error('Missing plain accounting cursor');
+  expect(fresh.value.observations).toEqual(first.value.observations);
+  expect(await contribution.resolveSource?.(request)).toMatchObject({ ok: true, value: { accountingSource: {
+    discoveredFileCount: 1, watchFileChanges: { files: [file] },
+  } } });
+  await expect(contribution.readAccounting?.({ ...request, cursor: first.value.nextCursor, changedFiles: [file] }))
+    .resolves.toEqual({ ok: true, value: { outcome: 'source_replaced' } });
+  await expect(contribution.readAccounting?.({ ...request, cursor: fresh.value.nextCursor, changedFiles: [`${file}.zst`] }))
+    .resolves.toEqual({ ok: true, value: { outcome: 'unchanged' } });
+});
+
+it('resumes bounded archive pages using the plain rollout’s legacy observation keys', async () => {
+  const homePath = await mkdtemp(join(tmpdir(), 'happier-codex-accounting-'));
+  roots.push(homePath);
+  const dir = join(homePath, 'sessions');
+  await mkdir(dir);
+  const file = join(dir, 'rollout.jsonl');
+  const records = [
+    { type: 'session_meta', payload: { id: 'legacy-native' }, timestamp: '2026-01-01T00:00:00.000Z' },
+    ...Array.from({ length: 11 }, (_, index) => ({
+      type: 'token_usage_record', timestamp: new Date(Date.UTC(2026, 0, 1, 0, 0, index + 1)).toISOString(),
+      payload: { thread_id: 'legacy-native', response_id: `inference-${index}`, model: 'gpt-5.4',
+        usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } },
+    })),
+    { type: 'event_msg', timestamp: '2026-01-01T00:00:12.000Z', payload: {
+      type: 'token_count', info: { total_token_usage: { input_tokens: 120, output_tokens: 24 } },
+    } },
+  ].map(record => JSON.stringify(record) + '\n').join('');
+  await writeFile(file, records);
+  const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: homePath } });
+  const request = accountingRequest(homePath);
+  const original = await contribution.readAccounting?.(request);
+  if (!original?.ok || original.value.outcome !== 'advanced') throw new Error('Missing plain accounting cursor');
+  await writeFile(`${file}.zst`, zstdCompressSync(records));
+  await rm(file);
+  await expect(contribution.readAccounting?.({ ...request, cursor: original.value.nextCursor, changedFiles: [`${file}.zst`] }))
+    .resolves.toEqual({ ok: true, value: { outcome: 'source_replaced' } });
+  const maxSerializedBytes = Buffer.byteLength(JSON.stringify(original)) - 1;
+  const first = await contribution.readAccounting?.({ ...request, maxSerializedBytes });
+  if (!first?.ok || first.value.outcome !== 'advanced') throw new Error('Missing bounded archive page');
+  expect(first.value.coverage).toEqual({ complete: false, reason: 'reading' });
+  const last = await contribution.readAccounting?.({ ...request, maxSerializedBytes, cursor: first.value.nextCursor });
+  if (!last?.ok || last.value.outcome !== 'advanced') throw new Error('Missing final archive page');
+  expect(last.value.coverage).toEqual(original.value.coverage);
+  expect([...first.value.observations, ...last.value.observations]).toEqual(original.value.observations);
+  await expect(contribution.readAccounting?.({ ...request, cursor: last.value.nextCursor }))
+    .resolves.toEqual({ ok: true, value: { outcome: 'unchanged' } });
+});
+
+async function unavailableHostOperation(): Promise<never> {
+  throw new Error('Native accounting fixtures only provide the local file store');
+}
+
+function accountingRequest(homePath: string): AgentExternalSessionsReadAccountingRequest {
+  return {
+    source: { kind: 'codexHome', home: 'user', homePath },
+    signal: new AbortController().signal,
+    managedEndpointRead: unavailableHostOperation,
+    ripgrep: { run: unavailableHostOperation },
+    exec: {
+      agentCli: { checkReadiness: unavailableHostOperation },
+      systemTools: { resolve: unavailableHostOperation },
+      prepareNativeSocketDirectory: unavailableHostOperation,
+      withSpawnAdmission: unavailableHostOperation,
+      run: unavailableHostOperation,
+      spawn: unavailableHostOperation,
+      clients: { connectJsonRpc: unavailableHostOperation, spawn: unavailableHostOperation },
+    },
+  };
+}
+
 it('replays measured zero explicitly while preserving omitted native counters and billing as unknown', async () => {
   const homePath = await mkdtemp(join(tmpdir(), 'happier-codex-accounting-')); roots.push(homePath);
   const dir = join(homePath, 'sessions'); await mkdir(dir);

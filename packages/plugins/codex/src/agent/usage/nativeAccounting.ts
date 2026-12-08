@@ -1,9 +1,12 @@
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { isRecord, parseTimestampMs, readString } from '@happier-dev/plugin-sdk';
-import { readAgentAccountingJsonlSource } from '@happier-dev/plugin-sdk/sessions/file-stores';
-import type { AgentExternalSessionAccountingObservation, AgentExternalSessionsReadAccountingRequest } from '@happier-dev/plugin-sdk/sessions/external';
+import { discoverAgentAccountingJsonlSource, readAgentAccountingJsonlSource } from '@happier-dev/plugin-sdk/sessions/file-stores';
+import { canonicalizePath } from '@happier-dev/plugin-sdk/fs';
+import type { AgentExternalSessionAccountingObservation, AgentExternalSessionsInvocation, AgentExternalSessionsReadAccountingRequest } from '@happier-dev/plugin-sdk/sessions/external';
+import { withCodexCompressedRolloutReadView } from '../rollout/discovery/compressed.js';
 import { homeEntries } from '../rollout/discovery/homeEntries.js';
+import { isCodexRolloutFilePath, resolveCodexLogicalRolloutPath } from '../rollout/discovery/indexData.js';
 import type { CodexExternalSessionSource } from '../surfaces/sessions/external/models.js';
 import { normalizeCodexTokenUsage } from './tokenCountMessage.js';
 import { estimateUsageModelCost } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -11,10 +14,31 @@ import { resolveUsageTokenCategories } from '@happier-dev/plugin-sdk/agents/runt
 
 export const CODEX_NATIVE_ACCOUNTING_SOURCE = 'codex-native-accounting';
 
+const codexAccountingFileFormat = {
+  logicalFilePath(path: string) {
+    return isCodexRolloutFilePath(path) ? resolveCodexLogicalRolloutPath(path) : null;
+  },
+  withReadView<T>(filePath: string, invocation: AgentExternalSessionsInvocation, read: (path: string) => Promise<T>) {
+    return withCodexCompressedRolloutReadView([{ filePath }], invocation, ([view]) => read(view!.filePath));
+  },
+};
+
+function accountingRoots(homes: readonly string[]): string[] {
+  return homes.flatMap(home => [join(home, 'sessions'), join(home, 'archived_sessions')]);
+}
+
+export async function discoverCodexNativeAccountingSource(homes: readonly string[], signal: AbortSignal) {
+  // Materialized homes may link native history directories. Watch the physical
+  // roots while keeping the accounting cursor's existing logical source paths.
+  const roots = [...new Set(await Promise.all(accountingRoots(homes).map(canonicalizePath)))];
+  const inventory = await discoverAgentAccountingJsonlSource(roots, signal, codexAccountingFileFormat.logicalFilePath);
+  return { roots, inventory };
+}
+
 export async function readCodexNativeAccounting(request: AgentExternalSessionsReadAccountingRequest, source: CodexExternalSessionSource, env: NodeJS.ProcessEnv) {
   const homes = await homeEntries({ source, env, signal: request.signal, deadlineAtMs: request.deadlineAtMs });
-  const roots = homes.flatMap(({ codexHome }) => [join(codexHome, 'sessions'), join(codexHome, 'archived_sessions')]);
-  return readAgentAccountingJsonlSource({ roots, sourceKey: JSON.stringify(roots), invocation: request,
+  const roots = accountingRoots(homes.map(({ codexHome }) => codexHome));
+  return readAgentAccountingJsonlSource({ roots, sourceKey: JSON.stringify(roots), invocation: request, fileFormat: codexAccountingFileFormat,
     ...(request.cursor ? { cursor: request.cursor } : {}),
     projectRecord(record, state, filePath, recordOffsetBytes) {
       if (!isRecord(record)) return { state, observations: [], incomplete: true };

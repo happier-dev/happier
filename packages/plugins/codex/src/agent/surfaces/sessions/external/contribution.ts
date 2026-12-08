@@ -11,13 +11,11 @@ import type {
 } from '@happier-dev/plugin-sdk/sessions/external';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { discoverAgentAccountingJsonlSource } from '@happier-dev/plugin-sdk/sessions/file-stores';
-import { canonicalizePath } from '@happier-dev/plugin-sdk/fs';
 import {
   createExternalSessionCandidateArrayByteCounter,
   getAgentExternalSessionsInvocationFailure,
 } from '@happier-dev/plugin-sdk/sessions/external';
-import { CODEX_NATIVE_ACCOUNTING_SOURCE, readCodexNativeAccounting } from '../../../usage/nativeAccounting.js';
+import { CODEX_NATIVE_ACCOUNTING_SOURCE, discoverCodexNativeAccountingSource, readCodexNativeAccounting } from '../../../usage/nativeAccounting.js';
 import { hydrateCodexCandidateMetadata } from './candidateMetadata.js';
 import { readCodexSessionMetaFromRollout } from '../../../rollout/discovery/indexData.js';
 import { findCodexRolloutFileById } from '../../../rollout/discovery/sessionFileSearch.js';
@@ -424,11 +422,7 @@ export function createCodexExternalSessionsContribution(params: Readonly<{
         source: validation.value.publicSource,
         transcriptMediaReadRoots: mediaReadRoots.value,
       }, request.maxSerializedBytes, 'external_sessions_result_byte_budget');
-      // Materialized homes may link native history directories. The watcher
-      // requires physical roots; both aliases must observe the same writes.
-      const roots = [...new Set(await Promise.all(mediaReadRoots.value.flatMap((home) =>
-        [join(home, 'sessions'), join(home, 'archived_sessions')]).map(canonicalizePath)))];
-      const inventory = await discoverAgentAccountingJsonlSource(roots, request.signal);
+      const { roots, inventory } = await discoverCodexNativeAccountingSource(mediaReadRoots.value, request.signal);
       return bounded(
         {
           source: validation.value.publicSource,
