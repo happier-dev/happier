@@ -30,13 +30,14 @@ function sameDate(left: Date | null, right: Date | null): boolean {
 export async function writeTeamPlanStateInTx(
     tx: Tx,
     teamId: string,
-    next: Readonly<{ paidSeats: number; planEndsAt: Date | null; planVoiceBillingBlocked: boolean }>,
+    next: Readonly<{ paidSeats: number; planEndsAt: Date | null; planVoiceBillingBlocked: boolean; planCancellationScheduled?: boolean }>,
 ): Promise<void> {
     const current = await tx.team.findUnique({
-        where: { id: teamId }, select: { paidSeats: true, planEndsAt: true, planVoiceBillingBlocked: true },
+        where: { id: teamId }, select: { paidSeats: true, planEndsAt: true, planVoiceBillingBlocked: true, planCancellationScheduled: true },
     });
     if (!current || (current.paidSeats === next.paidSeats && sameDate(current.planEndsAt, next.planEndsAt)
-        && current.planVoiceBillingBlocked === next.planVoiceBillingBlocked)) return;
+        && current.planVoiceBillingBlocked === next.planVoiceBillingBlocked
+        && (next.planCancellationScheduled === undefined || current.planCancellationScheduled === next.planCancellationScheduled))) return;
     const accounts = await tx.teamMembership.findMany({
         where: { teamId, status: "active" }, select: { accountId: true },
     });

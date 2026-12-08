@@ -622,6 +622,9 @@ describe('W17-D server teams, credentials, and billing scaling contracts (SQLite
                 listSubscriptionsForTeam: vi.fn(async () => []),
                 changeTeamSubscriptionUnits: vi.fn(async () => ({ units: 1 })),
                 createTeamCheckout: vi.fn(async () => ({ url: 'https://polar.sh/checkout/w17d' })),
+                createTeamCustomerSession: vi.fn(),
+                revokeSubscription: vi.fn(),
+                cancelSubscriptionAtPeriodEnd: vi.fn(),
             },
         });
         registerAlwaysOnAddOnRoutes(app, {

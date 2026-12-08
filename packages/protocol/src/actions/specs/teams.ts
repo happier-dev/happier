@@ -1,7 +1,7 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
-import { TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, TEAM_SEATS_GET_ACTION_ID_V1, TEAM_USAGE_GET_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
+import { TEAM_BILLING_CANCEL_ACTION_ID_V1, TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, TEAM_SEATS_GET_ACTION_ID_V1, TEAM_USAGE_GET_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
 import { TeamUsageResponseV1Schema } from '../../plans/accountPlanV1.js';
-import { TeamSeatRequestDecisionInputV1Schema, TeamSeatRequestDecisionResultV1Schema, TeamSeatsV1Schema } from '../../teams/teamSeatsV1.js';
+import { TeamBillingCancellationV1Schema, TeamSeatRequestDecisionInputV1Schema, TeamSeatRequestDecisionResultV1Schema, TeamSeatsV1Schema } from '../../teams/teamSeatsV1.js';
 import type { z } from '../../zodRuntimePolicy.js';
 import { PrivateLabelStoredV1Schema } from '../../crypto/privateLabelSchemaV1.js';
 
@@ -427,6 +427,7 @@ export type TeamActionSpecs = readonly [
   ActionSpec<'teams.list', typeof TeamsListInputV1Schema, typeof TeamsPageV1Schema>,
   ActionSpec<'teams.get', typeof TeamRefInputV1Schema, typeof TeamSummaryV1Schema>,
   ActionSpec<typeof TEAM_SEATS_GET_ACTION_ID_V1, typeof TeamRefInputV1Schema, typeof TeamSeatsV1Schema>,
+  ActionSpec<typeof TEAM_BILLING_CANCEL_ACTION_ID_V1, typeof TeamRefInputV1Schema, typeof TeamBillingCancellationV1Schema>,
   ActionSpec<typeof TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, typeof TeamSeatRequestDecisionInputV1Schema, typeof TeamSeatRequestDecisionResultV1Schema>,
   ActionSpec<typeof TEAM_USAGE_GET_ACTION_ID_V1, typeof TeamRefInputV1Schema, typeof TeamUsageResponseV1Schema>,
   ActionSpec<typeof TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, typeof TeamSharedResourcesSummaryInputV1Schema, typeof TeamSharedResourcesSummaryV1Schema>,
@@ -787,6 +788,20 @@ function createTeamActionSpecs(): TeamActionSpecs {
     path: '/v1/teams/billing/seats',
     inputSchema: TeamRefInputV1Schema,
     outputSchema: TeamSeatsV1Schema,
+    inputHints: { fields: [TEAM_ID_FIELD] },
+  }),
+  homeDomainActionRow({
+    id: TEAM_BILLING_CANCEL_ACTION_ID_V1,
+    title: 'Cancel Team subscription',
+    description: 'Stop renewal of a Team subscription at the end of the paid period as a Team owner.',
+    approval: { result: 'required', flow: 'deferred' },
+    approvalPolicy: { uiConfirmation: 'direct' },
+    safety: 'danger',
+    sideEffectClass: 'danger',
+    cliPath: ['teams', 'billing', 'cancel'],
+    path: '/v1/teams/billing/cancel',
+    inputSchema: TeamRefInputV1Schema,
+    outputSchema: TeamBillingCancellationV1Schema,
     inputHints: { fields: [TEAM_ID_FIELD] },
   }),
   homeDomainActionRow({

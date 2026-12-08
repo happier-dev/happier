@@ -16,7 +16,7 @@ import {
 import { HomeMonitorPlacementSetInputV1Schema, HomeMonitorPlacementSetResultV1Schema } from '../../automations/automationApiV3.js';
 import { homeDomainActionRow } from './homeDomainRow.js';
 import { SupporterCodeV1Schema } from '../../plans/supporterV1.js';
-import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
+import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
 import { TeamRefInputV1Schema } from '../../teams/team.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 
@@ -145,6 +145,21 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
       { path: 'units', title: 'Monthly units', widget: 'number', required: true },
     ] },
   }),
+  {
+    id: TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1,
+    title: 'Open Team billing portal',
+    description: 'Open a Team owner’s billing session in their browser.',
+    safety: 'safe',
+    sideEffectClass: 'external',
+    approval: { result: 'required' },
+    placements: [],
+    executionPlacement: 'client',
+    requiredAuthority: 'present_user',
+    surfaces: UI_SURFACES,
+    inputSchema: TeamRefInputV1Schema,
+    outputSchema: OpenedSchema,
+    inputHints: { fields: [{ path: 'teamId', title: 'Team', widget: 'text', required: true }] },
+  },
   {
     id: TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1,
     title: 'Open Team checkout',

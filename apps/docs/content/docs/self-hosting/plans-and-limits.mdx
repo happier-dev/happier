@@ -82,9 +82,24 @@ one $24/month seat (`freeSeats = 0` on the paid Team SKU). Guests do not occupy 
 seats; a paid Team can have up to five guests per active seated member. Guests can
 view or comment where directly granted access, but cannot use the Team's paid
 resources or inherited plan.
-Match `teams.freeSeats` and `teams.seatPrices` to your product. The owner can start
-checkout from Team settings on the web or desktop. iOS and Android show the seat
-roster and quantities.
+Match `teams.freeSeats` and `teams.seatPrices` to your product. In 0.3 development
+builds, the billing owner can start checkout and open the Team's Polar billing
+portal from Team → Seats on the web or desktop. The portal requires a Team-specific
+Polar customer. iOS and Android show the seat roster and quantities.
+
+When the owner cancels renewal from Team → Seats, paid access continues through
+the current billing period. The server retries temporary provider failures. A
+Team archive requests immediate cancellation of its Polar subscription. Erasure
+also requests immediate cancellation when it leaves a Team without an owner. A
+live Team with other active members requires an ownership transfer before the
+last owner can erase their account.
+
+When you upgrade, the server queues cancellation for Teams already archived with
+a retained paid seat count. A checkout can settle after its Team was archived.
+If its webhook never arrived and the Team has no recorded paid seats, review
+active Team subscriptions in Polar. Match subscriptions with
+`happier_kind=team` product metadata and `team_id` subscription metadata against
+your archived Teams before revoking them.
 
 The server uses verified Polar subscription facts to confirm a new paid seat before
 admitting the member. Seat requests await billing-owner approval by default; a

@@ -378,6 +378,7 @@ model Team {
     autoApproveSeats            Boolean                   @default(false)
     planEndsAt                  DateTime?
     planVoiceBillingBlocked     Boolean                   @default(false)
+    planCancellationScheduled   Boolean                   @default(false)
     seatRequests TeamSeatRequest[]
     machinePools MachinePool[]
     managedMachinePresets ManagedMachinePreset[]
@@ -1600,6 +1601,20 @@ model HostedUsageAttribution {
 
     @@id([ownerKind, ownerId, period, metric, accountId])
     @@index([accountId, period, metric])
+}
+
+// Provider work survives the membership and Team that admitted it.
+model TeamBillingCancellation {
+    id                  String    @id @default(cuid())
+    teamId              String
+    immediate           Boolean   @default(false)
+    requestedAt         DateTime  @default(now())
+    completedAt         DateTime?
+    providerOutcome     String?
+    lastProviderFailure String?
+
+    @@index([teamId, completedAt])
+    @@index([completedAt, requestedAt, id])
 }
 
 /// Verified provider money movements. The Account link is removed on erasure while

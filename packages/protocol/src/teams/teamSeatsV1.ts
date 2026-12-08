@@ -3,9 +3,14 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 export const TEAM_BILLING_CHECKOUT_PATH = '/v1/teams/:teamId/billing/checkout';
+export const TEAM_BILLING_PORTAL_PATH = '/v1/teams/:teamId/billing/portal';
 
 export const TeamBillingCheckoutV1Schema = lazyZodSchema(() => z.strictObject({
   url: z.url().check(z.startsWith('https://')),
+}));
+
+export const TeamBillingCancellationV1Schema = lazyZodSchema(() => z.strictObject({
+  status: z.enum(['cancelled', 'scheduled', 'pending']),
 }));
 
 export const TeamSeatRequestDecisionInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -33,6 +38,12 @@ export const TeamSeatsV1Schema = lazyZodSchema(() => z.strictObject({
     currency: z.string().check(z.minLength(1)),
   })),
   checkoutAvailable: z.boolean(),
+  billingActions: z.optional(z.strictObject({
+    portalAvailable: z.boolean(),
+    cancellationAvailable: z.boolean(),
+    cancellationPending: z.boolean(),
+    cancellationScheduled: z.boolean(),
+  })),
   autoApproveSeats: z.boolean(),
   pendingRequests: z.array(z.strictObject({
     id: z.string().check(z.minLength(1)),

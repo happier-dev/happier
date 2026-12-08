@@ -506,6 +506,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
                     listSubscriptionsForTeam: vi.fn(async () => []),
                     changeTeamSubscriptionUnits: vi.fn(async () => ({ units: 1 })),
                     createTeamCheckout: vi.fn(async () => ({ url: 'https://polar.sh/checkout/w17d-pg' })),
+                    createTeamCustomerSession: vi.fn(),
+                    revokeSubscription: vi.fn(),
+                    cancelSubscriptionAtPeriodEnd: vi.fn(),
                 },
             });
             registerAlwaysOnAddOnRoutes(app, {

@@ -41,7 +41,7 @@ describe("Team ownership erasure precondition (SQLite integration)", () => {
     }
 
     function check(accountId: string) {
-        return inTx((tx) => assertTeamOwnershipAllowsAccountErasureInTx(tx, { accountId }));
+        return inTx((tx) => assertTeamOwnershipAllowsAccountErasureInTx(tx, { accountId, includeSoleOwnerTeams: true }));
     }
 
     it("permits an Account that owns nothing", async () => {
@@ -102,7 +102,13 @@ describe("Team ownership erasure precondition (SQLite integration)", () => {
         const inactiveColleague = await account("disabled");
         await membership({ teamId: emptyTeam.id, accountId: inactiveColleague.id, role: "member" });
 
-        expect(await check(target.id)).toEqual({ status: "ok" });
+        expect(await check(target.id)).toEqual({
+            status: "ok",
+            soleOwnerTeams: expect.arrayContaining([
+                { id: archivedTeam.id, paidSeats: 0 },
+                { id: emptyTeam.id, paidSeats: 0 },
+            ]),
+        });
     });
 
     it("still refuses on a retry that finds the Account already retired and suspended", async () => {

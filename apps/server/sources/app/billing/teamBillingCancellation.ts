@@ -1,0 +1,145 @@
+import { writeTeamPlanStateInTx } from "@/app/plans/accountPlanState";
+import { acquireTeamMutationLockInTx } from "@/app/teams/actorContext";
+import { acquireTeamMutationAccountAdmissionInTx } from "@/app/teams/memberships/sessionAccessEffects";
+import { db } from "@/storage/db";
+import { afterTx, inTx, type Tx } from "@/storage/inTx";
+import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
+import { warn } from "@/utils/logging/log";
+
+import { LIVE_SUBSCRIPTION_STATUSES } from "./billingFacts";
+import { createPolarClient, PolarRequestError, readPolarConfig, type PolarTeamClient, type PolarUnitSubscription } from "./polarClient";
+
+type CancellationClient = Pick<PolarTeamClient, "listSubscriptionsForTeam" | "revokeSubscription" | "cancelSubscriptionAtPeriodEnd">;
+type CancellationOutcome = "cancelled" | "scheduled" | "pending";
+
+/** Match provider-owned product kind and Team metadata, including legacy checkout customers. */
+export function isLivePolarTeamSubscription(subscription: PolarUnitSubscription, teamId: string): boolean {
+    return subscription.metadata?.team_id === teamId
+        && subscription.product?.metadata?.happier_kind === "team"
+        && LIVE_SUBSCRIPTION_STATUSES.has(subscription.status);
+}
+
+export async function readPendingTeamBillingCancellation(
+    reader: Pick<Tx, "teamBillingCancellation">, teamId: string,
+) {
+    return reader.teamBillingCancellation.findFirst({
+        where: { teamId, completedAt: null },
+        select: { id: true, teamId: true, immediate: true },
+    });
+}
+
+/** The Team/lifecycle owner holds admission when recording the cancellable contract. */
+export async function enqueueTeamBillingCancellationInTx(tx: Tx, teamId: string, immediate: boolean) {
+    const pending = await readPendingTeamBillingCancellation(tx, teamId);
+    if (pending) {
+        if (immediate && !pending.immediate) {
+            await tx.teamBillingCancellation.update({ where: { id: pending.id }, data: { immediate: true } });
+        }
+        return pending;
+    }
+    return await tx.teamBillingCancellation.create({
+        data: { teamId, immediate },
+        select: { id: true, teamId: true },
+    });
+}
+
+/** Archive/erasure preserve billing intent even when the provider is currently unavailable. */
+export async function enqueueEndingTeamBillingInTx(
+    tx: Tx, team: Readonly<{ id: string; paidSeats: number }>, env: NodeJS.ProcessEnv,
+): Promise<void> {
+    const config = readPolarConfig(env);
+    if (!config && team.paidSeats === 0) return;
+    const intent = await enqueueTeamBillingCancellationInTx(tx, team.id, true);
+    if (!config) return;
+    afterTx(tx, () => {
+        void processTeamBillingCancellation(intent, createPolarClient(config)).catch(() => {
+            warn({ module: "billing", reason: "team_cancellation_settlement_failed" }, "Team billing cancellation remains pending");
+        });
+    });
+}
+
+/** End paid access via the same projection writer used by provider reconciliation. */
+export async function endTeamPlanInTx(tx: Tx, teamId: string, now: Date): Promise<void> {
+    const team = await tx.team.findUnique({ where: { id: teamId }, select: { paidSeats: true, planEndsAt: true } });
+    if (!team || team.paidSeats === 0) return;
+    await writeTeamPlanStateInTx(tx, teamId, {
+        paidSeats: team.paidSeats,
+        planEndsAt: team.planEndsAt && team.planEndsAt < now ? team.planEndsAt : now,
+        planVoiceBillingBlocked: false,
+        planCancellationScheduled: false,
+    });
+}
+
+/** Read provider truth before every retry. A lost DELETE response needs no second DELETE. */
+export async function processTeamBillingCancellation(
+    intent: Readonly<{ id: string; teamId: string }>, polar: CancellationClient,
+): Promise<CancellationOutcome> {
+    const current = await db.teamBillingCancellation.findUniqueOrThrow({
+        where: { id: intent.id }, select: { immediate: true, completedAt: true, providerOutcome: true },
+    });
+    if (current.completedAt !== null) return current.providerOutcome === "scheduled" ? "scheduled" : "cancelled";
+    const pending = { id: intent.id, completedAt: null, immediate: current.immediate };
+    let providerOutcome: "revoked" | "scheduled" | "no_live_subscription";
+    try {
+        const subscriptions = (await polar.listSubscriptionsForTeam(intent.teamId))
+            .filter(subscription => isLivePolarTeamSubscription(subscription, intent.teamId));
+        if (!await db.teamBillingCancellation.findFirst({
+            where: pending, select: { id: true },
+        })) return "pending";
+        const byId = new Map(subscriptions.map(subscription => [subscription.id, subscription]));
+        for (const subscription of byId.values()) {
+            if (current.immediate) await polar.revokeSubscription(subscription.id);
+            else if (!subscription.cancel_at_period_end) await polar.cancelSubscriptionAtPeriodEnd(subscription.id);
+        }
+        providerOutcome = subscriptions.length === 0 ? "no_live_subscription" : current.immediate ? "revoked" : "scheduled";
+    } catch (error) {
+        if (!(error instanceof PolarRequestError)) throw error;
+        await db.teamBillingCancellation.updateMany({
+            where: pending,
+            data: { lastProviderFailure: error.status === null ? "request_unconfirmed" : `http_${error.status}` },
+        });
+        return "pending";
+    }
+
+    return await inTx<CancellationOutcome>(async tx => {
+        const recheck = await acquireTeamMutationAccountAdmissionInTx(tx, { teamId: intent.teamId, accountIds: [], intent: "exclusive" });
+        await acquireTeamMutationLockInTx(tx, intent.teamId);
+        await recheck();
+        const now = await readTransactionDatabaseTime(tx);
+        const completed = await tx.teamBillingCancellation.updateMany({
+            where: pending,
+            data: { completedAt: now, providerOutcome, lastProviderFailure: null },
+        });
+        if (completed.count === 0) return "pending";
+        if (providerOutcome === "scheduled") {
+            const team = await tx.team.findUnique({ where: { id: intent.teamId }, select: {
+                paidSeats: true, planEndsAt: true, planVoiceBillingBlocked: true,
+            } });
+            if (team) await writeTeamPlanStateInTx(tx, intent.teamId, { ...team, planCancellationScheduled: true });
+            return "scheduled";
+        }
+        await endTeamPlanInTx(tx, intent.teamId, now);
+        return "cancelled";
+    }, { transactionClass: "billing.team-cancellation.settle", isolationLevel: "ReadCommitted" });
+}
+
+/** The billing sweep retries durable intents independently of Team/Account existence. */
+export async function drainTeamBillingCancellationOutbox(polar: CancellationClient, shouldStop = () => false) {
+    const intents = await db.teamBillingCancellation.findMany({
+        where: { completedAt: null },
+        orderBy: [{ requestedAt: "asc" }, { id: "asc" }],
+        select: { id: true, teamId: true },
+    });
+    let completed = 0;
+    let examined = 0;
+    for (const intent of intents) {
+        if (shouldStop()) break;
+        examined++;
+        try {
+            if (await processTeamBillingCancellation(intent, polar) !== "pending") completed++;
+        } catch {
+            warn({ module: "billing", reason: "team_cancellation_settlement_failed" }, "Team billing cancellation remains pending");
+        }
+    }
+    return { examined, completed, pending: examined - completed };
+}

@@ -7,11 +7,11 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
  * The one Team-ownership question Account erasure must ask.
  *
  * Erasure is not a Team mutation and must not become a second Team-membership
- * workflow: this child supplies only the predicate, and the existing erasure
- * owner composes it before destructive blob work and again at final deletion.
+ * workflow: this child supplies the ownership decision, and the existing
+ * erasure owner composes it before destructive blob work and at final deletion.
  */
 export type TeamOwnershipErasureDecision =
-    | Readonly<{ status: "ok" }>
+    | Readonly<{ status: "ok"; soleOwnerTeams?: readonly Readonly<{ id: string; paidSeats: number }>[] }>
     | Readonly<{ status: "rejected"; code: "team_owner_transfer_required"; teamIds: readonly string[] }>;
 
 /**
@@ -22,7 +22,7 @@ export type TeamOwnershipErasureDecision =
  */
 export async function readTeamOwnershipErasureDecisionsInTx(
     tx: Tx,
-    input: Readonly<{ accountIds: readonly string[] }>,
+    input: Readonly<{ accountIds: readonly string[]; includeSoleOwnerTeams?: true }>,
 ): Promise<ReadonlyMap<string, TeamOwnershipErasureDecision>> {
     const accountIds = [...new Set(input.accountIds)];
     const allowed = (): TeamOwnershipErasureDecision => ({ status: "ok" });
@@ -36,35 +36,49 @@ export async function readTeamOwnershipErasureDecisionsInTx(
     const identifier = (name: string) => prismaRuntime.raw(dialect === "mysql" ? `\`${name}\`` : `"${name}"`);
     // Ownership survives retirement/suspension for erasure retries. The joined
     // members are only *other* current members, never the target's lifecycle.
-    // Aggregate at the database: return blocked identities, not a Team or
-    // membership inventory, and avoid repeating a correlated scan per Team.
-    const blockedOwnerships = (await Promise.all(portableQueryChunks({ values: accountIds, bindingsPerValue: 1 }).map(ids =>
-        tx.$queryRaw<Array<{ accountId: string; teamId: string }>>(prismaRuntime.sql`
+    const blocksErasure = prismaRuntime.sql`ownedTeam.${identifier("archivedAt")} IS NULL
+        AND COUNT(otherAccount.${identifier("id")}) > 0`;
+    // The People projection needs only blocked identities. Erasure also asks
+    // for the Teams losing their last owner so it can retire billing atomically.
+    const soleOwnerships = (await Promise.all(portableQueryChunks({ values: accountIds, bindingsPerValue: 1 }).map(ids =>
+        tx.$queryRaw<Array<{ accountId: string; teamId: string; paidSeats: number; blocked: number | bigint }>>(prismaRuntime.sql`
             SELECT ownership.${identifier("accountId")} AS ${identifier("accountId")},
-                ownership.${identifier("teamId")} AS ${identifier("teamId")}
+                ownership.${identifier("teamId")} AS ${identifier("teamId")},
+                ownedTeam.${identifier("paidSeats")} AS ${identifier("paidSeats")},
+                CASE WHEN ${blocksErasure} THEN 1 ELSE 0 END AS ${identifier("blocked")}
             FROM ${identifier("TeamMembership")} AS ownership
             JOIN ${identifier("Team")} AS ownedTeam ON ownedTeam.${identifier("id")} = ownership.${identifier("teamId")}
-            JOIN ${identifier("TeamMembership")} AS otherMembership
+            LEFT JOIN ${identifier("TeamMembership")} AS otherMembership
                 ON otherMembership.${identifier("teamId")} = ownership.${identifier("teamId")}
                 AND otherMembership.${identifier("accountId")} <> ownership.${identifier("accountId")}
                 AND otherMembership.${identifier("status")} = 'active'
-            JOIN ${identifier("Account")} AS otherAccount
+            LEFT JOIN ${identifier("Account")} AS otherAccount
                 ON otherAccount.${identifier("id")} = otherMembership.${identifier("accountId")}
                 AND otherAccount.${identifier("status")} = 'active'
             WHERE ownership.${identifier("accountId")} IN (${prismaRuntime.join([...ids])})
                 AND ownership.${identifier("role")} = 'owner'
-                AND ownedTeam.${identifier("archivedAt")} IS NULL
-            GROUP BY ownership.${identifier("accountId")}, ownership.${identifier("teamId")}
-            HAVING COUNT(CASE WHEN otherMembership.${identifier("role")} = 'owner' THEN 1 END) = 0
+            GROUP BY ownership.${identifier("accountId")}, ownership.${identifier("teamId")},
+                ownedTeam.${identifier("paidSeats")}, ownedTeam.${identifier("archivedAt")}
+            HAVING COUNT(CASE WHEN otherAccount.${identifier("id")} IS NOT NULL
+                AND otherMembership.${identifier("role")} = 'owner' THEN 1 END) = 0
+                ${input.includeSoleOwnerTeams ? prismaRuntime.empty : prismaRuntime.sql`AND (${blocksErasure})`}
         `),
     ))).flat();
     const blockedByAccountId = new Map<string, string[]>();
-    for (const ownership of blockedOwnerships) {
-        const blocked = blockedByAccountId.get(ownership.accountId) ?? [];
-        blocked.push(ownership.teamId);
-        blockedByAccountId.set(ownership.accountId, blocked);
+    const endingByAccountId = new Map<string, { id: string; paidSeats: number }[]>();
+    for (const { accountId, teamId, paidSeats, blocked } of soleOwnerships) {
+        if (blocked) {
+            const teams = blockedByAccountId.get(accountId) ?? [];
+            teams.push(teamId);
+            blockedByAccountId.set(accountId, teams);
+        } else {
+            const teams = endingByAccountId.get(accountId) ?? [];
+            teams.push({ id: teamId, paidSeats });
+            endingByAccountId.set(accountId, teams);
+        }
     }
 
+    for (const [accountId, soleOwnerTeams] of endingByAccountId) decisions.set(accountId, { status: "ok", soleOwnerTeams });
     for (const [accountId, teamIds] of blockedByAccountId) {
         decisions.set(accountId, {
             status: "rejected",
@@ -100,8 +114,10 @@ export async function readTeamOwnershipErasureDecisionsInTx(
  */
 export async function assertTeamOwnershipAllowsAccountErasureInTx(
     tx: Tx,
-    input: Readonly<{ accountId: string }>,
+    input: Readonly<{ accountId: string; includeSoleOwnerTeams?: true }>,
 ): Promise<TeamOwnershipErasureDecision> {
-    const decisions = await readTeamOwnershipErasureDecisionsInTx(tx, { accountIds: [input.accountId] });
+    const decisions = await readTeamOwnershipErasureDecisionsInTx(tx, {
+        accountIds: [input.accountId], includeSoleOwnerTeams: input.includeSoleOwnerTeams,
+    });
     return decisions.get(input.accountId) ?? { status: "ok" };
 }

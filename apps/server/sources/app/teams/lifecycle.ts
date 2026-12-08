@@ -39,6 +39,7 @@ import { toTeamViewer } from "./viewer";
 import { resolveTeamCapabilitiesV1 } from "./capabilities";
 import { resolveEffectiveTeamGroupIdsForAccountInTeamsInTx } from "./groups/effectiveGroupMembership";
 import { advanceBrokerJobRevisionsForTeamInTx } from './credentials/brokerJobWithdrawal';
+import { enqueueEndingTeamBillingInTx } from '@/app/billing/teamBillingCancellation';
 
 /**
  * The one Team lifecycle service.
@@ -385,6 +386,7 @@ export async function archiveTeamInTx(tx: Tx, input: ArchiveTeamInput): Promise<
 
     const now = await readTransactionDatabaseTime(tx);
     return withTeamSessionAccessEffectsInTx(tx, { teamId: input.teamId }, async () => {
+        await enqueueEndingTeamBillingInTx(tx, viewer.team, input.env ?? process.env);
         const archived = await tx.team.update({
             where: { id: input.teamId },
             data: { archivedAt: now },

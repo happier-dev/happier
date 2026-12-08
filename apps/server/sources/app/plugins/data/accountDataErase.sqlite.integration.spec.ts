@@ -261,6 +261,26 @@ describe("plugin Account data erasure", () => {
         ]);
     });
 
+    it("preserves Team billing work when erasure removes its sole owner", async () => {
+        const accountId = "sole-team-billing-owner";
+        const survivingOwnerId = "remaining-team-billing-owner";
+        await createPlainAccount(accountId);
+        await createPlainAccount(survivingOwnerId);
+        const sole = await db.team.create({ data: { name: "Sole owner", paidSeats: 2 } });
+        const shared = await db.team.create({ data: { name: "Shared owner", paidSeats: 3 } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: sole.id, accountId, role: "owner" },
+            { teamId: shared.id, accountId, role: "owner" },
+            { teamId: shared.id, accountId: survivingOwnerId, role: "owner" },
+        ] });
+        await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({ status: "deleted" });
+        await expect(db.account.findUnique({ where: { id: accountId } })).resolves.toBeNull();
+        await expect(db.teamBillingCancellation.findMany({
+            where: { teamId: { in: [sole.id, shared.id] }, completedAt: null },
+            select: { teamId: true, immediate: true },
+        })).resolves.toEqual([{ teamId: sole.id, immediate: true }]);
+    });
+
     it('cancels every live Account Polar subscription before erasure and retries a provider failure', async () => {
         const accountId = 'polar-erasure-owner';
         await createPlainAccount(accountId);

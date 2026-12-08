@@ -4,22 +4,42 @@ import { readHostedTeamOffer } from "@/app/teams/memberships/teamGrowth";
 import { isSeatedTeamRole } from "@/app/teams/memberships/effectiveMembership";
 import { finalizeConfirmedTeamSeatRequestInTx } from "@/app/teams/memberships/membershipService";
 import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
+import { inTx, type Tx } from "@/storage/inTx";
+import { acquireTeamMutationLockInTx } from "@/app/teams/actorContext";
+import { acquireTeamMutationAccountAdmissionInTx } from "@/app/teams/memberships/sessionAccessEffects";
+import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 
-import { isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES } from "./billingFacts";
+import { isPolarSubscriptionPastDue } from "./billingFacts";
 import { PolarRequestError, type PolarTeamClient, type PolarUnitSubscription } from "./polarClient";
 import { syncPolarSubscriptionUnits } from "./polarSubscriptionQuantity";
 import { countActiveTeamSeats, resolveTeamSubscriptionUnits, schedulePendingTeamSeatConfirmationInTx } from "./teamSeats";
 import { recordVerifiedPolarTeamOrders } from './revenueLedger';
+import {
+    endTeamPlanInTx, enqueueTeamBillingCancellationInTx, isLivePolarTeamSubscription,
+    processTeamBillingCancellation, readPendingTeamBillingCancellation,
+} from "./teamBillingCancellation";
 
 function findTeamSubscription(
     subscriptions: readonly PolarUnitSubscription[], teamId: string, productId: string,
 ): PolarUnitSubscription | undefined {
     return subscriptions.find(candidate =>
-        candidate.metadata?.team_id === teamId
-        && candidate.product_id === productId
-        && candidate.product?.metadata?.happier_kind === "team"
-        && LIVE_SUBSCRIPTION_STATUSES.has(candidate.status));
+        candidate.product_id === productId && isLivePolarTeamSubscription(candidate, teamId));
+}
+
+const TEAM_BILLING_LIFECYCLE_SELECT = {
+    archivedAt: true, paidSeats: true, planEndsAt: true,
+    memberships: { where: { role: "owner" as const }, select: { id: true }, take: 1 },
+} as const;
+
+function isTeamBillingEnded(team: Readonly<{ archivedAt: Date | null; memberships: readonly unknown[] }>) {
+    return team.archivedAt !== null || team.memberships.length === 0;
+}
+
+function readLatestCancellation(reader: Pick<Tx, "teamBillingCancellation">, teamId: string) {
+    return reader.teamBillingCancellation.findFirst({
+        where: { teamId }, orderBy: [{ requestedAt: "desc" }, { id: "desc" }],
+        select: { id: true, completedAt: true },
+    });
 }
 
 export type TeamSeatConfirmationResult =
@@ -31,7 +51,7 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
     teamId: string;
     requestId: string;
     env: NodeJS.ProcessEnv;
-    polar: PolarTeamClient;
+    polar: Pick<PolarTeamClient, "listSubscriptionsForTeam" | "changeTeamSubscriptionUnits">;
 }>): Promise<TeamSeatConfirmationResult> {
     const request = await db.teamSeatRequest.findUnique({ where: { id: input.requestId } });
     if (!request || request.teamId !== input.teamId || !isSeatedTeamRole(request.requestedRole)) {
@@ -46,6 +66,10 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
     });
     if (oldest?.id !== request.id) return { ok: false, reason: "waiting_for_prior_request" };
 
+    const team = await db.team.findUnique({ where: { id: input.teamId }, select: TEAM_BILLING_LIFECYCLE_SELECT });
+    if (!team || isTeamBillingEnded(team) || await readPendingTeamBillingCancellation(db, input.teamId)) {
+        return { ok: false, reason: "billing_unavailable" };
+    }
     const offer = readHostedTeamOffer(input.env);
     if (!offer) return { ok: false, reason: "billing_unavailable" };
     let subscriptions: PolarUnitSubscription[];
@@ -104,27 +128,56 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
 /** A verified event identifies the Team. Re-read Polar before granting any paid state. */
 export async function reconcileTeamBilling(
     teamId: string,
-    input: Readonly<{ env: NodeJS.ProcessEnv; polar: PolarTeamClient; membershipChanged?: boolean }>,
+    input: Readonly<{ env: NodeJS.ProcessEnv; polar: Omit<PolarTeamClient, "createTeamCheckout" | "createTeamCustomerSession">; membershipChanged?: boolean }>,
 ): Promise<void> {
-    const offer = readHostedTeamOffer(input.env);
-    if (!offer) return;
     const team = await db.team.findUnique({
-        where: { id: teamId }, select: { paidSeats: true, planEndsAt: true },
+        where: { id: teamId }, select: TEAM_BILLING_LIFECYCLE_SELECT,
     });
     if (!team || (input.membershipChanged && team.paidSeats === 0)) return;
+    const previousCancellation = await readLatestCancellation(db, teamId);
+    if (previousCancellation && previousCancellation.completedAt === null) {
+        await processTeamBillingCancellation({ id: previousCancellation.id, teamId }, input.polar);
+        return;
+    }
+
+    const offer = readHostedTeamOffer(input.env);
+    const ended = isTeamBillingEnded(team);
+    if (!ended && !offer) return;
 
     const [subscriptions, orders] = await Promise.all([
         input.polar.listSubscriptionsForTeam(teamId),
         isServerFeatureEnabledForRequest('plans', input.env) ? input.polar.listOrdersForTeam?.(teamId) ?? [] : [],
     ]);
     await recordVerifiedPolarTeamOrders(teamId, orders, input.env);
+    if (ended) {
+        if (!subscriptions.some(subscription => isLivePolarTeamSubscription(subscription, teamId))) return;
+        // A checkout opened before the lifecycle ended can still settle at Polar.
+        // Confirm that the Team still ended, then reuse the existing outbox owner.
+        const intent = await inTx(async tx => {
+            await acquireTeamMutationLockInTx(tx, teamId);
+            const current = await tx.team.findUnique({ where: { id: teamId }, select: TEAM_BILLING_LIFECYCLE_SELECT });
+            return current && isTeamBillingEnded(current) ? enqueueTeamBillingCancellationInTx(tx, teamId, true) : null;
+        }, { transactionClass: "billing.team-cancellation.late-checkout", isolationLevel: "ReadCommitted" });
+        if (intent) await processTeamBillingCancellation(intent, input.polar);
+        return;
+    }
+    if (!offer) return;
+
+    const applyProjection = (apply: (tx: Tx) => Promise<void>) => inTx(async tx => {
+        const recheck = await acquireTeamMutationAccountAdmissionInTx(tx, { teamId, accountIds: [], intent: "exclusive" });
+        await acquireTeamMutationLockInTx(tx, teamId);
+        await recheck();
+        const currentCancellation = await readLatestCancellation(tx, teamId);
+        // A cancellation admitted while Polar answered wins over this stale projection.
+        if (currentCancellation?.id === previousCancellation?.id
+            && currentCancellation?.completedAt?.getTime() === previousCancellation?.completedAt?.getTime()) await apply(tx);
+    }, { transactionClass: "billing.team-reconcile", isolationLevel: "ReadCommitted" });
+
     const subscription = findTeamSubscription(subscriptions, teamId, offer.polarProductId);
     if (!subscription) {
         if (team.paidSeats === 0) return;
-        const now = new Date();
-        const planEndsAt = team.planEndsAt && team.planEndsAt < now ? team.planEndsAt : now;
         // Keep the last purchased quantity for Team history and storage grace.
-        await inTx(tx => writeTeamPlanStateInTx(tx, teamId, { paidSeats: team.paidSeats, planEndsAt, planVoiceBillingBlocked: false }));
+        await applyProjection(async tx => endTeamPlanInTx(tx, teamId, await readTransactionDatabaseTime(tx)));
         return;
     }
 
@@ -150,6 +203,6 @@ export async function reconcileTeamBilling(
     // An active Team that schedules cancellation keeps its paid Voice until that period ends.
     const pastDue = isPolarSubscriptionPastDue(subscription);
     const planEndsAt = periodEnd ?? (pastDue ? new Date() : null);
-    await inTx(tx => writeTeamPlanStateInTx(tx, teamId, { paidSeats, planEndsAt,
-        planVoiceBillingBlocked: pastDue }));
+    await applyProjection(tx => writeTeamPlanStateInTx(tx, teamId, { paidSeats, planEndsAt,
+        planVoiceBillingBlocked: pastDue, planCancellationScheduled: subscription.cancel_at_period_end === true }));
 }

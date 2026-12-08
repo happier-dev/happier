@@ -176,6 +176,9 @@ export type PolarUnitProration = "prorate" | "next_period";
 export type PolarTeamClient = Readonly<{
     listSubscriptionsForTeam(teamId: string): Promise<PolarUnitSubscription[]>;
     listOrdersForTeam?(teamId: string): Promise<PolarOrder[]>;
+    createTeamCustomerSession(teamId: string): Promise<string>;
+    revokeSubscription(subscriptionId: string): Promise<void>;
+    cancelSubscriptionAtPeriodEnd(subscriptionId: string): Promise<void>;
     createTeamCheckout(input: Readonly<{ teamId: string; productId: string; units: number; customerIp: string; affonsoReferral?: string }>): Promise<{ url: string }>;
     changeTeamSubscriptionUnits(subscriptionId: string, units: number, proration?: PolarUnitProration): Promise<{ units: number }>;
 }>;
@@ -258,6 +261,18 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
         return parsed.data;
     }
 
+    async function createCustomerSession(externalCustomerId: string): Promise<string> {
+        const parsed = PolarPortalSchema.safeParse(await request("/v1/customer-sessions/", {
+            method: "POST", body: { external_customer_id: externalCustomerId },
+        }));
+        if (!parsed.success) throw new PolarRequestError("Invalid Polar customer session response", null);
+        return parsed.data.customer_portal_url;
+    }
+
+    function teamCustomerId(teamId: string): string {
+        return `team:${teamId}`;
+    }
+
     return {
         listSubscriptionsForRef: async (ref, version) => await listAll("/v1/subscriptions/", [["metadata[reference_id]", ref]], PolarSubscriptionSchema,
             version === "units" ? POLAR_API_VERSION : undefined),
@@ -307,17 +322,12 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
             if (!parsed.success) throw new PolarRequestError("Invalid Polar checkout response", null);
             return parsed.data.url;
         },
-        async createCustomerSession(accountId) {
-            const parsed = PolarPortalSchema.safeParse(await request("/v1/customer-sessions/", {
-                method: "POST", body: { external_customer_id: accountId },
-            }));
-            if (!parsed.success) throw new PolarRequestError("Invalid Polar customer session response", null);
-            return parsed.data.customer_portal_url;
-        },
+        createCustomerSession,
+        createTeamCustomerSession: teamId => createCustomerSession(teamCustomerId(teamId)),
         async createTeamCheckout({ teamId, productId, units, customerIp, affonsoReferral }) {
             const parsed = PolarCheckoutSchema.safeParse(await request("/v1/checkouts/", {
                 version: POLAR_API_VERSION, method: "POST",
-                body: { products: [productId], units,
+                body: { products: [productId], units, external_customer_id: teamCustomerId(teamId),
                     metadata: { team_id: teamId, ...(affonsoReferral ? { affonso_referral: affonsoReferral } : {}) },
                     customer_ip_address: customerIp },
             }));

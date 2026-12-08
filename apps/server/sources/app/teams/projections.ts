@@ -23,6 +23,7 @@ import type {
 export const TEAM_PROJECTION_SELECT = {
     id: true,
     paidSeats: true,
+    planCancellationScheduled: true,
     autoApproveSeats: true,
     planEndsAt: true,
     name: true,
@@ -53,6 +54,7 @@ export const TEAM_PROJECTION_SELECT = {
 export type TeamRecord = Readonly<{
     id: string;
     paidSeats: number;
+    planCancellationScheduled?: boolean;
     autoApproveSeats: boolean;
     planEndsAt: Date | null;
     name: string;

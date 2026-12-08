@@ -9,6 +9,7 @@ import { readBillingConfig } from "./readBillingConfig";
 import { reconcileBillingForRef } from "./reconcileBilling";
 import { reconcileTeamBilling } from "./reconcileTeamBilling";
 import { createRevenueCatClient } from "./revenueCatClient";
+import { drainTeamBillingCancellationOutbox } from "./teamBillingCancellation";
 
 const UTC_DAY_MS = 86_400_000;
 const BILLING_SWEEP_LOCK_KEY = "server.billing.daily-reconciliation";
@@ -50,6 +51,15 @@ export function startBillingReconciliationWorker(input: Readonly<{
                     "Daily billing reconciliation deferred", error instanceof Error ? error.name : "Error");
             }
         };
+
+        if (polar && !stopped) {
+            try {
+                await drainTeamBillingCancellationOutbox(polar, () => stopped);
+            } catch (error) {
+                log({ module: "billing", level: "warn" }, "Daily Team billing cancellation drain deferred",
+                    error instanceof Error ? error.name : "Error");
+            }
+        }
 
         let accountAfterId: string | undefined;
         do {

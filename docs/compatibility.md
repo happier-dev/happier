@@ -42,6 +42,17 @@ clients also use any public checkout links supplied by the Home, including
 those used for a Supporter Code purchase. The authenticated checkout endpoint
 continues to resolve the requested interval against the Home's billing setup.
 
+The optional Team Seats `billingActions` projection is the source of truth for
+owner controls. A client connected to an older server hides those controls
+when the projection is absent. Older 0.3 development clients use a strict
+response reader and need to update with the server. New Polar checkouts use a
+Team-scoped external customer identifier. A legacy subscription with verified
+Team metadata can still be cancelled. The portal returns `customer_not_found`
+if the provider has no Team-scoped customer. The additive Prisma changes retain
+cancellation requests across Team archival and deletion.
+The migration seeds immediate cancellation for Teams already archived with a
+retained paid seat count.
+
 ## Review start and replay (unreleased 0.3)
 
 Person-only Review creation and new rounds write `completed` start metadata with

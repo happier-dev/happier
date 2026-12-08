@@ -26143,6 +26143,21 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `teamId` (text, required): Team ID
 - `v` (number): V
 
+## `teams.billing.cancel`
+
+**Cancel Team subscription** — Stop renewal of a Team subscription at the end of the paid period as a Team owner.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+- `teamId` (text, required): Team ID
+- `v` (number): V
+
 ## `teams.billing.checkout.open`
 
 **Open Team checkout** — Open the Team owner’s paid seats checkout in a connected browser or desktop app.
@@ -26152,6 +26167,22 @@ No field hints are published. Use the typed input accepted by `execute`.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
 - Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `teamId` (text, required): Team
+- `v` (number): V
+- `clientId` (text): Client id
+
+## `teams.billing.portal.open`
+
+**Open Team billing portal** — Open a Team owner’s billing session in their browser.
+
+- Safety: `safe`; side effect: `external`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `human_approval` — host Agent, MCP and plugin callers default to Ask, which the user can waive; API-token callers receive `present_user_required`.
+- Decision/effect authority: `present_user` — API tokens never run or approve it; host automation defaults to Ask, which the user can waive.
+- Also surfaced on: `ui`, `agent`, `mcp`.
 
 ### Input guidance
 

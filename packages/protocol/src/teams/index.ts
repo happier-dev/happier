@@ -23,4 +23,5 @@ export * from './teamShareableResourceKindV1.js';
 export * from './setupBatchV1.js';
 export * from './teamSeatsV1.js';
 export { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, TEAM_SEATS_GET_ACTION_ID_V1, TEAM_SETUP_RUN_ACTION_ID_V1 } from './actionIdsV1.js';
+export { TEAM_BILLING_CANCEL_ACTION_ID_V1, TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1 } from './actionIdsV1.js';
 export { TEAM_USAGE_GET_ACTION_ID_V1 } from './actionIdsV1.js';

@@ -17,6 +17,7 @@ import { eraseAccountSupporterProfileInTx } from '@/app/supporter/supporterPerks
 import { clearAccountPlanAddOnsInTx } from '@/app/plans/accountPlanAddOns';
 import { clearProviderPlanCandidatesInTx } from '@/app/billing/providerPlanCandidates';
 import { finishHostedAccountErasure } from '@/app/account/erasure/hostedAccountErasureRegistry';
+import { enqueueEndingTeamBillingInTx } from '@/app/billing/teamBillingCancellation';
 import { eraseSessionRetentionNoticeInTx } from '@/app/retention/sessionRetentionNoticeDelivery';
 import { anonymizeAccountDailyCostsInTx } from '@/app/economics/operatorCosts';
 import { clearManagedServerEnrollmentsInTx } from '@/app/plans/accountPlanEntitlement';
@@ -891,7 +892,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         // same reason as the Home check: a refused erasure must leave the
         // Account exactly as it found it.
         const teamOwnership = await assertTeamOwnershipAllowsAccountErasureInTx(tx, {
-            accountId: input.accountId,
+            accountId: input.accountId, includeSoleOwnerTeams: true,
         });
         if (teamOwnership.status === "rejected") {
             return { status: "rejected" as const, code: teamOwnership.code };
@@ -948,6 +949,9 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
                 ? { status: "rejected" as const, code: "home_owner_transfer_required" as const }
                 : { status: "already-deleted" as const };
         }
+        for (const team of teamOwnership.soleOwnerTeams ?? []) {
+            await enqueueEndingTeamBillingInTx(tx, team, process.env);
+        }
         if (invocation === "request") {
             const value = actor.kind === "self"
                 ? JSON.stringify(dispositions ?? [])
@@ -976,6 +980,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         return {
             status: "captured" as const,
             dispositions,
+            soleOwnerTeamIds: new Set(teamOwnership.soleOwnerTeams?.map(team => team.id)),
             locators: await captureAccountErasureBlobLocatorsInTx(tx, input.accountId),
         };
     };
@@ -1044,10 +1049,13 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         // may have removed or retired the Team's remaining owners while the
         // external objects were being deleted.
         const teamOwnership = await assertTeamOwnershipAllowsAccountErasureInTx(tx, {
-            accountId: input.accountId,
+            accountId: input.accountId, includeSoleOwnerTeams: true,
         });
         if (teamOwnership.status === "rejected") {
             return { status: "failed", code: teamOwnership.code };
+        }
+        for (const team of teamOwnership.soleOwnerTeams ?? []) {
+            if (!preflight.soleOwnerTeamIds.has(team.id)) await enqueueEndingTeamBillingInTx(tx, team, process.env);
         }
         const resources = await readManualAccountManagedResourceDependenciesInTx(tx, input.accountId);
         if (!acceptsManagedResourceDispositions(resources, preflight.dispositions)) {
