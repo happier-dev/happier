@@ -8,6 +8,7 @@ import {
     getActionSpec,
     listActionSpecMcpToolBindings,
     PublicActionIdSchema,
+    resolveActionExecutionPlacementForInput,
 } from "@happier-dev/protocol/actions/actionSpecs";
 import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actions/actionToolExposure";
 import { zodSchemaToJsonSchemaObject } from "@happier-dev/protocol/actions/actionInputJsonSchema";
@@ -42,6 +43,7 @@ import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCata
 import { db } from "@/storage/db";
 
 import { admitHeadlessAction } from "../actions/headlessActionAdmission";
+import { resolveHomeAccountRead } from "../actions/executeHomeAccountRead";
 import { readExternalActionRequestPrincipal } from "../actions/requestPrincipal";
 import {
     formatRemoteMcpWwwAuthenticateHeader,
@@ -374,7 +376,15 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         return formatMcpToolError("credential_scope_denied");
     }
 
-    const target = await resolveRemoteMcpActionTarget(actionId, args, principal.accountId);
+    const spec = getActionSpec(actionId);
+    const parsedInput = spec.inputSchema.safeParse(args);
+    if (!parsedInput.success) {
+        return formatMcpToolError("invalid_parameters", { details: parsedInput.error.issues });
+    }
+    const placement = resolveActionExecutionPlacementForInput(spec, parsedInput.data, undefined, "mcp");
+    const homeAccountRead = placement === "account" ? resolveHomeAccountRead(actionId) : undefined;
+    // Account inventory has no Machine or Session selector that can witness a PAT target grant.
+    const target = homeAccountRead ? undefined : await resolveRemoteMcpActionTarget(actionId, args, principal.accountId);
     if (request.apiTokenPrincipal) {
         const grantCheck = evaluateApiTokenGrantV1({
             grant: request.apiTokenPrincipal.grant,
@@ -388,12 +398,14 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         }
     }
 
-    const parsedInput = getActionSpec(actionId).inputSchema.safeParse(args);
-    if (!parsedInput.success) {
-        return formatMcpToolError("invalid_parameters", { details: parsedInput.error.issues });
-    }
     const admission = await admitHeadlessAction({ actionId, actionInput: parsedInput.data, principal, surface: "mcp" });
     if (!admission.ok) return formatMcpToolError(admission.errorCode);
+
+    // Native Home handlers own their credential and content admission.
+    if (placement === "account" && !homeAccountRead) {
+        const homeDomainResult = await tryExecuteHomeDomainAction(app, request, actionId, args);
+        if (homeDomainResult !== null) return homeDomainResult;
+    }
     if (
         !isExternalActionRequestVersionAllowedForAccountModeV1({
             accountEncryptionMode: admission.encryptionMode,
@@ -406,11 +418,12 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         });
     }
 
-    const homeDomainResult = await tryExecuteHomeDomainAction(app, request, actionId, args);
-    if (homeDomainResult !== null) {
-        return homeDomainResult;
+    if (homeAccountRead) {
+        const result = await homeAccountRead(parsedInput.data, request, { ...admission.context, signal });
+        return result.ok ? formatMcpToolSuccess(result.result) : formatMcpToolError(result.errorCode, {
+            ...(result.details === undefined ? {} : { details: result.details }),
+        });
     }
-
     if (!dispatch) {
         return formatMcpToolError("target_unavailable");
     }

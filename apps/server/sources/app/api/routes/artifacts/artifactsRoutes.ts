@@ -25,6 +25,7 @@ import {
     type ArtifactListItemForCaller,
     type ArtifactInventoryItemForCaller,
 } from "@/app/artifacts/artifactAccessService";
+import { parseArtifactListCursor } from "@/app/artifacts/artifactListCursor";
 import { ArtifactHttpReadV1Schema, ArtifactCreateHttpResponseV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactReadBatchHttpInputV1Schema, ArtifactReadBatchHttpResponseV1Schema,
     type ArtifactReadBatchResponseV1, type ArtifactReadHeadersBatchResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { Fastify } from "../../types";
@@ -139,21 +140,6 @@ function artifactAccessHttpFailureStatus(error: string) {
     return error === 'artifact_not_found' ? 404 as const
         : error === 'artifact_access_forbidden' ? 403 as const
             : error === 'artifact_content_unavailable' || error === 'artifact_data_key_changed' ? 409 as const : 400 as const;
-}
-
-function parseArtifactListCursor(value: string | undefined): { updatedAt: Date; id: string } | null {
-    if (!value) return null;
-    try {
-        const decoded = JSON.parse(Buffer.from(value, "base64url").toString("utf8")) as unknown;
-        if (!decoded || typeof decoded !== "object") return null;
-        const record = decoded as Record<string, unknown>;
-        const updatedAt = new Date(Number(record.updatedAt));
-        return typeof record.id === "string" && Number.isFinite(updatedAt.getTime())
-            ? { updatedAt, id: record.id }
-            : null;
-    } catch {
-        return null;
-    }
 }
 
 export function artifactsRoutes(app: Fastify) {

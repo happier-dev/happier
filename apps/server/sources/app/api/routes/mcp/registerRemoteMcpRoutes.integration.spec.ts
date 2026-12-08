@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol";
+import { APPROVAL_ARTIFACT_KINDS_V1 } from "@happier-dev/protocol/approvals/approvalArtifactKindV1";
 import { ApiTokenGrantV1Schema } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { getActionSpec, listActionSpecMcpToolBindings, PublicActionIdSchema } from "@happier-dev/protocol/actions/actionSpecs";
 import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actions/actionToolExposure";
@@ -14,7 +15,13 @@ import {
     McpServerDiscoverResultSchema,
 } from "@happier-dev/protocol/mcp/protocol2026V1";
 
+import { registerWorkflowRunStorageRoutes } from "@/app/api/routes/automations/registerWorkflowRunStorageRoutes";
+import { artifactsRoutes } from "@/app/api/routes/artifacts/artifactsRoutes";
+import { registerDeploymentRoutes } from "@/app/api/routes/deployments/deploymentRoutes";
+import { registerDiscussionRoutes } from "@/app/api/routes/discussions/registerDiscussionRoutes";
 import { registerSessionDeleteRoute } from "@/app/api/routes/session/registerSessionDeleteRoute";
+import { registerSessionListingRoutes } from "@/app/api/routes/session/registerSessionListingRoutes";
+import { registerSessionOrganizationRoutes } from "@/app/api/routes/session/registerSessionOrganizationRoutes";
 import { auth } from "@/app/auth/auth";
 import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
@@ -23,6 +30,8 @@ import {
     type ExternalActionDaemonDispatcher,
 } from "@/app/api/socket/externalActionDispatcher";
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
+import { createDiscussion } from "@/app/discussions/mutations";
+import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -62,6 +71,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             env: {
                 AUTH_REQUIRED_LOGIN_PROVIDERS: "",
                 AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: "0",
+                HAPPIER_SERVER_IDENTITY_ID: "srv_mcp_test",
             },
         });
     }, 120_000);
@@ -97,6 +107,11 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             app = createTestApp(createExternalActionDaemonDispatcher({ io }));
             io.attach(app.server);
             registerSessionDeleteRoute(app);
+            registerSessionListingRoutes(app);
+            registerDiscussionRoutes(app);
+            artifactsRoutes(app);
+            registerWorkflowRunStorageRoutes(app);
+            registerDeploymentRoutes(app);
             await app.ready();
         });
 
@@ -141,6 +156,51 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 isError: true,
                 value: { errorCode: "approval_required" },
             });
+        });
+
+        it("lists the PAT Account's Sessions without a Machine", async () => {
+            const other = await db.account.create({ data: { encryptionMode: "plain" } });
+            const [own, foreign] = await Promise.all([accountId, other.id].map(ownerId => db.session.create({
+                data: { accountId: ownerId, tag: crypto.randomUUID(), metadata: "{}", encryptionMode: "plain" },
+            })));
+            const result = await call("session.list", {});
+            expect(result.isError).toBeUndefined();
+            expect(result.value.sessions).toEqual([expect.objectContaining({ id: own!.id })]);
+            expect(result.value.sessions).not.toContainEqual(expect.objectContaining({ id: foreign!.id }));
+        });
+
+        it("opens authorized plain Discussions without a Machine", async () => {
+            const created = await createDiscussion({
+                actorAccountId: accountId, authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: "present_user" }),
+                request: {
+                    creationLocalId: crypto.randomUUID(), titleContent: { t: "plain", v: { v: 1, title: "Test Discussion" } },
+                    firstMessage: { localId: crypto.randomUUID(), mentionedAccountIds: [],
+                        content: { t: "plain", v: { v: 1, parts: [{ t: "text", text: "First message" }] } } },
+                },
+            });
+            if (!created.ok) throw new Error(created.error);
+            expect(await call("discussion.list", {})).toMatchObject({
+                value: { incomplete: false, discussions: [{ id: created.value.discussion.id, title: "Test Discussion" }] },
+            });
+        });
+
+        it("keeps private approval artifacts behind their Action admission", async () => {
+            expect(await call("artifact.list", { kind: APPROVAL_ARTIFACT_KINDS_V1.builtIn })).toMatchObject({
+                isError: true,
+                value: { errorCode: "artifact_kind_internal" },
+            });
+        });
+
+        it.each([
+            ["artifact.list", {}, "items"],
+            ["workflow.run.list", {}, "runs"],
+            ["deployments.environments.list", { serverId: "srv_mcp_test" }, "items"],
+            ["action.spec.search", { query: "session", limit: 1 }, "actionSpecs"],
+            ["action.spec.get", { id: "session.list", includeOutputSchema: false }, "actionSpec"],
+        ] as const)("executes the Account read %s without a Machine", async (actionId, input, resultKey) => {
+            const result = await call(actionId, input);
+            expect(result.isError).toBeUndefined();
+            expect(result.value).toHaveProperty(resultKey);
         });
     });
 
@@ -557,6 +617,41 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 errorCode: "e2ee_machine_required",
             });
             expect(dispatchSpy).not.toHaveBeenCalled();
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("preserves the native Home route's PAT authority decision for an E2EE Account", async () => {
+        const account = await db.account.create({
+            data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() },
+        });
+        const tokenId = crypto.randomUUID();
+        const pat = await auth.createApiToken({
+            accountId: account.id,
+            tokenId,
+            label: await prepareE2eeAccountApiTokenLabel(account.id, tokenId, "E2EE PAT"),
+        });
+        const app = createTestApp();
+        registerSessionOrganizationRoutes(app);
+        try {
+            const response = await app.inject({
+                method: "POST",
+                url: "/mcp",
+                headers: { authorization: `Bearer ${pat.token}` },
+                payload: {
+                    jsonrpc: "2.0",
+                    id: 31,
+                    method: "tools/call",
+                    params: { name: findMcpToolNameForActionId("session.sections.list"), arguments: {} },
+                },
+            });
+            expect(response.statusCode).toBe(200);
+            const { result } = response.json();
+            expect(result.isError).toBe(true);
+            expect(JSON.parse(result.content[0].text)).toMatchObject({
+                errorCode: "present_user_required",
+            });
         } finally {
             await app.close();
         }
