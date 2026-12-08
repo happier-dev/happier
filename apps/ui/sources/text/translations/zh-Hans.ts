@@ -12432,6 +12432,21 @@ export const zhHans: TranslationStructure = {
       address: '地址',
       addressOpensHere: '通过本地服务在此手机上打开',
     },
+    runningPrograms: {
+      disconnectedLastSeen: ({ count, age }: { count: number; age: string }) =>
+        `${count} 个上次在线于 ${age} 前`,
+      disconnectedOffline: ({ count }: { count: number }) => `${count} 个离线`,
+      emptyTitle: '没有正在运行的后台程序',
+      emptyDescription:
+        '在此会话中启动的后台服务器和进程会显示在这里，并在轮次之间继续运行。',
+      exitedWithCode: ({ code }: { code: number }) => `已退出，退出码 ${code}`,
+      openPreview: '打开预览',
+      showOutput: '查看输出',
+      footerHint: '这些程序会在当前轮次结束后继续运行。',
+      stopAll: '全部停止',
+      runningWithPortsA11y: ({ count, ports }: { count: number; ports: string }) =>
+        `${count} 个正在运行 · ${ports}`,
+    },
     session: {
       thisSessionTitle: '此会话',
       workspaceTitle: '工作区',

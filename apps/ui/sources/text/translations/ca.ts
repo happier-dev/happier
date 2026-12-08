@@ -11992,6 +11992,21 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             address: 'Adreça',
             addressOpensHere: 'S’obre en aquest telèfon mitjançant Serveis locals',
         },
+        runningPrograms: {
+            disconnectedLastSeen: ({ count, age }: { count: number; age: string }) =>
+                `${count} vist per última vegada fa ${age}`,
+            disconnectedOffline: ({ count }: { count: number }) => `${count} sense connexió`,
+            emptyTitle: 'Cap programa en segon pla en execució',
+            emptyDescription:
+                'Els servidors i processos en segon pla iniciats en aquesta sessió apareixen aquí i continuen executant-se entre torns.',
+            exitedWithCode: ({ code }: { code: number }) => `ha sortit amb el codi ${code}`,
+            openPreview: 'Obre la previsualització',
+            showOutput: 'Mostra la sortida',
+            footerHint: 'Continuen executant-se quan acaba el torn.',
+            stopAll: 'Atura-ho tot',
+            runningWithPortsA11y: ({ count, ports }: { count: number; ports: string }) =>
+                `${count} en execució · ${ports}`,
+        },
         session: {
             thisSessionTitle: 'Aquesta sessió',
             workspaceTitle: 'Espai de treball',

@@ -1,0 +1,163 @@
+import { execFileSync } from 'node:child_process';
+import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import {
+    runWithGitScmCommandRunner,
+    runWithRealGitScmRuntime,
+} from '../testkit/scmRuntime.test-support.js';
+import { runGitWorktreeAdd } from './gitWorktreeAdd.js';
+import { gitWorktreeCreate } from './worktreeOperations.js';
+
+const roots: string[] = [];
+const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+
+afterEach(async () => {
+    await Promise.all(roots.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+async function createRepoFixture() {
+    const root = await mkdtemp(join(tmpdir(), 'happier-worktreeinclude-'));
+    roots.push(root);
+    const repo = join(root, 'repo');
+    await mkdir(repo);
+    git(repo, 'init', '-b', 'main');
+    git(repo, 'config', 'user.name', 'Fixture');
+    git(repo, 'config', 'user.email', 'fixture@example.invalid');
+    await writeFile(join(repo, '.gitignore'), '.env.local\n.env.symlink\napps/*/.env.local\nlinked-dir/\n');
+    await writeFile(join(repo, 'tracked.txt'), 'tracked-original\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-m', 'initial');
+    return { root, repo };
+}
+
+describe('.worktreeinclude safe copy on worktree creation', () => {
+    it('copies gitignored entries and globs, refuses traversal and symlinks, and never overwrites existing files', async () => {
+        const { root, repo } = await createRepoFixture();
+
+        // Secret outside repo root
+        const outsideSecret = join(root, 'outside-secret.txt');
+        await writeFile(outsideSecret, 'TOP_SECRET=1\n');
+
+        // Valid gitignored files
+        await writeFile(join(repo, '.env.local'), 'API_KEY=local-dev\n');
+        await mkdir(join(repo, 'apps', 'web'), { recursive: true });
+        await writeFile(join(repo, 'apps', 'web', '.env.local'), 'WEB_KEY=123\n');
+
+        // Symlinked file inside repo
+        await symlink(outsideSecret, join(repo, '.env.symlink'));
+
+        // Symlinked directory inside repo pointing outside
+        const externalDir = join(root, 'external-dir');
+        await mkdir(externalDir);
+        await writeFile(join(externalDir, '.env.local'), 'ESCAPED=1\n');
+        await symlink(externalDir, join(repo, 'linked-dir'));
+
+        // Untracked but NOT gitignored file
+        await writeFile(join(repo, 'not-ignored.txt'), 'should not copy\n');
+
+        await writeFile(
+            join(repo, '.worktreeinclude'),
+            [
+                '# Local environment files',
+                '',
+                '.env.local',
+                'apps/*/.env.local',
+                '../outside-secret.txt',
+                '/etc/passwd',
+                '.env.symlink',
+                'linked-dir/.env.local',
+                'tracked.txt',
+                'not-ignored.txt',
+            ].join('\n'),
+        );
+
+        const created = await runWithRealGitScmRuntime(() => gitWorktreeCreate({
+            context: {
+                cwd: repo,
+                projectKey: repo,
+                detection: { isRepo: true, rootPath: repo, mode: '.git' },
+            },
+            request: {
+                cwd: repo,
+                displayName: 'feature-include',
+            },
+        }));
+
+        expect(created.success).toBe(true);
+        if (!created.success) return;
+
+        // Copied gitignored files exist with exact content
+        expect(await readFile(join(created.worktreePath, '.env.local'), 'utf8')).toBe('API_KEY=local-dev\n');
+        expect(await readFile(join(created.worktreePath, 'apps', 'web', '.env.local'), 'utf8')).toBe('WEB_KEY=123\n');
+
+        // Tracked file was NOT overwritten and is skipped
+        expect(await readFile(join(created.worktreePath, 'tracked.txt'), 'utf8')).toBe('tracked-original\n');
+
+        // Refused & non-ignored files were NOT copied
+        await expect(access(join(created.worktreePath, '.env.symlink'))).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(access(join(created.worktreePath, 'linked-dir', '.env.local'))).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(access(join(created.worktreePath, 'not-ignored.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+        // Structured summary returned
+        expect(created.worktreeInclude).toBeDefined();
+        expect(created.worktreeInclude?.copiedPaths).toEqual(['.env.local', 'apps/web/.env.local']);
+        expect(created.worktreeInclude?.skippedPaths).toEqual(expect.arrayContaining(['tracked.txt', 'not-ignored.txt']));
+        expect(created.worktreeInclude?.refusedPaths).toEqual(expect.arrayContaining([
+            { path: '../outside-secret.txt', reason: 'path_traversal' },
+            { path: '/etc/passwd', reason: 'outside_repo_root' },
+            { path: '.env.symlink', reason: 'symlink' },
+            { path: 'linked-dir/.env.local', reason: 'symlink' },
+        ]));
+    });
+
+    it('incurs zero extra git calls and omits summary when .worktreeinclude is absent', async () => {
+        const { root, repo } = await createRepoFixture();
+        const worktreePath = join(root, 'wt-no-include');
+        const invokedArgs: string[][] = [];
+
+        const result = await runWithGitScmCommandRunner(async (input) => {
+            invokedArgs.push(input.args);
+            const stdout = execFileSync(input.command, input.args, {
+                cwd: input.cwd,
+                input: input.stdin,
+                encoding: 'utf8',
+                stdio: ['pipe', 'pipe', 'pipe'],
+            });
+            return { success: true, stdout, stderr: '', exitCode: 0 };
+        }, () => runGitWorktreeAdd({
+            repoRoot: repo,
+            worktreePath,
+            branchName: 'feat-plain',
+            branchMode: 'new',
+            baseRef: 'main',
+        }));
+
+        expect(result.success).toBe(true);
+        expect(result.worktreeInclude).toBeUndefined();
+        expect(invokedArgs).toHaveLength(1);
+        expect(invokedArgs[0]?.slice(0, 2)).toEqual(['worktree', 'add']);
+    });
+
+    it('does not copy .worktreeinclude entries when noCheckout is true', async () => {
+        const { root, repo } = await createRepoFixture();
+        await writeFile(join(repo, '.env.local'), 'SECRET=1\n');
+        await writeFile(join(repo, '.worktreeinclude'), '.env.local\n');
+        const worktreePath = join(root, 'wt-no-checkout');
+
+        const result = await runWithRealGitScmRuntime(() => runGitWorktreeAdd({
+            repoRoot: repo,
+            worktreePath,
+            branchName: 'feat-no-checkout',
+            branchMode: 'new',
+            baseRef: 'main',
+            noCheckout: true,
+        }));
+
+        expect(result.success).toBe(true);
+        expect(result.worktreeInclude).toBeUndefined();
+        await expect(access(join(worktreePath, '.env.local'))).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+});

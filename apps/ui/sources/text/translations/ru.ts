@@ -12654,6 +12654,21 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       address: 'Адрес',
       addressOpensHere: 'Открывается на этом телефоне через Локальные сервисы',
     },
+    runningPrograms: {
+      disconnectedLastSeen: ({ count, age }: { count: number; age: string }) =>
+        `${count} в последний раз замечено ${age} назад`,
+      disconnectedOffline: ({ count }: { count: number }) => `${count} не в сети`,
+      emptyTitle: 'Нет запущенных фоновых программ',
+      emptyDescription:
+        'Фоновые серверы и процессы, запущенные в этой сессии, отображаются здесь и продолжают работать между ходами.',
+      exitedWithCode: ({ code }: { code: number }) => `завершился с кодом ${code}`,
+      openPreview: 'Открыть предпросмотр',
+      showOutput: 'Показать вывод',
+      footerHint: 'Они продолжают работать после завершения хода.',
+      stopAll: 'Остановить все',
+      runningWithPortsA11y: ({ count, ports }: { count: number; ports: string }) =>
+        `${count} запущено · ${ports}`,
+    },
     session: {
       thisSessionTitle: 'Эта сессия',
       workspaceTitle: 'Рабочее пространство',

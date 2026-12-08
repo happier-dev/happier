@@ -13,6 +13,63 @@ describe('scmWorktrees protocol contracts', () => {
     expect(ScmWorktreeCreateResponseSchema.safeParse({ success: false, errorCode: 'NOT_REPOSITORY' }).success).toBe(true);
     expect(ScmWorktreeCreateResponseSchema.safeParse({ success: true }).success).toBe(false);
   });
+
+  it('preserves optional worktreeInclude summary on successful create responses and allows omission', () => {
+    const withoutInclude = ScmWorktreeCreateResponseSchema.parse({
+      success: true,
+      reused: false,
+      worktreePath: '/repo/.dev/worktree/feature-a',
+      branchName: 'feature-a',
+    });
+    expect(withoutInclude.success).toBe(true);
+    if (withoutInclude.success) {
+      expect(withoutInclude.worktreeInclude).toBeUndefined();
+    }
+
+    const withInclude = ScmWorktreeCreateResponseSchema.parse({
+      success: true,
+      reused: false,
+      worktreePath: '/repo/.dev/worktree/feature-b',
+      branchName: 'feature-b',
+      worktreeInclude: {
+        copiedPaths: ['.env.local', 'apps/web/.env.local'],
+        skippedPaths: ['tracked.txt'],
+        refusedPaths: [
+          { path: '../secret.env', reason: 'path_traversal' },
+          { path: '/etc/passwd', reason: 'outside_repo_root' },
+          { path: 'link.env', reason: 'symlink' },
+          { path: '.', reason: 'invalid_path' },
+          { path: 'dir-entry', reason: 'not_regular_file' },
+        ],
+      },
+    });
+    expect(withInclude.success).toBe(true);
+    if (withInclude.success) {
+      expect(withInclude.worktreeInclude).toEqual({
+        copiedPaths: ['.env.local', 'apps/web/.env.local'],
+        skippedPaths: ['tracked.txt'],
+        refusedPaths: [
+          { path: '../secret.env', reason: 'path_traversal' },
+          { path: '/etc/passwd', reason: 'outside_repo_root' },
+          { path: 'link.env', reason: 'symlink' },
+          { path: '.', reason: 'invalid_path' },
+          { path: 'dir-entry', reason: 'not_regular_file' },
+        ],
+      });
+    }
+
+    expect(ScmWorktreeCreateResponseSchema.safeParse({
+      success: true,
+      reused: false,
+      worktreePath: '/repo/.dev/worktree/feature-c',
+      branchName: 'feature-c',
+      worktreeInclude: {
+        copiedPaths: [],
+        skippedPaths: [],
+        refusedPaths: [{ path: 'bad', reason: 'unknown_reason' }],
+      },
+    }).success).toBe(false);
+  });
   it('accepts a cwd-only prune request', () => {
     const parsed = ScmWorktreePruneRequestSchema.parse({
       cwd: '/repo',

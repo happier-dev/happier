@@ -1,0 +1,226 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+
+vi.mock('react-native', async () =>
+    (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
+);
+vi.mock('react-native-unistyles', async () =>
+    (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
+);
+vi.mock('@/components/ui/popover', async (importOriginal) =>
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal, {
+        maxHeight: 480,
+        maxWidth: 360,
+        placement: 'bottom',
+    }),
+);
+const modal = await vi.hoisted(async () =>
+    (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
+        renderCustomModals: true,
+    }),
+);
+vi.mock('@/modal', () => modal.module);
+
+afterEach(() => {
+    modal.spies.confirm.mockClear();
+    modal.spies.alert.mockClear();
+    standardCleanup();
+});
+
+const { SessionRunningProgramsPill } = await import('./SessionRunningProgramsPill');
+import type { SessionRunningProgramItem } from './SessionRunningProgramsPill';
+
+const httpProgram: SessionRunningProgramItem = {
+    id: 'bg:sess-1:term-1:4101',
+    name: 'vite',
+    command: 'vite --port 5173',
+    pid: 4101,
+    uptimeMs: 185_000,
+    status: 'running',
+    port: 5173,
+    previewUrl: 'http://127.0.0.1:5173/',
+};
+
+const workerProgram: SessionRunningProgramItem = {
+    id: 'bg:sess-1:term-1:4102',
+    name: 'tsc --watch',
+    command: 'tsc --watch',
+    pid: 4102,
+    uptimeMs: 42_000,
+    status: 'running',
+};
+
+const exitedErrorProgram: SessionRunningProgramItem = {
+    id: 'bg:sess-1:term-1:4103',
+    name: 'postgres',
+    command: 'postgres -D ./data',
+    pid: 4103,
+    status: 'exited_error',
+    exitCode: 1,
+    port: 5432,
+};
+
+describe('SessionRunningProgramsPill', () => {
+    it('renders hidden when no programs are running', async () => {
+        const screen = await renderScreen(
+            <SessionRunningProgramsPill programs={[]} />,
+        );
+        expect(screen.findByTestId('session-running-programs-pill')).toBeNull();
+    });
+
+    it('renders compact pill and opens popover with Open preview (HTTP only), direct Stop (no confirm modal), Restart, and Stop all', async () => {
+        const onOpenPreview = vi.fn();
+        const onStop = vi.fn();
+        const onRestart = vi.fn();
+        const onStopAll = vi.fn();
+
+        const screen = await renderScreen(
+            <SessionRunningProgramsPill
+                programs={[httpProgram, workerProgram]}
+                onOpenPreview={onOpenPreview}
+                onStop={onStop}
+                onRestart={onRestart}
+                onStopAll={onStopAll}
+            />,
+        );
+
+        const pill = screen.findByTestId('session-running-programs-pill');
+        expect(pill).not.toBeNull();
+        expect(screen.getTextContent()).toContain('2');
+        expect(screen.getTextContent()).toContain(':5173');
+
+        // Popover body is not mounted while closed.
+        expect(screen.findByTestId('session-running-programs-popover')).toBeNull();
+
+        await act(async () => {
+            await screen.pressByTestIdAsync('session-running-programs-pill');
+        });
+
+        expect(screen.findByTestId('session-running-programs-popover')).not.toBeNull();
+        const text = screen.getTextContent();
+        expect(text).toContain('vite');
+        expect(text).toContain('PID 4101');
+        expect(text).toContain('tsc --watch');
+        expect(text).toContain('PID 4102');
+
+        // Open preview is present ONLY for the HTTP listener, not for the non-listening worker.
+        expect(screen.findByTestId(`session-program-open-preview-${httpProgram.id}`)).not.toBeNull();
+        expect(screen.findByTestId(`session-program-open-preview-${workerProgram.id}`)).toBeNull();
+
+        await act(async () => {
+            await screen.pressByTestIdAsync(`session-program-open-preview-${httpProgram.id}`);
+        });
+        expect(onOpenPreview).toHaveBeenCalledTimes(1);
+        expect(onOpenPreview).toHaveBeenCalledWith(httpProgram);
+
+        // Stop invokes onStop directly with ZERO confirmation modal.
+        await act(async () => {
+            await screen.pressByTestIdAsync(`session-program-stop-${workerProgram.id}`);
+        });
+        expect(onStop).toHaveBeenCalledTimes(1);
+        expect(onStop).toHaveBeenCalledWith(workerProgram);
+        expect(modal.spies.confirm).not.toHaveBeenCalled();
+
+        // Restart sits on the row.
+        await act(async () => {
+            await screen.pressByTestIdAsync(`session-program-restart-${httpProgram.id}`);
+        });
+        expect(onRestart).toHaveBeenCalledTimes(1);
+        expect(onRestart).toHaveBeenCalledWith(httpProgram);
+
+        // Stop all invokes onStopAll directly.
+        await act(async () => {
+            await screen.pressByTestIdAsync('session-running-programs-stop-all');
+        });
+        expect(onStopAll).toHaveBeenCalledTimes(1);
+        expect(modal.spies.confirm).not.toHaveBeenCalled();
+    });
+
+    it('renders empty explanation when force-opened from menu with 0 programs', async () => {
+        const screen = await renderScreen(
+            <SessionRunningProgramsPill programs={[]} forceOpenEmpty open />,
+        );
+        expect(screen.findByTestId('session-running-programs-empty')).not.toBeNull();
+        expect(screen.findByTestId('session-running-programs-stop-all')).toBeNull();
+    });
+
+    it('renders disconnected state with last-seen summary and disabled actions', async () => {
+        const onStop = vi.fn();
+        const onStopAll = vi.fn();
+        const screen = await renderScreen(
+            <SessionRunningProgramsPill
+                programs={[httpProgram, workerProgram]}
+                connectionState="disconnected"
+                lastSeenAgeMs={240_000}
+                open
+                onStop={onStop}
+                onStopAll={onStopAll}
+            />,
+        );
+
+        expect(screen.findByTestId('session-running-programs-disconnected')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('2');
+        const stopBtn = screen.findByTestId(`session-program-stop-${httpProgram.id}`);
+        expect(stopBtn?.props.disabled).toBe(true);
+        const stopAllBtn = screen.findByTestId('session-running-programs-stop-all');
+        expect(stopAllBtn?.props.disabled).toBe(true);
+    });
+
+    it('renders exited-error row with exit code, Show output, and Restart', async () => {
+        const onShowOutput = vi.fn();
+        const onRestart = vi.fn();
+        const screen = await renderScreen(
+            <SessionRunningProgramsPill
+                programs={[exitedErrorProgram]}
+                open
+                onShowOutput={onShowOutput}
+                onRestart={onRestart}
+            />,
+        );
+
+        const text = screen.getTextContent();
+        expect(text).toContain('postgres');
+        expect(text).toContain('1');
+
+        await act(async () => {
+            await screen.pressByTestIdAsync(`session-program-show-output-${exitedErrorProgram.id}`);
+        });
+        expect(onShowOutput).toHaveBeenCalledTimes(1);
+        expect(onShowOutput).toHaveBeenCalledWith(exitedErrorProgram);
+
+        await act(async () => {
+            await screen.pressByTestIdAsync(`session-program-restart-${exitedErrorProgram.id}`);
+        });
+        expect(onRestart).toHaveBeenCalledTimes(1);
+        expect(onRestart).toHaveBeenCalledWith(exitedErrorProgram);
+    });
+
+    it('omits the PID segment whenever pid is undefined or <= 0 and never renders "PID 0"', async () => {
+        const noPidProgram: SessionRunningProgramItem = {
+            id: 'bg:sess-1:nopid',
+            name: 'api-server',
+            uptimeMs: 65_000,
+            status: 'running',
+            port: 3000,
+        };
+        const zeroPidProgram: SessionRunningProgramItem = {
+            id: 'bg:sess-1:zeropid',
+            name: 'worker',
+            pid: 0,
+            status: 'running',
+        };
+
+        const screen = await renderScreen(
+            <SessionRunningProgramsPill
+                programs={[noPidProgram, zeroPidProgram]}
+                open
+            />,
+        );
+
+        const text = screen.getTextContent();
+        expect(text).toContain('api-server');
+        expect(text).toContain('worker');
+        expect(text).not.toContain('PID 0');
+        expect(text).not.toContain('PID undefined');
+    });
+});

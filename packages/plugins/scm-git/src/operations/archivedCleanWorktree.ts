@@ -7,7 +7,9 @@ import { canonicalizeRepositoryPath, readRepositoryFileSystem } from '../reposit
 import { runScmCommand } from '../runtime.js';
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
 import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
+import { resolveGitDefaultRef } from '../statusSnapshot.js';
 import { withGitWorktreeMutation } from './worktreeMutationQueue.js';
+import { detectPatchIdMergedInBase } from './worktreePatchIdMerged.js';
 
 const unavailable: ScmArchivedCleanWorktreeResult = { status: 'unavailable' };
 const retained = (reason: Extract<ScmArchivedCleanWorktreeResult, { status: 'retained' }>['reason']): ScmArchivedCleanWorktreeResult =>
@@ -63,7 +65,32 @@ export async function gitWorktreeRemoveArchivedClean(input: Readonly<{
         if (status.stdout.length !== 0) return retained('changed_files');
         const published = await command(path, ['for-each-ref', '--format=%(refname)', '--contains', 'HEAD', 'refs/remotes']);
         if (!published.success || published.outputLimitExceeded) return unavailable;
-        if (!published.stdout.trim()) return retained('unpublished_commits');
+        if (!published.stdout.trim()) {
+          const remoteHeads = await command(path, ['for-each-ref', '--format=%(refname:short)%09%(symref:short)', 'refs/remotes/*/HEAD']);
+          const defaultRemoteRef = remoteHeads.success
+            ? resolveGitDefaultRef({ remoteHeadRefsOutput: remoteHeads.stdout, remotes: [], upstreamRef: null })
+            : null;
+          const candidateBaseRefs: string[] = [];
+          if (defaultRemoteRef) {
+            candidateBaseRefs.push(`refs/remotes/${defaultRemoteRef}`);
+          } else {
+            const originRefs = await command(path, ['for-each-ref', '--format=%(refname)', 'refs/remotes/origin']);
+            if (originRefs.success && !originRefs.outputLimitExceeded) {
+              for (const ref of originRefs.stdout.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean)) {
+                if (!ref.endsWith('/HEAD')) candidateBaseRefs.push(ref);
+              }
+            }
+          }
+          let mergedByPatchId = false;
+          for (const baseRef of candidateBaseRefs) {
+            const patchIdResult = await detectPatchIdMergedInBase({ cwd: path, baseRef, signal });
+            if (patchIdResult.mergedByPatchId) {
+              mergedByPatchId = true;
+              break;
+            }
+          }
+          if (!mergedByPatchId) return retained('unpublished_commits');
+        }
         return null;
       };
       const first = await clean();

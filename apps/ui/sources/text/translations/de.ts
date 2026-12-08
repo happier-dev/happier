@@ -12682,6 +12682,21 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             address: 'Adresse',
             addressOpensHere: 'Öffnet sich auf diesem Telefon über Lokale Dienste',
         },
+        runningPrograms: {
+            disconnectedLastSeen: ({ count, age }: { count: number; age: string }) =>
+                `${count} zuletzt gesehen vor ${age}`,
+            disconnectedOffline: ({ count }: { count: number }) => `${count} offline`,
+            emptyTitle: 'Keine Hintergrundprogramme aktiv',
+            emptyDescription:
+                'In dieser Session gestartete Hintergrundserver und -prozesse erscheinen hier und laufen über Züge hinweg weiter.',
+            exitedWithCode: ({ code }: { code: number }) => `beendet mit Code ${code}`,
+            openPreview: 'Vorschau öffnen',
+            showOutput: 'Ausgabe anzeigen',
+            footerHint: 'Diese laufen nach Ende des Zugs weiter.',
+            stopAll: 'Alle stoppen',
+            runningWithPortsA11y: ({ count, ports }: { count: number; ports: string }) =>
+                `${count} aktiv · ${ports}`,
+        },
         session: {
             thisSessionTitle: 'Diese Session',
             workspaceTitle: 'Workspace',

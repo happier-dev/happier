@@ -6,6 +6,12 @@ import { inspectGitCheckoutIdentity } from './checkoutIdentity.js';
 import { parseGitStatusPorcelainShortZ } from './statusParser.js';
 import { resolveGitDefaultRef } from './statusSnapshot.js';
 import { buildScmNonInteractiveEnv } from './providers/shared/nonInteractiveEnv.js';
+import { detectPatchIdMergedInBase, type GitWorktreeMergeStatus } from './operations/worktreePatchIdMerged.js';
+
+export type GitWorktreeEnrichmentEntry = ScmWorktreeEnrichmentEntry & {
+    mergedByPatchId?: boolean;
+    mergeStatus?: GitWorktreeMergeStatus;
+};
 
 export const DEFAULT_WORKTREE_STATUS_CONCURRENCY = 8;
 export const DEFAULT_WORKTREE_STATUS_PER_CALL_TIMEOUT_MS = 1500;
@@ -29,8 +35,8 @@ export async function enrichGitWorktreesWithStatus(input: EnrichGitWorktreesWith
     });
 }
 export type ReadWorktreeStatusEnrichmentForPathsInput = EnrichmentOptions & Readonly<{ worktreePaths: ReadonlyArray<string> }>;
-export async function readWorktreeStatusEnrichmentForPaths(input: ReadWorktreeStatusEnrichmentForPathsInput): Promise<ScmWorktreeEnrichmentEntry[]> {
-    const result: ScmWorktreeEnrichmentEntry[] = new Array(input.worktreePaths.length);
+export async function readWorktreeStatusEnrichmentForPaths(input: ReadWorktreeStatusEnrichmentForPathsInput): Promise<GitWorktreeEnrichmentEntry[]> {
+    const result: GitWorktreeEnrichmentEntry[] = new Array(input.worktreePaths.length);
     let next = 0;
     const timeoutMs = Math.max(1, Math.floor(input.perCallTimeoutMs ?? DEFAULT_WORKTREE_STATUS_PER_CALL_TIMEOUT_MS));
     const count = Math.min(input.worktreePaths.length, Math.max(1, Math.floor(input.concurrency ?? DEFAULT_WORKTREE_STATUS_CONCURRENCY)));
@@ -45,8 +51,8 @@ export async function readWorktreeStatusEnrichmentForPaths(input: ReadWorktreeSt
     }));
     return result;
 }
-async function readFacts(path: string, timeoutMs: number): Promise<ScmWorktreeEnrichmentEntry> {
-    const facts: ScmWorktreeEnrichmentEntry = { path };
+async function readFacts(path: string, timeoutMs: number): Promise<GitWorktreeEnrichmentEntry> {
+    const facts: GitWorktreeEnrichmentEntry = { path };
     const command = (args: string[]) => runScmCommand({ bin: 'git', cwd: path, args, timeoutMs, env: buildScmNonInteractiveEnv() });
     const [status, identity, submodules] = await Promise.all([
         command(['status', '--porcelain', '-z']), inspectGitCheckoutIdentity({ cwd: path }), command(['ls-files', '--stage', '-z']),
@@ -106,7 +112,22 @@ async function readFacts(path: string, timeoutMs: number): Promise<ScmWorktreeEn
     }
     if (defaultRef) {
         const merged = await command(['merge-base', '--is-ancestor', 'HEAD', defaultRef]);
-        if (!merged.timedOut && !merged.outputLimitExceeded && (merged.exitCode === 0 || merged.exitCode === 1)) facts.mergedIntoDefault = merged.exitCode === 0;
+        if (!merged.timedOut && !merged.outputLimitExceeded && (merged.exitCode === 0 || merged.exitCode === 1)) {
+            if (merged.exitCode === 0) {
+                facts.mergedIntoDefault = true;
+                facts.mergedByPatchId = false;
+                facts.mergeStatus = 'merged_ancestry';
+            } else {
+                const patchIdMerged = await detectPatchIdMergedInBase({
+                    cwd: path,
+                    baseRef: defaultRef,
+                    timeoutMs,
+                });
+                facts.mergedIntoDefault = patchIdMerged.mergedByPatchId;
+                facts.mergedByPatchId = patchIdMerged.mergedByPatchId;
+                facts.mergeStatus = patchIdMerged.mergeStatus;
+            }
+        }
     }
     return facts;
 }

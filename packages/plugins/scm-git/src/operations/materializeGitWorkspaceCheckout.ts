@@ -28,6 +28,7 @@ import {
     isGitWorktreeAlreadyExistsFailure,
     runGitWorktreeAdd as runCanonicalGitWorktreeAdd,
 } from './gitWorktreeAdd.js';
+import type { WorktreeIncludeCopySummary } from './worktreeInclude.js';
 
 type GitWorkspaceCheckoutCreationInput = Readonly<{
     repoRoot: string;
@@ -395,7 +396,7 @@ async function addGitWorktree(input: Readonly<{
     branchMode: 'new' | 'existing';
     force?: boolean;
     noCheckout?: boolean;
-}>): Promise<void> {
+}>): Promise<WorktreeIncludeCopySummary | undefined> {
     await readRepositoryFileSystem().mkdir(dirname(input.targetPath), { recursive: true });
 
     const result = await runCanonicalGitWorktreeAdd({
@@ -408,7 +409,7 @@ async function addGitWorktree(input: Readonly<{
         noCheckout: input.noCheckout,
     });
     if (result.success) {
-        return;
+        return result.worktreeInclude;
     }
 
     throw new Error(result.stderr || result.stdout || SCM_OPERATION_ERROR_CODES.COMMAND_FAILED);
@@ -620,6 +621,7 @@ export async function materializeGitWorkspaceCheckoutAtPath(input: Readonly<{
     targetPath: string;
     branchName: string;
     reused: boolean;
+    worktreeInclude?: WorktreeIncludeCopySummary;
 }>> {
     const branchName = resolveWorktreeBranchName(input.displayName);
     await assertGitWorkspaceCheckoutMutationPathsAuthorized({ ...input, branchName });
@@ -678,7 +680,7 @@ export async function materializeGitWorkspaceCheckoutAtPath(input: Readonly<{
         };
     }
 
-    await addGitWorktree({
+    const worktreeInclude = await addGitWorktree({
         repoRoot: input.repoRoot,
         targetPath: input.targetPath,
         branchName,
@@ -691,6 +693,7 @@ export async function materializeGitWorkspaceCheckoutAtPath(input: Readonly<{
         targetPath: await resolveGitMaterializedWorktreeTargetPath({ targetPath: input.targetPath }),
         branchName,
         reused: false,
+        ...(worktreeInclude ? { worktreeInclude } : {}),
     };
 }
 
@@ -826,6 +829,7 @@ export async function createGitWorkspaceCheckoutAtDefaultPath(
     targetPath: string;
     branchName: string;
     reused: boolean;
+    worktreeInclude?: WorktreeIncludeCopySummary;
 }>> {
     const branchName = resolveWorktreeBranchName(input.displayName);
 
@@ -849,6 +853,7 @@ export async function createGitWorkspaceCheckoutAtDefaultPath(
                 targetPath: materialized.targetPath,
                 branchName: materialized.branchName,
                 reused: materialized.reused,
+                ...(materialized.worktreeInclude ? { worktreeInclude: materialized.worktreeInclude } : {}),
             };
         } catch (error) {
             if (

@@ -1,9 +1,10 @@
-import { isAbsolute } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 
 import { runScmCommand, type ScmExecResult } from '../runtime.js';
 import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
 import { withGitWorktreeMutation } from './worktreeMutationQueue.js';
+import { copyWorktreeIncludeFiles, type WorktreeIncludeCopySummary } from './worktreeInclude.js';
 
 /**
  * The one place this package runs `git worktree add`.
@@ -50,6 +51,10 @@ export function buildGitWorktreeAddArgs(params: Readonly<{
     return args;
 }
 
+export type GitWorktreeAddResult = ScmExecResult & Readonly<{
+    worktreeInclude?: WorktreeIncludeCopySummary;
+}>;
+
 /**
  * Runs the add from the repository root, so a relative worktree path resolves
  * against the repository rather than the daemon's own working directory.
@@ -62,12 +67,12 @@ export async function runGitWorktreeAdd(input: Readonly<{
     baseRef?: string | null;
     force?: boolean;
     noCheckout?: boolean;
-}>): Promise<ScmExecResult> {
+}>): Promise<GitWorktreeAddResult> {
     const paths = readRepositoryFileSystem().commandPaths;
     const worktreePath = paths && isAbsolute(input.worktreePath)
         ? paths.toCommandPath(input.worktreePath)
         : input.worktreePath;
-    return await withGitWorktreeMutation(input.repoRoot, () => runScmCommand({
+    const result = await withGitWorktreeMutation(input.repoRoot, () => runScmCommand({
         bin: 'git',
         cwd: input.repoRoot,
         args: buildGitWorktreeAddArgs({
@@ -81,6 +86,17 @@ export async function runGitWorktreeAdd(input: Readonly<{
         timeoutMs: GIT_WORKTREE_ADD_TIMEOUT_MS,
         env: buildScmNonInteractiveEnv(),
     }));
+    if (!result.success || input.noCheckout) {
+        return result;
+    }
+    const resolvedWorktreePath = isAbsolute(input.worktreePath)
+        ? input.worktreePath
+        : resolve(input.repoRoot, input.worktreePath);
+    const worktreeInclude = await copyWorktreeIncludeFiles({
+        repoRoot: input.repoRoot,
+        worktreePath: resolvedWorktreePath,
+    });
+    return worktreeInclude ? { ...result, worktreeInclude } : result;
 }
 
 /**

@@ -13098,6 +13098,21 @@ localTailscale: {
       address: 'アドレス',
       addressOpensHere: 'ローカルサービス経由でこのスマートフォンで開きます',
     },
+    runningPrograms: {
+      disconnectedLastSeen: ({ count, age }: { count: number; age: string }) =>
+        `${count}件・最終確認 ${age}前`,
+      disconnectedOffline: ({ count }: { count: number }) => `${count}件・オフライン`,
+      emptyTitle: '実行中のバックグラウンドプログラムはありません',
+      emptyDescription:
+        'このセッションで起動されたバックグラウンドサーバーやプロセスがここに表示され、ターンをまたいで実行され続けます。',
+      exitedWithCode: ({ code }: { code: number }) => `終了コード ${code} で終了`,
+      openPreview: 'プレビューを開く',
+      showOutput: '出力を表示',
+      footerHint: 'これらはターン終了後も実行され続けます。',
+      stopAll: 'すべて停止',
+      runningWithPortsA11y: ({ count, ports }: { count: number; ports: string }) =>
+        `${count}件実行中 · ${ports}`,
+    },
     session: {
       thisSessionTitle: 'このセッション',
       workspaceTitle: 'ワークスペース',

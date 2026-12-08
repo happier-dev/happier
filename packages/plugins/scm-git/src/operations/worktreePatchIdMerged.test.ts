@@ -1,0 +1,306 @@
+import { execFileSync } from 'node:child_process';
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { createGitBackend } from '../backend.js';
+import {
+    runWithGitScmCommandRunner,
+    runWithRealGitScmRuntime,
+} from '../testkit/scmRuntime.test-support.js';
+import { readWorktreeStatusEnrichmentForPaths } from '../worktreeStatusEnricher.js';
+import { readGitRetentionFacts } from './worktreeRetentionFacts.js';
+import { detectPatchIdMergedInBase } from './worktreePatchIdMerged.js';
+
+const roots: string[] = [];
+const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+
+afterEach(async () => {
+    await Promise.all(roots.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+async function createRepoWithRemoteFixture() {
+    const root = await mkdtemp(join(tmpdir(), 'happier-patch-id-'));
+    roots.push(root);
+    const remote = join(root, 'remote.git');
+    const repo = join(root, 'repo');
+    await mkdir(repo);
+    git(root, 'init', '--bare', remote);
+    git(repo, 'init', '-b', 'main');
+    git(repo, 'config', 'user.name', 'Fixture');
+    git(repo, 'config', 'user.email', 'fixture@example.invalid');
+    await writeFile(join(repo, 'base.txt'), 'line-1\n');
+    await writeFile(join(repo, 'other.txt'), 'other-1\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-m', 'initial');
+    git(repo, 'remote', 'add', 'origin', `file://${remote}`);
+    git(repo, 'push', '-u', 'origin', 'main');
+    git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+    return { root, remote, repo };
+}
+
+describe('git patch-id squash/rebase-merged detection', () => {
+    it('detects a multi-commit squash-merged branch even after unrelated commits on base', async () => {
+        const { repo, root } = await createRepoWithRemoteFixture();
+        const worktree = join(root, 'wt-squash');
+        git(repo, 'worktree', 'add', '-b', 'feat-squash', worktree, 'main');
+
+        await writeFile(join(worktree, 'feature.txt'), 'part-1\n');
+        git(worktree, 'add', 'feature.txt');
+        git(worktree, 'commit', '-m', 'feat part 1');
+
+        await writeFile(join(worktree, 'feature.txt'), 'part-1\npart-2\n');
+        git(worktree, 'add', 'feature.txt');
+        git(worktree, 'commit', '-m', 'feat part 2');
+
+        // Advance main with an unrelated commit before squash-merging
+        await writeFile(join(repo, 'other.txt'), 'other-2\n');
+        git(repo, 'add', 'other.txt');
+        git(repo, 'commit', '-m', 'unrelated main commit');
+
+        git(repo, 'merge', '--squash', 'feat-squash');
+        git(repo, 'commit', '-m', 'feat: squash merged');
+        git(repo, 'push', 'origin', 'main');
+
+        const result = await runWithRealGitScmRuntime(() =>
+            detectPatchIdMergedInBase({ cwd: worktree, baseRef: 'origin/main' }),
+        );
+        expect(result).toEqual({
+            mergedByPatchId: true,
+            mergeStatus: 'merged_patch_id',
+        });
+
+        const [facts] = await runWithRealGitScmRuntime(() =>
+            readWorktreeStatusEnrichmentForPaths({ worktreePaths: [worktree] }),
+        );
+        expect(facts).toMatchObject({
+            mergedIntoDefault: true,
+            mergedByPatchId: true,
+            mergeStatus: 'merged_patch_id',
+        });
+    });
+
+    it('detects a rebase-merged multi-commit branch with rewritten SHAs', async () => {
+        const { repo, root } = await createRepoWithRemoteFixture();
+        const worktree = join(root, 'wt-rebase');
+        git(repo, 'worktree', 'add', '-b', 'feat-rebase', worktree, 'main');
+
+        await writeFile(join(worktree, 'a.txt'), 'alpha\n');
+        git(worktree, 'add', 'a.txt');
+        git(worktree, 'commit', '-m', 'add alpha');
+        const sha1 = git(worktree, 'rev-parse', 'HEAD');
+
+        await writeFile(join(worktree, 'b.txt'), 'beta\n');
+        git(worktree, 'add', 'b.txt');
+        git(worktree, 'commit', '-m', 'add beta');
+        const sha2 = git(worktree, 'rev-parse', 'HEAD');
+
+        // Advance main with an unrelated commit, then replay commits onto main (simulating rebase-merge)
+        await writeFile(join(repo, 'other.txt'), 'other-3\n');
+        git(repo, 'add', 'other.txt');
+        git(repo, 'commit', '-m', 'unrelated main commit');
+        git(repo, 'cherry-pick', sha1, sha2);
+        git(repo, 'push', 'origin', 'main');
+
+        const result = await runWithRealGitScmRuntime(() =>
+            detectPatchIdMergedInBase({ cwd: worktree, baseRef: 'origin/main' }),
+        );
+        expect(result).toEqual({
+            mergedByPatchId: true,
+            mergeStatus: 'merged_patch_id',
+        });
+
+        const [facts] = await runWithRealGitScmRuntime(() =>
+            readWorktreeStatusEnrichmentForPaths({ worktreePaths: [worktree] }),
+        );
+        expect(facts).toMatchObject({
+            mergedIntoDefault: true,
+            mergedByPatchId: true,
+            mergeStatus: 'merged_patch_id',
+        });
+    });
+
+    it('reports genuinely unmerged and partially landed branches as unmerged', async () => {
+        const { repo, root } = await createRepoWithRemoteFixture();
+        const worktree = join(root, 'wt-unmerged');
+        git(repo, 'worktree', 'add', '-b', 'feat-unmerged', worktree, 'main');
+
+        await writeFile(join(worktree, 'a.txt'), 'alpha\n');
+        git(worktree, 'add', 'a.txt');
+        git(worktree, 'commit', '-m', 'first commit');
+        const sha1 = git(worktree, 'rev-parse', 'HEAD');
+
+        await writeFile(join(worktree, 'b.txt'), 'unlanded\n');
+        git(worktree, 'add', 'b.txt');
+        git(worktree, 'commit', '-m', 'second commit not landed');
+
+        // Cherry-pick only the first commit onto main
+        git(repo, 'cherry-pick', sha1);
+        git(repo, 'push', 'origin', 'main');
+
+        const result = await runWithRealGitScmRuntime(() =>
+            detectPatchIdMergedInBase({ cwd: worktree, baseRef: 'origin/main' }),
+        );
+        expect(result).toEqual({
+            mergedByPatchId: false,
+            mergeStatus: 'unmerged',
+        });
+
+        const [facts] = await runWithRealGitScmRuntime(() =>
+            readWorktreeStatusEnrichmentForPaths({ worktreePaths: [worktree] }),
+        );
+        expect(facts).toMatchObject({
+            mergedIntoDefault: false,
+            mergedByPatchId: false,
+            mergeStatus: 'unmerged',
+        });
+    });
+
+    it('runs zero patch-id or cherry commands when standard ancestry already proves merged', async () => {
+        const { repo, root } = await createRepoWithRemoteFixture();
+        const worktree = join(root, 'wt-normal');
+        git(repo, 'worktree', 'add', '-b', 'feat-normal', worktree, 'main');
+
+        await writeFile(join(worktree, 'normal.txt'), 'merged normally\n');
+        git(worktree, 'add', 'normal.txt');
+        git(worktree, 'commit', '-m', 'normal commit');
+        git(repo, 'merge', '--ff-only', 'feat-normal');
+        git(repo, 'push', 'origin', 'main');
+
+        const invokedArgs: string[][] = [];
+        const [facts] = await runWithGitScmCommandRunner(async (input) => {
+            invokedArgs.push(input.args);
+            const stdout = execFileSync(input.command, input.args, {
+                cwd: input.cwd,
+                input: input.stdin,
+                encoding: 'utf8',
+                stdio: ['pipe', 'pipe', 'pipe'],
+            });
+            return { success: true, stdout, stderr: '', exitCode: 0 };
+        }, () => readWorktreeStatusEnrichmentForPaths({ worktreePaths: [worktree] }));
+
+        expect(facts).toMatchObject({
+            mergedIntoDefault: true,
+            mergedByPatchId: false,
+            mergeStatus: 'merged_ancestry',
+        });
+        expect(invokedArgs.some((args) => args.includes('patch-id') || args.includes('cherry'))).toBe(false);
+    });
+
+    it('allows archivedCleanWorktree to remove squash-merged and rebase-merged clean worktrees while protecting dirty or unmerged ones', async () => {
+        const removeArchivedClean = (input: Parameters<NonNullable<ReturnType<typeof createGitBackend>['worktreeRemoveArchivedClean']>>[0]) =>
+            createGitBackend().worktreeRemoveArchivedClean?.(input) ?? Promise.resolve({ status: 'unavailable' as const });
+
+        const { repo, root } = await createRepoWithRemoteFixture();
+        const wtSquash = join(root, 'wt-archive-squash');
+        const wtDirtySquash = join(root, 'wt-archive-dirty');
+        git(repo, 'worktree', 'add', '-b', 'session-squash', wtSquash, 'main');
+        git(repo, 'worktree', 'add', '-b', 'session-dirty', wtDirtySquash, 'main');
+
+        await writeFile(join(wtSquash, 'sq.txt'), 'squashed change\n');
+        git(wtSquash, 'add', 'sq.txt');
+        git(wtSquash, 'commit', '-m', 'squash commit');
+
+        await writeFile(join(wtDirtySquash, 'sq-dirty.txt'), 'squashed dirty\n');
+        git(wtDirtySquash, 'add', 'sq-dirty.txt');
+        git(wtDirtySquash, 'commit', '-m', 'dirty branch commit');
+        await writeFile(join(wtDirtySquash, 'untracked.txt'), 'do not lose me\n');
+
+        git(repo, 'merge', '--squash', 'session-squash');
+        git(repo, 'commit', '-m', 'squash session-squash');
+        git(repo, 'merge', '--squash', 'session-dirty');
+        git(repo, 'commit', '-m', 'squash session-dirty');
+        git(repo, 'push', 'origin', 'main');
+        git(repo, 'remote', 'set-url', 'origin', 'https://github.com/acme/repo.git');
+
+        const context = {
+            cwd: repo,
+            projectKey: repo,
+            detection: { isRepo: true, rootPath: repo, mode: '.git' as const },
+            beforeFilesystemMutation: async () => {},
+        };
+
+        const cleanResult = await runWithRealGitScmRuntime(() => removeArchivedClean({
+            context,
+            request: {
+                worktreePath: wtSquash,
+                expectedBranchName: 'session-squash',
+                expectedRemoteUrl: 'https://github.com/acme/repo.git',
+            },
+        }));
+        expect(cleanResult).toEqual({ status: 'removed' });
+        await expect(access(wtSquash)).rejects.toMatchObject({ code: 'ENOENT' });
+
+        const dirtyResult = await runWithRealGitScmRuntime(() => removeArchivedClean({
+            context,
+            request: {
+                worktreePath: wtDirtySquash,
+                expectedBranchName: 'session-dirty',
+                expectedRemoteUrl: 'https://github.com/acme/repo.git',
+            },
+        }));
+        expect(dirtyResult).toEqual({ status: 'retained', reason: 'changed_files' });
+        await expect(access(wtDirtySquash)).resolves.toBeUndefined();
+    });
+
+    it('omits squash-merged branches from readGitRetentionFacts unpushedBranches while keeping unmerged ones', async () => {
+        const { repo } = await createRepoWithRemoteFixture();
+        git(repo, 'checkout', '-b', 'branch-squashed', 'main');
+        await writeFile(join(repo, 'squashed.txt'), 'content\n');
+        git(repo, 'add', 'squashed.txt');
+        git(repo, 'commit', '-m', 'will be squashed');
+
+        git(repo, 'checkout', '-b', 'branch-unmerged', 'main');
+        await writeFile(join(repo, 'unmerged.txt'), 'still local\n');
+        git(repo, 'add', 'unmerged.txt');
+        git(repo, 'commit', '-m', 'not landed');
+
+        git(repo, 'checkout', 'main');
+        git(repo, 'merge', '--squash', 'branch-squashed');
+        git(repo, 'commit', '-m', 'squash branch-squashed');
+        git(repo, 'push', 'origin', 'main');
+
+        const retention = await runWithRealGitScmRuntime(() => readGitRetentionFacts(repo, repo));
+        expect(retention?.kind).toBe('main');
+        expect(retention?.losses?.unpushedBranches.map((b) => b.name)).toEqual(['branch-unmerged']);
+    });
+
+    it('bounds git log patch-id scan with --max-count=500', async () => {
+        const { repo, root } = await createRepoWithRemoteFixture();
+        const worktree = join(root, 'wt-bounded-log');
+        git(repo, 'worktree', 'add', '-b', 'feat-bounded-log', worktree, 'main');
+
+        await writeFile(join(worktree, 'bounded.txt'), 'bounded change 1\n');
+        git(worktree, 'add', 'bounded.txt');
+        git(worktree, 'commit', '-m', 'bounded commit 1');
+
+        await writeFile(join(worktree, 'bounded.txt'), 'bounded change 1\nbounded change 2\n');
+        git(worktree, 'add', 'bounded.txt');
+        git(worktree, 'commit', '-m', 'bounded commit 2');
+
+        git(repo, 'merge', '--squash', 'feat-bounded-log');
+        git(repo, 'commit', '-m', 'squash feat-bounded-log');
+        git(repo, 'push', 'origin', 'main');
+
+        const invokedArgs: string[][] = [];
+        const result = await runWithGitScmCommandRunner(async (input) => {
+            invokedArgs.push(input.args);
+            const stdout = execFileSync(input.command, input.args, {
+                cwd: input.cwd,
+                input: input.stdin,
+                encoding: 'utf8',
+                stdio: ['pipe', 'pipe', 'pipe'],
+            });
+            return { success: true, stdout, stderr: '', exitCode: 0 };
+        }, () => detectPatchIdMergedInBase({ cwd: worktree, baseRef: 'origin/main' }));
+
+        expect(result).toEqual({
+            mergedByPatchId: true,
+            mergeStatus: 'merged_patch_id',
+        });
+        const logArgs = invokedArgs.find((args) => args[0] === 'log');
+        expect(logArgs).toBeDefined();
+        expect(logArgs).toContain('--max-count=500');
+    });
+});

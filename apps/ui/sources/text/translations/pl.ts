@@ -12631,6 +12631,21 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       address: 'Adres',
       addressOpensHere: 'Otwiera się na tym telefonie przez Usługi lokalne',
     },
+    runningPrograms: {
+      disconnectedLastSeen: ({ count, age }: { count: number; age: string }) =>
+        `${count} ostatnio widziano ${age} temu`,
+      disconnectedOffline: ({ count }: { count: number }) => `${count} offline`,
+      emptyTitle: 'Brak uruchomionych programów w tle',
+      emptyDescription:
+        'Serwery i procesy w tle uruchomione w tej sesji pojawiają się tutaj i działają nadal między turami.',
+      exitedWithCode: ({ code }: { code: number }) => `zakończono z kodem ${code}`,
+      openPreview: 'Otwórz podgląd',
+      showOutput: 'Pokaż wyjście',
+      footerHint: 'Działają nadal po zakończeniu tury.',
+      stopAll: 'Zatrzymaj wszystkie',
+      runningWithPortsA11y: ({ count, ports }: { count: number; ports: string }) =>
+        `${count} uruchomionych · ${ports}`,
+    },
     session: {
       thisSessionTitle: 'Ta sesja',
       workspaceTitle: 'Obszar roboczy',

@@ -10463,6 +10463,21 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             address: '位址',
             addressOpensHere: '透過本機服務在此手機上開啟',
         },
+        runningPrograms: {
+            disconnectedLastSeen: ({ count, age }: { count: number; age: string }) =>
+                `${count} 個上次連線於 ${age} 前`,
+            disconnectedOffline: ({ count }: { count: number }) => `${count} 個離線`,
+            emptyTitle: '沒有正在執行的背景程式',
+            emptyDescription:
+                '在此工作階段中啟動的背景伺服器與程序會顯示於此，並在回合之間持續執行。',
+            exitedWithCode: ({ code }: { code: number }) => `已結束，結束代碼 ${code}`,
+            openPreview: '開啟預覽',
+            showOutput: '顯示輸出',
+            footerHint: '這些程式會在回合結束後繼續執行。',
+            stopAll: '全部停止',
+            runningWithPortsA11y: ({ count, ports }: { count: number; ports: string }) =>
+                `${count} 個執行中 · ${ports}`,
+        },
         session: {
             thisSessionTitle: '此工作階段',
             workspaceTitle: '工作區',

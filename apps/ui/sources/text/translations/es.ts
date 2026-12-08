@@ -12798,6 +12798,21 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       address: 'Dirección',
       addressOpensHere: 'Se abre en este teléfono mediante Servicios locales',
     },
+    runningPrograms: {
+      disconnectedLastSeen: ({ count, age }: { count: number; age: string }) =>
+        `${count} visto por última vez hace ${age}`,
+      disconnectedOffline: ({ count }: { count: number }) => `${count} sin conexión`,
+      emptyTitle: 'No hay programas en segundo plano en ejecución',
+      emptyDescription:
+        'Los servidores y procesos en segundo plano iniciados en esta sesión aparecen aquí y siguen ejecutándose entre turnos.',
+      exitedWithCode: ({ code }: { code: number }) => `finalizó con el código ${code}`,
+      openPreview: 'Abrir vista previa',
+      showOutput: 'Mostrar salida',
+      footerHint: 'Siguen ejecutándose cuando termina el turno.',
+      stopAll: 'Detener todo',
+      runningWithPortsA11y: ({ count, ports }: { count: number; ports: string }) =>
+        `${count} en ejecución · ${ports}`,
+    },
     session: {
       thisSessionTitle: 'Esta sesión',
       workspaceTitle: 'Espacio de trabajo',

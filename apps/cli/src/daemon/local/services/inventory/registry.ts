@@ -2,6 +2,14 @@ import { processGenerationProvesReuse } from '@happier-dev/cli-common/processIns
 import { isDeepStrictEqual } from 'node:util';
 
 import {
+    terminateProcessTree,
+    type ProcessTreeTerminationInput,
+    type ProcessTreeTerminationOutcome,
+    type ProcessTreeTerminationResult,
+} from '@/processes/terminate/terminateProcessTree';
+
+import { buildLocalServiceEndpointUrl } from './endpoint';
+import {
     createLocalServiceInventoryEntryRemovedEvent,
     createLocalServiceInventoryEntryUpsertedEvent,
     createLocalServiceInventorySnapshotEvent,
@@ -13,10 +21,12 @@ import {
     type LocalServiceInventoryLabelPatchResult,
     type LocalServiceInventoryLabelSource,
 } from './labels';
+import type { LocalServiceProcessFact } from './provenance';
 import type {
     NormalizedLocalServiceInventoryEntry,
     NormalizedLocalServiceInventorySnapshot,
 } from './scanner';
+import type { TerminalProcessRegistry, TerminalSessionRecord } from './terminalRegistry';
 
 export type LocalServiceInventorySubscriber = (event: LocalServiceInventoryRegistryEvent) => void;
 
@@ -42,6 +52,84 @@ export type LocalServiceInventoryRegistry = Readonly<{
         updatedAt: number;
     }>): LocalServiceInventoryLabelPatchResult;
     subscribe(subscriber: LocalServiceInventorySubscriber): () => void;
+    /** Project Session-attributed background programs & correlated listening localhost ports. */
+    projectSessionBackgroundPrograms(
+        input: Omit<ProjectSessionBackgroundProgramsInput, 'snapshot'>,
+    ): readonly SessionBackgroundProgramV1[];
+}>;
+
+export type SessionBackgroundProgramPortV1 = Readonly<{
+    port: number;
+    address: string;
+    addressLabel: string;
+    protocol: 'tcp';
+    inventoryId: string;
+    previewUrl?: string;
+}>;
+
+export type SessionBackgroundProgramV1 = Readonly<{
+    id: string;
+    sessionId: string;
+    terminalId: string;
+    workspacePath: string;
+    pid: number;
+    ppid?: number;
+    command: string;
+    label: string;
+    startedAt?: number;
+    uptimeMs?: number;
+    status: 'running';
+    ports: readonly SessionBackgroundProgramPortV1[];
+    previewUrl?: string;
+}>;
+
+export type ProjectSessionBackgroundProgramsInput = Readonly<{
+    sessionId: string;
+    terminalRegistry: TerminalProcessRegistry;
+    snapshot: NormalizedLocalServiceInventorySnapshot;
+    processes: ReadonlyMap<number, LocalServiceProcessFact>;
+    now?: number;
+}>;
+
+export type InspectSessionBackgroundProgramsInput = Readonly<{
+    sessionId: string;
+    terminalRegistry: TerminalProcessRegistry;
+    inventoryRegistry: Pick<LocalServiceInventoryRegistry, 'projectSessionBackgroundPrograms'>;
+    readProcesses: () => Promise<ReadonlyMap<number, LocalServiceProcessFact>> | ReadonlyMap<number, LocalServiceProcessFact>;
+    now?: number;
+}>;
+
+export type StopSessionBackgroundProgramInput = Readonly<{
+    sessionId: string;
+    pid: number;
+    terminalRegistry: TerminalProcessRegistry;
+    processes: ReadonlyMap<number, LocalServiceProcessFact>;
+    force?: boolean;
+    graceMs?: number;
+    terminateTree?: (input: ProcessTreeTerminationInput) => Promise<ProcessTreeTerminationResult>;
+}>;
+
+export type StopSessionBackgroundProgramResult =
+    | Readonly<{
+        ok: true;
+        pid: number;
+        status: ProcessTreeTerminationResult['status'];
+        outcomes: readonly ProcessTreeTerminationOutcome[];
+    }>
+    | Readonly<{
+        ok: false;
+        reasonCode: 'unsafe_pid' | 'outside_session_custody' | 'terminate_failed' | 'process_tree_unresolved';
+        outcomes?: readonly ProcessTreeTerminationOutcome[];
+    }>;
+
+export type StopAllSessionBackgroundProgramsInput = Readonly<{
+    sessionId: string;
+    terminalRegistry: TerminalProcessRegistry;
+    inventoryRegistry: Pick<LocalServiceInventoryRegistry, 'projectSessionBackgroundPrograms'>;
+    processes: ReadonlyMap<number, LocalServiceProcessFact>;
+    force?: boolean;
+    graceMs?: number;
+    terminateTree?: (input: ProcessTreeTerminationInput) => Promise<ProcessTreeTerminationResult>;
 }>;
 
 /**
@@ -294,5 +382,224 @@ export function createLocalServiceInventoryRegistry(
                 subscribers.delete(subscriber);
             };
         },
+        projectSessionBackgroundPrograms(input) {
+            return projectSessionBackgroundPrograms({ ...input, snapshot });
+        },
     };
+}
+
+function compactProgramLabel(command: string): string {
+    const trimmed = command.trim();
+    if (!trimmed) return 'Background process';
+    const parts = trimmed.split(/\s+/u);
+    const head = parts[0]?.split(/[\\/]/u).at(-1) ?? trimmed;
+    if (parts.length === 1) return head;
+    const second = parts[1]?.split(/[\\/]/u).at(-1);
+    return second ? `${head} ${second}` : head;
+}
+
+function resolveOwningTerminalForPid(
+    pid: number,
+    rootByPid: ReadonlyMap<number, TerminalSessionRecord>,
+    processes: ReadonlyMap<number, LocalServiceProcessFact>,
+): { record: TerminalSessionRecord; isRoot: boolean } | null {
+    const direct = rootByPid.get(pid);
+    if (direct) return { record: direct, isRoot: true };
+    const visited = new Set<number>([pid]);
+    let parent = processes.get(pid)?.ppid;
+    while (typeof parent === 'number' && Number.isInteger(parent) && parent > 1 && !visited.has(parent)) {
+        const owner = rootByPid.get(parent);
+        if (owner) return { record: owner, isRoot: false };
+        visited.add(parent);
+        const nextParent = processes.get(parent)?.ppid;
+        parent = typeof nextParent === 'number' && nextParent > 1 ? nextParent : undefined;
+    }
+    return null;
+}
+
+/**
+ * Project non-listening background child processes left running by a Session PTY alongside
+ * correlated listening localhost TCP ports from the existing local-services inventory snapshot.
+ */
+export function projectSessionBackgroundPrograms(
+    input: ProjectSessionBackgroundProgramsInput,
+): readonly SessionBackgroundProgramV1[] {
+    if (!input.terminalRegistry.hasActiveSessionTerminals(input.sessionId)) {
+        return [];
+    }
+    const terminals = input.terminalRegistry.listSessionTerminals(input.sessionId);
+    if (terminals.length === 0) return [];
+
+    const rootByPid = new Map<number, TerminalSessionRecord>();
+    for (const record of terminals) {
+        for (const rootPid of record.pids) {
+            rootByPid.set(rootPid, record);
+        }
+    }
+
+    const listenersByPid = new Map<number, NormalizedLocalServiceInventoryEntry[]>();
+    for (const entry of input.snapshot.entries) {
+        if (entry.state !== 'listening') continue;
+        const pid = entry.provenance?.process?.pid;
+        if (typeof pid !== 'number') continue;
+        const list = listenersByPid.get(pid) ?? [];
+        list.push(entry);
+        listenersByPid.set(pid, list);
+    }
+
+    const matched: Array<{ proc: LocalServiceProcessFact; record: TerminalSessionRecord; isRoot: boolean }> = [];
+    const rootPidsWithDescendants = new Set<number>();
+
+    for (const proc of input.processes.values()) {
+        if (!Number.isInteger(proc.pid) || proc.pid <= 1) continue;
+        const owner = resolveOwningTerminalForPid(proc.pid, rootByPid, input.processes);
+        if (!owner) continue;
+        matched.push({ proc, record: owner.record, isRoot: owner.isRoot });
+        if (!owner.isRoot) {
+            for (const rootPid of owner.record.pids) {
+                rootPidsWithDescendants.add(rootPid);
+            }
+        }
+    }
+
+    const now = typeof input.now === 'number' && Number.isFinite(input.now) ? Math.max(0, Math.trunc(input.now)) : Date.now();
+    const programs: SessionBackgroundProgramV1[] = [];
+
+    for (const { proc, record, isRoot } of matched) {
+        const listenerEntries = listenersByPid.get(proc.pid) ?? [];
+        // Skip wrapper PTY shells when they have live descendant programs and do not directly own a listener.
+        if (isRoot && rootPidsWithDescendants.has(proc.pid) && listenerEntries.length === 0) {
+            continue;
+        }
+        const ports: SessionBackgroundProgramPortV1[] = listenerEntries
+            .slice()
+            .sort((a, b) => a.port - b.port || a.id.localeCompare(b.id))
+            .map((entry) => {
+                const previewUrl = entry.endpoint ? buildLocalServiceEndpointUrl(entry.endpoint) ?? undefined : undefined;
+                return {
+                    port: entry.port,
+                    address: entry.address.host,
+                    addressLabel: entry.presentation?.addressLabel ?? `localhost:${entry.port}`,
+                    protocol: entry.protocol,
+                    inventoryId: entry.id,
+                    ...(previewUrl ? { previewUrl } : {}),
+                };
+            });
+        const primaryPreviewUrl = ports.find((p) => p.previewUrl)?.previewUrl;
+        const primaryEntry = listenerEntries[0];
+        const label = primaryEntry?.presentation?.displayName
+            ?? primaryEntry?.classification?.displayName
+            ?? compactProgramLabel(proc.command);
+        const startedAt = typeof proc.processStartTimeMs === 'number' && Number.isFinite(proc.processStartTimeMs)
+            ? Math.max(0, Math.trunc(proc.processStartTimeMs))
+            : undefined;
+        const uptimeMs = startedAt !== undefined ? Math.max(0, now - startedAt) : undefined;
+
+        programs.push({
+            id: `bg:${record.sessionId}:${record.terminalId}:${proc.pid}`,
+            sessionId: record.sessionId,
+            terminalId: record.terminalId,
+            workspacePath: record.workspacePath,
+            pid: proc.pid,
+            ...(typeof proc.ppid === 'number' ? { ppid: proc.ppid } : {}),
+            command: proc.command,
+            label,
+            ...(startedAt !== undefined ? { startedAt } : {}),
+            ...(uptimeMs !== undefined ? { uptimeMs } : {}),
+            status: 'running',
+            ports,
+            ...(primaryPreviewUrl ? { previewUrl: primaryPreviewUrl } : {}),
+        });
+    }
+
+    return programs.sort((a, b) => {
+        const aPort = a.ports[0]?.port ?? Number.MAX_SAFE_INTEGER;
+        const bPort = b.ports[0]?.port ?? Number.MAX_SAFE_INTEGER;
+        return aPort - bPort || a.pid - b.pid;
+    });
+}
+
+/**
+ * Zero-idle-cost on-demand inspector: skips reading the host process table entirely when the
+ * Session has no active PTYs registered in TerminalProcessRegistry.
+ */
+export async function inspectSessionBackgroundPrograms(
+    input: InspectSessionBackgroundProgramsInput,
+): Promise<readonly SessionBackgroundProgramV1[]> {
+    if (!input.terminalRegistry.hasActiveSessionTerminals(input.sessionId)) {
+        return [];
+    }
+    const processes = await input.readProcesses();
+    return input.inventoryRegistry.projectSessionBackgroundPrograms({
+        sessionId: input.sessionId,
+        terminalRegistry: input.terminalRegistry,
+        processes,
+        ...(input.now !== undefined ? { now: input.now } : {}),
+    });
+}
+
+/**
+ * Custody-scoped stop for a single Session background program using the canonical
+ * `terminateProcessTree` owner. Refuses arbitrary PIDs outside the Session's PTY tree.
+ */
+export async function stopSessionBackgroundProgram(
+    input: StopSessionBackgroundProgramInput,
+): Promise<StopSessionBackgroundProgramResult> {
+    if (!Number.isInteger(input.pid) || input.pid <= 1 || input.pid === process.pid) {
+        return { ok: false, reasonCode: 'unsafe_pid' };
+    }
+    if (!input.terminalRegistry.isPidInSessionCustody({
+        sessionId: input.sessionId,
+        pid: input.pid,
+        processes: input.processes,
+    })) {
+        return { ok: false, reasonCode: 'outside_session_custody' };
+    }
+    const proc = input.processes.get(input.pid);
+    const startTimeMs = typeof proc?.processStartTimeMs === 'number' && Number.isFinite(proc.processStartTimeMs)
+        ? Math.max(0, Math.trunc(proc.processStartTimeMs))
+        : undefined;
+    const terminate = input.terminateTree ?? terminateProcessTree;
+    try {
+        const result = await terminate({
+            targets: [{ pid: input.pid, ...(startTimeMs !== undefined ? { start: { startTimeMs } } : {}) }],
+            tree: true,
+            policy: input.force ? 'kill' : 'stop',
+            rootKind: 'process',
+            ...(input.graceMs !== undefined ? { graceMs: input.graceMs } : {}),
+        });
+        if (result.status === 'unavailable') {
+            return { ok: false, reasonCode: 'process_tree_unresolved', outcomes: result.outcomes };
+        }
+        const failed = result.outcomes.some((o) => o.outcome === 'refused' || o.outcome === 'survived');
+        if (failed) {
+            return { ok: false, reasonCode: 'terminate_failed', outcomes: result.outcomes };
+        }
+        return { ok: true, pid: input.pid, status: result.status, outcomes: result.outcomes };
+    } catch {
+        return { ok: false, reasonCode: 'terminate_failed' };
+    }
+}
+
+export async function stopAllSessionBackgroundPrograms(
+    input: StopAllSessionBackgroundProgramsInput,
+): Promise<readonly StopSessionBackgroundProgramResult[]> {
+    const programs = input.inventoryRegistry.projectSessionBackgroundPrograms({
+        sessionId: input.sessionId,
+        terminalRegistry: input.terminalRegistry,
+        processes: input.processes,
+    });
+    const results: StopSessionBackgroundProgramResult[] = [];
+    for (const program of programs) {
+        results.push(await stopSessionBackgroundProgram({
+            sessionId: input.sessionId,
+            pid: program.pid,
+            terminalRegistry: input.terminalRegistry,
+            processes: input.processes,
+            force: input.force,
+            graceMs: input.graceMs,
+            terminateTree: input.terminateTree,
+        }));
+    }
+    return results;
 }

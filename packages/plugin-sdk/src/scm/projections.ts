@@ -512,6 +512,7 @@ export type ScmStatusSnapshotRequest = {
 export type ScmWorktreesEnrichmentRequest = Pick<ScmStatusSnapshotRequest, 'cwd' | 'backendPreference' | 'outcomeVersion'> & { worktreePaths: string[] };
 export type ScmWorktreeEnrichmentEntry = { path: string; changeCount?: number; lastActivityAt?: number;
     ahead?: number; upstream?: string | null; upstreamGone?: boolean; mergedIntoDefault?: boolean;
+    mergedByPatchId?: boolean; mergeStatus?: 'merged_ancestry' | 'merged_patch_id' | 'unmerged';
     isLocked?: boolean; lockReason?: string; headOid?: string; hasSubmodules?: boolean;
     retention?: { kind: 'main' | 'orphan'; commonDirPath: string; fingerprint: string;
         losses?: { unpushedBranches: { name: string; ahead: number }[]; stashes: { name: string; oid: string }[];
@@ -869,6 +870,14 @@ export type ScmWorktreeCreateResponse = {
     branchName: string;
     sourceRootPath?: string;
     repositoryRootPath?: string;
+    worktreeInclude?: {
+        copiedPaths: string[];
+        skippedPaths: string[];
+        refusedPaths: {
+            path: string;
+            reason: 'path_traversal' | 'outside_repo_root' | 'symlink' | 'invalid_path' | 'not_regular_file';
+        }[];
+    };
     error?: string;
     errorCode?: ScmOperationErrorCode;
 } | {

@@ -772,7 +772,7 @@ describe('scm protocol contracts', () => {
     });
 
     describe('ScmWorktreesEnrichmentResponseSchema', () => {
-        it('parses per-worktree enrichment entries', () => {
+        it('parses per-worktree enrichment entries when optional patch-id fields are omitted', () => {
             const parsed = ScmWorktreesEnrichmentResponseSchema.parse({
                 success: true,
                 worktrees: [
@@ -786,6 +786,58 @@ describe('scm protocol contracts', () => {
 
             expect(parsed.worktrees?.[0]?.changeCount).toBe(3);
             expect(parsed.worktrees?.[0]?.lastActivityAt).toBe(1710000000000);
+            expect(parsed.worktrees?.[0]?.mergedByPatchId).toBeUndefined();
+            expect(parsed.worktrees?.[0]?.mergeStatus).toBeUndefined();
+        });
+
+        it('preserves mergedByPatchId and mergeStatus on enrichment entries and rejects invalid mergeStatus', () => {
+            const parsed = ScmWorktreesEnrichmentResponseSchema.parse({
+                success: true,
+                worktrees: [
+                    {
+                        path: '/repo/.dev/worktree/squash-merged',
+                        mergedIntoDefault: true,
+                        mergedByPatchId: true,
+                        mergeStatus: 'merged_patch_id',
+                    },
+                    {
+                        path: '/repo/.dev/worktree/ancestry-merged',
+                        mergedIntoDefault: true,
+                        mergedByPatchId: false,
+                        mergeStatus: 'merged_ancestry',
+                    },
+                    {
+                        path: '/repo/.dev/worktree/active',
+                        mergedIntoDefault: false,
+                        mergedByPatchId: false,
+                        mergeStatus: 'unmerged',
+                    },
+                ],
+            });
+
+            expect(parsed.worktrees?.[0]).toMatchObject({
+                mergedIntoDefault: true,
+                mergedByPatchId: true,
+                mergeStatus: 'merged_patch_id',
+            });
+            expect(parsed.worktrees?.[1]).toMatchObject({
+                mergedByPatchId: false,
+                mergeStatus: 'merged_ancestry',
+            });
+            expect(parsed.worktrees?.[2]).toMatchObject({
+                mergedByPatchId: false,
+                mergeStatus: 'unmerged',
+            });
+
+            expect(ScmWorktreesEnrichmentResponseSchema.safeParse({
+                success: true,
+                worktrees: [
+                    {
+                        path: '/repo/.dev/worktree/invalid',
+                        mergeStatus: 'not_a_merge_status',
+                    },
+                ],
+            }).success).toBe(false);
         });
     });
 });

@@ -20,6 +20,7 @@ import { useFeatureDecision } from "@/hooks/server/useFeatureDecision";
 import { getRightSidebarBuiltinTab } from "@/components/appShell/rightSidebar/rightSidebarTabRegistry";
 import { PaneHeaderScrollScope } from "@/components/appShell/panes/paneHeaderScroll";
 import { SessionHeaderSandboxChip } from '@/components/sessions/shell/view/SessionHeaderSandboxChip';
+import { SessionHeaderRunningProgramsPill } from '@/components/sessions/localServices/SessionHeaderRunningProgramsPill';
 import { SessionLineageBreadcrumb } from "@/components/sessions/work/SessionLineageBreadcrumb";
 import { PhoneOpenTabsRail } from "@/components/appShell/workspace/PhoneOpenTabsRail";
 import { SessionAllTabsOpenerBridge } from "@/components/sessions/shell/useSessionAllTabsOpener";
@@ -1788,10 +1789,21 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     const headerRightElement = React.useMemo(() => (
         <>
             {DEMO_SESSION_HEADER_PILL}
+            <SessionHeaderRunningProgramsPill
+                sessionId={sessionId}
+                serverId={currentSessionRouteServerId || null}
+                machineId={headerMachineTarget?.machineId ?? null}
+            />
             {headerProps.rightElement}
             <PaneMainHideButton color={theme.colors.chrome.header.foreground} />
         </>
-    ), [theme.colors.chrome.header.foreground, headerProps.rightElement]);
+    ), [
+        theme.colors.chrome.header.foreground,
+        headerProps.rightElement,
+        sessionId,
+        currentSessionRouteServerId,
+        headerMachineTarget?.machineId,
+    ]);
 
     // Header - always shown on desktop/Mac, hidden in landscape mode only on actual phones.
     // Phone: pulling the title down opens All tabs; the opener lives in a leaf so this screen never

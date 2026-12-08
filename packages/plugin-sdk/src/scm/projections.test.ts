@@ -716,6 +716,8 @@ describe('SCM package-local projections', () => {
             .toEqualTypeOf<WithoutRequesterGitIdentity<protocolScm.ScmConflictMarkResolvedRequest>>();
         expectTypeOf<scmProjection.ScmWorktreeCreateResponse>()
             .toEqualTypeOf<protocolScm.ScmWorktreeCreateResponse>();
+        expectTypeOf<scmProjection.ScmWorktreeEnrichmentEntry>()
+            .toEqualTypeOf<protocolScm.ScmWorktreeEnrichmentEntry>();
         expectTypeOf<scmProjection.ScmCommitCreateRequest>()
             .toEqualTypeOf<WithoutRequesterGitIdentity<protocolScm.ScmCommitCreateRequest>>();
         expectTypeOf<scmProjection.ScmCommitResolveOutcomeRequest>()

@@ -25,6 +25,11 @@ import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
 import { withGitWorktreeMutation } from './worktreeMutationQueue.js';
 import { readGitRetentionKind } from './worktreeRetentionFacts.js';
 import { readCurrentBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
+import type { WorktreeIncludeCopySummary } from './worktreeInclude.js';
+
+export type GitWorktreeCreateResponse = ScmWorktreeCreateResponse & Readonly<{
+    worktreeInclude?: WorktreeIncludeCopySummary;
+}>;
 
 function normalizeBaseRef(value: string | null | undefined): string | null {
     const trimmed = String(value ?? '').trim();
@@ -96,7 +101,7 @@ function validateWorktreePath(value: string): { ok: true; value: string } | { ok
 export async function gitWorktreeCreate(input: {
     context: ScmBackendContext;
     request: ScmWorktreeCreateRequest;
-}): Promise<ScmWorktreeCreateResponse> {
+}): Promise<GitWorktreeCreateResponse> {
     const explicitDisplayName = String(input.request.displayName ?? '');
     if (explicitDisplayName.trim() && hasForbiddenGitRefName(explicitDisplayName)) {
         return {
@@ -151,6 +156,7 @@ export async function gitWorktreeCreate(input: {
             branchName: materialized.branchName,
             sourceRootPath: resolvedPaths.sourceRootPath,
             repositoryRootPath: resolvedPaths.repositoryRootPath,
+            ...(materialized.worktreeInclude ? { worktreeInclude: materialized.worktreeInclude } : {}),
         };
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);

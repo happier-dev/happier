@@ -12636,6 +12636,21 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       address: 'Adresse',
       addressOpensHere: 'S’ouvre sur ce téléphone via Services locaux',
     },
+    runningPrograms: {
+      disconnectedLastSeen: ({ count, age }: { count: number; age: string }) =>
+        `${count} vu pour la dernière fois il y a ${age}`,
+      disconnectedOffline: ({ count }: { count: number }) => `${count} hors ligne`,
+      emptyTitle: 'Aucun programme en arrière-plan actif',
+      emptyDescription:
+        'Les serveurs et processus en arrière-plan lancés dans cette session apparaissent ici et restent actifs entre les tours.',
+      exitedWithCode: ({ code }: { code: number }) => `terminé avec le code ${code}`,
+      openPreview: 'Ouvrir l’aperçu',
+      showOutput: 'Afficher la sortie',
+      footerHint: 'Ils continuent de tourner après la fin du tour.',
+      stopAll: 'Tout arrêter',
+      runningWithPortsA11y: ({ count, ports }: { count: number; ports: string }) =>
+        `${count} actifs · ${ports}`,
+    },
     session: {
       thisSessionTitle: 'Cette session',
       workspaceTitle: 'Espace de travail',

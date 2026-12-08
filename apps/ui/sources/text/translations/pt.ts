@@ -12915,6 +12915,21 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       address: 'Endereço',
       addressOpensHere: 'Abre neste telefone por meio de Serviços locais',
     },
+    runningPrograms: {
+      disconnectedLastSeen: ({ count, age }: { count: number; age: string }) =>
+        `${count} visto pela última vez há ${age}`,
+      disconnectedOffline: ({ count }: { count: number }) => `${count} offline`,
+      emptyTitle: 'Nenhum programa em segundo plano em execução',
+      emptyDescription:
+        'Servidores e processos em segundo plano iniciados nesta sessão aparecem aqui e continuam em execução entre turnos.',
+      exitedWithCode: ({ code }: { code: number }) => `terminou com o código ${code}`,
+      openPreview: 'Abrir pré-visualização',
+      showOutput: 'Mostrar saída',
+      footerHint: 'Estes continuam em execução após o fim do turno.',
+      stopAll: 'Parar tudo',
+      runningWithPortsA11y: ({ count, ports }: { count: number; ports: string }) =>
+        `${count} em execução · ${ports}`,
+    },
     session: {
       thisSessionTitle: 'Esta sessão',
       workspaceTitle: 'Espaço de trabalho',

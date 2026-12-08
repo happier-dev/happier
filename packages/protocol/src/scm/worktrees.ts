@@ -26,6 +26,28 @@ export const ScmWorktreeCreateRequestSchema = lazyZodSchema(() => z.extend(ScmRe
 }));
 export type ScmWorktreeCreateRequest = z.infer<typeof ScmWorktreeCreateRequestSchema>;
 
+export const ScmWorktreeIncludeRefusalReasonSchema = lazyZodSchema(() => z.enum([
+  'path_traversal',
+  'outside_repo_root',
+  'symlink',
+  'invalid_path',
+  'not_regular_file',
+]));
+export type ScmWorktreeIncludeRefusalReason = z.infer<typeof ScmWorktreeIncludeRefusalReasonSchema>;
+
+export const ScmWorktreeIncludeRefusedEntrySchema = lazyZodSchema(() => z.object({
+  path: z.string(),
+  reason: ScmWorktreeIncludeRefusalReasonSchema,
+}));
+export type ScmWorktreeIncludeRefusedEntry = z.infer<typeof ScmWorktreeIncludeRefusedEntrySchema>;
+
+export const ScmWorktreeIncludeSummarySchema = lazyZodSchema(() => z.object({
+  copiedPaths: z.array(z.string()),
+  skippedPaths: z.array(z.string()),
+  refusedPaths: z.array(ScmWorktreeIncludeRefusedEntrySchema),
+}));
+export type ScmWorktreeIncludeSummary = z.infer<typeof ScmWorktreeIncludeSummarySchema>;
+
 export const ScmWorktreeCreateResponseSchema = lazyZodSchema(() => z.discriminatedUnion('success', [z.object({
   success: z.literal(true),
   reused: z.boolean(),
@@ -34,6 +56,7 @@ export const ScmWorktreeCreateResponseSchema = lazyZodSchema(() => z.discriminat
   branchName: z.string(),
   sourceRootPath: z.optional(z.string()),
   repositoryRootPath: z.optional(z.string()),
+  worktreeInclude: z.optional(ScmWorktreeIncludeSummarySchema),
   error: z.optional(z.string()),
   errorCode: z.optional(ScmOperationErrorCodeSchema),
 }), z.object({

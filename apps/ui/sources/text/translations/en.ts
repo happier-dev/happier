@@ -14008,6 +14008,21 @@ const enLocalServices = {
     address: 'Address',
     addressOpensHere: 'Opens on this phone through Local services',
   },
+  runningPrograms: {
+    disconnectedLastSeen: ({ count, age }: { count: number; age: string }) =>
+      `${count} last seen ${age} ago`,
+    disconnectedOffline: ({ count }: { count: number }) => `${count} offline`,
+    emptyTitle: 'No background programs running',
+    emptyDescription:
+      'Background servers and processes started in this session appear here and stay running across turns.',
+    exitedWithCode: ({ code }: { code: number }) => `exited with code ${code}`,
+    openPreview: 'Open preview',
+    showOutput: 'Show output',
+    footerHint: 'These keep running after the turn ends.',
+    stopAll: 'Stop all',
+    runningWithPortsA11y: ({ count, ports }: { count: number; ports: string }) =>
+      `${count} running · ${ports}`,
+  },
   session: {
     thisSessionTitle: 'This session',
     workspaceTitle: 'Workspace',

@@ -221,6 +221,13 @@ export const ScmWorktreesEnrichmentRequestSchema = lazyZodSchema(() => z.extend(
 }));
 export type ScmWorktreesEnrichmentRequest = z.infer<typeof ScmWorktreesEnrichmentRequestSchema>;
 
+export const ScmWorktreeMergeStatusSchema = lazyZodSchema(() => z.enum([
+  'merged_ancestry',
+  'merged_patch_id',
+  'unmerged',
+]));
+export type ScmWorktreeMergeStatus = z.infer<typeof ScmWorktreeMergeStatusSchema>;
+
 export const ScmWorktreeEnrichmentEntrySchema = lazyZodSchema(() => z.object({
   path: z.string(),
   changeCount: z.optional(z.number().check(z.int(), z.nonnegative())),
@@ -229,6 +236,8 @@ export const ScmWorktreeEnrichmentEntrySchema = lazyZodSchema(() => z.object({
   upstream: z.optional(z.nullable(z.string())),
   upstreamGone: z.optional(z.boolean()),
   mergedIntoDefault: z.optional(z.boolean()),
+  mergedByPatchId: z.optional(z.boolean()),
+  mergeStatus: z.optional(ScmWorktreeMergeStatusSchema),
   isLocked: z.optional(z.boolean()),
   lockReason: z.optional(z.string()),
   headOid: z.optional(z.string()),

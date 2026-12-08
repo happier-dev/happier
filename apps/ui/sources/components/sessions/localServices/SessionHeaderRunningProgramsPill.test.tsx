@@ -1,0 +1,256 @@
+import * as React from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+
+const hasRunningMock = vi.fn<() => boolean | null>(() => false);
+const useLiveFeedsMock = vi.fn(() => ({
+    inventoryState: {
+        summary: null,
+        machineId: 'machine-1',
+        generatedAt: 1,
+        refreshState: 'idle',
+        rowIds: ['row-1'],
+        rowsById: new Map(),
+        diagnostics: [],
+    },
+    launcherState: null,
+    refresh: vi.fn(),
+    applyLauncherSnapshot: vi.fn(),
+}));
+const buildRowsMock = vi.fn(() => []);
+const onStopManagedServiceMock = vi.fn();
+const onTerminateDetectedServiceMock = vi.fn();
+const onRestartManagedServiceMock = vi.fn();
+const onStartLauncherTargetMock = vi.fn();
+let mockReviewElement: React.ReactElement | null = null;
+
+vi.mock('react-native', async () =>
+    (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
+);
+vi.mock('react-native-unistyles', async () =>
+    (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
+);
+vi.mock('@/components/ui/popover', async (importOriginal) =>
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal, {
+        maxHeight: 480,
+        maxWidth: 360,
+        placement: 'bottom',
+    }),
+);
+vi.mock('@/sync/domains/local/services/inventory/useLocalServiceInventoryRunningCount', () => ({
+    useLocalServiceInventoryHasRunningServices: () => hasRunningMock(),
+}));
+vi.mock('@/components/sessions/model/useMachinePresenceSummary', () => ({
+    useMachinePresenceSummary: () => ({ online: true, name: 'devbox' }),
+}));
+vi.mock('./useLocalServicePublicPreviewFeature', () => ({
+    useLocalServicePresentationFeatures: () => ({ localServicesArm: 'available' }),
+}));
+vi.mock('./useLocalServiceLiveFeeds', () => ({
+    useLocalServiceLiveFeeds: (...args: unknown[]) => useLiveFeedsMock(...args),
+}));
+vi.mock('./useLocalServiceEntryActions', () => ({
+    useLocalServiceEntryActions: () => ({
+        handlers: {
+            onStopManagedService: onStopManagedServiceMock,
+            onTerminateDetectedService: onTerminateDetectedServiceMock,
+            onRestartManagedService: onRestartManagedServiceMock,
+            onStartLauncherTarget: onStartLauncherTargetMock,
+        },
+        review: mockReviewElement,
+        viewerAccountId: 'acct-1',
+        logOccurrence: null,
+        dismissServiceLogs: vi.fn(),
+    }),
+}));
+vi.mock('./useServicesOpenInBrowser', () => ({
+    useServicesOpenInBrowser: () => vi.fn(),
+}));
+vi.mock('@/sync/domains/local/services/inventory/store', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/sync/domains/local/services/inventory/store')>();
+    return {
+        ...actual,
+        selectLocalServiceInventoryPresentationRows: () => [],
+    };
+});
+vi.mock('@/sync/domains/local/services/launch/store', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/sync/domains/local/services/launch/store')>();
+    return {
+        ...actual,
+        selectLocalServiceLaunchTargets: () => [],
+    };
+});
+vi.mock('@/sync/domains/local/services/serviceRow', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/sync/domains/local/services/serviceRow')>();
+    return {
+        ...actual,
+        buildLocalServiceRows: () => buildRowsMock(),
+    };
+});
+
+const { SessionHeaderRunningProgramsPill } = await import('./SessionHeaderRunningProgramsPill');
+
+describe('SessionHeaderRunningProgramsPill', () => {
+    beforeEach(() => {
+        hasRunningMock.mockReset();
+        useLiveFeedsMock.mockClear();
+        buildRowsMock.mockReset();
+        buildRowsMock.mockReturnValue([]);
+        onStopManagedServiceMock.mockReset();
+        onTerminateDetectedServiceMock.mockReset();
+        onRestartManagedServiceMock.mockReset();
+        onStartLauncherTargetMock.mockReset();
+        mockReviewElement = null;
+    });
+
+    afterEach(() => {
+        standardCleanup();
+    });
+
+    it('renders null and mounts zero live feeds when no services are running', async () => {
+        hasRunningMock.mockReturnValue(false);
+        const screen = await renderScreen(
+            <SessionHeaderRunningProgramsPill
+                sessionId="sess-1"
+                serverId="server-1"
+                machineId="machine-1"
+            />,
+        );
+
+        expect(screen.findByTestId('session-running-programs-pill')).toBeNull();
+        expect(useLiveFeedsMock).not.toHaveBeenCalled();
+    });
+
+    it('renders the running programs pill when session-scoped programs are active', async () => {
+        hasRunningMock.mockReturnValue(true);
+        buildRowsMock.mockReturnValue([
+            {
+                id: 'svc-vite',
+                scope: 'thisSession',
+                title: 'vite',
+                portLabel: ':5173',
+                scheme: 'http',
+                host: '127.0.0.1',
+                workspaceLabel: '/repo',
+                processLabel: 'vite --port 5173',
+                addressLabel: 'http://127.0.0.1:5173',
+                sourceLabel: 'localServices.source.detected',
+                status: 'running',
+                reasonCode: null,
+                primaryAction: null,
+                target: { id: 'svc-vite', source: 'inventory_entry', pid: 4101 },
+                internal: false,
+            },
+        ]);
+
+        const screen = await renderScreen(
+            <SessionHeaderRunningProgramsPill
+                sessionId="sess-1"
+                serverId="server-1"
+                machineId="machine-1"
+            />,
+        );
+
+        expect(useLiveFeedsMock).toHaveBeenCalledTimes(1);
+        const pill = screen.findByTestId('session-running-programs-pill');
+        expect(pill).not.toBeNull();
+        expect(screen.getTextContent()).toContain('1');
+        expect(screen.getTextContent()).toContain(':5173');
+    });
+
+    it('mounts entryActions.review, omits "PID 0" when pid is missing, and guards handleRestart against inventory_entry targets', async () => {
+        const { View } = await import('react-native');
+        mockReviewElement = React.createElement(View, { testID: 'local-service-review-marker' });
+        hasRunningMock.mockReturnValue(true);
+        buildRowsMock.mockReturnValue([
+            {
+                id: 'svc-detected',
+                scope: 'thisSession',
+                title: 'detected-http',
+                portLabel: ':8080',
+                scheme: 'http',
+                host: '127.0.0.1',
+                workspaceLabel: '/repo',
+                processLabel: 'node server.js',
+                addressLabel: 'http://127.0.0.1:8080',
+                sourceLabel: 'localServices.source.detected',
+                status: 'running',
+                reasonCode: null,
+                primaryAction: null,
+                target: { id: 'svc-detected', source: 'inventory_entry', actions: ['open', 'terminate_detected'] },
+                internal: false,
+            },
+            {
+                id: 'svc-launcher',
+                scope: 'thisSession',
+                title: 'dev-script',
+                portLabel: ':3000',
+                scheme: 'http',
+                host: '127.0.0.1',
+                workspaceLabel: '/repo',
+                processLabel: 'yarn dev',
+                addressLabel: 'http://127.0.0.1:3000',
+                sourceLabel: 'localServices.source.packageScript',
+                status: 'running',
+                reasonCode: null,
+                primaryAction: null,
+                target: { id: 'svc-launcher', source: 'package_script', actions: ['start'] },
+                internal: false,
+            },
+            {
+                id: 'svc-managed',
+                scope: 'thisSession',
+                title: 'managed-api',
+                portLabel: ':4000',
+                scheme: 'http',
+                host: '127.0.0.1',
+                workspaceLabel: '/repo',
+                processLabel: 'api',
+                addressLabel: 'http://127.0.0.1:4000',
+                sourceLabel: 'localServices.source.managed',
+                status: 'running',
+                reasonCode: null,
+                primaryAction: null,
+                target: { id: 'svc-managed', source: 'managed_service', actions: ['manage'] },
+                internal: false,
+            },
+        ]);
+
+        const screen = await renderScreen(
+            <SessionHeaderRunningProgramsPill
+                sessionId="sess-1"
+                serverId="server-1"
+                machineId="machine-1"
+            />,
+        );
+
+        // entryActions.review MUST be mounted
+        expect(screen.findByTestId('local-service-review-marker')).not.toBeNull();
+
+        // Open popover to inspect rows and trigger Restart
+        await act(async () => {
+            await screen.pressByTestIdAsync('session-running-programs-pill');
+        });
+
+        expect(screen.getTextContent()).not.toContain('PID 0');
+
+        // Restart on inventory_entry detected service MUST NOT call onStartLauncherTarget
+        await act(async () => {
+            await screen.pressByTestIdAsync('session-program-restart-svc-detected');
+        });
+        expect(onStartLauncherTargetMock).not.toHaveBeenCalled();
+        expect(onRestartManagedServiceMock).not.toHaveBeenCalled();
+
+        // Restart on package_script launcher target calls onStartLauncherTarget
+        await act(async () => {
+            await screen.pressByTestIdAsync('session-program-restart-svc-launcher');
+        });
+        expect(onStartLauncherTargetMock).toHaveBeenCalledTimes(1);
+
+        // Restart on managed_service calls onRestartManagedService
+        await act(async () => {
+            await screen.pressByTestIdAsync('session-program-restart-svc-managed');
+        });
+        expect(onRestartManagedServiceMock).toHaveBeenCalledTimes(1);
+    });
+});

@@ -13023,6 +13023,21 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       address: 'Indirizzo',
       addressOpensHere: 'Si apre su questo telefono tramite Servizi locali',
     },
+    runningPrograms: {
+      disconnectedLastSeen: ({ count, age }: { count: number; age: string }) =>
+        `${count} visti l’ultima volta ${age} fa`,
+      disconnectedOffline: ({ count }: { count: number }) => `${count} offline`,
+      emptyTitle: 'Nessun programma in background in esecuzione',
+      emptyDescription:
+        'I server e i processi in background avviati in questa sessione appaiono qui e restano attivi tra un turno e l’altro.',
+      exitedWithCode: ({ code }: { code: number }) => `terminato con codice ${code}`,
+      openPreview: 'Apri anteprima',
+      showOutput: 'Mostra output',
+      footerHint: 'Restano in esecuzione al termine del turno.',
+      stopAll: 'Arresta tutto',
+      runningWithPortsA11y: ({ count, ports }: { count: number; ports: string }) =>
+        `${count} in esecuzione · ${ports}`,
+    },
     session: {
       thisSessionTitle: 'Questa sessione',
       workspaceTitle: 'Area di lavoro',

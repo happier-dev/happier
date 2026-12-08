@@ -8,6 +8,8 @@ import { runScmCommand } from '../runtime.js';
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
 import { parseGitStatusPorcelainShortZ } from '../statusParser.js';
 import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
+import { resolveGitDefaultRef } from '../statusSnapshot.js';
+import { detectPatchIdMergedInBase } from './worktreePatchIdMerged.js';
 
 type Retention = NonNullable<ScmWorktreeEnrichmentEntry['retention']>;
 
@@ -84,13 +86,17 @@ export async function readGitRetentionFacts(path: string, repositoryPath: string
         || !canonicalAbsolutePathsEqual(identity.commonDirPath, repository.commonDirPath)
         || !canonicalAbsolutePathsEqual(identity.worktreePath, path)) return undefined;
     const command = (cwd: string, args: string[]) => runScmCommand({ bin: 'git', cwd, args, env: buildScmNonInteractiveEnv() });
-    const [branches, refs, stashes, listed] = await Promise.all([
+    const [branches, refs, stashes, listed, remoteHeads] = await Promise.all([
         command(path, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(upstream)', 'refs/heads']),
         command(path, ['for-each-ref', '--format=%(refname)%00%(objectname)']),
         command(path, ['stash', 'list', '--format=%gd%x00%H']),
         command(path, ['worktree', 'list', '--porcelain', '-z']),
+        command(path, ['for-each-ref', '--format=%(refname:short)%09%(symref:short)', 'refs/remotes/*/HEAD']),
     ]);
     if (![branches, refs, stashes, listed].every(result => result.success)) return undefined;
+    const defaultRemoteRef = remoteHeads.success
+        ? resolveGitDefaultRef({ remoteHeadRefsOutput: remoteHeads.stdout, remotes: [], upstreamRef: null })
+        : null;
     const losses: NonNullable<Retention['losses']> = { unpushedBranches: [], stashes: [], changes: [], dependentWorktrees: [] };
     for (const line of branches.stdout.split('\n').filter(Boolean)) {
         const [ref, oid, upstream] = line.split('\0');
@@ -100,7 +106,17 @@ export async function readGitRetentionFacts(path: string, repositoryPath: string
             ? ['rev-list', '--count', `${upstream}..${oid}`] : ['rev-list', '--count', oid, '--not', '--remotes']);
         if (!ahead.success || !/^\d+$/u.test(ahead.stdout.trim())) return undefined;
         const count = Number(ahead.stdout.trim());
-        if (count) losses.unpushedBranches.push({ name: ref.slice('refs/heads/'.length), ahead: count });
+        if (count) {
+            if (defaultRemoteRef) {
+                const patchIdResult = await detectPatchIdMergedInBase({
+                    cwd: path,
+                    baseRef: defaultRemoteRef,
+                    headRef: oid,
+                });
+                if (patchIdResult.mergedByPatchId) continue;
+            }
+            losses.unpushedBranches.push({ name: ref.slice('refs/heads/'.length), ahead: count });
+        }
     }
     for (const line of stashes.stdout.split('\n').filter(Boolean)) {
         const [name, oid] = line.split('\0');
