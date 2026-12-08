@@ -14,12 +14,14 @@ export const HostedDataViewPublishInputV1Schema = z.strictObject({
   expectedRevision: z.optional(positiveInt),
   visibleTeamId: z.optional(z.nullable(id)),
   sourceJson: id,
+  deliveryIntent: z.optional(z.enum(['alert', 'digest'])),
   consent: z.strictObject({ cloudMayReadSource: z.boolean(), cloudMayReadDatabaseLogin: z.optional(z.boolean()) }),
 });
 export type HostedDataViewPublishInputV1 = z.infer<typeof HostedDataViewPublishInputV1Schema>;
 
 export const HostedDataViewPublishFailureV1Schema = z.strictObject({ ok: z.literal(false), code: z.enum([
   'data_view_invalid_request', 'data_view_consent_required', 'data_view_access_denied',
+  'needs_machine_or_cloud_delivery_consent',
   'data_view_not_found', 'data_view_revision_conflict',
 ]) });
 export const HostedDataViewPublishSuccessV1Schema = z.strictObject({

@@ -3,6 +3,7 @@ import { computeSavedDatabaseQueryContentDigestV1, type SavedDatabaseQueryRefV1,
 import type { DatabaseStatementV1 } from '@happier-dev/plugin-sdk/database';
 import { decryptString, encryptString } from '@/modules/encrypt';
 import { inTx } from '@/storage/inTx';
+import type { HostedDataViewPublishInputV1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { resolveArtifactAccessInTx, resolveArtifactAccessWithTimestampsInTx } from '@/app/artifacts/artifactAccessService';
 
 type DatabaseSource = Readonly<{
@@ -26,11 +27,12 @@ export type PublishHostedDataViewInput = Readonly<{
     viewRevision: number;
     visibleTeamId?: string | null;
     source: HostedDataViewSource;
+    deliveryIntent?: HostedDataViewPublishInputV1['deliveryIntent'];
     consent: Readonly<{ cloudMayReadSource: boolean; cloudMayReadDatabaseLogin?: boolean }>;
 }>;
 
 type PublicationError = 'data_view_invalid_request' | 'data_view_consent_required' | 'data_view_access_denied' | 'data_view_not_found'
-    | 'data_view_revision_conflict';
+    | 'data_view_revision_conflict' | 'needs_machine_or_cloud_delivery_consent';
 type PublicationResult = Readonly<{ ok: true; id: string; revision: number }>
     | Readonly<{ ok: false; code: PublicationError }>;
 
@@ -40,6 +42,8 @@ const OUTPUT_BYTES_LIMIT = 65536;
 /** Publishes a client-admitted definition to the Cloud after its explicit consent. */
 export async function publishHostedDataView(input: PublishHostedDataViewInput): Promise<PublicationResult> {
     if (!input.id) return { ok: false, code: 'data_view_invalid_request' };
+    // Source read consent grants no outgoing delivery for a rule or destination.
+    if (input.deliveryIntent !== undefined) return { ok: false, code: 'needs_machine_or_cloud_delivery_consent' };
     if (!input.consent.cloudMayReadSource || (input.source.kind === 'database_query' && !input.consent.cloudMayReadDatabaseLogin)) {
         return { ok: false, code: 'data_view_consent_required' };
     }

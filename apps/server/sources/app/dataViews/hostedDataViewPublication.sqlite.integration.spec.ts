@@ -29,6 +29,34 @@ describe('hosted Data View publication', () => {
             header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array() } });
     }
 
+    it.each(['alert', 'digest'])('passes through the Cloud delivery consent refusal for a %s without publishing the View', async deliveryIntent => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });
+        const artifact = await viewArtifact(owner.id);
+        const id = randomUUID();
+        const app = Fastify().withTypeProvider<ZodTypeProvider>() as Parameters<typeof registerHostedDataViewRoutes>[0];
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        app.decorate('authenticate', async (request: FastifyRequest) => {
+            request.userId = owner.id;
+            request.authTokenKind = 'account';
+        });
+        registerHostedDataViewRoutes(app);
+        const payload = {
+            id, viewArtifactId: artifact.id, viewRevision: 1,
+            consent: { cloudMayReadSource: true },
+            deliveryIntent,
+            sourceJson: JSON.stringify({
+                kind: 'analytics_view', definition: { operation: 'trend', input: { metric: 'checkout' } },
+            }),
+        };
+        try {
+            const response = await app.inject({ method: 'POST', url: '/v3/data-views/hosted', payload });
+            expect(response.statusCode, response.body).toBe(403);
+            expect(response.json()).toEqual({ ok: false, code: 'needs_machine_or_cloud_delivery_consent' });
+            expect(await db.dataView.findUnique({ where: { id } })).toBeNull();
+        } finally { await app.close(); }
+    });
+
     it('requires explicit consent, pins saved-query revision/digest, seals source, and refuses another Account', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });
         const other = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });

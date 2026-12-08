@@ -36,6 +36,7 @@ function refusalStatus(code: string): 400 | 403 | 404 | 409 {
     switch (code) {
         case 'data_view_invalid_request': return 400;
         case 'data_view_consent_required':
+        case 'needs_machine_or_cloud_delivery_consent':
         case 'data_view_access_denied': return 403;
         case 'data_view_not_found': return 404;
         default: return 409;

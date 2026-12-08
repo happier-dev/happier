@@ -11889,6 +11889,13 @@ adds the ID list, so its producer and readers load together in 0.3 development.
 The original Action manifest and executable validation retain the full result
 schema. No predecessor data or published SDK epoch changes.
 
+In unreleased 0.3, the hosted Data View publication Action accepts an optional
+`deliveryIntent` of `alert` or `digest`. This value carries neither rule content
+nor recipient information. Home returns `needs_machine_or_cloud_delivery_consent`
+when publication requests delivery with only source read consent. Requests for
+source reads omit `deliveryIntent`. Use matching Protocol and Home builds for
+delivery intent because older strict request and response readers reject it.
+
 ## SDK protocol evolution
 
 The unreleased 0.3 Database Workbench saved-query `statement.run` read input
