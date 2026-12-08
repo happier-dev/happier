@@ -109,7 +109,6 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import { useWarmRepositoryDirectoryCacheOnSessionOpen } from '@/hooks/session/files/useWarmRepositoryDirectoryCacheOnSessionOpen';
 import { Modal } from '@/modal';
 import { useScmSessionAutoRefresh } from '@/scm/refresh/useScmSessionAutoRefresh';
-import { buildNewSessionSourceContextNavigation } from '@/components/sessions/new/navigation/newSessionSourceContextNavigation';
 import { resolveNewSessionDraftRouteIdentity } from '@/components/sessions/new/navigation/newSessionDraftRouteIdentity';
 import { buildNewSessionLaunchRouteParams } from '@/components/sessions/new/navigation/newSessionRouteParams';
 import { sessionAbort, resumeSession } from '@/sync/ops';
@@ -206,7 +205,6 @@ import { nowServerMs } from '@/sync/runtime/time';
 import { readSessionUiTelemetryNowMs } from '@/sync/runtime/performance/sessionUiTelemetry';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import { buildResumeSessionBaseOptionsFromSession } from '@/sync/domains/session/resume/resumeSessionBase';
-import { resolveHappierReplayConfig } from '@/sync/domains/session/resume/happierReplayPrompt';
 import { buildLiveSessionAuthoringContext } from '@/components/sessions/authoring/context/buildLiveSessionAuthoringContext';
 import { resolveServerIdForSessionIdFromLocalCache } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
 import { resolveSessionComposerStateFromAuthoringContext } from '@/components/sessions/authoring/context/resolveSessionComposerStateFromAuthoringContext';
@@ -327,6 +325,7 @@ import { useSessionPaneUrlSync } from '@/components/sessions/panes/url/useSessio
 import { SessionResumeProvider } from '@/components/sessions/model/SessionResumeContext';
 import { useSessionResumeRequestListener } from '@/components/sessions/model/sessionResumeRequests';
 import { canContinueFailedResumeWithHistory } from './resumeFailureRecovery';
+import { isContinueWithHistoryEnabled, openContinueWithHistoryFlow } from '@/components/sessions/fork/openContinueWithHistoryFlow';
 import { resolveSessionResumeMachineTarget } from './sessionResumeMachineTarget';
 import { useDirectSessionTakeover } from '@/components/sessions/model/useDirectSessionTakeover';
 import { useDirectSessionRuntime } from '@/components/sessions/model/useDirectSessionRuntime';
@@ -4758,37 +4757,35 @@ function SessionViewLoaded({
             Modal.alert(t('common.error'), message);
         };
 
-        // Continuation is authored through the canonical New Session screen with this
-        // Session attached as source context, so the one Replay-seeded creation owner
-        // creates the child. The legacy `session.continueWithReplay` RPC stays a
-        // compatibility ingress with no UI product use.
+        // The agent's conversation cannot be resumed, but the transcript can continue: the dialog
+        // that names the failure asks once, and a yes opens the one Continue with history flow the
+        // transcript notice also uses. A no ends here; the dialog already showed the failure. With
+        // Replay resume off nothing is offered and the failure shows alone. The Session itself did
+        // not resume, so this always answers false to the resume caller.
         const offerReplayContinuation = async (offer: Readonly<{
             body: string;
             confirmText: string;
-            fallbackMessage: string;
-        }>): Promise<boolean> => {
-            if (!resolveHappierReplayConfig(settings).enabled || !resumeMachineId) {
-                maybeAlert(offer.fallbackMessage);
+            failureMessage: string;
+        }>): Promise<false> => {
+            if (!isContinueWithHistoryEnabled(settings)) {
+                maybeAlert(offer.failureMessage);
                 return false;
             }
             const wantsReplay = await Modal.confirm(t('session.resumeFailed'), offer.body, { confirmText: offer.confirmText });
-            if (!wantsReplay) {
-                maybeAlert(offer.fallbackMessage);
-                return false;
-            }
-            try {
-                router.push(buildNewSessionSourceContextNavigation({
-                    session,
-                    sourceSessionId: sessionId,
-                    forkPoint: { type: 'latest' },
-                    serverId: capabilityServerId ?? null,
-                    machineId: resumeMachineId,
-                }) as any);
-                return true;
-            } catch (e) {
-                maybeAlert(e instanceof Error ? e.message : t('session.resumeFailed'));
-                return false;
-            }
+            if (!wantsReplay) return false;
+            const opened = openContinueWithHistoryFlow({
+                sessionId,
+                forkSupportSource: session,
+                settings,
+                executionRunsEnabled,
+                agentSwitchingEnabled: agentSwitchingDecision?.state === 'enabled',
+                navigateToSession,
+                navigateToNewSession: (route) => {
+                    router.push(route as never);
+                },
+            });
+            if (opened === null) maybeAlert(offer.failureMessage);
+            return false;
         };
 
         if (!resumeMachineId || !resumeDirectory || !session.metadata?.flavor) {
@@ -4801,14 +4798,10 @@ function SessionViewLoaded({
             && !canContinueSessionWithFreshSpawn(session.metadata, resumeCapabilityOptions)
         ) {
             if (silent) return false;
-            if (!resumeMachineTarget && resolveHappierReplayConfig(settings).enabled) {
-                maybeAlert(t('session.machineOfflineCannotResume'));
-                return false;
-            }
             return await offerReplayContinuation({
                 body: t('settingsSession.replayResume.footer'),
                 confirmText: t('common.continue'),
-                fallbackMessage: t('session.resumeFailed'),
+                failureMessage: t('session.resumeFailed'),
             });
         }
 
@@ -4817,6 +4810,9 @@ function SessionViewLoaded({
             return false;
         }
 
+        // A recovery offer opens only after the resume attempt has settled, so the Resume
+        // affordances stop spinning before the dialog asks the reader anything.
+        let recoveryOffer: Readonly<{ body: string; confirmText: string; failureMessage: string }> | null = null;
         setIsResuming(true);
         try {
             const permissionOverride = getPermissionModeOverrideForSpawn(session);
@@ -4864,25 +4860,24 @@ function SessionViewLoaded({
 
             if (result.type === 'error') {
                 const message = formatResumeSessionFailureMessage(result);
-                if (!silent && canContinueFailedResumeWithHistory(result)) {
-                    return await offerReplayContinuation({
-                        body: message,
-                        confirmText: t('message.eventActionContinueWithHistory'),
-                        fallbackMessage: message,
-                    });
+                if (silent || !canContinueFailedResumeWithHistory(result)) {
+                    maybeAlert(message);
+                    return false;
                 }
-                maybeAlert(message);
-                return false;
+                recoveryOffer = { body: message, confirmText: t('message.eventActionContinueWithHistory'), failureMessage: message };
+            } else {
+                // On success, the session will become active and UI will update automatically
+                return true;
             }
-            // On success, the session will become active and UI will update automatically
-            return true;
         } catch (error) {
             maybeAlert(t('session.resumeFailed'));
             return false;
         } finally {
             setIsResuming(false);
         }
-    }, [agentId, capabilityServerId, controlMachineTarget, executionRunsEnabled, resumeCapabilityOptions, router, session, sessionId, settings]);
+        if (!recoveryOffer) return false;
+        return await offerReplayContinuation(recoveryOffer);
+    }, [agentId, agentSwitchingDecision, capabilityServerId, controlMachineTarget, executionRunsEnabled, navigateToSession, resumeCapabilityOptions, router, session, sessionId, settings]);
     handleUsageLimitRecoveryResumeNowRef.current = handleResumeSession;
 
     // The committed-but-inactive recovery. The banner offers it only once

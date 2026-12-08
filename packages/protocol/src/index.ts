@@ -1459,6 +1459,8 @@ export {
   SPAWN_SESSION_ERROR_DETAIL_KINDS,
   TerminalHostUnavailableSpawnErrorDetailSchema,
   SpawnSessionExecutionAuthorizationSchema,
+  CONNECTED_SERVICE_RESUME_CONVERSATION_GONE_REASONS,
+  isConnectedServiceResumeConversationGoneReason,
   isConnectedServiceUxDiagnosticSpawnErrorDetail,
   isConnectedServiceResumeUnreachableSpawnErrorDetail,
   isSpawnSessionErrorDetail,
