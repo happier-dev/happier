@@ -127,7 +127,8 @@ test('scheduled caller chains and direct desktop dispatch retain child admission
       assert.equal(Boolean(evaluate(actor.if ?? '${{ true }}', inputs, needs, context)), true, `${root} -> ${file} runs actor check`);
       for (const [id, job] of Object.entries(workflow.jobs)) {
         if (!job.if?.includes("needs.release_actor_guard.result == 'skipped'")) continue;
-        const fixture = fixtures.find(({ inputs, needs }) => evaluate(job.if, inputs, needs, context));
+        // Each job mutates guard results; keep its positive fixtures independent.
+        const fixture = structuredClone(fixtures).find(({ inputs, needs }) => evaluate(job.if, inputs, needs, context));
         assert.ok(fixture, `${root} -> ${file}/${id} admits successful actor and ref guards`);
         for (const result of ['skipped', 'success', 'failure']) {
           fixture.needs.release_actor_guard.result = result;

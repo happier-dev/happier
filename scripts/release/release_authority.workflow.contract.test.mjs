@@ -91,7 +91,6 @@ test('release-path tokens use only the current-repository permissions their muta
     ['build-ui-mobile-local.yml/publish_android_apk/Create GitHub App token (APK publishing)', 'write'],
     ['publish-ui-mobile-dev.yml/publish/Create GitHub App token', 'read'],
     ['publish-ui-mobile-dev.yml/ios_cloud/Create GitHub App token', 'read'],
-    ['publish-ui-mobile-dev.yml/ios_local/Create GitHub App token', 'read'],
   ]);
   const workflowWriters = new Set([
     'promote-branch.yml/promote/Create GitHub App token',
