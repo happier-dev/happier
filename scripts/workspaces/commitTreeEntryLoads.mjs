@@ -369,6 +369,15 @@ async function compareWithVerifiedGraphs(request, { env, signal, run, entryProof
     timings: { ...probed.timings, ...(hits.length ? { cacheHits: hits.length } : {}) } };
 }
 
+export function routesExactCommitWorkToNl3(repo, env = process.env, ref = 'HEAD') {
+  if (process.platform !== 'linux' || env.HAPPIER_DEV_TARGET_EXECUTION === '1'
+    || !existsSync(join(repo, 'apps/stack/bin/hstack-exec')) || !existsSync(join(repo, 'pnpm-workspace.yaml'))) return false;
+  const git = gitAt(repo);
+  if (git(['rev-parse', '--symbolic-full-name', ref]).toString().trim() !== 'refs/heads/v0.3') return false;
+  // A working-tree writer can load the rollout before Git can supply it to nl3.
+  return git(['ls-tree', '--name-only', ref, '--', 'scripts/workspaces/commitPreparationWorker.mjs']).length > 0;
+}
+
 /**
  * Entry loads of the exact commit tree. The tree's tracked bytes come from Git objects (`git archive`,
  * no worktree), its server clients and Protocol feature-policy module are derived from its own inputs,
@@ -389,7 +398,12 @@ export async function commitTreeEntryLoads({ repo, base, tree, installDir = repo
   const empty = { findings: [], preexisting: [], results: [], selected, graphs: selection.graphs.length, timings: {} };
   if (!selected.length) return prepare ? undefined : empty;
   const request = { repo, base, tree, installDir, root, selected, graphs: selection.graphs.length, phase, waitForDependencies: phase !== 'commit' };
-  const run = compareAdmittedEntryLoads ?? (candidate => admitEntryLoads(candidate, { env, signal }));
+  const run = compareAdmittedEntryLoads ?? (routesExactCommitWorkToNl3(repo, env)
+    ? async candidate => {
+      const { workerCommitEntryLoads } = await import('./commitPackageTypecheck.mjs');
+      return await workerCommitEntryLoads({ ...candidate, env, signal });
+    }
+    : candidate => admitEntryLoads(candidate, { env, signal }));
   return phase === 'commit' ? await compareWithVerifiedGraphs(request, { env, signal, run, entryProof, expectedEnvironment, prepare }) : await run(request);
 }
 
@@ -1443,7 +1457,7 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
         throw new Error('rolling entry-load graphs must be an array of graph ids');
       }
       const result = await commitTreeEntryLoads({ repo, base, tree,
-        phase: rolling ? 'commit' : args.includes('--post-commit') ? 'deferred' : 'report',
+        phase: rolling ? option('phase') ?? 'commit' : args.includes('--post-commit') ? 'deferred' : 'report',
         graphIds, installDir: resolve(option('install-dir') ?? repo), signal: stop.signal });
       if (rolling) {
         console.log(ROLLING_ENTRY_LOAD_RESULT + JSON.stringify(result));

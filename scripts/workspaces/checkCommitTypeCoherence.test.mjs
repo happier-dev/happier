@@ -625,6 +625,43 @@ test('full coherence transfers both unpublished trees and rejects a verdict for 
   assert.equal(git('rev-parse', 'HEAD^{tree}').trim(), base);
 });
 
+test('a live coherence comparison releases its worker when compiler inputs reach HEAD', { timeout: 10_000 }, async t => {
+  const { repo, write, git, commitOnly } = await checkout(t);
+  const state = await mkdtemp(join(tmpdir(), 'happier-worker-coherence-stale-'));
+  t.after(() => rm(state, { recursive: true, force: true }));
+  const base = git('rev-parse', 'HEAD').trim();
+  await write('producer.ts', 'export const original = 2;\n');
+  git('add', '--', 'producer.ts');
+  const tree = git('write-tree').trim();
+  const { promise: started, resolve: start } = Promise.withResolvers();
+  let stopped = 0;
+  const transport = {
+    ssh: worker => ({ alias: worker }),
+    listRefs: () => '',
+    push: () => ({ status: 0 }),
+    dispatch: async (_worker, _args, _ssh, _tooling, signal) => {
+      start();
+      if (!signal) return { status: 0, stdout: 'HAPPIER_COMMIT_COHERENCE ' + JSON.stringify({
+        base: git('rev-parse', `${base}^{tree}`).trim(), tree, changed: 1, roots: 1,
+        fresh: [], resolved: [], unowned: [], ms: 1,
+      }) + '\n' };
+      await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+      stopped++;
+      return { status: 75 };
+    },
+  };
+  const { workerCommitTypeCoherence } = await import('./commitPackageTypecheck.mjs');
+  const compare = workerCommitTypeCoherence({ repo, state, workers: ['nl3'], transport, log: () => {} });
+  const result = compare({ base, tree, rootPaths: ['producer.ts'] });
+  const verified = assert.rejects(result, /superseded by compiler inputs/u);
+  await started;
+  await mkdir(join(repo, 'packages/example'), { recursive: true });
+  await write('packages/example/tsconfig.json', '{}\n');
+  commitOnly('packages/example/tsconfig.json');
+  await verified;
+  assert.equal(stopped, 1);
+});
+
 test('verdict dependencies omit unrelated modules while retaining configured global and module augmentations', async t => {
   const { repo, write, commitOnly } = await checkout(t);
   await write('ambient.d.ts', 'interface Error { ambientValue: number }\n');

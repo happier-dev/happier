@@ -870,6 +870,14 @@ admission to judge the new exact tree. Each publishing writer advances the ref
 with one compare-and-swap. A refused or unavailable check leaves its packet
 unpublished. Runtime entry loads continue in the post-commit report.
 
+The Linux controller sends v0.3 packet preparation and deferred entry loads
+to nl3 through the exact Git tree worker. The worker's broker grants the
+execution lease. Packet preparation and full coherence share four worktree
+slots, with one lock per slot. The controller checks commit ancestry, imports
+new replay trees only when their Git object ID matches the worker result, and
+advances the ref under the existing lock. A compiler-input change can cancel
+a worker turn on a stale parent so the writer can prepare against the new one.
+
 A packet publishing to `v0.3` must end its commit message with one Git trailer
 of the form `Lane: <board name>`. Use the lane's board sender name. The gate
 checks the frozen commit's trailer before queue admission, and the rolling

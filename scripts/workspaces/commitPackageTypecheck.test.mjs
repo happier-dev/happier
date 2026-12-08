@@ -16,7 +16,7 @@ import { runCommitGate } from './commitGate.mjs';
 import { BOARD_PATH } from '../board/postBoardEntry.mjs';
 import { resolveTypeScriptCliInvocation } from './resolveTypeScriptCliInvocation.mjs';
 import { workerRowsCpuTimes } from './workerRowsProgress.mjs';
-import { kickRollingHeadTypecheck, GIT_WORKER_TOOL_PATHS, attributeRollingRange, commitGateTypecheck, commitGateTypecheckPlan, reportCommitGateTypecheck, runNextCommitGateReport, queueCommitGateReport, runGitTypecheckWorker, workerTreeRows, treeDependencyPreparer, treeTypechecker, commitPackageTypecheckRefuses, nextRollingScope, runRollingVerdictRound, commitTypecheckApps, commitTypecheckPackages, packageTypecheckRows, readRollingRuntimeEntryVerdict, rollingBroadReport, rollingHeadTypecheckPass, rollingRuntimeEntryLoads } from './commitPackageTypecheck.mjs';
+import { kickRollingHeadTypecheck, GIT_WORKER_TOOL_PATHS, withExactGateWorktree, attributeRollingRange, commitGateTypecheck, commitGateTypecheckPlan, reportCommitGateTypecheck, runNextCommitGateReport, queueCommitGateReport, runGitTypecheckWorker, workerTreeRows, treeDependencyPreparer, treeTypechecker, commitPackageTypecheckRefuses, nextRollingScope, runRollingVerdictRound, commitTypecheckApps, commitTypecheckPackages, packageTypecheckRows, readRollingRuntimeEntryVerdict, rollingBroadReport, rollingHeadTypecheckPass, rollingRuntimeEntryLoads } from './commitPackageTypecheck.mjs';
 
 async function extractWorkerTools(repo, target) {
   const archive = join(target, 'worker-tools.tar');
@@ -2614,6 +2614,53 @@ test('controller declaration scratch is removed on failure and after cancellatio
       try { process.kill(Number(readFileSync(ready, 'utf8')), 'SIGTERM'); }
       catch (error) { if (error.code !== 'ESRCH') throw error; }
     }
+  }
+});
+
+test('exact gate worktree jobs can hold four distinct turns at once', async t => {
+  const state = await mkdtemp(join(tmpdir(), 'exact-commit-pool-'));
+  t.after(() => rm(state, { recursive: true, force: true }));
+  const { promise: release, resolve: finish } = Promise.withResolvers();
+  const turns = new Set();
+  const jobs = Array.from({ length: 5 }, () => withExactGateWorktree(state, async slot => {
+    turns.add(slot);
+    await release;
+  }));
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(turns.size, 4);
+  } finally {
+    finish();
+    await Promise.all(jobs);
+  }
+});
+
+test('an exact worker request reaches SSH stdin while overlap evidence can arrive before exit', async () => {
+  const child = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+  });
+  const request = { head: 'a'.repeat(40), files: ['quoted name', 'line\nfeed'] };
+  const writes = [];
+  child.stdin.on('data', chunk => writes.push(chunk.toString()));
+  const overlap = [];
+  const { promise: started, resolve: start } = Promise.withResolvers();
+  const result = runGitTypecheckWorker({
+    ssh: { alias: 'fixture', config: '/dev/null', cliHomeDir: '/fixture', hostMemoryFloorKiB: 0 },
+    remoteRepo: 'fixture/repo.git', controllerTree: 'fixture', entry: 'scripts/workspaces/commitPackageTypecheck.mjs',
+    args: ['--worker-prepare-packet'], env: {}, request, onStdoutLine: line => overlap.push(line),
+    spawnWorker: () => { start(); return child; },
+  });
+  await started;
+  try {
+    assert.equal(writes.join(''), JSON.stringify(request) + '\n');
+    assert.equal(child.stdin.writableEnded, false);
+    child.stdout.write('HAPPIER_COMMIT_GATE_DISJOINT_INPUTS {"head":"fixture"}\n');
+    assert.deepEqual(overlap, ['HAPPIER_COMMIT_GATE_DISJOINT_INPUTS {"head":"fixture"}']);
+  } finally {
+    child.stdout.end();
+    child.emit('close', 0, null);
+    await result;
   }
 });
 
