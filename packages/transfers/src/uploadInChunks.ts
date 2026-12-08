@@ -1,4 +1,6 @@
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
+import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 
 export type ChunkUploadProgress = Readonly<{ uploadedBytes: number; totalBytes: number }>;
 type TransferResult = Readonly<{ success: boolean; error?: string; errorCode?: string }>;
@@ -19,7 +21,12 @@ export async function uploadInChunks<TInit extends UploadInit, TChunk extends Tr
     onProgress?: ((progress: ChunkUploadProgress) => void) | null;
     signal?: AbortSignal | null;
 }>): Promise<TFinalize | Readonly<{ success: false; error: string; errorCode?: string }>> {
+    type PreparedChunk =
+        | Readonly<{ ok: true; request: TRequest; byteLength: number }>
+        | Readonly<{ ok: false; failure: Readonly<{ success: false; error: string; errorCode?: string }> }>;
+
     let uploadId: string | null = null;
+    let nextPrepared: Promise<PreparedChunk> | null = null;
     try {
         const init = await params.init();
         if (!init || init.success !== true) return { success: false, error: init?.error ?? 'Upload init failed',
@@ -36,13 +43,23 @@ export async function uploadInChunks<TInit extends UploadInit, TChunk extends Tr
         uploadId = init.uploadId;
         const activeUploadId = uploadId;
         let uploadedBytes = Math.min(params.totalBytes, initialChunkIndex * chunkSizeBytes);
-        type PreparedChunk =
-            | Readonly<{ ok: true; request: TRequest; byteLength: number }>
-            | Readonly<{ ok: false; failure: Readonly<{ success: false; error: string; errorCode?: string }> }>;
         const prepareAt = async (chunkIndex: number, offset: number): Promise<PreparedChunk> => {
             if (params.signal?.aborted) return { ok: false, failure: { success: false, error: 'Upload canceled' } };
             const length = Math.min(chunkSizeBytes, params.totalBytes - offset);
-            const bytes = await params.readBytes(offset, length);
+            let bytes: Uint8Array;
+            try {
+                bytes = await params.readBytes(offset, length);
+            } catch (error) {
+                const message = error instanceof Error && error.message
+                    ? redactBugReportSensitiveText(error.message) : 'Failed to read upload chunk';
+                const errorCode = readActionErrorCodeV1(error);
+                return {
+                    ok: false,
+                    failure: withActionFailureCauseDiagnostic({
+                        success: false as const, error: message, ...(errorCode ? { errorCode } : {}),
+                    }, error, 'transfer.upload.read_chunk'),
+                };
+            }
             if (bytes.byteLength !== length) return { ok: false, failure: { success: false, error: 'Failed to read upload chunk' } };
             try {
                 const request = await params.prepareChunk({ uploadId: activeUploadId, index: chunkIndex, bytes, init });
@@ -59,13 +76,11 @@ export async function uploadInChunks<TInit extends UploadInit, TChunk extends Tr
 
         let index = initialChunkIndex;
         let offset = uploadedBytes;
-        let nextPrepared: Promise<PreparedChunk> | null = offset < params.totalBytes ? prepareAt(index, offset) : null;
+        nextPrepared = offset < params.totalBytes ? prepareAt(index, offset) : null;
         while (nextPrepared !== null) {
-            if (params.signal?.aborted) {
-                await nextPrepared.catch(() => undefined);
-                return { success: false, error: 'Upload canceled' };
-            }
             const prepared = await nextPrepared;
+            nextPrepared = null;
+            if (params.signal?.aborted) return { success: false, error: 'Upload canceled' };
             if (!prepared.ok) return prepared.failure;
             const nextOffset = offset + chunkSizeBytes;
             const nextIndex = index + 1;
@@ -75,7 +90,6 @@ export async function uploadInChunks<TInit extends UploadInit, TChunk extends Tr
                 : null;
             const chunk = params.signal ? await params.sendChunk(prepared.request, params.signal) : await params.sendChunk(prepared.request);
             if (!chunk || chunk.success !== true) {
-                if (nextPrepared) await nextPrepared.catch(() => undefined);
                 return { success: false, error: chunk?.error ?? 'Upload chunk failed',
                     ...(chunk?.errorCode ? { errorCode: chunk.errorCode } : {}) };
             }
@@ -92,6 +106,8 @@ export async function uploadInChunks<TInit extends UploadInit, TChunk extends Tr
         uploadId = null;
         return finalized;
     } finally {
+        // A send may fail while the next chunk still uses the source.
+        if (nextPrepared) await nextPrepared;
         if (uploadId) {
             try { await params.abort?.({ uploadId }); } catch { /* Receiver lifecycle retains abandoned temporary-file cleanup custody. */ }
         }
