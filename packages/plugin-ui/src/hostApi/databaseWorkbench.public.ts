@@ -41,8 +41,8 @@ export type HostDatabaseWorkbench = Readonly<{
   }>): HostDatabaseActivityResource<T>;
   /** Scope is the mounted viewer's explicit Home/Account, never the focused tab. */
   lastLook(scope: Readonly<{ serverId: string; accountId: string }>, target: DatabaseTargetV1): HostDatabaseLastLook;
-  /** Display the mounted Person's Environment access from the Home record. */
-  useEnvironmentViewerAccess?(target: DeploymentDatabaseTarget | null): DatabaseAccessSummaryV1 | undefined;
+  /** Display the mounted Person's Environment access from the Home record once demanded (e.g. Access popover opened). */
+  useEnvironmentViewerAccess?(target: DeploymentDatabaseTarget | null, demanded?: boolean): DatabaseAccessSummaryV1 | undefined;
   renderEnvironmentAccessObserver?(input: Readonly<{
     target: DeploymentDatabaseTarget;
     environment?: DatabaseDescriptorV1['origin']['environment'];

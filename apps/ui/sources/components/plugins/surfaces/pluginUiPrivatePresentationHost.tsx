@@ -966,8 +966,8 @@ export function createPluginUiPrivatePresentationHost(
                     },
                 } : {}),
                 renderEnvironmentAccessObserver: input => <DeploymentWorkbenchAccessObserver {...input} scope={automations} />,
-                useEnvironmentViewerAccess: function useEnvironmentViewerAccess(target) {
-                    return useDeploymentWorkbenchViewerAccess(target, automations);
+                useEnvironmentViewerAccess: function useEnvironmentViewerAccess(target, demanded) {
+                    return useDeploymentWorkbenchViewerAccess(target, automations, demanded);
                 },
                 renderEnvironmentAccessSettings: input => <DeploymentWorkbenchAccessSettings {...input} scope={automations} />,
                 renderProductionBackup: target => <React.Suspense fallback={null}>

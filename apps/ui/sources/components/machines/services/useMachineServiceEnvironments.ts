@@ -101,9 +101,8 @@ function subscribeCensus(entry: CensusEntry, listener: () => void): () => void {
 
 const NO_SUBSCRIPTION = () => () => {};
 
-/** Role-only Machines need no service inventory. Roles come from the same exact
- * relational owner as reboot review; names come only from admitted headers. */
-export function useMachineDeploymentRoles(input: Readonly<{ serverId: string; machineId: string; active: boolean }>) {
+/** Shared deployment-reference census for a Machine, without fetching Environment headers. */
+export function useMachineDeploymentRoleCensus(input: Readonly<{ serverId: string; machineId: string; active: boolean }>) {
   const { binding: lifetime } = useServerCredentialAccountScopeBinding(input.serverId);
   const live = lifetime?.isCurrent() ? lifetime : null;
   // Keyed by the Account's owner lifetime, which every reader of this Home/Account shares (each reader's own binding
@@ -118,14 +117,30 @@ export function useMachineDeploymentRoles(input: Readonly<{ serverId: string; ma
   const currentRead = live ? read : null;
   const value = currentRead?.value;
   const environmentIds = React.useMemo(() => [...new Set(value?.references.map(reference => reference.id) ?? [])], [value]);
-  const { headers, settled, status: headerStatus } = useMachineServiceEnvironments({ serverId: input.serverId, environmentIds, active: input.active });
+  return React.useMemo(() => ({ currentRead, value, environmentIds, refresh }), [currentRead, value, environmentIds, refresh]);
+}
+
+/** Combine a Machine's deployment-reference census with already-loaded admitted Environment headers, retaining `environments` identity across status-only transitions. */
+export function useProjectedMachineDeploymentRoles(
+  census: ReturnType<typeof useMachineDeploymentRoleCensus>,
+  loaded: Pick<ReturnType<typeof useMachineServiceEnvironments>, 'headers' | 'settled' | 'status'>,
+) {
+  const { currentRead, value, environmentIds, refresh } = census;
   const environments = React.useMemo(() => (value?.references ?? []).flatMap(reference => {
-    const header = headers.get(reference.id);
+    const header = loaded.headers.get(reference.id);
     return header ? [{ ...header, environmentId: reference.id, roles: reference.deploymentRoles ?? [] }] : [];
-  }), [value, headers]);
-  const status = currentRead === null || environmentIds.length > 0 && !settled ? 'loading' as const
-    : currentRead.unavailable || !value || value.coverage === 'partial' || headerStatus === 'unavailable' ? 'unavailable' as const : 'ready' as const;
+  }), [value, loaded.headers]);
+  const status = currentRead === null || environmentIds.length > 0 && !loaded.settled ? 'loading' as const
+    : currentRead.unavailable || !value || value.coverage === 'partial' || loaded.status === 'unavailable' ? 'unavailable' as const : 'ready' as const;
   return React.useMemo(() => ({ environments, status, refresh }), [environments, status, refresh]);
+}
+
+/** Role-only Machines need no service inventory. Roles come from the same exact
+ * relational owner as reboot review; names come only from admitted headers. */
+export function useMachineDeploymentRoles(input: Readonly<{ serverId: string; machineId: string; active: boolean }>) {
+  const census = useMachineDeploymentRoleCensus(input);
+  const loaded = useMachineServiceEnvironments({ serverId: input.serverId, environmentIds: census.environmentIds, active: input.active });
+  return useProjectedMachineDeploymentRoles(census, loaded);
 }
 
 /**

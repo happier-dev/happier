@@ -1691,4 +1691,50 @@ describe('Add review → declared ports (#4)', () => {
             expect(text).not.toContain('18085');
         } finally { await screen.unmount(); }
     });
+
+    it('reads /v1/deployments/environments once on mount for overlapping service and deployment-role environment IDs (NEON-DBW-UI-HUNT-1208 UI-5)', async () => {
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureLazyActionAccountContext(serverId);
+        const runningEnv = createDeploymentEnvironmentHeaderV1({ id: 'env-running', serverId: serverIdentityId,
+            owner: { kind: 'account', accountId } });
+        const roleOnlyEnv = createDeploymentEnvironmentHeaderV1({ id: 'env-role-only', serverId: serverIdentityId,
+            owner: { kind: 'account', accountId } });
+        await account.createArtifactDocument({ artifactId: runningEnv.contentArtifactId,
+            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production API' }, body: '{}' });
+        await account.createArtifactDocument({ artifactId: roleOnlyEnv.contentArtifactId,
+            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Edge Router' }, body: '{}' });
+        const runningService = service('api', {
+            serviceId: 'instance/api', authority: 'project', lifecyclePurpose: 'deployment',
+            environmentId: runningEnv.id,
+        });
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [runningService] }));
+        homes.answer(serverId, '/v1/deployments/machine-references', { select: () => ({ body: {
+            homeId: serverIdentityId, machineId, coverage: 'complete',
+            references: [
+                { kind: 'deployment_environment', id: runningEnv.id, name: '', deploymentRoles: ['controller'] },
+                { kind: 'deployment_environment', id: roleOnlyEnv.id, name: '', deploymentRoles: ['edge'] },
+            ],
+            nextCursor: null,
+        } }) });
+        const queriedEnvironmentIdSets: string[][] = [];
+        homes.answer(serverId, '/v1/deployments/environments', { select: (_body, request) => {
+            const ids = new URL(request.url).searchParams.getAll('environmentIds').sort();
+            queriedEnvironmentIdSets.push(ids);
+            const items = [runningEnv, roleOnlyEnv].filter(item => ids.includes(item.id));
+            return { body: { ok: true, items, nextCursor: null } };
+        } });
+        const { screen } = await mount();
+        try {
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(screen.getTextContent()).toContain('Production API');
+            });
+            await flushHookEffects();
+            expect(queriedEnvironmentIdSets).toEqual([[roleOnlyEnv.id, runningEnv.id].sort()]);
+            expect(homes.requests.filter(request => request.path.split('?')[0] === '/v1/deployments/environments')).toHaveLength(1);
+        } finally {
+            await screen.unmount();
+            account.dispose();
+        }
+    });
 });

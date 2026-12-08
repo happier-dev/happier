@@ -28,9 +28,13 @@ export function readDeploymentWorkbenchLifetime(scope: DeploymentWorkbenchPresen
         ? lifetime : null;
 }
 
-/** The presented Home record already resolved this Person's inherited Environment policy. */
-export function useDeploymentWorkbenchViewerAccess(target: ViewerAccessTarget, scope: DeploymentWorkbenchPresentationScope) {
-    const address = target?.environment;
+/** The presented Home record resolves this Person's inherited Environment policy only when demanded (e.g. Access opened). */
+export function useDeploymentWorkbenchViewerAccess(
+    target: ViewerAccessTarget,
+    scope: DeploymentWorkbenchPresentationScope,
+    active = false,
+) {
+    const address = active ? target?.environment : undefined;
     const presented = useDeploymentPresentationDemand(Boolean(address));
     const lifetime = address ? readDeploymentWorkbenchLifetime(scope, address.serverId) : null;
     const { controller } = useDeploymentProject(lifetime, address?.projectSourceId ?? null, presented);

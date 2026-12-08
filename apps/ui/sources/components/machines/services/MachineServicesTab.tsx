@@ -46,7 +46,7 @@ import {
   machineServiceExpectedStop,
   machineServiceReadFreshness,
 } from './machineServicesPresentation';
-import { useMachineDeploymentRoles, useMachineServiceEnvironments, useMachineServiceSourceNames } from './useMachineServiceEnvironments';
+import { useMachineDeploymentRoleCensus, useMachineDeploymentRoles, useMachineServiceEnvironments, useMachineServiceSourceNames, useProjectedMachineDeploymentRoles } from './useMachineServiceEnvironments';
 import { MachineDeploymentRolesSection, machineDeploymentRoleRows } from './MachineDeploymentRolesSection';
 import { MachineServicePage } from './MachineServicePage';
 import { MachineServiceStateWord, machineServiceBylineLead, machineServiceByline, machineServiceColumnFields, renderMachineServicePort } from './machineServiceColumns';
@@ -132,11 +132,17 @@ function MachineServicesList(
   // Each Environment deployed here is its own group, named "<Source> · <Environment>" from the admitted headers of
   // exactly the visible Environments, and each Source's name read once (plan 30 §3.8).
   const serviceGroups = React.useMemo(() => projectMachineServicesList(rows), [rows]);
-  const { environmentIds } = serviceGroups;
-  const environments = useMachineServiceEnvironments({ serverId: props.serverId, environmentIds, active: props.active });
   // The Machine's exact deployment roles (controller, build, edge…) come from the canonical reference census, which
   // answers even when nothing runs here; never from service names.
-  const roles = useMachineDeploymentRoles({ serverId: props.serverId, machineId: props.machineId, active: props.active });
+  const census = useMachineDeploymentRoleCensus({ serverId: props.serverId, machineId: props.machineId, active: props.active });
+  // One union Environment-header read covers both deployed service rows and deployment-role references so mount
+  // issues a single `/v1/deployments/environments` request instead of two overlapping ones.
+  const environmentIds = React.useMemo(() => {
+    if (census.currentRead === null && props.active && props.machineId) return NO_ENVIRONMENT_IDS;
+    return [...new Set([...serviceGroups.environmentIds, ...census.environmentIds])].sort();
+  }, [census.currentRead, census.environmentIds, props.active, props.machineId, serviceGroups.environmentIds]);
+  const environments = useMachineServiceEnvironments({ serverId: props.serverId, environmentIds, active: props.active });
+  const roles = useProjectedMachineDeploymentRoles(census, environments);
   const sourceIds = React.useMemo(() => [...new Set([...environments.headers.values(),
     ...machineDeploymentRoleRows(roles.environments)].map(header => header.projectSourceId))].sort(),
     [environments, roles.environments]);
@@ -498,6 +504,7 @@ function StateCard(
 }
 
 const NO_ROWS: readonly MachineServiceRowV1[] = [];
+const NO_ENVIRONMENT_IDS: readonly string[] = Object.freeze([]);
 const NO_NAMES: ReadonlyMap<string, string> = new Map();
 
 /** A Services list row: one deployed Environment (its services are its children), or one service. */
