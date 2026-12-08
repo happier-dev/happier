@@ -256,4 +256,50 @@ describe("plugin installation publisher proof", () => {
             installationId: INSTALLATION_ID,
         });
     });
+
+    it("refuses a mismatched wire manifest digest when modelPacks uses the canonical voiceModelPacks digest preimage", async () => {
+        const path = "/v1/plugins/availability/collection-writers/claim-batch";
+        const keyPair = tweetnacl.sign.keyPair();
+        trustPublisher(keyPair);
+        const wireManifest = {
+            schemaVersion: 2,
+            id: "happier.machine.vercel",
+            version: "0.3.0",
+            displayName: "Vercel",
+            engines: { happier: "^1.0.0" },
+            runtime: { apiVersion: 1 },
+            contributes: { modelPacks: [] },
+        };
+        const legacyWireManifest = {
+            ...wireManifest,
+            contributes: { voiceModelPacks: [] },
+        };
+        const verify = async (body: unknown) => verifyPluginInstallationPublisherHeader({
+            accountId: ACCOUNT_ID,
+            request: {
+                method: "POST",
+                headers: {
+                    [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPublisherHeader({
+                        keyPair,
+                        body,
+                        path,
+                    }),
+                },
+                body,
+            },
+            path,
+            cooperativeBodyBinding: "decoded-collection-claims",
+        });
+
+        // Post-rename wire manifest carrying contributes.modelPacks: [] must NOT return
+        // the raw modelPacks hash (which diverges from computePluginManifestDigestV2's voiceModelPacks preimage).
+        const publisher = await verify({ claims: [{ manifest: wireManifest }] });
+        expect(publisher?.readClaimManifestDigest?.(wireManifest, structuredClone(wireManifest))).toBeUndefined();
+
+        // Pre-rename wire manifest carrying contributes.voiceModelPacks: [] matches the
+        // canonical voiceModelPacks preimage and still reuses the precomputed wire digest.
+        const legacyExpected = `sha256:${createHash("sha256").update(stringifyPluginInstallationManifestCanonicalJsonV1(legacyWireManifest)).digest("hex")}`;
+        const legacyPublisher = await verify({ claims: [{ manifest: legacyWireManifest }] });
+        expect(legacyPublisher?.readClaimManifestDigest?.(legacyWireManifest, structuredClone(wireManifest))).toBe(legacyExpected);
+    });
 });

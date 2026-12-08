@@ -266,6 +266,28 @@ function bindPublisherBodyDigest(
     return proof.publisher;
 }
 
+function manifestDigestComparisonPreimage(admittedManifest: unknown): unknown {
+    if (admittedManifest === null || typeof admittedManifest !== "object" || Array.isArray(admittedManifest)) {
+        return admittedManifest;
+    }
+    const manifest = admittedManifest as Readonly<Record<string, unknown>>;
+    const contributes = manifest.contributes;
+    if (contributes === null || typeof contributes !== "object" || Array.isArray(contributes)) {
+        return admittedManifest;
+    }
+    const contributions = contributes as Readonly<Record<string, unknown>>;
+    const modelPacks = contributions.modelPacks;
+    if (
+        !Array.isArray(modelPacks)
+        || !modelPacks.every(pack => pack !== null && typeof pack === "object"
+            && (pack as Readonly<Record<string, unknown>>).task === undefined)
+    ) {
+        return admittedManifest;
+    }
+    const { modelPacks: _ignored, ...otherContributions } = contributions;
+    return { ...manifest, contributes: { ...otherContributions, voiceModelPacks: modelPacks } };
+}
+
 async function bindPublisherBodyCooperatively(
     proof: VerifiedPluginInstallationPublisherPreBody,
     body: unknown,
@@ -293,9 +315,14 @@ async function bindPublisherBodyCooperatively(
             if (wireManifest === null || typeof wireManifest !== "object") return undefined;
             const binding = bindings.get(wireManifest);
             bindings.delete(wireManifest);
-            // Compare against the bytes' independent snapshot even if a parser
-            // normalized an input member in place.
-            return binding && matchesDecodedJsonCanonicalSigningInput(binding.normalizedManifest, admittedManifest)
+            // Compare against the exact canonical digest preimage (matching
+            // computePluginManifestDigestV2's voiceModelPacks compatibility
+            // preimage) so stored claim digests never diverge from client
+            // manifest digests across restarts or second machines.
+            return binding && matchesDecodedJsonCanonicalSigningInput(
+                binding.normalizedManifest,
+                manifestDigestComparisonPreimage(admittedManifest),
+            )
                 ? binding.digest : undefined;
         },
     };
