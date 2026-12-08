@@ -299,6 +299,8 @@ export type DropdownMenuProps = Readonly<{
     /** See `Popover.sheetHeader`. */
     popoverSheetHeader?: 'band' | 'none';
     overlayStyle?: ViewStyle;
+    /** When true, renders the floating menu surface as an opaque solid theme surface rather than translucent glass. */
+    solidOverlay?: boolean;
     /** Optional layout constraint for the internal trigger anchor wrapper (for example `maxWidth: '100%', flexShrink: 1, minWidth: 0` in a flex-row). */
     triggerWrapperStyle?: StyleProp<ViewStyle>;
     /** When true, category titles like "General" are rendered (default false). */
@@ -1031,6 +1033,7 @@ export function DropdownMenu(props: DropdownMenuProps) {
                             edgeIndicators={{ size: 14, opacity: 0.35 }}
                             arrow={overlayArrowCfg ? { placement, size: overlayArrowCfg.size } : false}
                             surfaceChrome="theme"
+                            solidSurface={props.solidOverlay}
                             scrollViewRef={resultScroll.scrollRef}
                             onScrollViewLayout={resultScroll.onViewportLayout}
                             onScrollViewContentSizeChange={resultScroll.onContentSizeChange}

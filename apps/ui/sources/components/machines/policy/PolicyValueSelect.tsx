@@ -44,6 +44,14 @@ export const PolicyValueSelect = React.memo(function PolicyValueSelect(
   const language = usePreferredLanguage();
   const { theme } = useUnistyles();
   const [open, setOpen] = React.useState(false);
+  const isOpen = open && props.disabled !== true;
+  React.useEffect(() => {
+    if (props.disabled) setOpen(false);
+  }, [props.disabled]);
+  const overlayStyle = React.useMemo(
+    () => ({ backgroundColor: theme.colors.edge.floatingFill }),
+    [theme.colors.edge.floatingFill],
+  );
   const items = React.useMemo(
     () => [
       ...props.choices.map((choice) => ({
@@ -67,7 +75,7 @@ export const PolicyValueSelect = React.memo(function PolicyValueSelect(
   return (
     <DropdownMenu
       testID={props.testID}
-      open={open && props.disabled !== true}
+      open={isOpen}
       onOpenChange={setOpen}
       items={items}
       selectedId={props.selectedId ?? (props.onCustom ? CUSTOM_ID : null)}
@@ -83,20 +91,22 @@ export const PolicyValueSelect = React.memo(function PolicyValueSelect(
       showCategoryTitles={false}
       popoverPortalWebTarget="body"
       popoverAccessibilityLabel={props.label}
-      trigger={({ toggle }) => (
+      solidOverlay
+      overlayStyle={overlayStyle}
+      trigger={({ open: menuOpen, toggle }) => (
         <HappierPressable
           testID={`${props.testID}.trigger`}
           onPress={toggle}
           disabled={props.disabled}
           accessibilityRole="button"
           accessibilityLabel={`${props.label}: ${props.value}`}
-          expanded={open}
+          expanded={menuOpen}
           hasPopup="menu"
           style={{ justifyContent: 'center' }}
         >
           {renderDropdownItemTriggerRightElement({
             detail: props.value,
-            open,
+            open: menuOpen,
             detailColor: theme.colors.text.primary,
             chevronColor: theme.colors.text.secondary,
             field: resolveFieldBoxColors(

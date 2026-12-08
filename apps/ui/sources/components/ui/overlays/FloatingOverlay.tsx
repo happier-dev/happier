@@ -184,6 +184,8 @@ interface FloatingOverlayProps {
     arrow?: FloatingOverlayArrow;
     /** Selects the existing border/shadow chrome; both variants follow the floating material. */
     surfaceChrome?: 'modal' | 'theme';
+    /** When true, paints an opaque solid floating theme surface instead of translucent glass. */
+    solidSurface?: boolean;
     /**
      * Initial visibility for scroll edge fades before measurement.
      * Useful for optimistic trailing-edge fades (e.g., bottom: true for lists
@@ -214,6 +216,7 @@ export const FloatingOverlay = React.memo((props: FloatingOverlayProps) => {
         edgeIndicators = false,
         arrow = false,
         surfaceChrome = 'modal',
+        solidSurface = false,
         containerStyle,
         scrollViewStyle,
         scrollViewRef,
@@ -221,12 +224,12 @@ export const FloatingOverlay = React.memo((props: FloatingOverlayProps) => {
         onScrollViewContentSizeChange,
         onScrollViewScroll,
     } = props;
-    const fadeColor = glassFadeColor;
+    const fadeColor = solidSurface ? theme.colors.edge.floatingFill : glassFadeColor;
     const containerBackground = readSurfaceStyleProperty(containerStyle, 'backgroundColor');
     const ownContainerColor = useGlassSurfaceColor(typeof containerBackground === 'string' ? containerBackground : 'transparent', 'floating');
     const resolveContainingColor = useHappierMaterialColorResolver();
     const containerPaint = typeof containerBackground === 'string' ? { backgroundColor: insideSheet
-        ? resolveContainingColor(containerBackground, 'transparent') : ownContainerColor } : null;
+        ? resolveContainingColor(containerBackground, 'transparent') : solidSurface ? containerBackground : ownContainerColor } : null;
 
     const fadeCfg = React.useMemo(() => {
         if (!edgeFades) return null;
@@ -387,6 +390,8 @@ export const FloatingOverlay = React.memo((props: FloatingOverlayProps) => {
         ]}>
             {arrowNode}
             <GlassSurface themeSurface={props.themeSurface} surfaceGroup="floating" noCoat={insideSheet} finishRole={insideSheet ? null : undefined}
+                enabled={solidSurface ? false : undefined}
+                solidColor={solidSurface ? (typeof containerBackground === 'string' ? containerBackground : theme.colors.edge.floatingFill) : undefined}
                 floatingRole={phonePanel && !insideSheet ? 'panel' : undefined}
                 style={insideSheet ? { maxHeight, flexShrink: 1, minHeight: 0 } : [
                     surfaceChrome === 'theme' ? styles.themedSurfaceClip : styles.modalClipSurface,

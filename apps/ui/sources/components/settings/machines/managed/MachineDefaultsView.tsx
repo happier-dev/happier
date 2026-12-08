@@ -233,8 +233,10 @@ export const MachineDefaultsView = React.memo(function MachineDefaultsView() {
 
 const DELETION_REMINDER_PRESETS_MS: readonly number[] = [0, 3_600_000, 86_400_000, 172_800_000, 604_800_000];
 
-function describeReminderLeadTime(ms: number): string {
+export function describeReminderLeadTime(ms: number): string {
   if (ms === 0) return t('managedRetention.deletionReminderAtDeletion');
+  if (ms === 3_600_000) return t('machines.widgets.inputs.oneHour');
+  if (ms % 86_400_000 === 0) return t('managedRetention.days', { count: ms / 86_400_000 });
   return ms % 60_000 === 0 ? formatMachineDuration(ms) : t('machineGuard.tools.milliseconds', { milliseconds: ms });
 }
 
