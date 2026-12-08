@@ -86,6 +86,7 @@ import { isDeploymentWorkspaceListHttpPurpose, isDeploymentPreparationHttpPurpos
     isDeploymentMoveToRepositoryHttpEffect, readDeploymentMoveToRepositoryHttpPurpose,
     readDeclaredDeploymentPreparationHttpRead, readDeploymentPreparationHttpReadPurpose, readDeploymentReferenceHttpPurpose,
     readDeploymentReferenceServiceListInTx,
+    isDeploymentCandidateMutationGuardRoute,
     isDeploymentCandidatePublicationHttpPurposeInTx,
     readAdmittedDeploymentCandidatePublicationInTx,
     readReviewedDeploymentCandidateArtifactPurpose,
@@ -5397,7 +5398,12 @@ export async function verifyExternalActionDomainExecutionRequest(
         deploymentChildArtifactRead = { content: reviewedCandidateArtifact, requesterAccountId: verified.binding.accountId };
     } else if (nativePublication) {
         if (verified.deploymentChildRouting && verified.deploymentChildRouting.kind !== 'prepare') return refuse('deployment_publication_child_kind');
-        if (!await isDeploymentCandidatePublicationHttpPurposeInTx(db, verified.binding, verified.effectActionId, proof)) return refuse('deployment_publication_purpose');
+        const guardRoute = isDeploymentCandidateMutationGuardRoute(verified.binding, verified.effectActionId, proof);
+        if (guardRoute === 'refuse') return refuse('deployment_publication_purpose');
+        if (guardRoute === 'check_db'
+            && !await isDeploymentCandidatePublicationHttpPurposeInTx(db, verified.binding, verified.effectActionId, proof)) {
+            return refuse('deployment_publication_purpose');
+        }
     } else if (verified.deploymentChildRouting) {
         const machinePath = /^\/v1\/machines\/([^/?#]+)$/u.exec(proof.path);
         const routing = verified.deploymentChildRouting;

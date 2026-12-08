@@ -14,8 +14,7 @@ import { deploymentPreparationOperationForActionV1, type ExternalActionExecution
     type DeploymentPreparationAdmissionV1, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExternalActionDeploymentLinkReplacementV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
-import { ManagedControlAdmissionInputV1Schema, ManagedListInputV1Schema,
-    managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -31,10 +30,10 @@ import { readPreviewCompanionMainInTx } from './previewEnvironmentRelation';
 import { deploymentInProgressStates, readAcceptedDeploymentReceiptInTx } from './deploymentAcceptedExecution';
 import { readDeploymentAppEnrollmentsForMachinesInTx } from './deploymentAppEnrollment';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
-import { DeploymentDomainAddAdmissionInputV1Schema, DeploymentEnvironmentCreateStorageInputV1Schema, DeploymentTargetLinkInputV1Schema,
+import { DeploymentEnvironmentCreateStorageInputV1Schema, DeploymentTargetLinkInputV1Schema,
     DeploymentDeployAdmissionInputV1Schema, DeploymentEnvironmentGetInputV1Schema, DeploymentEnvironmentListInputV1Schema, DeploymentDomainCapturedPlacementsV1Schema,
-    DeploymentTargetLinksListInputV1Schema, DeploymentDomainGetInputV1Schema,
-    ArtifactJsonCreateHttpInputV1Schema, ArtifactJsonUpdateHttpInputV1Schema, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+    DeploymentDomainGetInputV1Schema,
+    DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
     DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
     DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, hasDeploymentEnvironmentContentPatchV1 } from '@happier-dev/protocol';
 import { deploymentOperationForRootActionV1, deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol';
@@ -53,15 +52,13 @@ import { createDeploymentCandidatePublicationV1, createDeploymentLinkContentArti
     type DeploymentTelemetryNativeAdmissionV1,
     computeDeploymentEnvironmentUpdateInputDigestV1, computeDeploymentEnvironmentUpdateMetadataDigestV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
-import { DeploymentEnvironmentTemplateSetInputV1Schema, DeploymentEnvironmentBackupSetInputV1Schema, getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
-import { DeploymentBindingsSetStorageInputV1Schema, DeploymentEnvironmentUpdateStorageInputV1Schema,
-    type DeploymentBindingsSetStorageInputV1 } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
-import { EnvironmentSecretAdmissionRequestV1Schema } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
-import { ProjectAccountRowReadRequestV1Schema, ProjectAccountRowListRequestV1Schema, ProjectAccountRowMutationRequestV1Schema,
-    PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentBindingsSetStorageInputV1, DeploymentEnvironmentUpdateStorageInputV1 } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
+import type { DeploymentDomainAddAdmissionInputV1 } from '@happier-dev/protocol';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
-import { ProjectSourcesReadInputV1Schema, ProjectSourcesUpdateInputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { ProjectSourcesReadInputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
 import { DeploymentEnvironmentContentCasV1Schema } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import type { ProjectSourceOwnerV1, ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -72,8 +69,7 @@ import { artifactVisibleWhere } from '@/app/artifacts/artifactClassification';
 import { artifactAccessFactsSelect } from '@/app/artifacts/artifactGrantStorageAdapter';
 import { projectArtifactSourceReadersFromFacts, readReceiptLinkGranteesInTx,
     type ArtifactSourceReader } from '@/app/artifacts/artifactSourceReaders';
-import { ArtifactAccessGrantSetInputV1Schema, ArtifactRecipientKeyEnvelopeCommitInputV1Schema,
-    type ArtifactAccessGrantSetInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import type { ArtifactAccessGrantSetInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { deploymentTargetLinkInventoryWhere } from './deploymentTargetLinkReadService';
 import { resolveMachineAdmissionsInTx } from '@/app/machines/machineAccess';
 import { projectManagedMachine } from '@/app/machines/managed/managedMachineProjection';
@@ -83,6 +79,10 @@ import { readExternalActionBindingAuthority } from '@happier-dev/protocol/action
 import type { z as Zod } from '@happier-dev/protocol/zodRuntimePolicy';
 import { createDeploymentPreparationContentArtifactIdV1, type DeploymentPreparationContentSlotV1,
     type DeploymentReviewedCandidateV1Schema } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
+
+function readBodyRecord(value: unknown): Record<string, unknown> | null {
+    return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
 
 function readDeclaredPreparationScope(binding: ExternalActionExecutionAuthorizationBindingV1, child?: ReviewedActionChildHttpProofV1, effectActionId?: string) {
     const action = ActionIdSchema.safeParse(binding.actionId);
@@ -593,12 +593,13 @@ export async function readDeploymentMoveToRepositoryHttpPurpose(tx: Tx, binding:
             undefined, undefined, effectActionId) === true;
     }
     if (effectActionId === PROJECT_SOURCE_UPDATE_ACTION_ID_V1) {
-        const input = ProjectSourcesUpdateInputV1Schema.safeParse(proof.body);
-        return method === 'PATCH' && input.success && input.data.serverId === serverId
-            && input.data.sourceId === environment.projectSourceId && input.data.patch.repository != null
-            && Object.keys(input.data.patch).every(key => key === 'repository')
+        const body = readBodyRecord(proof.body);
+        const patch = body ? readBodyRecord(body.patch) : null;
+        return method === 'PATCH' && body !== null && patch !== null && body.serverId === serverId
+            && body.sourceId === environment.projectSourceId && patch.repository != null
+            && Object.keys(patch).every(key => key === 'repository')
             && proof.path === `/v1/projects/sources/${encodeURIComponent(environment.projectSourceId)}`
-            && matches({ id: environment.projectSourceId, ...input.data });
+            && matches({ id: environment.projectSourceId, ...body });
     }
     const candidateId = createDeploymentEnvironmentContentArtifactIdV1({ ...binding, environmentId });
     if (effectActionId === DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1) {
@@ -620,22 +621,32 @@ export async function readDeploymentMoveToRepositoryHttpPurpose(tx: Tx, binding:
         DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1);
     if (publication !== null) return publication;
     if (method !== 'POST') return false;
-    const allowedKey = (key: Readonly<{ kind: string; serverId?: string }>) => key.kind === 'relationship-graph'
-        || key.kind === 'workspace-ref' && key.serverId === serverId;
+    const allowedKey = (key: unknown) => {
+        const record = readBodyRecord(key);
+        return record !== null && (record.kind === 'relationship-graph'
+            || record.kind === 'workspace-ref' && record.serverId === serverId);
+    };
     if (proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) {
-        const input = ProjectAccountRowReadRequestV1Schema.safeParse(proof.body);
-        return input.success && allowedKey(input.data.key) && matches(input.data);
+        const body = readBodyRecord(proof.body);
+        return body !== null && allowedKey(body.key) && matches(body);
     }
     if (proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
-        const input = ProjectAccountRowListRequestV1Schema.safeParse(proof.body);
-        return input.success && input.data.kinds !== undefined
-            && input.data.kinds.every(kind => kind === 'workspace-ref' || kind === 'relationship-graph')
-            && (input.data.serverId === undefined || input.data.serverId === serverId) && matches(input.data);
+        const body = readBodyRecord(proof.body);
+        return body !== null && Array.isArray(body.kinds) && body.kinds.length > 0
+            && body.kinds.every(kind => kind === 'workspace-ref' || kind === 'relationship-graph')
+            && (body.serverId === undefined || body.serverId === serverId) && matches(body);
     }
     if (proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`) {
-        const input = ProjectAccountRowMutationRequestV1Schema.safeParse(proof.body);
-        return input.success && input.data.mutations.every(mutation => allowedKey(mutation.key) && mutation.content !== null)
-            && input.data.expectedRefs.every(ref => allowedKey(ref.key)) && matches(input.data);
+        const body = readBodyRecord(proof.body);
+        return body !== null && Array.isArray(body.mutations) && Array.isArray(body.expectedRefs)
+            && body.mutations.every(mutation => {
+                const record = readBodyRecord(mutation);
+                return record !== null && allowedKey(record.key) && record.content !== null;
+            })
+            && body.expectedRefs.every(ref => {
+                const record = readBodyRecord(ref);
+                return record !== null && allowedKey(record.key);
+            }) && matches(body);
     }
     return false;
 }
@@ -731,6 +742,44 @@ export function readReviewedDeploymentCandidateArtifactPurpose(binding: External
     return [reviewed, reviewed.destinationContent].find(ref => ref
         && proof.path === `/v1/artifacts/${encodeURIComponent(ref.contentArtifactId)}`
         && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, { id: ref.contentArtifactId })));
+}
+
+/**
+ * 0-SQL pre-route check for candidate publication HTTP requests.
+ * The 5 artifact routes backed by `candidateMutationGuard` run `readDeploymentCandidatePublicationHttpPurposeInTx`
+ * once inside their own transaction (under the Environment lock); pre-checking here only rejects
+ * non-candidate methods/paths or mismatched minted IDs without duplicating the DB queries.
+ */
+export function isDeploymentCandidateMutationGuardRoute(
+    binding: ExternalActionExecutionAuthorizationBindingV1,
+    effectActionId: string,
+    proof: Readonly<{ method: string; path: string; body?: unknown }>,
+): 'admit_in_route_guard' | 'check_db' | 'refuse' {
+    if (!isDeploymentCandidatePublicationEffect(binding, effectActionId)) return 'refuse';
+    const minted = binding.deploymentCandidatePublication;
+    if (!minted || minted.reviewed) return 'check_db';
+    const method = proof.method.toUpperCase();
+    const matchesMinted = (id: string) => id === minted.contentArtifactId
+        || id === minted.environmentContentArtifactId;
+    if (method === 'POST' && proof.path === '/v1/artifacts') {
+        const body = readBodyRecord(proof.body);
+        if (!body || typeof body.id !== 'string' || !body.id) return 'refuse';
+        return matchesMinted(body.id) ? 'admit_in_route_guard' : 'refuse';
+    }
+    const path = /^\/v1\/artifacts\/([^/?#]+)(?:\/access\/(grants|recipients|key-envelopes))?$/u.exec(proof.path);
+    if (!path) return 'refuse';
+    let id: string;
+    try { id = decodeURIComponent(path[1]!); } catch { return 'refuse'; }
+    if (!id || encodeURIComponent(id) !== path[1]) return 'refuse';
+    // `/v1/artifacts/read` is the batch read route, never an artifact update.
+    if (path[2] === undefined && id === 'read') return 'refuse';
+    if (!matchesMinted(id)) return 'refuse';
+    if (method === 'POST' && path[2] === undefined) return 'admit_in_route_guard';
+    if (method === 'PUT' && path[2] === 'grants') return 'admit_in_route_guard';
+    if (method === 'GET' && proof.body === undefined && path[2] === 'recipients') return 'admit_in_route_guard';
+    if (method === 'POST' && path[2] === 'key-envelopes') return 'admit_in_route_guard';
+    if (method === 'GET' && proof.body === undefined && (path[2] === 'grants' || path[2] === undefined)) return 'check_db';
+    return 'refuse';
 }
 
 /** Native preparation spends only canonical candidate identities for this signed root. */
@@ -860,12 +909,12 @@ async function readDeploymentCandidatePublicationHttpPurposeInTx(tx: Tx,
     const kindFor = (id: string) => id === scope.contentArtifactId ? DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1
         : id === scope.environmentContentArtifactId ? DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 : undefined;
     if (method === 'POST' && proof.path === '/v1/artifacts') {
-        const parsed = ArtifactJsonCreateHttpInputV1Schema.safeParse(proof.body);
-        if (!parsed.success) return null;
-        const kind = kindFor(parsed.data.id);
-        if (kind === undefined || parsed.data.kind !== undefined && parsed.data.kind !== kind
-            || parsed.data.approvalState !== undefined || parsed.data.approvalSessionId !== undefined || !matches(parsed.data)) return null;
-        return await withCandidateSourceReaders(await admit(parsed.data.id, kind), parsed.data.id);
+        const body = readBodyRecord(proof.body);
+        if (!body || typeof body.id !== 'string') return null;
+        const kind = kindFor(body.id);
+        if (kind === undefined || body.kind !== undefined && body.kind !== kind
+            || body.approvalState !== undefined || body.approvalSessionId !== undefined || !matches(body)) return null;
+        return await withCandidateSourceReaders(await admit(body.id, kind), body.id);
     }
     const path = /^\/v1\/artifacts\/([^/?#]+)(?:\/access\/(grants|recipients|key-envelopes))?$/u.exec(proof.path);
     if (!path) return null;
@@ -877,10 +926,10 @@ async function readDeploymentCandidatePublicationHttpPurposeInTx(tx: Tx,
         where: { contentArtifactId: id }, select: { id: true },
     })) return null;
     if (method === 'POST' && path[2] === undefined) {
-        const parsed = ArtifactJsonUpdateHttpInputV1Schema.safeParse(proof.body);
-        return parsed.success && (parsed.data.kind === undefined || parsed.data.kind === kind)
-            && parsed.data.approvalState === undefined && parsed.data.approvalSessionId === undefined
-            && matches({ id, ...parsed.data }) ? await withCandidateSourceReaders(await admit(id, kind), id) : null;
+        const body = readBodyRecord(proof.body);
+        return body !== null && (body.kind === undefined || body.kind === kind)
+            && body.approvalState === undefined && body.approvalSessionId === undefined
+            && matches({ id, ...body }) ? await withCandidateSourceReaders(await admit(id, kind), id) : null;
     }
     const admitted = await admit(id, kind);
     if (method === 'GET' && proof.body === undefined
@@ -889,15 +938,15 @@ async function readDeploymentCandidatePublicationHttpPurposeInTx(tx: Tx,
         return path[2] === 'recipients' ? await withCandidateSourceReaders(admitted, id) : admitted;
     }
     if (method === 'PUT' && path[2] === 'grants') {
-        const parsed = ArtifactAccessGrantSetInputV1Schema.safeParse(proof.body);
-        return parsed.success && parsed.data.artifactId === id
-            && admitted.publicationGrants.some(grant => parsed.data.accessLevel === grant.accessLevel
-                && sameStrictJsonValue(parsed.data.principal, grant.principal))
-            && matches({ id, ...parsed.data }) ? await withCandidateSourceReaders(admitted, id) : null;
+        const body = readBodyRecord(proof.body);
+        return body !== null && body.artifactId === id
+            && admitted.publicationGrants.some(grant => body.accessLevel === grant.accessLevel
+                && sameStrictJsonValue(body.principal, grant.principal))
+            && matches({ id, ...body }) ? await withCandidateSourceReaders(admitted, id) : null;
     }
     if (method === 'POST' && path[2] === 'key-envelopes') {
-        const parsed = ArtifactRecipientKeyEnvelopeCommitInputV1Schema.safeParse(proof.body);
-        return parsed.success && parsed.data.artifactId === id && matches({ id, ...parsed.data })
+        const body = readBodyRecord(proof.body);
+        return body !== null && body.artifactId === id && matches({ id, ...body })
             ? await withCandidateSourceReaders(admitted, id) : null;
     }
     return null;
@@ -1018,9 +1067,11 @@ function isOwnerTargetLinkListHttpPurpose(serverIdentityId: string, owner: Proje
     proof: Readonly<{ method: string; body?: unknown; routeInput?: unknown }>,
     target?: TargetCheckAdmission['target']): boolean {
     if (proof.method.toUpperCase() !== 'POST' || proof.routeInput !== undefined && !sameStrictJsonValue(proof.routeInput, proof.body)) return false;
-    const input = DeploymentTargetLinksListInputV1Schema.safeParse(proof.body);
-    if (!input.success || input.data.serverId !== serverIdentityId || !sameStrictJsonValue(input.data.scope, owner)) return false;
-    const selected = input.data.selection?.source;
+    const body = readBodyRecord(proof.body);
+    if (!body || body.serverId !== serverIdentityId || !sameStrictJsonValue(body.scope, owner)
+        || !Object.keys(body).every(key => key === 'serverId' || key === 'scope' || key === 'selection' || key === 'cursor' || key === 'limit')) return false;
+    const selection = readBodyRecord(body.selection);
+    const selected = selection ? readBodyRecord(selection.source) : null;
     return target === undefined || selected?.kind === 'plugin' && sameStrictJsonValue(selected.contribution, target);
 }
 
@@ -1046,11 +1097,11 @@ export async function readDeploymentLinkPreparationHttpPurpose(tx: Tx, binding: 
     const method = proof.method.toUpperCase();
     const matches = (expected: unknown) => proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, expected);
     if (proof.path === '/v1/artifacts') {
-        const input = ArtifactJsonCreateHttpInputV1Schema.safeParse(proof.body);
-        return admission !== undefined && effectActionId === binding.actionId && method === 'POST' && input.success
-            && input.data.id === createDeploymentLinkContentArtifactIdV1({ ...binding, deploymentLinkAdmission: admission })
-            && input.data.kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1
-            && input.data.approvalState === undefined && input.data.approvalSessionId === undefined && matches(input.data);
+        const body = readBodyRecord(proof.body);
+        return admission !== undefined && effectActionId === binding.actionId && method === 'POST' && body !== null
+            && body.id === createDeploymentLinkContentArtifactIdV1({ ...binding, deploymentLinkAdmission: admission })
+            && body.kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1
+            && body.approvalState === undefined && body.approvalSessionId === undefined && matches(body);
     }
     const artifact = /^\/v1\/artifacts\/([^/?#]+)(?:\/access\/(grants|recipients|key-envelopes))?$/u.exec(proof.path);
     if (artifact) {
@@ -1082,14 +1133,14 @@ export async function readDeploymentLinkPreparationHttpPurpose(tx: Tx, binding: 
         if (method === 'GET' && proof.body === undefined
             && (artifact[2] === undefined || artifact[2] === 'grants' || artifact[2] === 'recipients')) return matches({ id });
         if (method === 'PUT' && artifact[2] === 'grants') {
-            const input = ArtifactAccessGrantSetInputV1Schema.safeParse(proof.body);
-            return input.success && admission.owner.kind === 'team' && input.data.artifactId === id
-                && input.data.accessLevel === 'admin' && sameStrictJsonValue(input.data.principal, admission.owner)
-                && matches({ id, ...input.data });
+            const body = readBodyRecord(proof.body);
+            return body !== null && admission.owner.kind === 'team' && body.artifactId === id
+                && body.accessLevel === 'admin' && sameStrictJsonValue(body.principal, admission.owner)
+                && matches({ id, ...body });
         }
         if (method === 'POST' && artifact[2] === 'key-envelopes') {
-            const input = ArtifactRecipientKeyEnvelopeCommitInputV1Schema.safeParse(proof.body);
-            return input.success && input.data.artifactId === id && matches({ id, ...input.data });
+            const body = readBodyRecord(proof.body);
+            return body !== null && body.artifactId === id && matches({ id, ...body });
         }
         return false;
     }
@@ -1161,10 +1212,10 @@ export async function readDeploymentDomainPreparationHttpPurpose(tx: Tx, binding
     const publication = await readDeploymentPrivateCandidatePublicationHttpPurpose(tx, admission.environmentId, proof, id,
         DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1);
     if (publication === false) return false;
-    const environmentRead = preparationRead?.environment ? DeploymentEnvironmentGetInputV1Schema.safeParse(proof.routeInput) : null;
+    const environmentRead = preparationRead?.environment ? readBodyRecord(proof.routeInput) : null;
     if (reviewed && acceptedReceipt && (preparationRead?.artifact
-        || environmentRead?.success && environmentRead.data.serverId === binding.serverIdentityId
-            && environmentRead.data.environmentId === admission.environmentId)) {
+        || environmentRead !== null && environmentRead.serverId === binding.serverIdentityId
+            && environmentRead.environmentId === admission.environmentId)) {
         // Deploy may already have succeeded while its reviewed Domain child is
         // preparing. Retain that root's Environment and ordinary requester Artifact
         // access; do not reopen deployment authority or borrow an in-progress slot.
@@ -1193,22 +1244,23 @@ export async function readDeploymentDatabaseReadAccessBindingHttpPurpose(tx: Tx,
     const base = `/v1/deployments/environments/${encodeURIComponent(environmentId)}`;
     const matches = (input: unknown) => proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, input);
     if (proof.path === `${base}/secret-launch-admission`) {
-        const parsed = EnvironmentSecretAdmissionRequestV1Schema.safeParse(proof.body);
-        if (!parsed.success || parsed.data.serverId !== binding.serverIdentityId || parsed.data.environmentId !== environmentId
-            || !matches(parsed.data)) return false;
-        const launch = parsed.data;
-        const preparation = 'kind' in launch ? launch
-            : launch.machineId === binding.machineId && launch.installationId === binding.installationId
-                && launch.materialization.kind === 'bindings' ? launch.materialization : undefined;
+        const body = readBodyRecord(proof.body);
+        if (!body || body.serverId !== binding.serverIdentityId || body.environmentId !== environmentId
+            || !matches(body)) return false;
+        const materialization = readBodyRecord(body.materialization);
+        const preparation = 'kind' in body ? body
+            : body.machineId === binding.machineId && body.installationId === binding.installationId
+                && materialization?.kind === 'bindings' ? materialization : undefined;
         return preparation !== undefined && preparation.buildMachineId === undefined
-            && preparation.dataRoleTargetLinkIds?.includes(targetLinkId) === true;
+            && Array.isArray(preparation.dataRoleTargetLinkIds)
+            && preparation.dataRoleTargetLinkIds.includes(targetLinkId);
     }
     if (proof.path !== `${base}/bindings`) return false;
-    const parsed = DeploymentBindingsSetStorageInputV1Schema.safeParse(proof.body);
-    return parsed.success && parsed.data.serverId === binding.serverIdentityId && parsed.data.environmentId === environmentId
-        && parsed.data.contentArtifactId === id && parsed.data.contentHeaderVersion === 1 && parsed.data.contentBodyVersion === 1
-        && parsed.data.telemetryMachineId === undefined && parsed.data.telemetryCapabilities === undefined
-        && parsed.data.targetLinkContent === undefined && matches(parsed.data);
+    const body = readBodyRecord(proof.body);
+    return body !== null && body.serverId === binding.serverIdentityId && body.environmentId === environmentId
+        && body.contentArtifactId === id && body.contentHeaderVersion === 1 && body.contentBodyVersion === 1
+        && body.telemetryMachineId === undefined && body.telemetryCapabilities === undefined
+        && body.targetLinkContent === undefined && matches(body);
 }
 
 /**
@@ -1313,29 +1365,34 @@ export async function readDeploymentEnvironmentSetupHttpPurpose(tx: Tx, binding:
     if (method !== 'POST') return false;
     const base = `/v1/deployments/environments/${encodeURIComponent(admission.environmentId)}`;
     if (bindings && proof.path === `${base}/secret-launch-admission`) {
-        const parsed = EnvironmentSecretAdmissionRequestV1Schema.safeParse(proof.body);
-        return parsed.success && parsed.data.serverId === binding.serverIdentityId && parsed.data.environmentId === admission.environmentId
-            && ('kind' in parsed.data
-                ? matchesBindingRevision(parsed.data.expectedRevision) && parsed.data.buildMachineId === undefined
-                : parsed.data.machineId === binding.machineId && parsed.data.installationId === binding.installationId
-                    && parsed.data.materialization.kind === 'bindings' && matchesBindingRevision(parsed.data.materialization.expectedRevision)
-                    && parsed.data.materialization.buildMachineId === undefined) && matches(parsed.data);
+        const body = readBodyRecord(proof.body);
+        if (!body || body.serverId !== binding.serverIdentityId || body.environmentId !== admission.environmentId
+            || !matches(body)) return false;
+        if ('kind' in body) {
+            return typeof body.expectedRevision === 'number' && matchesBindingRevision(body.expectedRevision)
+                && body.buildMachineId === undefined;
+        }
+        const materialization = readBodyRecord(body.materialization);
+        return body.machineId === binding.machineId && body.installationId === binding.installationId
+            && materialization !== null && materialization.kind === 'bindings'
+            && typeof materialization.expectedRevision === 'number' && matchesBindingRevision(materialization.expectedRevision)
+            && materialization.buildMachineId === undefined;
     }
-    const parsed = bindings ? DeploymentBindingsSetStorageInputV1Schema.safeParse(proof.body)
-        : DeploymentEnvironmentBackupSetInputV1Schema.safeParse(proof.body);
-    if (!parsed.success || proof.path !== `${base}/${bindings ? 'bindings' : 'backup'}`
-        || parsed.data.serverId !== binding.serverIdentityId || parsed.data.environmentId !== admission.environmentId
-        || parsed.data.contentArtifactId !== id || parsed.data.contentHeaderVersion !== 1 || parsed.data.contentBodyVersion !== 1
-        || !matches(parsed.data)) return false;
-    const candidate = 'targetLinkContent' in parsed.data ? parsed.data.targetLinkContent : undefined;
-    const acknowledgement = 'telemetrySyncAcknowledgement' in parsed.data ? parsed.data.telemetrySyncAcknowledgement : undefined;
+    const body = readBodyRecord(proof.body);
+    if (!body || proof.path !== `${base}/${bindings ? 'bindings' : 'backup'}`
+        || body.serverId !== binding.serverIdentityId || body.environmentId !== admission.environmentId
+        || body.contentArtifactId !== id || body.contentHeaderVersion !== 1 || body.contentBodyVersion !== 1
+        || typeof body.expectedRevision !== 'number'
+        || !matches(body)) return false;
+    const candidate = body.targetLinkContent as DeploymentBindingsSetStorageInputV1['targetLinkContent'];
+    const acknowledgement = body.telemetrySyncAcknowledgement;
     if (acknowledgement && (!telemetry || !bindings || !candidate)) return false;
     // The writer verifies the current Workers Link and unchanged artifacts under its Environment lock.
-    const activation = telemetry && acknowledgement && parsed.data.expectedRevision === admission.expectedRevision + 1;
-    return (bindings ? activation || matchesBindingRevision(parsed.data.expectedRevision) : parsed.data.expectedRevision === admission.expectedRevision)
-        && (!telemetry || (activation ? !('telemetryMachineId' in parsed.data)
-            : 'telemetryMachineId' in parsed.data
-                && (admission.collector === undefined || parsed.data.telemetryMachineId === (admission.collector?.machineId ?? null))))
+    const activation = telemetry && acknowledgement && body.expectedRevision === admission.expectedRevision + 1;
+    return (bindings ? activation || matchesBindingRevision(body.expectedRevision) : body.expectedRevision === admission.expectedRevision)
+        && (!telemetry || (activation ? !('telemetryMachineId' in body)
+            : 'telemetryMachineId' in body
+                && (admission.collector === undefined || body.telemetryMachineId === (admission.collector?.machineId ?? null))))
         && (!telemetry || await isAdmittedBindingsLinkCandidateInTx(tx, binding, candidate, linkCandidateId));
 }
 
@@ -1370,10 +1427,10 @@ export function isDeploymentWorkspaceListHttpPurpose(serverId: string,
     proof: Readonly<{ method: string; path: string; body?: unknown; routeInput?: unknown }>,
 ): boolean {
     if (proof.method.toUpperCase() !== 'POST' || proof.path !== `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return false;
-    const selection = ProjectAccountRowListRequestV1Schema.safeParse(proof.body);
-    return selection.success && selection.data.serverId === serverId
-        && selection.data.kinds?.length === 1 && selection.data.kinds[0] === 'workspace-ref'
-        && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, selection.data));
+    const body = readBodyRecord(proof.body);
+    return body !== null && body.serverId === serverId
+        && Array.isArray(body.kinds) && body.kinds.length === 1 && body.kinds[0] === 'workspace-ref'
+        && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, body));
 }
 
 /** Preparation reopens only the checkout reference carried in its signed input. */
@@ -1382,10 +1439,10 @@ function isDeploymentWorkspaceReadHttpPurpose(serverId: string,
     proof: Readonly<{ method: string; path: string; body?: unknown; routeInput?: unknown }>,
 ): boolean {
     if (proof.method.toUpperCase() !== 'POST' || proof.path !== `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) return false;
-    const request = ProjectAccountRowReadRequestV1Schema.safeParse(proof.body);
-    return request.success && sameStrictJsonValue(request.data, {
+    const body = readBodyRecord(proof.body);
+    return body !== null && sameStrictJsonValue(body, {
         key: { ...workspace, serverId },
-    }) && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, request.data));
+    }) && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, body));
 }
 
 /** Signed authoring publishes one private candidate and retains its reviewed patch and CAS. */
@@ -1404,12 +1461,12 @@ export async function readDeploymentEnvironmentContentPreparationHttpPurpose(tx:
         const method = proof.method.toUpperCase();
         if (method === 'PATCH') {
             if (native.mode === 'preview') return false;
-            const input = DeploymentEnvironmentUpdateStorageInputV1Schema.safeParse(proof.body);
-            return input.success && input.data.cloudflareWorkerBuilds !== undefined
-                && input.data.serverId === binding.serverIdentityId
+            const body = readBodyRecord(proof.body) as DeploymentEnvironmentUpdateStorageInputV1 | null;
+            return body !== null && body.cloudflareWorkerBuilds !== undefined
+                && body.serverId === binding.serverIdentityId
                 && proof.path === `/v1/deployments/environments/${encodeURIComponent(native.environmentId)}`
-                && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, input.data))
-                && computeDeploymentEnvironmentUpdateInputDigestV1(input.data) === native.inputDigest;
+                && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, body))
+                && computeDeploymentEnvironmentUpdateInputDigestV1(body) === native.inputDigest;
         }
         if (method !== 'GET' || proof.body !== undefined) return false;
         const matches = (expected: unknown) => proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, expected);
@@ -1477,24 +1534,23 @@ export async function readDeploymentEnvironmentContentPreparationHttpPurpose(tx:
     }
     const admission = binding.deploymentNativeAdmission;
     if (effectActionId !== DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1) return null;
-    const update = proof.method.toUpperCase() === 'PATCH' && /^\/v1\/deployments\/environments\/[^/?#]+$/u.test(proof.path)
-        ? DeploymentEnvironmentUpdateStorageInputV1Schema.safeParse(proof.body) : null;
+    const updateBody = proof.method.toUpperCase() === 'PATCH' && /^\/v1\/deployments\/environments\/[^/?#]+$/u.test(proof.path)
+        ? readBodyRecord(proof.body) as DeploymentEnvironmentUpdateStorageInputV1 | null : null;
     if (!isDeploymentEnvironmentUpdateNativeAdmissionV1(admission)) {
-        if (update?.success && (hasDeploymentEnvironmentContentPatchV1(update.data.patch)
-            || update.data.authoredInputDigest !== undefined)) return false;
+        if (updateBody && (hasDeploymentEnvironmentContentPatchV1(updateBody.patch)
+            || updateBody.authoredInputDigest !== undefined)) return false;
         return null;
     }
     const id = createDeploymentEnvironmentContentArtifactIdV1({ ...binding, environmentId: admission.environmentId });
-    if (update) {
-        const parsed = update;
-        if (!parsed.success || proof.path !== `/v1/deployments/environments/${encodeURIComponent(admission.environmentId)}`
-            || parsed.data.environmentId !== admission.environmentId || parsed.data.serverId !== binding.serverIdentityId
-            || proof.routeInput !== undefined && !sameStrictJsonValue(proof.routeInput, parsed.data)) return false;
-        return parsed.data.authoredInputDigest === undefined
-            ? computeDeploymentEnvironmentUpdateInputDigestV1(parsed.data) === admission.inputDigest
-            : parsed.data.authoredInputDigest === admission.inputDigest && parsed.data.contentArtifactId === id
-                && parsed.data.contentHeaderVersion === 1 && parsed.data.contentBodyVersion === 1
-                && computeDeploymentEnvironmentUpdateMetadataDigestV1(parsed.data) === admission.authoredMetadataDigest;
+    if (updateBody) {
+        if (proof.path !== `/v1/deployments/environments/${encodeURIComponent(admission.environmentId)}`
+            || updateBody.environmentId !== admission.environmentId || updateBody.serverId !== binding.serverIdentityId
+            || proof.routeInput !== undefined && !sameStrictJsonValue(proof.routeInput, updateBody)) return false;
+        return updateBody.authoredInputDigest === undefined
+            ? computeDeploymentEnvironmentUpdateInputDigestV1(updateBody) === admission.inputDigest
+            : updateBody.authoredInputDigest === admission.inputDigest && updateBody.contentArtifactId === id
+                && updateBody.contentHeaderVersion === 1 && updateBody.contentBodyVersion === 1
+                && computeDeploymentEnvironmentUpdateMetadataDigestV1(updateBody) === admission.authoredMetadataDigest;
     }
     return readDeploymentPrivateCandidatePublicationHttpPurpose(tx, admission.environmentId, proof, id,
         DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1);
@@ -1527,10 +1583,10 @@ async function readDeploymentPrivateCandidatePublicationHttpPurpose(tx: Tx, envi
     const method = proof.method.toUpperCase();
     const matches = (expected: unknown) => proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, expected);
     if (proof.path === '/v1/artifacts') {
-        const input = ArtifactJsonCreateHttpInputV1Schema.safeParse(proof.body);
-        return method === 'POST' && input.success && input.data.id === id
-            && input.data.kind === kind
-            && input.data.approvalState === undefined && input.data.approvalSessionId === undefined && matches(input.data);
+        const body = readBodyRecord(proof.body);
+        return method === 'POST' && body !== null && body.id === id
+            && body.kind === kind
+            && body.approvalState === undefined && body.approvalSessionId === undefined && matches(body);
     }
     // Team grant preparation opens the candidate as the original Artifact caller before preparing recipient keys.
     if (method === 'GET' && proof.body === undefined && proof.path === `/v1/artifacts/${encodeURIComponent(id)}`)
@@ -1540,18 +1596,18 @@ async function readDeploymentPrivateCandidatePublicationHttpPurpose(tx: Tx, envi
     if (artifact[1] !== encodeURIComponent(id)) return false;
     if (method === 'GET' && proof.body === undefined && (artifact[2] === 'grants' || artifact[2] === 'recipients')) return matches({ id });
     if (method === 'PUT' && artifact[2] === 'grants') {
-        const input = ArtifactAccessGrantSetInputV1Schema.safeParse(proof.body);
-        if (!input.success || input.data.artifactId !== id || input.data.accessLevel !== 'admin'
-            || !matches({ id, ...input.data })) return false;
+        const body = readBodyRecord(proof.body);
+        if (!body || body.artifactId !== id || body.accessLevel !== 'admin'
+            || !matches({ id, ...body })) return false;
         // Only read the admitted Environment's ownership fact; Artifact grants
         // and storage admission retain their existing authority owners.
         const environment = await tx.deploymentEnvironment.findUnique({ where: { id: environmentId }, select: { projectSourceId: true } });
         const owner = environment ? await readProjectSourceOwnerInTx(tx, environment.projectSourceId) : null;
-        return owner?.kind === 'team' && sameStrictJsonValue(input.data.principal, owner);
+        return owner?.kind === 'team' && sameStrictJsonValue(body.principal, owner);
     }
     if (method === 'POST' && artifact[2] === 'key-envelopes') {
-        const input = ArtifactRecipientKeyEnvelopeCommitInputV1Schema.safeParse(proof.body);
-        return input.success && input.data.artifactId === id && matches({ id, ...input.data });
+        const body = readBodyRecord(proof.body);
+        return body !== null && body.artifactId === id && matches({ id, ...body });
     }
     return false;
 }
@@ -1574,23 +1630,26 @@ export async function readDeploymentTargetRetentionHttpPurpose(tx: Tx, binding: 
         || proof.method.toUpperCase() !== 'POST'
         || proof.routeInput !== undefined && !sameStrictJsonValue(proof.routeInput, proof.body)) return null;
     if (effectActionId === managedIds.MANAGED_LIST_ACTION_ID_V1) {
-        const parsed = ManagedListInputV1Schema.safeParse(proof.body);
+        const body = readBodyRecord(proof.body);
         return !proof.reviewedChild && proof.path === managedMachineActionEndpointPathV1(effectActionId)
-            && parsed.success && parsed.data.homeId === binding.serverIdentityId && parsed.data.enrolledMachineId !== undefined
+            && body !== null && body.homeId === binding.serverIdentityId && typeof body.enrolledMachineId === 'string' && body.enrolledMachineId.length > 0
             && (binding.actionId !== MACHINE_SERVICE_ADOPT_ACTION_ID
-                || binding.deploymentPreparationAdmission?.operation === 'create' && parsed.data.enrolledMachineId === binding.machineId)
+                || binding.deploymentPreparationAdmission?.operation === 'create' && body.enrolledMachineId === binding.machineId)
             ? { kind: 'preparation-read' } : null;
     }
     const reviewed = proof.reviewedChild;
     if (effectActionId !== managedIds.MANAGED_RETENTION_UPDATE_ACTION_ID_V1 || !reviewed
         || !readDeploymentReviewedChildV1(binding, reviewed, effectActionId)
         || proof.path !== '/v1/machines/managed/controller/admit-control') return null;
-    const parsed = ManagedControlAdmissionInputV1Schema.safeParse(proof.body);
-    return parsed.success && parsed.data.action === effectActionId
-        && parsed.data.input.homeId === binding.serverIdentityId
-        && 'retention' in parsed.data.input && parsed.data.input.retention.kind === 'until-delete'
-        && computeActionInputApprovalDigestV1(effectActionId, parsed.data.input) === reviewed.inputDigest
-        ? { kind: 'reviewed-child', requestId: parsed.data.requestId } : null;
+    const body = readBodyRecord(proof.body);
+    const controlInput = body ? readBodyRecord(body.input) : null;
+    const retention = controlInput ? readBodyRecord(controlInput.retention) : null;
+    return body !== null && controlInput !== null && typeof body.requestId === 'string' && body.requestId.length > 0
+        && body.action === effectActionId
+        && controlInput.homeId === binding.serverIdentityId
+        && retention?.kind === 'until-delete'
+        && computeActionInputApprovalDigestV1(effectActionId, controlInput) === reviewed.inputDigest
+        ? { kind: 'reviewed-child', requestId: body.requestId } : null;
 }
 
 /** Preview preparation reads retain the signed root's exact placement and template operands. */
@@ -1719,13 +1778,13 @@ export async function readDeploymentCreateHttpPurposeInTx(tx: Tx, binding: Exter
     if (childEffect && method === 'POST') {
         const base = `/v1/deployments/environments/${encodeURIComponent(environmentId!)}`;
         if (domainEffect) {
-            const parsed = DeploymentDomainAddAdmissionInputV1Schema.safeParse(proof.body);
-            if (!parsed.success || proof.path !== `${base}/domains` || parsed.data.environmentId !== environmentId
-                || parsed.data.serverId !== binding.serverIdentityId || parsed.data.requestId !== binding.requestId
-                || !matches(parsed.data)) return null;
+            const body = readBodyRecord(proof.body) as DeploymentDomainAddAdmissionInputV1 | null;
+            if (!body || proof.path !== `${base}/domains` || body.environmentId !== environmentId
+                || body.serverId !== binding.serverIdentityId || body.requestId !== binding.requestId
+                || !matches(body)) return null;
             // Template selection has no native placements. The ordinary Domain
             // owner derives them; reviewed Artifact refs and revisions remain exact.
-            const { actionOperationId: _operation, requestId: _request, placements: _placements, ...reviewedInput } = parsed.data;
+            const { actionOperationId: _operation, requestId: _request, placements: _placements, ...reviewedInput } = body;
             return admit(computeActionInputApprovalDigestV1(deploymentActionIds.DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, reviewedInput)
                 === proof.reviewedChild?.inputDigest);
         }
@@ -1739,22 +1798,23 @@ export async function readDeploymentCreateHttpPurposeInTx(tx: Tx, binding: Exter
             return admit(source !== null);
         }
         if (proof.path === `${base}/bindings`) {
-            const parsed = DeploymentBindingsSetStorageInputV1Schema.safeParse(proof.body);
-            return admit(parsed.success && parsed.data.environmentId === environmentId
-                && parsed.data.serverId === binding.serverIdentityId && matches(parsed.data));
+            const body = readBodyRecord(proof.body);
+            return admit(body !== null && body.environmentId === environmentId
+                && body.serverId === binding.serverIdentityId && matches(body));
         }
         if (proof.path === `${base}/secret-launch-admission`) {
-            const parsed = EnvironmentSecretAdmissionRequestV1Schema.safeParse(proof.body);
-            return admit(parsed.success && parsed.data.environmentId === environmentId && parsed.data.serverId === binding.serverIdentityId
-                && ('kind' in parsed.data || parsed.data.materialization.kind === 'bindings') && matches(parsed.data));
+            const body = readBodyRecord(proof.body);
+            const materialization = body ? readBodyRecord(body.materialization) : null;
+            return admit(body !== null && body.environmentId === environmentId && body.serverId === binding.serverIdentityId
+                && ('kind' in body || materialization?.kind === 'bindings') && matches(body));
         }
     }
     if (method === 'POST' && proof.path === '/v1/artifacts') {
-        const parsed = ArtifactJsonCreateHttpInputV1Schema.safeParse(proof.body);
+        const body = readBodyRecord(proof.body);
         if (await readDeploymentCandidatePublicationHttpPurposeInTx(tx, binding, effectActionId, proof)) return admit(true);
-        return admit(parsed.success && (parsed.data.kind === undefined || parsed.data.kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1
-            || !childEffect && parsed.data.kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1) && parsed.data.approvalState === undefined
-            && parsed.data.approvalSessionId === undefined && matches(parsed.data));
+        return admit(body !== null && (body.kind === undefined || body.kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1
+            || !childEffect && body.kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1) && body.approvalState === undefined
+            && body.approvalSessionId === undefined && matches(body));
     }
     if (method === 'POST' && proof.path === '/v1/deployments/environments') {
         const parsed = DeploymentEnvironmentCreateStorageInputV1Schema.safeParse(proof.body);
@@ -1864,13 +1924,13 @@ async function allowsTeamOwnerArtifactPreparationInTx(tx: Tx, binding: ExternalA
     const matches = (expected: unknown) => proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, expected);
     if (method === 'GET' && proof.body === undefined && (step === undefined || step === 'recipients')) return matches({ id: artifactId });
     if (method === 'PUT' && step === 'grants') {
-        const parsed = ArtifactAccessGrantSetInputV1Schema.safeParse(proof.body);
-        return parsed.success && parsed.data.artifactId === artifactId && parsed.data.accessLevel === 'admin'
-            && sameStrictJsonValue(parsed.data.principal, owner) && matches({ id: artifactId, ...parsed.data });
+        const body = readBodyRecord(proof.body);
+        return body !== null && body.artifactId === artifactId && body.accessLevel === 'admin'
+            && sameStrictJsonValue(body.principal, owner) && matches({ id: artifactId, ...body });
     }
     if (method === 'POST' && step === 'key-envelopes') {
-        const parsed = ArtifactRecipientKeyEnvelopeCommitInputV1Schema.safeParse(proof.body);
-        return parsed.success && parsed.data.artifactId === artifactId && matches({ id: artifactId, ...parsed.data });
+        const body = readBodyRecord(proof.body);
+        return body !== null && body.artifactId === artifactId && matches({ id: artifactId, ...body });
     }
     return false;
 }
@@ -2517,10 +2577,10 @@ export async function isDeploymentPreparationHttpPurposeInTx(tx: Tx,
         if (effectActionId === binding.actionId && admission.workspace && binding.custodianAccountId === binding.accountId
             && isDeploymentWorkspaceListHttpPurpose(binding.serverIdentityId, proof)) return true;
         if (effectActionId === binding.actionId && method === 'POST' && proof.path === '/v1/artifacts') {
-            const parsed = ArtifactJsonCreateHttpInputV1Schema.safeParse(proof.body);
-            return parsed.success && (parsed.data.kind === undefined || parsed.data.kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1
-                || parsed.data.kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1) && parsed.data.approvalState === undefined
-                && parsed.data.approvalSessionId === undefined && routeMatches(parsed.data);
+            const body = readBodyRecord(proof.body);
+            return body !== null && (body.kind === undefined || body.kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1
+                || body.kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1) && body.approvalState === undefined
+                && body.approvalSessionId === undefined && routeMatches(body);
         }
         if (effectActionId === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1) {
             const parsed = templateCreateStorageInputSchema.safeParse(proof.body);
@@ -2561,18 +2621,21 @@ export async function isDeploymentPreparationHttpPurposeInTx(tx: Tx,
                 DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1);
             if (publication !== null) return publication;
             if (method !== 'POST') return false;
-            const launch = EnvironmentSecretAdmissionRequestV1Schema.safeParse(proof.body);
-            if (proof.path === `${path}/secret-launch-admission`) return launch.success && launch.data.serverId === binding.serverIdentityId
-                && launch.data.environmentId === environmentId && ('kind' in launch.data
-                    || launch.data.machineId === binding.machineId && launch.data.installationId === binding.installationId
-                        && launch.data.materialization.kind === 'bindings') && routeMatches(launch.data);
-            const parsed = DeploymentBindingsSetStorageInputV1Schema.safeParse(proof.body);
-            return proof.path === `${path}/bindings` && parsed.success && parsed.data.environmentId === environmentId
-                && parsed.data.serverId === binding.serverIdentityId && routeMatches(parsed.data);
+            const body = readBodyRecord(proof.body);
+            if (!body) return false;
+            if (proof.path === `${path}/secret-launch-admission`) {
+                const materialization = readBodyRecord(body.materialization);
+                return body.serverId === binding.serverIdentityId
+                    && body.environmentId === environmentId && ('kind' in body
+                        || body.machineId === binding.machineId && body.installationId === binding.installationId
+                            && materialization?.kind === 'bindings') && routeMatches(body);
+            }
+            return proof.path === `${path}/bindings` && body.environmentId === environmentId
+                && body.serverId === binding.serverIdentityId && routeMatches(body);
         }
-        const parsed = DeploymentEnvironmentTemplateSetInputV1Schema.safeParse(proof.body);
-        return effectActionId === binding.actionId && method === 'POST' && proof.path === `${path}/template` && parsed.success
-            && parsed.data.environmentId === environmentId && parsed.data.serverId === binding.serverIdentityId && routeMatches(parsed.data);
+        const body = readBodyRecord(proof.body);
+        return effectActionId === binding.actionId && method === 'POST' && proof.path === `${path}/template` && body !== null
+            && body.environmentId === environmentId && body.serverId === binding.serverIdentityId && routeMatches(body);
     }
     if (effectActionId === PROJECT_SOURCE_READ_ACTION_ID_V1) {
         const source = readDeploymentSourceReadOperands(binding.serverIdentityId, proof);
