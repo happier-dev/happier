@@ -81,7 +81,7 @@ export function renderReportSnapshotBody(input: ReportSnapshotBodyInput): Readon
         ? readReportCharts(widget.preview.document.root, `${widgetIndex}`) : []);
     const content = createElement('main', { style: { maxWidth: 720, margin: '0 auto', padding: 24, color: '#1c1b1f', backgroundColor: '#ffffff', fontFamily: 'Inter, Arial, sans-serif' } },
         createElement('header', { style: { marginBottom: 20 } },
-            createElement('h1', { style: { margin: 0, fontSize: 24 } }, input.snapshot.board.id),
+            createElement('h1', { style: { margin: 0, fontSize: 24 } }, input.snapshot.board.name ?? input.snapshot.board.id),
             createElement('p', { style: { margin: '6px 0 0', color: '#5f5d64', fontSize: 13 } }, `Captured ${input.snapshot.asOf}`)),
         charts.length ? createElement('img', { src: `cid:${input.chartCid}`, alt: 'Frozen report charts', style: { display: 'block', width: '100%', height: 'auto', marginBottom: 20 } }) : null,
         input.snapshot.widgets.map((widget, index) => createElement('section', { key: `${widget.ref.instanceId}-${index}`, style: { borderTop: '1px solid #e6e3ea', padding: '16px 0' } },

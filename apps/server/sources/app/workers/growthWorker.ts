@@ -26,6 +26,7 @@ import { executeClaimedScheduledSocial } from './hostedScheduledSocialExecution'
 import { resolveEqualJitterRetryDelayMs } from './retryBackoff';
 import { db } from '@/storage/db';
 import { runHostedAnalyticsViewSource } from '@/app/dataViews/hostedAnalyticsViewSource';
+import { createHostedAnalyticsService } from '@/app/deployments/hostedAnalyticsService';
 import { runHostedDatabaseViewSource } from '@/app/dataViews/hostedDatabaseViewSource';
 import { readHomeConfigEnv } from '@/app/home/settings/homeSettings';
 import { readHostedDatabaseNetworkPolicy } from '@/app/home/settings/hostedDatabaseNetworkPolicy';
@@ -93,6 +94,7 @@ export function startGrowthWorker(options: { env?: NodeJS.ProcessEnv; redisEnabl
 }
 
 function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
+    const hostedAnalyticsService = createHostedAnalyticsService(env);
     const controller = new AbortController();
     const running = new Set<Promise<unknown>>();
     const { issueGrowthMediaDeliveryGrant } = startHostedGrowthMediaDelivery(env);
@@ -171,7 +173,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                 }
                 let result;
                 if (view.sourceKind === 'analytics_view') {
-                    result = await runHostedAnalyticsViewSource({ view, expectedRevision: claim.dataViewRevision,
+                    result = await runHostedAnalyticsViewSource({ view, expectedRevision: claim.dataViewRevision, analyticsService: hostedAnalyticsService,
                         requesterAccountId: claim.requesterAccountId, env, signal, leaseExpiresAt: claim.leaseExpiresAt });
                 } else if (view.sourceKind === 'database_query') {
                     const credential = await inReadSnapshot(async tx => {

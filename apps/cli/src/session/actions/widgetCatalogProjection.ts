@@ -8,7 +8,7 @@ import { InputPathSchema } from '@happier-dev/protocol/inputs/inputPredicates';
 import { defineProtocolArray } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { PluginUiSurfaceBindingV1Schema } from '@happier-dev/protocol/plugins/contributions/ui/surfaceRegistry';
 import { selectPluginUiWidgetEntriesV1 } from '@happier-dev/protocol/plugins/contributions/ui/widgetInventory';
-import { PluginUiWidgetHomeV1Schema } from '@happier-dev/protocol/plugins/contributions/ui/v2';
+import { PluginDeclarativeDocumentSourceV1Schema, PluginUiWidgetHomeV1Schema } from '@happier-dev/protocol/plugins/contributions/ui/v2';
 import { BUILTIN_WIDGET_DESCRIPTORS_V1, isSameWidgetDefinitionV1, readBuiltinWidgetDescriptorV1, readUsageBreakdownsInstanceTitleV1, widgetCandidateDefinitionV1 } from '@happier-dev/protocol/widgets/builtinWidgetDescriptorV1';
 import { WidgetConnectedAccountPurposeBindingV1Schema } from '@happier-dev/protocol/widgets/widgetConnectedAccountPurposeBindingV1';
 import { WidgetSizeDeclarationV1Schema } from '@happier-dev/protocol/widgets/widgetPresentationV1';
@@ -35,6 +35,8 @@ export function readCliWidgetCatalogProjectionV1(projection: PluginProjectionV2)
         const resources = defineProtocolArray(PluginContributionIdentityV1Schema).safeParse(entry.resources ?? []);
         const sizeDeclaration = WidgetSizeDeclarationV1Schema.safeParse(entry.sizeDeclaration);
         const publicPresentation = WidgetPublicSnapshotPresentationV1Schema.safeParse(entry.publicPresentation);
+        const documentSource = entry.renderer && typeof entry.renderer === 'object' && Reflect.get(entry.renderer, 'kind') === 'declarative'
+            ? PluginDeclarativeDocumentSourceV1Schema.safeParse(Reflect.get(entry.renderer, 'documentSource')) : null;
         if (!sizeDeclaration.success) return [];
         if (!title.success || entry.inputs !== undefined && !inputs.success || entry.inputSchema !== undefined && !inputSchema.success) return [];
         if (entry.connectedAccountPurposeBindings !== undefined && !Array.isArray(entry.connectedAccountPurposeBindings)
@@ -51,6 +53,7 @@ export function readCliWidgetCatalogProjectionV1(projection: PluginProjectionV2)
         return [{ surface: entry.binding.surface, key: buildQualifiedPluginContributionKey(entry.binding.surface),
             sizeDeclaration: sizeDeclaration.data,
             ...(publicPresentation.success ? { publicPresentation: publicPresentation.data } : {}),
+            ...(documentSource?.success ? { documentSource: documentSource.data } : {}),
             title: title.data.title ?? title.data.developerFallback ?? entry.binding.surface.localId,
             fields: inputs.success ? inputs.data.fields : [],
             ...(inputs.success ? { inputs: inputs.data } : {}),

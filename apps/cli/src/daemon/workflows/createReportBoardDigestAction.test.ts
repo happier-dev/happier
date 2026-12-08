@@ -3,6 +3,7 @@ import axios from '@/api/client/credentialAxios';
 import { WidgetDefinitionV1Schema } from '@happier-dev/protocol/widgets/widgetDefinitionV1';
 import { WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
 import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
+import { ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import type { ReportsBoardDigestInputV1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import { createCliReportBoardDigestAction } from './createReportBoardDigestAction';
@@ -28,6 +29,37 @@ const board = WorkBoardV1Schema.parse({
 });
 
 describe('createCliReportBoardDigestAction', () => {
+  it('uses the admitted requester for an installed BI document Resource and report write', async () => {
+    const installedBoard = WorkBoardV1Schema.parse({ ...board, widgets: [{ kind: 'widget', ref: board.widgets![0]!.ref,
+      instance: { v: 1, id: 'sales', definition: { kind: 'installed', surface: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: 'saved-view' } },
+        bindings: { artifactId: { kind: 'value', value: 'saved-query' } } }, size: 'medium' }] });
+    const readUiResource = vi.fn(async () => ({ kind: 'json', contentType: 'application/json', digest: 'document',
+      bytes: new TextEncoder().encode(JSON.stringify({ version: 1, root: { kind: 'metric', label: 'Revenue',
+        data: { kind: 'value', value: 42 }, value: { path: [], type: 'number' } } })) }));
+    const create = vi.fn(async () => ({ artifactId: 'requester-report' }));
+    const readInstalledWidget = vi.fn(async () => ({ title: 'Analytics view', availability: 'available' as const,
+      inputs: { fields: [{ path: 'artifactId', title: 'Saved view', widget: 'text' as const, required: true }] },
+      inputSchema: { type: 'object' as const, properties: { artifactId: { type: 'string' as const } }, required: ['artifactId'], additionalProperties: false },
+      documentSource: { kind: 'resource' as const, resourceId: 'view-document' } }));
+    vi.mocked(axios.post).mockResolvedValueOnce({ status: 200, data: { html: '<p>Revenue</p>', attachments: [] } });
+    const requesterHost = { accountId: 'member', serverHttpBaseUrl: 'https://member-home.example',
+      boardArtifacts: { readBoardAccess: async () => ({ board: installedBoard, revision: { headerVersion: 4, bodyVersion: 7 } }) },
+      widgetDefinitionArtifacts: { get: async () => null }, readInstalledWidget, artifactStore: { create },
+      resolveAuthorizationHeaders: async () => ({ Authorization: 'Bearer member' }),
+      acquirePluginRuntimeRegistryLease: (async () => ({ registry: { readPluginOccurrenceId: () => 'occurrence-1', readUiResource }, release: async () => {} })) as never };
+    const action = createCliReportBoardDigestAction({ ...requesterHost,
+      accountId: 'installed-owner', readInstalledWidget: async () => { throw new Error('installed Account must not resolve the requester widget'); },
+      resolveRequesterHost: () => requesterHost });
+    const context = { surface: 'agent', authority: 'account_automation', actionRequestId: 'installed-digest',
+      externalActionExecutionAuthorization: { binding: { accountId: 'member' } } } as ActionExecutorContext;
+    await expect(action({ boardId: 'revenue', discloseSnapshotToHomeForRender: true } as ReportsBoardDigestInputV1, context))
+      .resolves.toMatchObject({ artifactId: 'requester-report' });
+    expect(readInstalledWidget).toHaveBeenCalledWith(expect.objectContaining({ surface: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: 'saved-view' } }), context);
+    expect(readUiResource).toHaveBeenCalledWith(expect.objectContaining({ requesterAccountId: 'member',
+      callerPluginId: ANALYTICS_VIEWS_PLUGIN_ID, resourceId: 'view-document', context: expect.objectContaining({ launchInput: { artifactId: 'saved-query' } }) }));
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining('Analytics view') }));
+  });
+
   it('captures once from the authoritative Plugin runtime, persists one snapshot, and requests the authenticated HTML renderer', async () => {
     const release = vi.fn(async () => {});
     const readUiResource = vi.fn(async () => ({

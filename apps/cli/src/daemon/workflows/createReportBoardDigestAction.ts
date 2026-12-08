@@ -10,7 +10,9 @@ import { REPORT_SNAPSHOT_RENDER_PATH_V1, ReportSnapshotRenderResponseV1Schema, R
 import type { WorkBoardArtifactPortV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import type { WidgetDefinitionArtifactPortV1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
 import { formatWidgetInstanceRefKeyV1 } from '@happier-dev/protocol/widgets/widgetInstanceV1';
-import { prepareBoardDigest } from './reportBoardDigest';
+import type { WidgetInstanceRefV1 } from '@happier-dev/protocol/widgets/widgetInstanceV1';
+import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
+import { prepareBoardDigest, type InstalledDigestWidgetDescriptor } from './reportBoardDigest';
 
 type ReportSnapshotArtifactWriter = Readonly<{
   create(input: Readonly<{
@@ -27,6 +29,8 @@ export type CliReportBoardDigestActionHost = Readonly<{
   serverHttpBaseUrl: string;
   boardArtifacts: Pick<WorkBoardArtifactPortV1, 'readBoardAccess'>;
   widgetDefinitionArtifacts: Pick<WidgetDefinitionArtifactPortV1, 'get'>;
+  readInstalledWidget?(input: Readonly<{ ref: WidgetInstanceRefV1; surface: PluginContributionIdentityV1 }>, context: ActionExecutorContext):
+    Promise<InstalledDigestWidgetDescriptor | Readonly<{ ok: false; errorCode: string }> | null>;
   artifactStore: ReportSnapshotArtifactWriter;
   resolveAuthorizationHeaders(context: ActionExecutorContext, effectActionId: string,
     request: Readonly<{ method: string; path: string; body?: unknown }>): Promise<Record<string, string>>;
@@ -60,6 +64,7 @@ export function createCliReportBoardDigestAction(host: CliReportBoardDigestActio
         asOf: new Date().toISOString(),
         readBoardAccess: boardId => effectiveHost.boardArtifacts.readBoardAccess(boardId, context.signal),
         readWidgetDefinition: artifactId => effectiveHost.widgetDefinitionArtifacts.get(artifactId, context.signal),
+        readInstalledWidget: input => effectiveHost.readInstalledWidget?.(input, context) ?? Promise.resolve(null),
         readResource: async ({ ref, resource, input: resourceInput }) => {
           const occurrenceId = lease.registry.readPluginOccurrenceId?.(resource.pluginId);
           const readUiResource = lease.registry.readUiResource;

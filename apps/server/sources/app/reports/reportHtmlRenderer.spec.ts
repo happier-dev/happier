@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { projectWidgetSnapshotPreviewV1 } from '@happier-dev/protocol/widgets/widgetSnapshotV1';
 import { renderReportSnapshotHtml } from './reportHtmlRenderer';
+import { ReportSnapshotV1Schema } from '@happier-dev/protocol/reports/reportSnapshotV1';
 
 const document = { version: 1 as const, root: {
     kind: 'stack', children: [
@@ -18,7 +19,7 @@ const preview = (() => {
 
 const snapshot = {
     v: 1,
-    board: { id: 'revenue', revision: { headerVersion: 4, bodyVersion: 7 } },
+    board: { id: 'revenue', name: 'Revenue board', revision: { headerVersion: 4, bodyVersion: 7 } },
     asOf: '2026-12-07T10:00:00.000Z',
     widgets: [{
         kind: 'snapshot',
@@ -30,9 +31,9 @@ const snapshot = {
 
 describe('renderReportSnapshotHtml', () => {
     it('renders one frozen board snapshot as portable HTML with a CID chart PNG', async () => {
-        const rendered = await renderReportSnapshotHtml(snapshot);
+        const rendered = await renderReportSnapshotHtml(ReportSnapshotV1Schema.parse(snapshot));
 
-        expect(rendered.html).toContain('Revenue');
+        expect(rendered.html).toContain('Revenue board');
         expect(rendered.html).toContain('4,200');
         expect(rendered.html).toContain('cid:board-report-chart.png');
         expect(rendered.attachments).toHaveLength(1);

@@ -1,6 +1,8 @@
 import { sameStrictJsonValue, type JsonValue } from '../json/strictJsonValue.js';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '../plugins/actions/jsonSchemaValidation.js';
 import { freezePluginDeclarativeDataNodeV1, isPluginDeclarativeDataNodeV1 } from '../plugins/contributions/ui/declarativeDataV1.js';
+import { PluginDeclarativeDocumentV1Schema, type PluginDeclarativeDocumentV1 } from '../plugins/contributions/ui/declarativeDocumentAuthoringV1.js';
+import type { PluginDeclarativeDocumentSourceV1 } from '../plugins/contributions/ui/v2.js';
 import type { PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
 import { composeWidgetGroupContextV1 } from './widgetActionInputResolverV1.js';
 import { resolveConfiguredWidgetInputs } from './widgetInputAdmissionV1.js';
@@ -13,7 +15,8 @@ export type WidgetDeclarativeSnapshotCaptureResultV1 =
   | Readonly<{ kind: 'unavailable'; errorCode: string }>;
 
 export type WidgetDeclarativeSnapshotCaptureRequestV1 = Readonly<{
-  definition: WidgetDefinitionV1;
+  definition: Pick<WidgetDefinitionV1, 'body' | 'inputs' | 'inputSchema'>;
+  installedDocumentSource?: PluginDeclarativeDocumentSourceV1;
   instance: WidgetInstanceV1;
   surface: WidgetSurfaceRefV1;
   groupBindings?: WidgetInputBindingsV1;
@@ -39,7 +42,7 @@ function hasViewerBinding(bindings: WidgetInputBindingsV1 | undefined): boolean 
 export async function captureWidgetDeclarativeSnapshotV1(
   request: WidgetDeclarativeSnapshotCaptureRequestV1,
 ): Promise<WidgetDeclarativeSnapshotCaptureResultV1> {
-  if (request.definition.body.kind !== 'declarative') {
+  if (request.definition.body.kind !== 'declarative' && (request.definition.body.kind !== 'installed' || !request.installedDocumentSource)) {
     return { kind: 'unavailable', errorCode: 'widget_declarative_snapshot_unavailable' };
   }
   if (hasViewerBinding(request.instance.bindings) || hasViewerBinding(request.groupBindings)) {
@@ -55,6 +58,19 @@ export async function captureWidgetDeclarativeSnapshotV1(
   if (resolved.status !== 'ready') {
     return { kind: 'unavailable', errorCode: resolved.fields[0]?.reasonCode ?? `widget_input_${resolved.status}` };
   }
+
+  let document: PluginDeclarativeDocumentV1;
+  if (request.definition.body.kind === 'declarative') document = request.definition.body.document;
+  else if (request.definition.body.kind === 'installed' && request.installedDocumentSource) {
+    const read = await request.readResource({ path: 'document',
+      ref: { surface: request.surface, instanceId: request.instance.id },
+      resource: { pluginId: request.definition.body.surface.pluginId, localId: request.installedDocumentSource.resourceId },
+      input: resolved.input });
+    if (read.kind === 'failure') return { kind: 'unavailable', errorCode: read.errorCode };
+    const parsed = PluginDeclarativeDocumentV1Schema.safeParse(read.output);
+    if (!parsed.success) return { kind: 'unavailable', errorCode: 'widget_document_invalid' };
+    document = parsed.data;
+  } else return { kind: 'unavailable', errorCode: 'widget_declarative_snapshot_unavailable' };
 
   const frozenByPath = new Map<string, ReturnType<typeof freezePluginDeclarativeDataNodeV1>>();
   const readNode = async (node: unknown, path: string): Promise<WidgetDeclarativeSnapshotCaptureResultV1 | null> => {
@@ -86,9 +102,9 @@ export async function captureWidgetDeclarativeSnapshotV1(
     return null;
   };
 
-  const failure = await readNode(request.definition.body.document.root, 'root');
+  const failure = await readNode(document.root, 'root');
   if (failure) return failure;
-  const preview = projectWidgetSnapshotPreviewV1({ document: request.definition.body.document, frozenByPath,
+  const preview = projectWidgetSnapshotPreviewV1({ document, frozenByPath,
     asOf: request.asOf, provenance: request.provenance });
   return preview ? { kind: 'snapshot', preview } : { kind: 'unavailable', errorCode: 'widget_snapshot_projection_unavailable' };
 }

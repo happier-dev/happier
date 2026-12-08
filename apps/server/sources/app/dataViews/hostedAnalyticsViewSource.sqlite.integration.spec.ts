@@ -6,6 +6,7 @@ import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceSer
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { decryptString, encryptString } from '@/modules/encrypt';
 import { runHostedAnalyticsViewSource } from './hostedAnalyticsViewSource';
+import { createHostedAnalyticsService } from '@/app/deployments/hostedAnalyticsService';
 
 const serverId = `srv_${'a'.repeat(32)}`;
 const env = {
@@ -62,11 +63,12 @@ describe('hosted analytics Data View source', () => {
                 : JSON.stringify({ isTotal: 1, bucket: 0, events: 7, actors: 0 }));
             throw new Error('Unexpected ClickHouse query');
         });
+        const analyticsService = createHostedAnalyticsService(process.env);
         const denied = await runHostedAnalyticsViewSource({ view, expectedRevision: 3, requesterAccountId: other.id, env: process.env,
             signal: new AbortController().signal, leaseExpiresAt: new Date(Date.now() + 20_000) });
         expect(denied).toMatchObject({ status: 404, body: { ok: false, code: 'deployment_unavailable' } });
         expect(queries).toHaveLength(0);
-        const result = await runHostedAnalyticsViewSource({ view, expectedRevision: 3, requesterAccountId: owner.id, env: process.env,
+        const result = await runHostedAnalyticsViewSource({ view, expectedRevision: 3, requesterAccountId: owner.id, env: process.env, analyticsService,
             signal: new AbortController().signal, leaseExpiresAt: new Date(Date.now() + 20_000) });
         expect(result).toMatchObject({ status: 200, body: { ok: true } });
         if (!result.body.ok) throw new Error(result.body.code);
@@ -74,10 +76,11 @@ describe('hosted analytics Data View source', () => {
             new Uint8Array(result.body.projectionCiphertext))))
             .toEqual({ totalEvents: 7, uniqueActors: null, buckets: [] });
         expect(result.body.projectionCiphertext.byteLength).toBeLessThanOrEqual(65536);
-        expect(await runHostedAnalyticsViewSource({ view: { ...view, outputBytesLimit: 64 },
+        expect(await runHostedAnalyticsViewSource({ view: { ...view, outputBytesLimit: 64 }, analyticsService,
             expectedRevision: 3, requesterAccountId: owner.id, env: process.env,
             signal: new AbortController().signal, leaseExpiresAt: new Date(Date.now() + 20_000) }))
             .toMatchObject({ status: 413, body: { ok: false, code: 'data_view_output_limit_exceeded' } });
+        expect(queries.filter(sql => sql.startsWith('CREATE TABLE'))).toHaveLength(1);
         expect(queries.some(sql => sql.includes('grouping(bucket)'))).toBe(true);
         oversized = true;
         expect(await runHostedAnalyticsViewSource({ view, expectedRevision: 3, requesterAccountId: owner.id, env: process.env,

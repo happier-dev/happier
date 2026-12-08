@@ -16,7 +16,7 @@ const workBoardWidgetRef = WidgetInstanceRefV1Schema.check(z.refine(ref => ref.s
 /** Immutable, machine-captured input to the server's report renderer. */
 export const ReportSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
-  board: z.strictObject({ id, revision: boardRevision }),
+  board: z.strictObject({ id, name: z.optional(id), revision: boardRevision }),
   asOf: z.iso.datetime(),
   widgets: z.array(z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('snapshot'), ref: workBoardWidgetRef, title: id, preview: WidgetSnapshotPreviewV1Schema }),
@@ -32,5 +32,5 @@ export const ReportSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
 export type ReportSnapshotV1 = z.infer<typeof ReportSnapshotV1Schema>;
 
 export function buildReportSnapshotArtifactHeaderV1(snapshot: ReportSnapshotV1): Readonly<Record<string, unknown>> {
-  return { kind: REPORT_SNAPSHOT_ARTIFACT_KIND_V1, v: 1, title: `Board ${snapshot.board.id} digest` };
+  return { kind: REPORT_SNAPSHOT_ARTIFACT_KIND_V1, v: 1, title: `${snapshot.board.name ?? snapshot.board.id} digest` };
 }

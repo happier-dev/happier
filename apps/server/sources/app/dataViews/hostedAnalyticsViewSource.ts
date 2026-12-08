@@ -13,6 +13,7 @@ interface HostedAnalyticsViewSourceInput {
     readonly expectedRevision: number;
     readonly requesterAccountId: string;
     readonly env: NodeJS.ProcessEnv;
+    readonly analyticsService?: ReturnType<typeof createHostedAnalyticsService>;
     readonly signal: AbortSignal;
     readonly leaseExpiresAt: Date;
 }
@@ -65,11 +66,11 @@ export async function runHostedAnalyticsViewSource(input: HostedAnalyticsViewSou
         querySignal.addEventListener('abort', onAbort, { once: true });
     });
     const response = await Promise.race([
-        createHostedAnalyticsService(env).queryHostedAnalytics(
+        (input.analyticsService ?? createHostedAnalyticsService(env)).queryHostedAnalytics(
             requesterAccountId, { authenticationAuthority: 'account_automation' }, source.operation, source.input, querySignal,
         ), aborted,
     ]).finally(() => { if (onAbort) querySignal.removeEventListener('abort', onAbort); });
-    if (response.body.ok === false) return refuse(response.status, response.body.code);
+    if ('code' in response.body) return refuse(response.status, response.body.code);
     const rowKey = RESULT_ROW_KEYS[source.operation];
     const rowCount = (response.body.result as Record<typeof rowKey, unknown[]>)[rowKey].length;
     if (rowCount > view.rowLimit) return refuse(413, 'data_view_row_limit_exceeded');

@@ -7,6 +7,15 @@ import type { WidgetDefinitionV1 } from '@happier-dev/protocol/widgets/widgetDef
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
 import type { WidgetInstanceRefV1 } from '@happier-dev/protocol/widgets/widgetInstanceV1';
+import type { WidgetInputDescriptorV1 } from '@happier-dev/protocol/widgets/widgetInputAdmissionV1';
+import type { PluginDeclarativeDocumentSourceV1 } from '@happier-dev/protocol/plugins/contributions/ui/v2';
+import type { WidgetCatalogSourceEntryV1 } from '@happier-dev/protocol/widgets/actionsV1';
+
+export type InstalledDigestWidgetDescriptor = WidgetInputDescriptorV1 & Readonly<{
+  title?: string;
+  availability: WidgetCatalogSourceEntryV1['availability'];
+  documentSource?: PluginDeclarativeDocumentSourceV1;
+}>;
 
 export type BoardDigestPreparation =
   | Readonly<{ kind: 'ready'; artifactId: string; notification: NotificationsNotifyMeInputV1 }>
@@ -18,6 +27,8 @@ export type BoardDigestPreparationRequest = Readonly<{
   asOf: string;
   readBoardAccess(boardId: string): Promise<Readonly<{ board: WorkBoardV1; revision: WorkBoardArtifactRevisionV1 }> | null>;
   readWidgetDefinition(artifactId: string): Promise<WidgetDefinitionV1 | null>;
+  readInstalledWidget?(input: Readonly<{ ref: WidgetInstanceRefV1; surface: PluginContributionIdentityV1 }>):
+    Promise<InstalledDigestWidgetDescriptor | Readonly<{ ok: false; errorCode: string }> | null>;
   readResource(input: Readonly<{ path: string; ref: WidgetInstanceRefV1; resource: PluginContributionIdentityV1; input: Readonly<Record<string, JsonValue>> }>):
     Promise<Readonly<{ kind: 'success'; output: unknown }> | Readonly<{ kind: 'failure'; errorCode: string }>>;
   persistSnapshot(snapshot: ReportSnapshotV1): Promise<Readonly<{ kind: 'success'; artifactId: string }> | Readonly<{ kind: 'failure'; errorCode: string }>>;
@@ -42,18 +53,33 @@ export async function prepareBoardDigest(request: BoardDigestPreparationRequest)
   const widgets: ReportSnapshotV1['widgets'] = [];
   for (const placement of access.board.widgets ?? []) {
     const definition = await readDefinition(placement.instance, request.readWidgetDefinition);
-    const title = placement.instance.displayName ?? definition?.name ?? 'Widget';
-    if (!definition) {
+    const installedSurface = placement.instance.definition.kind === 'installed' ? placement.instance.definition.surface
+      : definition?.body.kind === 'installed' ? definition.body.surface : null;
+    const installed = installedSurface ? await request.readInstalledWidget?.({ ref: placement.ref, surface: installedSurface }) : null;
+    const availableInstalled = installed && !('ok' in installed) ? installed : null;
+    const title = placement.instance.displayName ?? definition?.name ?? availableInstalled?.title ?? 'Widget';
+    if (installed && 'ok' in installed && installed.ok === false) {
+      widgets.push({ kind: 'failure', ref: placement.ref, title, errorCode: installed.errorCode });
+      continue;
+    }
+    if (installedSurface && (!availableInstalled || availableInstalled.availability !== 'available' || !availableInstalled.documentSource)
+      || !installedSurface && !definition) {
       widgets.push({ kind: 'failure', ref: placement.ref, title, errorCode: 'widget_definition_unavailable' });
       continue;
     }
-    const captured = await captureWidgetDeclarativeSnapshotV1({ definition, instance: placement.instance, surface: placement.ref.surface,
+    const captureDefinition = installedSurface && availableInstalled ? {
+      body: { kind: 'installed' as const, surface: installedSurface },
+      inputs: availableInstalled.inputs ?? { fields: [] }, inputSchema: availableInstalled.inputSchema ?? { type: 'object' as const, properties: {}, additionalProperties: false },
+    } : definition!;
+    const captured = await captureWidgetDeclarativeSnapshotV1({ definition: captureDefinition,
+      ...(installedSurface && availableInstalled?.documentSource ? { installedDocumentSource: availableInstalled.documentSource } : {}),
+      instance: placement.instance, surface: placement.ref.surface,
       groupBindings: access.board.context, asOf: request.asOf, provenance: [{ label: 'Machine digest' }], readResource: request.readResource });
     widgets.push(captured.kind === 'snapshot'
       ? { kind: 'snapshot', ref: placement.ref, title, preview: captured.preview }
       : { kind: 'failure', ref: placement.ref, title, errorCode: captured.errorCode });
   }
-  const snapshot = ReportSnapshotV1Schema.parse({ v: 1, board: { id: access.board.id, revision: access.revision }, asOf: request.asOf, widgets });
+  const snapshot = ReportSnapshotV1Schema.parse({ v: 1, board: { id: access.board.id, name: access.board.name, revision: access.revision }, asOf: request.asOf, widgets });
   const persisted = await request.persistSnapshot(snapshot);
   if (persisted.kind === 'failure') return persisted;
   const rendered = await request.renderArtifact(persisted.artifactId, snapshot);

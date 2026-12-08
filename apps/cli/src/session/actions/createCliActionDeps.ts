@@ -1216,6 +1216,10 @@ export function createCliActionDeps(params: CliActionDepsParams,
       boardArtifacts: { readBoardAccess: (boardId: string, signal?: AbortSignal) =>
         runArtifactOperation(() => boardArtifacts.readBoardAccess(boardId, signal)) },
       widgetDefinitionArtifacts: input.widgetDefinitionArtifacts,
+      readInstalledWidget: async (target: Readonly<{ ref: import('@happier-dev/protocol/widgets/widgetInstanceV1').WidgetInstanceRefV1;
+        surface: import('@happier-dev/protocol/plugins/contributionIdentity').PluginContributionIdentityV1 }>, context: ActionExecutorContext) =>
+        widgetDeps.widgetCatalog?.readInstalledDescriptor?.({ surface: target.ref.surface,
+          definition: { kind: 'installed', surface: target.surface }, context, ...(context.signal ? { signal: context.signal } : {}) }) ?? null,
       artifactStore: { create: (request: Parameters<ReportDigestArtifactStore['create']>[0]) =>
         runArtifactOperation(() => input.artifactStore.create(request)) },
       resolveAuthorizationHeaders: resolveAccountStorageHeaders,
@@ -1233,7 +1237,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         const requesterWidgetDefinitionArtifacts = createCliWidgetDefinitionActionDepsV1({
           transport: requesterArtifactStore, accountId: requester.authorization.binding.accountId,
           serverHttpBaseUrl: requester.serverHttpBaseUrl, getDeps: () => readEffectiveDeps?.() ?? actionDeps,
-          // The digest reads immutable definition Artifacts only; it never resolves catalog candidates.
+          // Installed digest captures use the Widget catalog's admitted descriptor; Artifact reads stay requester-bound.
           readCandidates: async () => [],
         }).widgetDefinitionArtifacts;
         return createReportDigestHost({ accountId: requester.authorization.binding.accountId,

@@ -9,6 +9,8 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { REPORT_SNAPSHOT_RENDER_PATH_V1 } from '@happier-dev/protocol/reports/reportRenderV1';
+import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { registerReportRoutes } from './registerReportRoutes';
 
 const preview = projectWidgetSnapshotPreviewV1({
@@ -28,7 +30,7 @@ if (!preview) throw new Error('Expected report fixture snapshot');
 function reportSnapshot() {
     return {
         v: 1,
-        board: { id: 'board-a', revision: { headerVersion: 2, bodyVersion: 3 } },
+        board: { id: 'board-a', name: 'Sales board', revision: { headerVersion: 2, bodyVersion: 3 } },
         asOf: '2026-12-07T10:00:00.000Z',
         widgets: [{ kind: 'snapshot' as const, ref: { surface: { serverId: 'home-a', accountId: 'account-a', owner: { kind: 'workBoard' as const, boardId: 'board-a' } }, instanceId: 'widget-a' }, title: 'Sales', preview }],
     };
@@ -53,11 +55,11 @@ describe('Report snapshot render route (real SQLite Artifact read)', () => {
         const encryptedOwner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
         const plainArtifactId = crypto.randomUUID();
         const encryptedArtifactId = crypto.randomUUID();
-        const header = privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: 'Board digest' }));
-        const body = reportSnapshotBody();
-        await db.artifact.create({ data: { id: plainArtifactId, accountId: plainOwner.id, header, body,
-            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), headerVersion: 1, bodyVersion: 1, seq: 1 } });
-        await db.artifact.create({ data: { id: encryptedArtifactId, accountId: encryptedOwner.id,
+        const header = Uint8Array.from(privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: REPORT_SNAPSHOT_ARTIFACT_KIND_V1, title: 'Board digest' })));
+        const body = Uint8Array.from(reportSnapshotBody());
+        await db.artifact.create({ data: { id: plainArtifactId, accountId: plainOwner.id, kind: deriveArtifactStoredKindV1({ kind: REPORT_SNAPSHOT_ARTIFACT_KIND_V1 }), header, body,
+            dataEncryptionKey: Uint8Array.from(privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)), headerVersion: 1, bodyVersion: 1, seq: 1 } });
+        await db.artifact.create({ data: { id: encryptedArtifactId, accountId: encryptedOwner.id, kind: deriveArtifactStoredKindV1({ kind: REPORT_SNAPSHOT_ARTIFACT_KIND_V1 }),
             header: Buffer.from('opaque-header'), body: Buffer.from('opaque-body'),
             dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
                 recipientPublicKey: encryptedOwner.contentPublicKey!, randomBytes: tweetnacl.randomBytes })),
@@ -81,6 +83,18 @@ describe('Report snapshot render route (real SQLite Artifact read)', () => {
             expect(disclosed.statusCode).toBe(200);
             expect(disclosed.json()).toMatchObject({ html: expect.stringContaining('Sales'),
                 attachments: [expect.objectContaining({ cid: 'board-report-chart.png', mime: 'image/png' })] });
+
+            const unrelatedId = crypto.randomUUID();
+            await db.artifact.create({ data: { id: unrelatedId, accountId: encryptedOwner.id,
+                header: Buffer.from('opaque-header'), body: Buffer.from('opaque-body'),
+                dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
+                    recipientPublicKey: encryptedOwner.contentPublicKey!, randomBytes: tweetnacl.randomBytes })),
+                headerVersion: 1, bodyVersion: 1, seq: 1 } });
+            const unrelated = await app.inject({ method: 'POST', url: REPORT_SNAPSHOT_RENDER_PATH_V1,
+                headers: { 'x-test-user-id': encryptedOwner.id }, payload: { artifactId: unrelatedId,
+                    oneTimeSnapshot: { consent: 'machine_discloses_snapshot_for_one_time_home_render', snapshot: reportSnapshot() } } });
+            expect(unrelated.statusCode).toBe(409);
+            expect(unrelated.json()).toEqual({ error: 'report_snapshot_unavailable' });
         });
     });
 });

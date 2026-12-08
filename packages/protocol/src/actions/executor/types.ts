@@ -1833,6 +1833,8 @@ export type ActionExecutorDeps = Readonly<{
       boundSession?: Readonly<{ serverId: string; sessionId: string }>;
     }>): Promise<(import('../../widgets/widgetInputAdmissionV1.js').WidgetInputDescriptorV1 & Readonly<{
       title?: string;
+      /** Declared finite document Resource for unattended machine capture. */
+      documentSource?: import('../../plugins/contributions/ui/v2.js').PluginDeclarativeDocumentSourceV1;
       /** Retained metadata alone never admits input options or execution. */
       availability: WidgetCatalogSourceEntryV1['availability'];
     }>) | ActionExecuteFailure | null>;
